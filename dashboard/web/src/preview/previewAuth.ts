@@ -12,6 +12,7 @@ import { SessionScreen, StepUpLayer, useSession } from "../app.ts";
 import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
+import { WhatsNext } from "../views/whatsNext.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";
 import { FIXTURES } from "./fixtures.ts";
@@ -41,6 +42,7 @@ export const SETUP_ANSWERS = [
   { id: "synced", label: "The passkey is a synced one" },
   { id: "cancelled", label: "Passkey cancelled" },
   { id: "lost", label: "Answer lost after the passkey" },
+  { id: "next", label: "Done: what's next?" },
 ] as const;
 
 export const ACCOUNT_ANSWERS = [
@@ -165,11 +167,14 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
   useEffect(() => {
     void session.askProvider();
   }, []);
+  // signed in, the app shows the dashboard at once, never a screen of the sign-in
+  if (inside) return null;
   // the preview has no provider to go to: leaving for it is being signed in
   return h(SessionScreen, { session, state, leave: () => props.onSignedIn() });
 }
 
 export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () => void }) {
+  const [next, setNext] = useState(props.answer === "next");
   const name = props.answer === "reset" ? { name: "sam", reset: true } : { reset: false };
   const offer: SetupState = { step: "offer", ...name };
   const account: SetupState = { step: "account", ...name, passkey: true };
@@ -188,6 +193,10 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
     }
     setState(props.answer === "lost" ? { step: "done", unsure: true } : { step: "done" });
   };
+  if (next) {
+    return h(WhatsNext, { onProject: props.onDone, onSettings: props.onDone, onColors: props.onDone,
+      onSkip: props.onDone });
+  }
   return h(Setup, {
     state,
     onAccount: () => setState(props.answer === "away" && state.step === "account"
@@ -199,7 +208,8 @@ export function SetupDemo(props: { readonly answer: Answer; readonly onDone: () 
     onRetry: () => setState(offline()),
     onStartOver: () => setState(offer),
     onSignOut: () => setState(offer),
-    onDone: props.onDone,
+    // the real dashboard asks for a sign-in in between
+    onDone: () => setNext(true),
   });
 }
 

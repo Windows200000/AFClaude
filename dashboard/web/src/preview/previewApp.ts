@@ -14,6 +14,7 @@ import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { note, tip } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
+import { replay } from "../welcome/pool.ts";
 import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
@@ -63,7 +64,7 @@ export interface Play {
 }
 
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
-  readonly choice: Choice; readonly play?: Play }) {
+  readonly choice: Choice; readonly play?: Play; readonly again?: () => void }) {
   const { choice } = props;
   return note("div", tip("This line belongs to the preview, not to the dashboard.",
     "Everything below is made up: nothing you do here is sent anywhere."),
@@ -91,6 +92,8 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       }, choice.options.map((item) =>
         h("option", { key: item.id, value: item.id, selected: item.id === choice.value }, item.label))),
     ])),
+    props.again === undefined ? null : explained("Play the screen from the start.", "Its paint comes out again.",
+      h("button", { type: "button", className: "link-button", onClick: props.again }, "Play again"), "again"),
     props.play === undefined ? null : h("span", { className: "preview-play" }, ["Play:",
       explained("Play the splat of paint.", "It comes when a question is answered or a step is finished.",
         h("button", { type: "button", className: "link-button", onClick: props.play.splat }, "Splat")),
@@ -209,6 +212,8 @@ export function PreviewApp(props: PreviewAppProps) {
   const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
+  // "Play again": the screen starts over, with its paint
+  const [round, setRound] = useState(0);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
@@ -269,7 +274,10 @@ export function PreviewApp(props: PreviewAppProps) {
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
     h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path),
-      ...(view === "login" || view === "setup" || fileTest ? {} : { play: {
+      ...(view === "login" || view === "setup" ? { again: () => {
+        setRound((count) => count + 1);
+        replay();
+      } } : fileTest ? {} : { play: {
         newProject,
         splat: showSplat,
         smear: showSmear,
@@ -287,12 +295,12 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
-      login: h(SignInDemo, { key: signInAnswer, answer: signInAnswer,
+      login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);
           env.go(href("inbox"));
         } }),
-      setup: h(SetupDemo, { key: setupAnswer, answer: setupAnswer, onDone: () => env.go(href("login")) }),
+      setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer, onDone: () => env.go(href("login")) }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       settings: h(Fragment, null, [

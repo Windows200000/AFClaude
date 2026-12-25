@@ -12,6 +12,7 @@ import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
 import { Account, AccountLoading } from "./views/account.ts";
 import { Checking, NoAccess, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
+import { WhatsNext } from "./views/whatsNext.ts";
 import type { Failure } from "./views/forms.ts";
 import { StepUpDialog, StepUpDone } from "./views/stepUp.ts";
 import type { Role } from "./views/types.ts";
@@ -205,7 +206,9 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
 }
 
 /** The setup link's page, from the link to the sign-in. */
-function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client; readonly onDone: () => void;
+function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client;
+  /** `fresh`: something was set up just now, as against a link that found it done already. */
+  readonly onDone: (fresh: boolean) => void;
   readonly credentials: CredentialSource | null }) {
   const [setup] = useState(() => new SetupSession(props.client, props.credentials));
   const [view, setView] = useState(setup.state);
@@ -227,7 +230,7 @@ function SetupPage(props: { readonly env: NavigationEnv; readonly client: Client
     onRetry: () => void setup.check(),
     onStartOver: () => void setup.check(),
     onSignOut: () => void setup.signOut(),
-    onDone: props.onDone }));
+    onDone: () => props.onDone(view.setup.step === "codes" || view.setup.step === "done") }));
 }
 
 export function App(props: { readonly env: NavigationEnv; readonly client: Client;
@@ -244,6 +247,8 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     { credentials, providerError: props.env.takeError?.() ?? "" }));
   const state = useSession(session);
   const [setup, setSetup] = useState(() => resolve(props.env.pathname()) === "setup");
+  // set up in this page: the first sign-in asks what's next
+  const [fresh, setFresh] = useState(false);
   useEffect(() => {
     if (!setup && done === null) void session.load();
   }, [session, setup]);
@@ -261,12 +266,21 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   }, [state.step]);
   if (done !== null) return h(StepUpDonePage, { env: stepUpEnv, error: done.error });
   if (setup) {
-    return h(SetupPage, { env: props.env, client: props.client, credentials, onDone: () => {
+    return h(SetupPage, { env: props.env, client: props.client, credentials, onDone: (done: boolean) => {
+      setFresh(done);
       props.env.replaceState(href("login"));
       setSetup(false);
     } });
   }
   if (state.step === "signed_in" && state.user.role !== null) {
+    if (fresh) {
+      const go = (view: "inbox" | "settings") => (): void => {
+        props.env.replaceState(href(view));
+        setFresh(false);
+      };
+      return h("main", { className: "bare", "data-view": "setup" }, h(WhatsNext, { onProject: go("inbox"),
+        onSettings: go("settings"), onColors: go("settings"), onSkip: go("inbox") }));
+    }
     // another person in this browser starts with a fresh app: nothing of the one before stays
     return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
       role: state.user.role, state });

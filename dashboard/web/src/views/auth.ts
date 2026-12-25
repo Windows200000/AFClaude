@@ -2,6 +2,9 @@
 // link's page, the recovery codes, "no access yet" and the time-zone popup. Functions of their
 // props; app.ts connects the sign-in to the server (session.ts).
 import { h, type ComponentChildren } from "preact";
+import { motionLevel } from "../motion.ts";
+import { projectVars } from "../projectColor.ts";
+import { holdPool, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { Dialog } from "../components/dialog.ts";
@@ -12,30 +15,81 @@ import { KindNote, SyncedWarning } from "./passkeys.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { around, note, tip } from "./explain.ts";
 
-/** One centred column under the name. Each new step takes the keyboard and the screen reader along:
- * to its first field (`toField`), else to its heading, so nothing is scrolled past. */
-function AuthCard(props: { readonly title: string; readonly step?: string; readonly toField?: boolean;
+/** One centred column under the name, in front of the paint (D-475). Each new step takes the keyboard and
+ * the screen reader along: to its first field (`toField`), else to its heading, so nothing is scrolled past.
+ * The paint answers what happens: it circles while `busy`, drains at a new `problem`, takes a step's colour. */
+export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1 | 2; readonly toField?: boolean;
+  readonly busy?: boolean | undefined; readonly problem?: Failure | Refused | null | undefined;
   readonly children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const stage = props.stage;
+  const color = stage === undefined ? null : STEP_COLORS[stage];
+  useLayoutEffect(holdPool, []);
   useLayoutEffect(() => {
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
-  }, [props.title, props.step]);
-  return h("div", { ref, className: "auth" }, [
+    arrive(ref.current);
+  }, [props.title, stage]);
+  useLayoutEffect(() => {
+    const card = ref.current;
+    // a browser that draws: the paint comes out of the step's drop on the trail
+    const trail = typeof card?.animate === "function" ? card.querySelector(".is-now")?.getBoundingClientRect()
+      : undefined;
+    tint(color, trail === undefined ? null : { x: trail.left + trail.width / 2, y: trail.top + trail.height / 2 });
+  }, [color]);
+  useLayoutEffect(() => stir(props.busy === true), [props.busy]);
+  const problem = props.problem ?? null;
+  useLayoutEffect(() => {
+    if (problem === null) return;
+    const calm = "calm" in problem;
+    refused(calm);
+    if (!calm) shake(ref.current);
+  }, [problem]);
+  return h("div", { ref, onSubmit: sendingNow,
+    ...(color === null ? { className: "auth" } : { className: "auth themed", style: projectVars(color) }) }, [
     note("p", tip("AFClaude: Claude works on your projects while you are away.", "This is its dashboard."),
       { className: "auth-brand" }, [h("span", { className: "brand-mark", "aria-hidden": "true" }), "AFClaude"]),
-    props.step === undefined ? null : note("p", tip("How far you are.", "Setting up has three steps."),
-      { className: "auth-step" }, props.step),
+    stage === undefined ? null : note("p", tip("How far you are.", "Setting up has three steps."),
+      { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
     around(tip("What this screen is for.", "Fill in what it asks for to go on."), h("h1", { tabIndex: -1 }, props.title)),
     props.children,
   ]);
+}
+
+/** The way through set-up as a trail of paint: the finished steps' colour runs on to the next drop. */
+function Trail(props: { readonly stage: number }) {
+  return h("span", { className: "trail", "aria-hidden": "true" }, STEP_COLORS.map((_, at) => [
+    at === 0 ? null : h("span", { className: `trail-link trail-link--${at}${at <= props.stage ? " is-done" : ""}` }),
+    h("span", { className: `trail-drop trail-drop--${at}${at < props.stage ? " is-done" : ""}`
+      + `${at === props.stage ? " is-now" : ""}` }),
+  ]));
+}
+
+/** A new screen's parts come in one after the other. Only the look: they can be used at once. */
+function arrive(card: HTMLElement | null): void {
+  const level = motionLevel();
+  if (card === null || level === "off" || card.children === undefined) return;
+  [...card.children].forEach((part, at) => {
+    if (typeof part.animate !== "function") return;
+    part.animate(level === "minimal" ? [{ opacity: 0 }, { opacity: 1 }]
+      : [{ opacity: 0, translate: "0 46px" }, { opacity: 1, translate: "0 -6px", offset: 0.7 },
+        { opacity: 1, translate: "0 0" }],
+    { duration: level === "minimal" ? 180 : 620, delay: level === "minimal" ? 0 : at * 70, fill: "backwards",
+      easing: "cubic-bezier(0.2, 0.8, 0.3, 1)" });
+  });
+}
+
+/** A refusal: the card shakes its head. The words stay upright and the fields usable. */
+function shake(card: HTMLElement | null): void {
+  if (card === null || motionLevel() !== "vivid" || typeof card.animate !== "function") return;
+  card.animate([0, -22, 18, -13, 9, -4, 0].map((x) => ({ translate: `${x}px 0` })), { duration: 560 });
 }
 
 /** Waiting for `me`: who is signed in isn't known yet, or the server couldn't say. */
 export function Checking(props: { readonly error?: Failure | null; readonly busy?: boolean | undefined;
   readonly onRetry: () => void }) {
   const error = props.error ?? null;
-  return h(AuthCard, { title: "Sign in", children: error === null
+  return h(AuthCard, { title: "Sign in", busy: props.busy, problem: error, children: error === null
     ? note("p", tip("Finding out who is signed in.", "This takes a moment."), { className: "empty", role: "status" }, "Loading…")
     : h("div", { className: "form" }, [
       h(ErrorText, { of: error, text: failureText(error, "Something went wrong. Try again.") }),
@@ -62,6 +116,8 @@ export function SignIn(props: SignInProps) {
   return h(AuthCard, {
     title: "Sign in",
     toField: true,
+    busy: waiting,
+    problem: error,
     children: [
       h(Form, {
         answer: error,
@@ -77,7 +133,10 @@ export function SignIn(props: SignInProps) {
       }),
       onPasskey === undefined && provider === undefined ? null : h("div", { className: "auth-other" }, [
         onPasskey === undefined ? null
-          : h(Button, { text: "Sign in with a passkey", tip: tip("No name or password needed.", "Your browser asks for the passkey."), busy: waiting, onClick: onPasskey }),
+          : h(Button, { text: "Sign in with a passkey", tip: tip("No name or password needed.", "Your browser asks for the passkey."), busy: waiting, onClick: () => {
+            sendingNow();
+            onPasskey();
+          } }),
         provider === undefined ? null
           : h(Button, { text: `Sign in with ${provider.label}`, tip: tip("Sign in through that service.",
             "You are sent there and back."), busy: props.busy, onClick: provider.onClick }),
@@ -116,6 +175,8 @@ export function SecondStep(props: SecondStepProps) {
   return h(AuthCard, {
     title: codes ? "Enter your code" : "Use your other passkey",
     toField: codes,
+    busy: props.busy === true || props.asking === true,
+    problem: error,
     children: [
       codes ? h(Form, {
         // a new form for the other kind of code, so nothing typed carries over
@@ -143,7 +204,10 @@ export function SecondStep(props: SecondStepProps) {
       onPasskey === undefined ? null : h("div", { className: codes ? "auth-other" : "form" }, [
         h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", tip: tip("Confirm with a passkey.", "Your browser asks for it."), quiet: codes,
           busy: props.busy === true || props.asking === true,
-          onClick: () => onPasskey(remember) }),
+          onClick: () => {
+            sendingNow();
+            onPasskey(remember);
+          } }),
       ]),
       h("p", { className: "auth-links" }, [
         props.second_factors.length < 2 ? null
@@ -278,10 +342,15 @@ const TO_SIGN_IN = tip("Go to the sign-in.", "Use what you have just set up.");
 
 export function Setup(props: SetupProps) {
   const state = props.state;
+  // set up: the paint bursts, and what comes next is behind it
+  const finish = (): void => {
+    splash();
+    props.onDone();
+  };
   switch (state.step) {
     case "checking": {
       const error = state.error ?? null;
-      return h(AuthCard, { title: "Set up AFClaude", children: error === null
+      return h(AuthCard, { title: "Set up AFClaude", busy: props.busy, problem: error, children: error === null
         ? note("p", tip("The setup link is being checked.", "This takes a moment."), { className: "empty", role: "status" },
           "Checking the link…")
         : h("div", { className: "form" }, [
@@ -307,7 +376,7 @@ export function Setup(props: SetupProps) {
         children: note("p", WHAT_NOW, {}, "Open the whole setup link made on the server.") });
     case "signed_in": {
       const error = state.error ?? null;
-      return h(AuthCard, { title: "Sign out first", children: [
+      return h(AuthCard, { title: "Sign out first", busy: props.busy, problem: error, children: [
         note("p", WHAT_NOW, {}, "You're signed in. This link sets up a sign-in."),
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
         h(Button, { text: "Sign out", tip: tip("Sign out here first.", "Then the link can be used."), busy: props.busy, onClick: props.onSignOut }),
@@ -319,6 +388,8 @@ export function Setup(props: SetupProps) {
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
         toField: state.name === undefined,
+        busy: waiting,
+        problem: error,
         children: [
           h(Form, {
             answer: error,
@@ -344,8 +415,10 @@ export function Setup(props: SetupProps) {
       const error = state.error ?? null;
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
-        step: "Step 1 of 3",
+        stage: 0,
         toField: true,
+        busy: props.busy,
+        problem: error,
         children: [
           h(Form, {
             answer: error,
@@ -369,7 +442,7 @@ export function Setup(props: SetupProps) {
       });
     }
     case "app":
-      return h(AuthCard, { title: "Add your app", step: "Step 2 of 3", children: [
+      return h(AuthCard, { title: "Add your app", stage: 1, busy: props.busy, problem: state.error, children: [
         state.warning === undefined ? null
           : h(SetupWarning, { warning: state.warning, onDrop: props.onStartOver }),
         h(AppStep, { app: state.app, button: "Next", busy: props.busy, onCode: props.onCode,
@@ -381,11 +454,11 @@ export function Setup(props: SetupProps) {
         note("p", WHAT_NOW, {}, state.unsure === true
           ? "AFClaude's answer got lost, and the link is used up: your passkey should be saved. Sign in with it."
           : "Sign in with it from now on."),
-        h(Button, { text: "Sign in", tip: TO_SIGN_IN, quiet: false, onClick: props.onDone }),
+        h(Button, { text: "Sign in", tip: TO_SIGN_IN, quiet: false, onClick: finish }),
       ] });
     case "codes":
-      return h(AuthCard, { title: "Save your recovery codes", step: "Step 3 of 3",
-        children: h(RecoveryCodes, { codes: state.codes, onDone: props.onDone }) });
+      return h(AuthCard, { title: "Save your recovery codes", stage: 2,
+        children: h(RecoveryCodes, { codes: state.codes, onDone: finish }) });
   }
 }
 
