@@ -171,3 +171,8 @@ test("a message's explanation says whose it is and where it stands", () => {
   assert.ok(threadTip({ id: "t", needsYou: false, quiet: false, messages: [you] }, clock).short
     .includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
 });
+
+test("the preview's file test page", () => {
+  const env = { pathname: () => "/filetest", pushState: nothing, replaceState: nothing, onPopState: () => nothing };
+  check("file test", h(PreviewApp, { env }));
+});
