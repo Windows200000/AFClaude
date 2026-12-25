@@ -105,6 +105,12 @@ test("repeating projects are not listed and new ones go to the bottom", () => {
   assert.ok(withProjects(after, projects).every((leaf) => leaf.project !== "new-1"));
 });
 
+test("a phase that comes up twice in a part is named once", () => {
+  const leaves = list("a1x b1 a1y a2 a1z");
+  assert.equal(partWords(leaves, { start: 0, end: 1 }), "Phase a1");
+  assert.equal(partWords(leaves, { start: 2, end: 5 }), "Phase a1, Phase a2");
+});
+
 test("only open work is listed", () => {
   const garden = projectSample("typical").projects[0]!;
   assert.ok(leavesOf(garden).every((leaf) => !["Plant list", "Bed layout"].includes(leaf.phase!.name)));
