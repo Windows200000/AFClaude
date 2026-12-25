@@ -6,10 +6,11 @@ import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/prompts
 import { PromptsPage } from "./prompts.ts";
 import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
 import { ServerPage, type ServerActions } from "./server.ts";
-import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
-import { SessionsPage } from "./sessions.ts";
+import { CHATS_STATES, chatsRole, chatsSample, viewerProjects } from "../preview/chatsDemo.ts";
+import { ChatsPage } from "./chats.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
+import { PRIORITY_STATES, PriorityDemo, prioritySample } from "../preview/priorityDemo.ts";
 import { PEOPLE_STATES, peopleSample } from "../preview/peopleDemo.ts";
 import { PeoplePage, type PeopleActions } from "./people.ts";
 import assert from "node:assert/strict";
@@ -169,7 +170,7 @@ test("the check sees an explanation that says nothing", () => {
 
 test("every page of the preview explains what has to be", () => {
   for (const scenario of SCENARIOS.map((item) => item.id)) {
-    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/stalled", "/queue", "/queue/garden",
+    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/chats", "/queue", "/queue/garden",
       "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/priority", "/nope"]) {
       const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
       check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));
@@ -189,11 +190,13 @@ test("the Prompts page explains everything: the list and each text, in each stat
   }
 });
 
-test("the Sessions page explains everything in each of its states", () => {
+test("the Chats page explains everything in each of its states", () => {
   const { now, projects } = sample("typical");
-  for (const { id } of SESSION_STATES) {
-    check(`sessions ${id}`, h(SessionsPage, { data: sessionsSample(id, now, projects), actions: { reload: nothing },
-      clock: { now, timeZone: "Europe/Berlin" }, role: sessionsRole(id), projects: viewerProjects(projects) }));
+  const actions = { decide: nothing, runNow: nothing, addRule: nothing, removeRule: nothing, restoreRule: nothing,
+    dismiss: nothing, reload: nothing };
+  for (const { id } of CHATS_STATES) {
+    check(`chats ${id}`, h(ChatsPage, { data: chatsSample(id, now, projects), actions,
+      clock: { now, timeZone: "Europe/Berlin" }, role: chatsRole(id), projects: viewerProjects(projects) }));
   }
 });
 
@@ -203,6 +206,14 @@ test("the History page explains everything in each of its states", () => {
     check(`history ${id}`, h(HistoryPage, { data: historySample(id, now, projects), clock: { now,
       timeZone: "Europe/Berlin" }, actions: { reload: nothing, older: nothing, undo: nothing },
       role: historyRole(id), projects: projects.slice(0, 1).map((project) => project.id) }));
+  }
+});
+
+test("the Priority page explains everything in each of its states, with rows open", () => {
+  for (const { id } of PRIORITY_STATES) {
+    const all = new Set(prioritySample(id).order.map((leaf) => leaf.id));
+    check(`priority ${id}`, h(PriorityDemo, { state: id, colors: (projects) => projects,
+      link: () => ({ href: "#/queue", onClick: nothing }), opened: { runs: all, phases: all } }));
   }
 });
 

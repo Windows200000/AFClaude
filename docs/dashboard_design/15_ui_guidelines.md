@@ -1,13 +1,18 @@
 # UI guidelines: colour first
 
-The standing rules for every piece of UI work (D-462). Read this before designing or building a view. `D-NNN` ids
+The standing rules for every piece of UI work (D-462). Read this before designing or building a view, then the page's
+own part in `16_pages.md`: what it is for, what is seen first, which shapes it uses (D-512). `D-NNN` ids
 are the owner's decisions; where code and a decision differ, the decision wins. Paths are under `dashboard/web/src`.
 
 ## The idea
 
 Colour identifies, paint flows, and everything around them stays clean and calm. Each project has its own colour
-and wears it everywhere. A change of state moves like liquid paint. Words are few, boxes fewer, and anything on
-screen can say what it is for.
+and wears it everywhere, as an area, not as a trim. A change of state moves like liquid paint. Words are few, boxes fewer,
+and anything on screen can say what it is for.
+
+Home and the colour picker are the reference. A page that is a heading, a row of filters and text blocks with a coloured
+line on the left follows every rule below and is still wrong: it is an admin list. Start from what a person opens the
+page for, never from the fields the server has.
 
 ## Rules
 
@@ -18,6 +23,9 @@ screen can say what it is for.
 - C3. Status colours mean status and nothing else; colours that carry information keep carrying it (D-457, D-074).
 - C4. Purple is the app itself (D-074). One meaning per colour: a project's colour must not read as a status or as
   another project (D-460).
+- C4a. Colour carries the meaning by its area (D-512): the thing itself is painted. On the first screen at 390 px a tenth
+  or more is strong colour, except where Home-like questions carry it. A state on something in a project's colour is a
+  solid chip with its word, not a tint of the whole.
 - C5. Never colour alone: a word, shape, icon or fill says the same.
 - C6. Text contrast at least 4.5:1, lines and control borders 3:1, dark and light; each colour is adjusted per
   background. Dark is the default, with a toggle (D-443).
@@ -25,8 +33,11 @@ screen can say what it is for.
   D-497).
 - C8. The colour picker shows clashes as an overlay on the area picked from; each check can be switched, also all at
   once (D-460). Nothing moves about while the hue slides, and the colour's code can be typed, the area following.
-- C9. A colour check's button shows what it checks: status and other project colours as they are, hard-edged; "no
-  colour vision" in white, black and grey; the contrast checks show the contrast itself, not a scale (D-497).
+- C9. A colour check's button shows what it checks (D-497, D-510): status and other project colours as they are,
+  hard-edged; the colour blindness ones as a fade between the colours that get mixed up; "contrast", "high contrast" and
+  "no colour vision" by the contrast between the button and its own text: Contrast in purple and black, High contrast in
+  the usual yellow and black (D-531). The text stands on the colours, never on a patch
+  that covers them. Switched off, the colours stay (the owner: "probably"); on and off differ by more than colour (C5).
 - C10. Every colour can be changed, today's being the default. "Only for me" gives a reader their own colours: a
   button that fills (not a slider), with a warning that this needs more upkeep (D-472, D-495).
 - C11. A new project's colour is first chosen for everyone, with everyone's checks, and says so; a reader with own
@@ -37,13 +48,23 @@ screen can say what it is for.
 
 ### Shape
 
-- S1. No box in a box (D-442). Separate with space and a line, such as one line on the left (D-445).
+- S1. No box in a box (D-442). First ask what kind of thing it is and give it that kind's shape: block, bubble, tile, chip,
+  field (`16_pages.md`, "The shapes"). Space separates them. The line on the left is only for a question or notice to
+  read and answer (D-445). It is not a way to show a list, and not a way to give something its project's colour.
 - S2. A choice is a button: filled = on, only the border = off. No checkbox or radio dot. A yes or no beside a button that
   goes on has a tick and its own shape, so that the two are never mistaken (`Check` in `views/forms.ts`).
 - S3. The fill is the colour of what it stands for: the project, the state, the colour check.
-- S4. Little on screen: simple numbers, short durations, important first, minor collapsed, no filler (D-230, D-297).
+- S4. Little on screen: a name and at most one number per thing, important first and larger, minor closed, no filler, no
+  charts (D-230, D-297). A grey line of details under a name is a sign that they belong in the tooltip or an opening.
 - S5. Every page starts at the same left edge, right beside the menu, and is at most `--page` wide; one column of
   text or rows is at most `--column` wide. No page is centred (sign-in and set-up, which have no menu, are).
+- S6. Times: "today 23", "tomorrow 04", then the weekday; minutes only when they aren't :00, small and raised (23³⁰).
+  Durations: `3w`, `3d`, `2h`, `<1h`, with `~` when estimated (D-230).
+- S7. Rows of filters are not a first screen. A search, or opening the project, finds the rest. A page has one line of tabs
+  at most; on a phone Settings opens as a board of tiles.
+- S8. "New" stands beside the heading, on every page that has one (D-507).
+- S9. A highlighted project is leaky and a little splatted wherever it shows (D-503): runs along the lower edge, a splat at
+  a corner, drawn in its colour as one shape with it. It stands still; only going in and out of it moves.
 
 ### Movement
 
@@ -52,15 +73,17 @@ screen can say what it is for.
   fades, still in the thing's colour), **off** (nothing moves) (D-471). Until chosen, reduced motion means off.
 - M3. The slider arrives in the manner of its target: vivid flows and at most splashes a little (D-493), minimal
   slides, off jumps. The arrival also differs by where the knob started.
-- M4. Paint creeps and oozes in one movement from the touch, in rounded tongues, always forward: in at the corner
-  nearest the finger, out at the far side (D-467, D-492, D-498). No rest or second push at the click, no single
-  wave, circle, ring or ripple. Where a choice moves between buttons it flows across: out of the old on the side
-  facing the new, into the new from the side facing the old, the leaving first. On / Paused is one button filled
-  in its state's colour, which the other colour oozes over: no slider, knob or dot (owner: "doesnt need the
-  actual aluder, just the colours").
-- M5. An interrupted or cancelled movement goes on from where the paint is. Text stays readable all the way.
+- M4. A button turning on or off fills and drains from a corner, in one continuous movement: the paint creeps and oozes
+  forward and out, uneven and slowing, not one wave sweeping through (D-467, D-492, D-498). No press first and fill later,
+  no two steps. Never a circle, ring or ripple.
+- M4a. In a row of choices the colour leaves the old button on the side facing the new one and enters the new one from the
+  side facing the old one (D-500). The same between blocks: opening one drains the other.
+- M4b. Where the paint comes from may differ from button to button, but one button always fills from and drains to the
+  same spot (D-517); choices in a row keep M4a.
+- M4c. The same paint runs when a button becomes usable or unusable, such as Answer once something is typed (D-518).
+- M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
-  its box. It goes back the same way.
+  its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
 - M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the
   bubble in 450 to 700 ms by size, slow at the end, the words readable by half the way; it goes back in 300 to 400 ms;
   to a neighbour it flows over; a broken-off movement goes on from where the paint is. Only clip-path and opacity
@@ -99,7 +122,8 @@ screen can say what it is for.
   shake closes it. With the keyboard, down opens the next word and up takes the last one back.
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.
-- E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader.
+- E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader. It shows what to
+  do with a drop of paint, never a finger or hand (D-515), and its text is always visible, on top of everything (D-516).
 
 ### Messages, files, refusals, settings
 
@@ -157,22 +181,34 @@ screen can say what it is for.
 
 ## Audit checklist
 
-Fill a table of page x rule. Each cell: yes, no (say where), or not on this page. Check every page at 390 and 1280
+**First, before any single rule: does it look like Home and the picker, or like an admin list?** Put the page's picture at
+390 px beside theirs and answer in words. It is an admin list if one of these is true; then redo the page, don't polish it:
+
+- Blurred until no word can be read, it no longer tells what is going on or where to press.
+- Most things on it are text with a coloured line, a tag or a coloured word.
+- Before the first real thing there is more than a heading with its button and one search or box.
+- What one comes for takes a link to another page, or two openings.
+- It shows a field because the server has it. Name who needs it on the first screen, or move it into an opening.
+
+Then fill a table of page x rule. Each cell: yes, no (say where), or not on this page. Check every page at 390 and 1280
 px, dark and light, and at vivid, minimal and off. Then fix every "no".
 
-Pages: Home, Projects (with project colours), Stopped, Decisions, Notes, Settings, Hours, Health, Account, Prompts,
-Sessions, Server, History, Sign in, Set up, every dialog and menu, the top bar and tab bar.
+Pages: Home, Projects, a project, Priority, Chats, Decisions, Settings (the board), Hours, Colours, Server, People,
+Account, Prompts, History, General, Sign in, Set up, every dialog and menu, the top bar and tab bar.
 
 1. Does each project's thing wear its project's colour (C2), and are status colours only status (C3, C4)?
 2. Is everything told by colour also told without it, and readable in dark and light (C5, C6)?
-3. Do colour samples show real colours with hard edges (C7, C9)?
-4. Is there no box inside a box (S1)?
+3. Do colour samples show real colours with hard edges, the colour blindness checks excepted, and is their text uncovered
+   (C7, C9)?
+4. Is there no box inside a box, and no coloured line on the left except at questions and notices (S1)?
 5. Is every choice filled = on, border = off, in its own colour, with no checkbox left (S2, S3)?
-6. Does every button fill and drain in one creeping movement, forward, a choice across to the next (M4, M5)?
+6. Does every button fill and drain from a corner in one oozing movement, in a row of choices from the neighbour's side, with
+   no circle, ring or ripple, always from its own same spot, and also when it becomes usable or not (M4 to M5)?
 7. Do menus, tooltips and messages start where their cause is, without delaying the action (M6, M7)?
 8. Does nothing shift the layout (M8)? Is minimal plain, and off completely still (M2)?
 9. Is all text selectable by a plain hold, and does tap-then-hold open a tooltip without selecting (T1, T2)?
-10. Does every element, and empty space, answer (E1, T3), with one long text that starts with the purpose (E2, E3)?
+10. Does every element, and empty space, answer (E1, T3), with one long text that starts with the purpose and
+    says something (E2, E3)?
 11. Are press feedback in own colour, 44px targets and input detection right (T4, T5, T6)?
 12. Are marked words reachable, ending and uncut (E4, E5, E6)?
 13. Box on top, latest first, subtle bubbles (F1, F2)? Paperclip inside every box, on the right (F3)?
@@ -184,13 +220,18 @@ Sessions, Server, History, Sign in, Set up, every dialog and menu, the top bar a
 
 - Cards inside cards (D-442). A ripple behind the colour picker. Buttons that fill as a circle (D-467).
 - A button that looks pressed first and fills after (D-492). A big colourful splash for choosing vivid (D-493).
-- A coloured edge on AFClaude's replies (D-474). A slider, knob or dot for On / Paused (D-469, replaced).
-- A fill in two steps, or a single wave as its front (D-498).
+- A coloured edge on AFClaude's replies (D-474). An indicator dot beside On/Paused (D-469), and a slider or knob for it:
+  the colours alone do it (D-499).
+- Lists of text blocks with a coloured line on the left, filter pills above them, grey detail lines, small text links as
+  the actions, two lines of tabs: the pages before 25.12. (D-512).
+- A page laid out from a list of the server's fields (D-512). A form for editing a decision (D-513).
+- A tooltip that only names the page or a part of it (D-514). A finger or hand in the guide (D-515).
+- One wave of paint, or filling in two steps (D-498). A tooltip that pops open fast (D-501).
 - Short tooltips, or a switch between short and long (D-464).
 - A plain hold that opens a tooltip, or blocking selection to stop it (D-463).
 - A picker whose other colours and cut-out wander while the hue slides.
-- A slider for "Only for me" (D-495). Soft-edged or stand-in colours on check buttons, a contrast shown as a scale
-  (D-497).
+- A slider for "Only for me" (D-495). On check buttons: soft edges between status or project colours, a contrast shown as a
+  scale (D-497), hard edges for the colour blindness ones, a patch behind the text (D-510).
 - A background behind the logo (D-489).
 - More than three animation levels (D-471). Holding long after the tap. A shake that large movements cannot do.
 

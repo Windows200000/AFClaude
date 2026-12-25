@@ -350,23 +350,25 @@ sup {
   font-size: 20px;
 }
 
+/* the Settings pages' names above an open one: a wide screen's; a phone goes back to the board */
 .subnav {
-  display: flex;
+  display: none;
   flex-wrap: wrap;
-  gap: 0 1rem;
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--border);
+  gap: 4px;
+  margin-bottom: 20px;
 }
 
 .subnav-link {
   display: inline-flex;
   align-items: center;
-  min-height: 34px;
-  border-bottom: 2px solid transparent;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: var(--radius);
   color: var(--muted);
   text-decoration: none;
-  font-size: 13px;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 650;
+  --flow-fill: var(--accent);
 }
 
 .subnav-link:hover {
@@ -374,8 +376,7 @@ sup {
 }
 
 .subnav-link[aria-current="page"] {
-  border-bottom-color: var(--accent);
-  color: var(--accent-text);
+  color: #fff;
 }
 
 /* ---- banners -------------------------------------------------------------- */
@@ -1613,6 +1614,16 @@ button {
   font-weight: 750;
 }
 
+.ms-default {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.75rem;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* three steps in one track, the knob a drop of paint under the chosen one; the further, the more colour */
 .ms {
   --knob: var(--neutral);
@@ -2595,7 +2606,7 @@ body:has(.welcome-pool) .preview-banner,
   min-height: 44px;
   border: 0;
   background: transparent;
-  color: var(--fg);
+  color: inherit;
   font: inherit;
   cursor: pointer;
 }
@@ -2617,14 +2628,16 @@ body:has(.welcome-pool) .preview-banner,
   color: var(--muted);
 }
 
+/* the words' colour is the chip's, not its buttons': only so it changes as the paint passes under them */
 .cp-project {
   --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
   --flow-border: 2px;
+  color: var(--fg);
 }
 
-.cp-project .cp-name[aria-pressed="true"],
 .cp-project--on .cp-eye {
-  color: var(--p-on);
+  color: inherit;
 }
 
 .cp-project .cp-eye:disabled {
@@ -2698,7 +2711,6 @@ body:has(.welcome-pool) .preview-banner,
 /* one that may only be read: its name and code, nothing to press */
 .cp-project .cp-name:disabled {
   padding-right: 0.75rem;
-  color: var(--fg);
   cursor: default;
 }
 
@@ -3087,15 +3099,8 @@ body:has(.welcome-pool) .preview-banner,
   cursor: pointer;
 }
 
-/* off, the contrast ones still stand as far from their button as they are about: as little as may be, or all */
-.cp-check--contrast[aria-pressed="false"] {
-  color: var(--muted);
-}
-
 /* white is kept apart from a light page */
-.cp-check--mono,
-.cp-check--contrast,
-.cp-check--high {
+.cp-check--mono {
   box-shadow: 0 0 0 1px var(--field-border);
 }
 
@@ -3849,6 +3854,11 @@ summary::before,
 
 .option {
   --flow-fill: var(--accent);
+}
+
+/* its border is painted over too, where it fills or drains with being usable (flow.ts) */
+.button {
+  --flow-border: 1px;
 }
 
 .option--picked,
@@ -5488,129 +5498,158 @@ a.pj-new {
   transition: left 140ms ease, width 140ms ease;
 }
 
-/* ---- stopped page --------------------------------------------------------- */
-.stalled {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1rem;
-  max-width: 46rem;
+/* ---- chats (views/chats.ts, 16_pages.md "Chats") ---------------------------- */
+
+.chats {
+  max-width: 760px;
 }
 
-.stalled > section,
-.stalled > details {
-  align-self: stretch;
+/* the colour of "go", poured over the waiting colour of a continued stop */
+.ch-go {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  --flow-fill: #22c55e;
+  pointer-events: none;
 }
 
-.stalled h2 {
-  margin: 0 0 0.3rem;
-}
-
-.stalled p {
-  margin: 0;
-}
-
-.st-lead,
-.st-meta {
-  color: var(--muted);
-}
-
-.st-warn {
-  padding-left: 0.7rem;
-  border-left: 3px solid var(--status-warn);
-}
-
-.st-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  margin: 0 0 0.8rem;
-  padding: 0;
-  list-style: none;
-}
-
-/* one line on the left says where it stands (in words too) */
-.st-chat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.3rem;
-  padding-left: 0.8rem;
-  border-left: 3px solid var(--status-warn);
+.ch-stop .block-name {
   overflow-wrap: anywhere;
 }
 
-.st-chat--continue {
-  border-left-color: var(--status-ok);
+.ch-stop .block-head {
+  align-items: flex-start;
 }
 
-.st-chat--ignore,
-.st-chat--own {
-  border-left-color: var(--border);
+.ch-stop .block-status {
+  white-space: nowrap;
 }
 
-.st-name {
+.ch-stop--go .block-button[aria-pressed="true"] {
+  --flow-ink: #22c55e;
+}
+
+.ch-chat .block-status {
+  white-space: nowrap;
+}
+
+.ch-h {
+  margin: 22px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* an opened block's details lie over its cover, so that they can be read and pressed */
+.ch-more {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.ch-more p,
+.ch-more h3,
+.ch-more ul {
   margin: 0;
-  font-size: 15px;
 }
 
-.st-meta {
+.ch-more h3 {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ch-more ul {
+  padding-left: 18px;
+}
+
+.ch-folder {
+  font-family: ui-monospace, monospace;
   font-size: 13px;
 }
 
-.st-answer,
-.st-always {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.chip.st-go {
-  --edge: var(--status-ok);
-  --flow-fill: var(--status-ok);
-  --flow-ink: #000;
-}
-
-.chip.st-leave {
-  --edge: var(--muted);
-  --flow-fill: var(--muted);
-  --flow-ink: var(--bg);
-}
-
-:root[data-theme="light"] .chip.st-go {
-  --flow-ink: #fff;
-}
-
-.st-settled > summary {
-  min-height: 44px;
-  font-weight: 650;
-  line-height: 44px;
-  cursor: pointer;
-}
-
-.st-rule {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-:root[data-input="touch"] .stalled .chip,
-:root[data-input="touch"] .stalled .button,
-:root[data-input="touch"] .stalled .link-button {
-  min-height: 44px;
-}
-
-/* words that are not edited (D-104): shown where their field would be */
-.dec-fixed {
+.ch-notes {
   display: flex;
   flex-direction: column;
-  gap: 0.2rem;
-  margin: 0;
+  gap: 8px;
 }
 
-.dec-fixed small {
+.ch-said {
+  font-weight: 650;
+}
+
+.ch-row,
+.ch-always {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ch-always {
+  flex-direction: column;
+}
+
+.ch-open-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.ch-fold {
+  margin-top: 18px;
+}
+
+.ch-fold > summary {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+
+.ch-fold > summary > .tooltip::before {
+  content: "\25B8";
+  margin-right: 8px;
+}
+
+.ch-fold[open] > summary > .tooltip::before {
+  content: "\25BE";
+}
+
+.ch-fold > .blocks {
+  margin-top: 8px;
+}
+
+.ch-undo,
+.ch-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ch-problem {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #c81e1e;
+  color: #fff;
+}
+
+.ch-empty {
   color: var(--muted);
 }
 
@@ -6224,111 +6263,6 @@ a.pj-new {
   color: var(--status-warn);
 }
 
-/* ---- sessions: each chat a few lines, its project's colour on the left ----- */
-.sessions {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  max-width: var(--column);
-  margin-bottom: 1.5rem;
-  overflow-wrap: anywhere;
-}
-
-.sessions h3,
-.sessions h4,
-.sessions p {
-  margin: 0;
-}
-
-.se-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1.4rem;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-/* no boxes (D-442): one line on the left, in the project's colour, else the app's */
-.se-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
-  border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
-}
-
-.se-item h3 {
-  font-size: 16px;
-}
-
-.se-facts,
-.se-times {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.2rem 0.8rem;
-}
-
-.se-state {
-  font-weight: 650;
-}
-
-.se-muted,
-.se-times {
-  color: var(--muted);
-}
-
-.se-claude {
-  font-family: var(--mono, monospace);
-  font-size: 12px;
-}
-
-.se-notes h4 {
-  margin-top: 0.5rem;
-  font-size: 13px;
-}
-
-.se-notes ul {
-  margin: 0.2rem 0 0;
-  padding-left: 1.1rem;
-}
-
-.se-notes li {
-  list-style: disc;
-}
-
-.se-fold > summary {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  cursor: pointer;
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
-.se-fold > summary::after {
-  content: "▸";
-  margin-left: 0.4rem;
-}
-
-.se-fold[open] > summary::after {
-  content: "▾";
-}
-
-.se-done > .se-list {
-  margin-top: 0.5rem;
-}
-
-.se-open {
-  margin-top: 0.3rem;
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  text-decoration: none;
-}
-
 /* ---- history: changes by day, each a line in its project's colour ----- */
 .history {
   display: flex;
@@ -6840,55 +6774,26 @@ a.pj-new {
   overflow: visible;
 }
 
-.mk-edge {
-  overflow: hidden !important;
+/* what hangs out goes over the next thing's edge, not under it */
+.marked-host:has(> .mk[data-on="true"]) {
+  z-index: 1;
 }
 
-.mk-edge--top,
-.mk-edge--bottom {
-  left: 3px;
-  width: calc(100% - 6px);
-  height: 12px;
-}
+.mk-swell--top { bottom: 100%; }
+.mk-swell--bottom { top: 100%; transform: scaleY(-1); }
+.mk-swell--left { right: 100%; }
+.mk-swell--right { left: 100%; transform: scaleX(-1); }
 
-.mk-edge--left,
-.mk-edge--right {
-  top: 3px;
-  height: calc(100% - 6px);
-  width: 12px;
-}
-
-.mk-edge--top { top: -6px; }
-.mk-edge--bottom { bottom: -6px; }
-.mk-edge--left { left: -6px; }
-.mk-edge--right { right: -6px; }
-
-.mk-splat {
-  top: -19px;
-  right: -17px;
-  width: 40px;
-  height: 40px;
-}
-
-/* a run of paint: down from the lower edge, a bead at its end */
 .mk-run {
   top: calc(100% - 2px);
-  width: 5px;
-  height: var(--mk-long);
-  background: var(--p-fill, var(--accent));
-  border-radius: 0 0 3px 3px;
 }
 
-.mk-run::after {
-  content: "";
-  position: absolute;
-  bottom: -2px;
-  left: -1px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: inherit;
+.mk-splat {
+  top: -13px;
 }
+
+.mk-splat--left { left: -17px; }
+.mk-splat--right { right: -17px; }
 
 .mk-drop {
   border-radius: 50%;
@@ -6899,22 +6804,594 @@ a.pj-new {
   opacity: 0;
 }
 
-/* vivid: the edges swell out, the runs grow down, the splat and the drops are thrown */
+/* vivid: the runs grow down, the splat and the drops are thrown, the swells come with them */
 :root[data-motion="vivid"] .mk > * {
-  transition: transform 420ms cubic-bezier(0.25, 1.5, 0.5, 1), height 620ms cubic-bezier(0.3, 0.7, 0.4, 1),
-    opacity 160ms;
+  transition: scale 480ms cubic-bezier(0.25, 1.5, 0.5, 1), clip-path 700ms cubic-bezier(0.3, 0.7, 0.4, 1),
+    opacity 200ms;
 }
 
-:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-edge--top, .mk-edge--bottom) { transform: scaleY(0.2); }
-:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-edge--left, .mk-edge--right) { transform: scaleX(0.2); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-splat { transform: scale(0.1) rotate(-60deg); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-drop { transform: translate(0, 8px) scale(0); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-run { height: 0; }
-:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: 160ms; }
+:root[data-motion="vivid"] .mk-run { clip-path: inset(0 -10px -10px); }
+:root[data-motion="vivid"] .mk[data-on="false"] .mk-run { clip-path: inset(0 -10px 100%); }
+:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-splat, .mk-drop) { scale: 0.1; }
+:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: 150ms; }
 :root[data-motion="vivid"] .mk[data-on="true"] .mk-drop { transition-delay: 90ms; }
 
 :root[data-motion="minimal"] .mk > * {
   transition: opacity var(--m-soft);
+}
+
+@starting-style {
+  :root:not([data-motion="off"]) .mk--fresh[data-on="true"] > * {
+    opacity: 0;
+  }
+
+  :root[data-motion="vivid"] .mk--fresh[data-on="true"] .mk-run {
+    clip-path: inset(0 -10px 100%);
+  }
+
+  :root[data-motion="vivid"] .mk--fresh[data-on="true"] :is(.mk-splat, .mk-drop) {
+    scale: 0.1;
+  }
+}
+
+/* ---- shapes (views/shapes.ts, 16_pages.md) --------------------------------- */
+
+.blocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.blocks--pairs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* the name, one number, an optional line; its colour is the layer .block-paint */
+.block {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 52px;
+  padding: 14px 14px 13px;
+  border-radius: 10px;
+  color: var(--p-on);
+}
+
+:where(.block:not(.themed)) {
+  --p: var(--accent);
+  --p-fill: var(--accent);
+  --p-on: #fff;
+  --p-ink: var(--accent-text);
+}
+
+/* a status' colour instead of a project's: an unanswered stop, a verdict */
+.block--wait { --p: #facc15; --p-fill: #facc15; --p-on: #1a1400; --p-ink: #facc15; }
+.block--error { --p: #c81e1e; --p-fill: #c81e1e; --p-on: #fff; --p-ink: var(--status-error); }
+.block--ok { --p: var(--status-ok); --p-fill: var(--status-ok); --p-on: #07130b; --p-ink: var(--status-ok); }
+.block--warn { --p: #f59e0b; --p-fill: #f59e0b; --p-on: #1a1000; --p-ink: var(--status-warn); }
+:root[data-theme="light"] .block--wait { --p: #8a6400; --p-ink: #8a6400; }
+:root[data-theme="light"] .block--ok { --p-on: #fff; }
+
+.block--drained {
+  color: var(--p-ink);
+}
+
+.block--unchosen {
+  color: var(--fg);
+}
+
+:root:not([data-motion="off"]) .block {
+  transition: color var(--m-soft);
+}
+
+/* empty: an edge in the colour (and a hint of it where not chosen); full: flow.ts' liquid over it */
+.block .block-paint {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2px var(--p);
+  --flow-fill: var(--p-fill);
+  pointer-events: none;
+}
+
+.block--unchosen .block-paint {
+  background: color-mix(in srgb, var(--p-fill) 12%, var(--bg));
+}
+
+.block--full .block-paint {
+  box-shadow: none;
+}
+
+/* the block is its link: over the words, under the buttons */
+.tooltip.block-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  border-radius: inherit;
+}
+
+.block-link {
+  display: block;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  --flow-fill: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.block-head,
+.block-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.block-name {
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
+.block-num {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.block-head > .block-status,
+.block-head > .block-num:last-child {
+  margin-left: auto;
+}
+
+.block-head > .block-status + .block-num {
+  margin-left: 0;
+}
+
+.block-status {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.block-space {
+  flex: 1;
+}
+
+.block-line {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.block-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-weight: 700;
+}
+
+.block-buttons {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.block-button,
+a.block-button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 2px solid currentColor;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  font-weight: 700;
+  font-size: 13.5px;
+  --flow-border: 2px;
+}
+
+.block-button[aria-pressed="true"] {
+  --flow-fill: var(--p-on);
+  --flow-ink: var(--p-fill);
+  border-color: var(--p-on);
+}
+
+.block-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+:where([data-finger]) .block-button,
+:where([data-finger]) .head-button {
+  min-height: 44px;
+}
+
+.blocks--pairs > .block {
+  min-height: 104px;
+  justify-content: space-between;
+}
+
+.blocks--pairs .block-name {
+  font-size: 16px;
+}
+
+.block--large {
+  padding: 18px 16px 16px;
+}
+
+.block--large .block-name {
+  font-size: 26px;
+}
+
+/* room for the longest run of a highlighted one (components/marked.ts) */
+.block--marked {
+  margin-bottom: 18px;
+}
+
+/* step marks: full = done, half = begun, edge = open */
+.steps {
+  display: flex;
+  gap: 4px;
+  margin-top: 11px;
+}
+
+.step {
+  flex: 1;
+  min-width: 0;
+}
+
+.step-bar {
+  display: block;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+
+.step-bar--done {
+  background: currentColor;
+}
+
+.step-bar--half {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+.step-name {
+  display: none;
+}
+
+.block--large .step-bar {
+  height: 14px;
+  border-radius: 3px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* above a block's link, so that its own explanation is reached */
+.block .chip.tooltip--content {
+  position: relative;
+  z-index: 2;
+}
+
+.chip--wait { background: #facc15; color: #1a1400; }
+.chip--error { background: #c81e1e; color: #fff; }
+.chip--ok { background: #22c55e; color: #07130b; }
+.chip--warn { background: #f59e0b; color: #1a1000; }
+.chip--plain { box-shadow: inset 0 0 0 2px currentColor; }
+
+/* a page's heading with its button beside it (D-507) */
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  margin-bottom: 16px;
+}
+
+.view .page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+/* a page that draws its own heading replaces the shell's */
+.view:has(.page-head:not(.page-head--default)) > .page-head--default {
+  display: none;
+}
+
+.page-back a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.head-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 16px;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg);
+  font-weight: 650;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+  --flow-border: 2px;
+}
+
+@media (min-width: 900px) {
+  .blocks {
+    gap: 12px;
+  }
+
+  .blocks--stack {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .blocks--stack > .block--large {
+    grid-column: 1 / -1;
+    padding: 22px 22px 20px;
+  }
+
+  .blocks--stack > .block--large .block-name {
+    font-size: 32px;
+  }
+
+  .blocks--stack > .block--large .steps {
+    gap: 6px;
+    margin-top: 18px;
+  }
+
+  .blocks--stack > .block--large .step-bar {
+    height: 20px;
+  }
+
+  .blocks--stack > .block--large .step-name {
+    display: block;
+    margin-top: 6px;
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  .blocks--pairs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ---- settings board (views/settingsBoard.ts) ------------------------------- */
+
+.board {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tooltip.door-wrap {
+  display: flex;
+  min-width: 0;
+}
+
+.door {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  height: 128px;
+  padding: 12px 13px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.door-name {
+  position: relative;
+  z-index: 1;
+  font-size: 17px;
+  font-weight: 750;
+}
+
+.door-state {
+  position: relative;
+  z-index: 1;
+  min-height: 1.4em;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.door--ok { background: var(--status-ok); color: #07130b; }
+.door--bad { background: #c81e1e; color: #fff; }
+:root[data-theme="light"] .door--ok { color: #fff; }
+.door--ok .door-state,
+.door--bad .door-state { color: inherit; }
+
+.door-week {
+  display: grid;
+  gap: 3px;
+}
+
+.door-week > span {
+  position: relative;
+  height: 7px;
+}
+
+.door-week i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* the projects' colours, slanted, over the tile's lower two thirds */
+.door--colors { position: relative; }
+
+.door-colours {
+  position: absolute;
+  inset: 44px 0 0;
+  display: flex;
+  transform: skewX(-14deg) scaleX(1.15);
+}
+
+.door-colours > span {
+  flex: 1;
+  background: var(--p-fill);
+}
+
+.door-people {
+  display: grid;
+  gap: 5px;
+}
+
+.door-people > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.door-people b {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 11px;
+}
+
+.door-people i {
+  width: 22px;
+  height: 16px;
+  border: 2px solid var(--p, var(--accent));
+  border-radius: 3px;
+}
+
+.door-people i.steers {
+  background: var(--p-fill, var(--accent));
+}
+
+.door-keys,
+.door-log,
+.door-squares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.door-keys {
+  flex-wrap: nowrap;
+}
+
+.door-keys i {
+  flex: 1;
+  height: 26px;
+  border-radius: 5px;
+  background: var(--status-ok);
+}
+
+.door-keys i.amber {
+  background: #f59e0b;
+}
+
+.door-log {
+  gap: 4px;
+}
+
+.door-log i {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--p-fill, var(--accent));
+}
+
+.door-lines {
+  display: grid;
+  gap: 5px;
+}
+
+.door-lines i {
+  height: 7px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--field-border) 55%, transparent);
+}
+
+.door-lines i:nth-child(2n) { width: 70%; }
+.door-lines i:nth-child(2n + 1) { width: 88%; }
+.door-lines i.changed { background: var(--accent); }
+
+.door-squares i {
+  width: 21px;
+  height: 21px;
+  border: 2px solid var(--field-border);
+  border-radius: 5px;
+}
+
+.door-squares i.changed {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* health and server, stopped and running, until one page does both */
+[data-view="host"] > div + div,
+[data-view="chats"] > div + div {
+  margin-top: 2rem;
+}
+
+@media (min-width: 900px) {
+  .board {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .door {
+    height: 150px;
+  }
+
+  .subnav {
+    display: flex;
+  }
+
+  /* the line above names the page and leads back: the heading stays for a screen reader, or for its button */
+  .view--setting .page-back {
+    display: none;
+  }
+
+  .view--setting .page-head--bare {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 }
 
 /* ---- priority -------------------------------------------------------------- */
@@ -6988,7 +7465,8 @@ button.pr-chip {
 .pr-now {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 1.3rem;
+  padding-bottom: 0.3rem;
 }
 
 .pr-now h2 {
@@ -6998,7 +7476,7 @@ button.pr-chip {
 .pr-next {
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 1.5rem;
 }
 
 .pr-card {
@@ -7038,6 +7516,35 @@ button.pr-chip {
 .pr-row--phase,
 .pr-row--task {
   min-height: 2.9rem;
+}
+
+/* a marked one counts on top: here only its outline keeps the place */
+.pr-row[data-marked="true"] {
+  background: transparent;
+  color: var(--p-ink);
+  border: 0 solid var(--p);
+  border-inline-width: 2px;
+}
+
+.pr-row[data-marked="true"][data-first="true"] { border-top-width: 2px; }
+.pr-row[data-marked="true"][data-last="true"] { border-bottom-width: 2px; }
+.pr-row[data-marked="true"][data-first="false"]::after { background: var(--p); }
+
+.pr-row[data-marked="true"] .pr-mark {
+  --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
+  border-color: var(--p);
+}
+
+.pr-chip[aria-pressed="true"],
+span.pr-chip[data-marked="true"] {
+  background: transparent;
+  color: var(--p-ink);
+  box-shadow: inset 0 0 0 2px var(--p);
+}
+
+:root:not([data-motion="off"]) :is(.pr-row, .pr-chip) {
+  transition: background-color var(--m-soft), color var(--m-soft);
 }
 
 .pr-row[data-first="true"] {
@@ -7180,7 +7687,12 @@ button.pr-chip {
   cursor: grabbing;
 }
 
-.pr--dragging .pr-row--taken {
+/* no explanation over a list that is being dragged */
+.pr--dragging .tooltip-bubble {
+  visibility: hidden;
+}
+
+.pr--dragging .pr-list .pr-row--taken {
   z-index: 2;
   filter: drop-shadow(0 6px 10px rgb(0 0 0 / 45%));
 }
@@ -7210,7 +7722,7 @@ button.pr-chip {
 
 /* over the page's end, never in its way: the room for it is below the list */
 .pr {
-  padding-bottom: 4rem;
+  padding-bottom: 5.5rem;
 }
 
 .pr-undo {
