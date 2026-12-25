@@ -127,25 +127,6 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
   readonly actions: AccountActions }) {
   const { passkey, clock, busy, actions } = props;
   const [renaming, setRenaming] = useState(false);
-  if (renaming) {
-    return h("li", null, h(Form, {
-      answer: null,
-      busy,
-      label: `Rename ${passkey.label}`,
-      onSend: (value) => {
-        setRenaming(false);
-        actions.renamePasskey(passkey.id, value("label").trim());
-      },
-      children: [
-        h(Input, { label: "Name", tip: "So you can tell your passkeys apart: your own name for this one.", name: "label", autocomplete: "off", maxlength: MAX_LABEL,
-          value: passkey.label }),
-        h("div", { className: "account-row" }, [
-          h(Submit, { text: "Save", tip: "Keeps the new name. Nothing else about the passkey changes.", busy }),
-          h(Button, { text: "Cancel", tip: "Leaves the name as it was; nothing is saved.", onClick: () => setRenaming(false) }),
-        ]),
-      ],
-    }));
-  }
   const pending = passkey.pending_until !== null;
   const off = passkey.disabled_at !== null;
   return note("li", say`One of your keys: a ${kw("passkey", "passkey")} that signs you in without a password.`, {}, [
@@ -161,9 +142,27 @@ function Passkey(props: { readonly passkey: PasskeyView; readonly clock: Clock; 
       : ["used ", h(Age, { at: passkey.last_used_at, clock }), " ago"]),
     pending ? h(Button, { text: "Review", tip: "Read what it is, then keep or remove it. It signs you in only once kept.", label: `Review ${passkey.label}`, busy,
       onClick: () => actions.reviewPasskey(passkey.id) }) : null,
-    h(Button, { text: "Rename", tip: "Gives it another name; only the name changes.", label: `Rename ${passkey.label}`, busy, onClick: () => setRenaming(true) }),
+    h(Button, { text: "Rename", tip: "Gives it another name; only the name changes.", label: `Rename ${passkey.label}`, busy, open: renaming,
+      onClick: () => setRenaming(!renaming) }),
     h(Button, { text: "Remove", tip: "Stops it from signing you in. It stays on your device until you delete it there.", label: `Remove ${passkey.label}`, busy,
       onClick: () => actions.removePasskey(passkey.id) }),
+    !renaming ? null : h(Form, {
+      answer: null,
+      busy,
+      label: `Rename ${passkey.label}`,
+      onSend: (value) => {
+        setRenaming(false);
+        actions.renamePasskey(passkey.id, value("label").trim());
+      },
+      children: [
+        h(Input, { label: "Name", tip: "So you can tell your passkeys apart: your own name for this one.", name: "label", autocomplete: "off", maxlength: MAX_LABEL,
+          value: passkey.label }),
+        h("div", { className: "account-row" }, [
+          h(Submit, { text: "Save", tip: "Keeps the new name. Nothing else about the passkey changes.", busy }),
+          h(Button, { text: "Cancel", tip: "Leaves the name as it was; nothing is saved.", onClick: () => setRenaming(false) }),
+        ]),
+      ],
+    }),
   ]);
 }
 

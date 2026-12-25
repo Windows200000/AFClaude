@@ -219,7 +219,7 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
     look: props.other ? "unchosen" : "full",
     line: STATE_WORDS[session.state],
     status: direct ? "Open ↗" : url === null ? "No link" : undefined,
-    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More",
+    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open,
       tip: "What it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
     children: [
       h(Tint, { key: "tint", status: session.state }),
