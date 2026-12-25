@@ -7,7 +7,7 @@ import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
 import { inputKind, watchInput } from "./input.ts";
 import { bridge, collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
-import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, startGuide } from "./guide.ts";
+import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, onGuideEnd, startGuide } from "./guide.ts";
 import { endDrop, glassBox, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { type Box, flowBack, stopPour } from "./liquid.ts";
@@ -24,6 +24,8 @@ function askGuide(value: boolean): void {
     listener();
   }
 }
+
+onGuideEnd(() => askGuide(false));
 
 function useGuideAsked(): boolean {
   const [value, setValue] = useState(guideAsked);

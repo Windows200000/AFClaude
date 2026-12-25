@@ -1,7 +1,7 @@
 // The short guide behind the "?" (D-249, D-458): the person does it themselves. A drop of paint
 // (guideShow.ts) shows where to hold, then where to slide, then how to shake; the real tooltips open, with two words of
 // their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page; the one at
-// the end of set-up (startSetupGuide) has to be finished, and starts over when it is let go before that.
+// the end of set-up (startSetupGuide) has to be finished or skipped, and starts over when it is let go before that.
 // Its caption stands at the top of the screen, over every other layer, the whole time (D-516).
 // `Guide` is the steps alone; the rest draws them.
 import { motionLevel, splat } from "../motion.ts";
@@ -92,6 +92,8 @@ interface Run {
   readonly second: HTMLElement;
   readonly from: HTMLElement;
   readonly caption: HTMLElement;
+  /** The caption's words, beside its Skip. */
+  readonly words: HTMLElement;
   readonly ring: HTMLElement;
   /** The gesture shown, over and over. */
   show: Show | null;
@@ -112,6 +114,12 @@ interface Run {
 let run: Run | null = null;
 
 export const guiding = (): boolean => run !== null;
+
+const ended = new Set<() => void>();
+/** Told each time a guide ends, however it ends: the "?" lets go. */
+export const onGuideEnd = (listener: () => void): void => {
+  ended.add(listener);
+};
 
 /** While it asks for a slide, a finger passing other things keeps what it has; so does one that goes to the
  * second thing before the first words can have been read. */
@@ -164,6 +172,7 @@ export function endGuide(): void {
   run.ring.remove();
   run.show?.stop();
   run = null;
+  for (const listener of ended) listener();
 }
 
 const centre = (box: DOMRect): readonly [number, number] => [box.left + box.width / 2, box.top + box.height / 2];
@@ -185,7 +194,7 @@ function show(): void {
   state.caption.style.setProperty("--ring", color);
   // while the words are read nothing else asks to be looked at
   state.ring.hidden = reading || state.steps.step === "shake";
-  state.caption.textContent = caption(state.steps.step, state.touch, reading);
+  state.words.textContent = caption(state.steps.step, state.touch, reading);
   state.show?.stop();
   state.show = null;
   settle(state, target);
@@ -283,6 +292,7 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   line.className = "guide-caption";
   line.setAttribute("role", "status");
   line.popover = "manual";
+  const words = document.createElement("span");
   const ring = document.createElement("div");
   ring.className = "guide-ring";
   ring.setAttribute("aria-hidden", "true");
@@ -291,12 +301,22 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   const stop = new AbortController();
   if (pair === null) {
     ring.remove();
-    line.textContent = keyboard ? "Tab to something to see what it is. The arrow keys go to the next."
+    words.textContent = keyboard ? "Tab to something to see what it is. The arrow keys go to the next."
       : "Nothing to explain here.";
-  } else line.textContent = caption("first", touch);
+    line.append(words);
+  } else {
+    words.textContent = caption("first", touch);
+    // the way past it, always there; skipped counts as done
+    const skip = document.createElement("button");
+    skip.type = "button";
+    skip.className = "guide-skip";
+    skip.textContent = "Skip";
+    skip.addEventListener("click", finish);
+    line.append(words, skip);
+  }
   const [first, second] = pair ?? [from, from];
   const strict = done !== null && pair !== null;
-  run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, ring,
+  run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, words, ring,
     show: null, shownAt: null, flowed: false, stop, shownFor: pair ? null : "done", timer: null,
     done: strict ? done : null, unwatch: onInput((input) => {
       if (run === null || run.shownFor === "done" || run.touch === (input === "touch")) return;
@@ -309,6 +329,8 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
     }) };
   const options = { capture: true, signal: stop.signal };
   document.addEventListener("click", (event) => {
+    // its Skip is the guide's own
+    if (line.contains(event.target as Node)) return;
     if (strict) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -317,6 +339,10 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
     const target = event.target as Node;
     if (!first.contains(target) && !second.contains(target) && !from.contains(target)) endGuide();
   }, options);
+  // another page: the "?" guide was about this one (set-up's goes with its own page)
+  if (!strict) {
+    for (const type of ["popstate", "hashchange"]) window.addEventListener(type, endGuide, options);
+  }
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") finish();
   }, options);

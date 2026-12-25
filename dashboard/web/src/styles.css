@@ -3617,6 +3617,25 @@ body:has(.welcome-pool) .preview-banner,
   pointer-events: none;
 }
 
+.guide-caption:popover-open {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.guide-skip {
+  flex: none;
+  min-height: 44px;
+  padding: 0 0.8rem;
+  border: 2px solid var(--ring, var(--accent));
+  border-radius: 10px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
 .guide-ring {
   border: 2px solid var(--ring);
   border-radius: 12px;
