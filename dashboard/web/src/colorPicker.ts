@@ -37,6 +37,10 @@ const HATCH = [{ period: 16, width: 2, ink: 0.22 }, { period: 11, width: 2, ink:
   { period: 7, width: 3, ink: 0.6 }] as const;
 /** A chosen colour below this score has only small clashes. */
 export const SMALL_CLASH = 0.5;
+/** This share of a slice, its best spots, is left unhatched even where they clash a little (no more than the
+ * sparsest hatching would say), so that the eye finds where to go. The words under the area still name it. */
+export const BEST_SHARE = 0.1;
+export const FREE_BELOW = HATCH_FROM[1];
 /** Other colours within this hue of the slice are dotted on it. */
 const SAME_HUE = 15;
 const MAX_LABELS = 5;
@@ -219,11 +223,21 @@ export function overlay(hue: number, rules: Judge): Overlay {
   const levels = new Uint8Array(exists.length);
   const regions = new Int8Array(exists.length).fill(-1);
   const distances = new Float32Array(exists.length * count);
+  const scores = new Float32Array(exists.length);
+  const shownScores = new Float32Array(exists.length);
+  let shownCells = 0;
   for (let at = 0; at < exists.length; at += 1) {
     if (exists[at] === 0) continue;
     // past the densest hatching nothing changes any more
-    levels[at] = hatchLevel(rules.score(spots, at, HATCH_FROM[2]));
+    scores[at] = rules.score(spots, at, HATCH_FROM[2]);
+    if (exists[at] === 2) shownScores[shownCells++] = scores[at]!;
     if (count > 1) regions[at] = rules.nearest(spots, at, distances, at * count);
+  }
+  const ranked = shownScores.subarray(0, shownCells).sort();
+  const free = ranked[Math.floor(shownCells * BEST_SHARE)] ?? 0;
+  for (let at = 0; at < exists.length; at += 1) {
+    const score = scores[at]!;
+    levels[at] = exists[at] === 0 || (score <= free && score < FREE_BELOW) ? 0 : hatchLevel(score);
   }
   return { levels, regions, distances };
 }

@@ -5,8 +5,8 @@ import {
   CHECKS, DEFAULT_CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
 } from "./colorMath.ts";
 import {
-  AREA_HEIGHT, AREA_WIDTH, areaColor, areaLabels, areaPoint, borders, brushes, cellColor, chromaScale,
-  COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, hatchLevel, hueTable, keyStep, MAX_LIGHTNESS,
+  AREA_HEIGHT, AREA_WIDTH, areaColor, areaLabels, areaPoint, BEST_SHARE, borders, brushes, cellColor, chromaScale,
+  COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, FREE_BELOW, hatchLevel, hueTable, keyStep, MAX_LIGHTNESS,
   MIN_LIGHTNESS, notOnScreen, overlay, placeLabels, positionHex, shortReasons, slice, underWhite,
 } from "./colorPicker.ts";
 import { sample } from "./preview/samples.ts";
@@ -81,9 +81,25 @@ test("the overlay agrees with judge() for every cell, whatever the hue, the proj
         assert.equal(shade.regions[at], distances.indexOf(Math.min(...distances)), `hue ${hue} cell ${at}`);
         return { at, score: said.score };
       });
+      const free = scores.map((cell) => cell.score).sort((one, two) => one - two)[Math.floor(scores.length
+        * BEST_SHARE)]!;
       for (const { at, score } of scores) {
-        assert.equal(shade.levels[at], hatchLevel(score), `hue ${hue} cell ${at}: ${score}`);
+        const level = Math.fround(score) <= Math.fround(free) && score < FREE_BELOW ? 0 : hatchLevel(score);
+        assert.equal(shade.levels[at], level, `hue ${hue} cell ${at}: ${score}`);
       }
+    }
+  }
+});
+
+test("the best spots of a slice stay unhatched where their clash is small", () => {
+  const rules = judge(PROJECTS.slice(0, 3), DEFAULT_CHECKS);
+  for (const hue of [0, 90, 200, 300]) {
+    const cells = middles(hue);
+    const { levels } = overlay(hue, rules);
+    const free = cells.filter((at) => levels[at] === 0);
+    assert.ok(free.length >= cells.length * 0.03 && free.length <= cells.length * 0.3, `${hue}: ${free.length}`);
+    for (const at of free) {
+      assert.ok(rules.assess(lchToRgb(cellColor(at % COLUMNS, Math.floor(at / COLUMNS), hue))).score < FREE_BELOW);
     }
   }
 });
