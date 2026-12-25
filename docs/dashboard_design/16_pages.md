@@ -247,7 +247,7 @@ Tuesday 16, 14³⁰
 **For:** seeing who is in which project, and changing it.
 
 - **First:** "People [Invite]", then per person: picture, name, and a patch per project they are in: edge = viewer,
-  diagonal half = editor, full = manager, each with its letter. An owner has one app-coloured patch, "Everything".
+  lower diagonal half of paint, its edge a flowing front (D-614) = editor, full = manager, each with its letter. An owner has one app-coloured patch, "Everything".
 - **Actions:** press a patch, or "+" for a project they lack: No access, Viewer, Editor, Manager open under it as buttons.
   Editor and Manager say in one sentence that this steers Claude with its safety prompts off, and wait for a confirm.
 - **Opens:** the name: reset sign-in, make owner, remove. **Computers** follow, the same way.
