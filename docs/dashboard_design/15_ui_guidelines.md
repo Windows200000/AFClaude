@@ -87,6 +87,8 @@ page for, never from the fields the server has.
   over the whole part and drains away, while what is below comes up with the draining: one movement (D-551). Minimal:
   a short tint; off: gone at once.
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
+- M5a. Fill and drain are quick, still one creeping movement (D-566): every such time goes through `paintMs` (ooze.ts),
+  in the style sheet `calc(… * var(--paint-pace))`. Not the hint (M6a).
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
 - M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the

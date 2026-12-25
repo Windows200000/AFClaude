@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { FOLLOW_MS, installFlow, isOn, pourOut, spotOf } from "./flow.ts";
 import { setMotion } from "./motion.ts";
+import { paintMs } from "./ooze.ts";
 
 interface Made {
   readonly on: Fake;
@@ -104,7 +105,7 @@ test("one movement from the touch: the click neither restarts nor changes it", a
   await tick();
   assert.equal(shapesOf(button).length, 1);
   assert.equal(shapesOf(button)[0]!.cancelled, false);
-  assert.ok(made[0]!.options.duration >= 600 && made[0]!.options.duration <= 1400);
+  assert.ok(made[0]!.options.duration >= paintMs(600) && made[0]!.options.duration <= paintMs(1400));
 });
 
 test("a press that comes to nothing recedes from where the paint was", () => {
@@ -159,7 +160,7 @@ test("what opens something fills with the press, stays while open and drains whe
   observe([{ target: opener, attributeName: "aria-expanded", oldValue: "true" }]);
   const [drain] = shapesOf(opener);
   assert.equal(drain!.pseudo, "::before");
-  assert.ok(drain!.options.duration > 600);
+  assert.ok(drain!.options.duration > paintMs(600));
 });
 
 test("minimal is a short soft tint, off is nothing", () => {
