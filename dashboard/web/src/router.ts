@@ -50,7 +50,9 @@ export const ROUTES: readonly RouteEntry[] = [
 const BY_PATH: ReadonlyMap<string, KnownView> = new Map(ROUTES.map((route) => [route.path, route.name]));
 const BY_NAME: ReadonlyMap<KnownView, string> = new Map(ROUTES.map((route) => [route.name, route.path]));
 
+/** A project's own page hangs under the projects' address: "/queue/<id>". */
 export function resolve(pathname: string): ViewName {
+  if (pathname.startsWith("/queue/")) return "queue";
   return BY_PATH.get(pathname) ?? "not_found";
 }
 

@@ -34,6 +34,10 @@ test("every route resolves from its own path and back", () => {
   }
 });
 
+test("a project's own page is part of the projects page", () => {
+  assert.equal(resolve("/queue/garden"), "queue");
+});
+
 test("an unknown path resolves to not_found, which has no href", () => {
   assert.equal(resolve("/does/not/exist"), "not_found");
   assert.throws(() => href("not_found" as unknown as Parameters<typeof href>[0]));

@@ -262,7 +262,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 }
 
 function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
-  readonly account: ComponentChildren; readonly settings: ComponentChildren }) {
+  readonly account: ComponentChildren; readonly settings: ComponentChildren; readonly projects: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : view === "settings" && mayOpen(props.nav.role, view) ? props.settings : undefined;
@@ -275,6 +275,10 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   }
   if (view === "inbox" && props.home !== undefined) {
     return h("main", { className: "view view--home", "data-view": view }, props.home);
+  }
+  // Projects draws its own headings: each project's page is named after it
+  if (view === "queue" && props.projects !== undefined) {
+    return h("main", { className: "view view--projects", "data-view": view }, props.projects);
   }
   // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
   const allowed = mayOpen(props.nav.role, view);
@@ -299,6 +303,8 @@ export interface ShellProps {
   /** The Home view; without it Home is a placeholder too. */
   readonly home?: ComponentChildren;
   readonly account?: ComponentChildren;
+  /** Projects: the list and each project's page. */
+  readonly projects?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
@@ -347,6 +353,7 @@ export function Shell(props: ShellProps) {
       ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
-      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings })]),
+      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
+        projects: props.projects })]),
   ]);
 }

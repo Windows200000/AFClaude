@@ -1,0 +1,73 @@
+// What the preview does on the Projects pages: it changes its own made-up projects in memory. Messages go
+// through the same stand-in as Home's.
+import { useEffect, useState } from "preact/hooks";
+import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
+import { applyAction, isSorting, names, type PreviewAction } from "./previewActions.ts";
+import { projectSample, type ProjectsState } from "./projectSamples.ts";
+import { sample } from "./samples.ts";
+
+const SORT_MS = 1500;
+/** How long a run started here lasts. */
+const RUN_MS = 6000;
+
+const asHome = (data: ProjectsData) => ({ ...sample("typical"), projects: data.projects });
+
+export function applyMessage(data: ProjectsData, action: PreviewAction): ProjectsData {
+  return { ...data, projects: applyAction(asHome(data), action).projects as readonly ProjectInfo[] };
+}
+
+export function change(data: ProjectsData, id: string, to: (project: ProjectInfo) => ProjectInfo): ProjectsData {
+  return { ...data, projects: data.projects.map((project) => project.id === id ? to(project) : project) };
+}
+
+export function useProjectsPreview() {
+  const [state, setState] = useState<ProjectsState>("typical");
+  const [data, setData] = useState<ProjectsData>(() => projectSample("typical"));
+  const message = (action: PreviewAction): void => setData((now) => applyMessage(now, action));
+  useEffect(() => {
+    if (!isSorting(asHome(data))) return undefined;
+    const timer = setTimeout(() => message({ kind: "sorted" }), SORT_MS);
+    return () => clearTimeout(timer);
+  }, [data]);
+  const set = (id: string, to: (project: ProjectInfo) => ProjectInfo): void => setData((now) => change(now, id, to));
+  const actions: ProjectsActions = {
+    send: (project, text, files) => message({ kind: "send", project, text, files: names(files) }),
+    followUp: (project, thread, text, files) =>
+      message({ kind: "followUp", project, thread, text, files: names(files) }),
+    dismissThread: (project, thread) => message({ kind: "dismissThread", project, thread }),
+    retry: (project, thread) => message({ kind: "retry", project, thread }),
+    rename: (id, name) => set(id, (project) => ({ ...project, name })),
+    describe: (id, about) => set(id, (project) => ({ ...project, about })),
+    setPaused: (id, paused) => set(id, (project) => ({ ...project, paused })),
+    runNow: (id) => {
+      const before = data.projects.find((project) => project.id === id)?.activity ?? "turn";
+      set(id, (project) => ({ ...project, activity: "working" }));
+      setTimeout(() => set(id, (project) => ({ ...project, activity: before,
+        background: project.background === null ? null : { ...project.background,
+          last: { at: data.now, ok: true, text: "Ran at your press: all steps done." } } })), RUN_MS);
+    },
+    create: (made) => {
+      const id = `new-${data.projects.length}`;
+      const project: ProjectInfo = {
+        id, name: made.name, about: made.about, color: "#7c8894", current: false, threads: [], canWrite: true,
+        activity: "idle", paused: false, builtIn: false, phases: [], decisions: 0, notes: 0,
+        background: made.background ? { steps: ["Planned after your first message"], schedule: null, last: null,
+          nextAt: null, latestAfterDays: null } : null,
+      };
+      // before AFClaude's own project, which stays last
+      setData((now) => ({ ...now, projects: [...now.projects.filter((other) => !other.builtIn), project,
+        ...now.projects.filter((other) => other.builtIn)] }));
+      return id;
+    },
+  };
+  return {
+    state,
+    data,
+    actions,
+    show: (next: ProjectsState): void => {
+      setState(next);
+      setData(projectSample(next));
+    },
+    recolor: (id: string, color: string): void => set(id, (project) => ({ ...project, color })),
+  };
+}

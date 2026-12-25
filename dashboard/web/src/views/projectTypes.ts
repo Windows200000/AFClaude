@@ -1,0 +1,91 @@
+// What the Projects pages show, as plain data: the list and each project's own page are functions of it. The
+// preview fills it with made-up data (preview/projectSamples.ts); 6c swaps that for the API's types. A project
+// is Home's `Project` (name, colour, conversations) with what only these pages need.
+import type { Phase, Project, Role } from "./types.ts";
+
+/** What a project is doing: a pause goes before the rest, and is told apart by `paused`. */
+export type Activity = "working" | "you" | "turn" | "idle";
+export type ProjectState = Activity | "paused";
+
+export interface Run {
+  readonly at: string;
+  readonly ok: boolean;
+  /** One line: what it found or why it stopped. */
+  readonly text: string;
+}
+
+/** A project whose work repeats a fixed flow (D-485, D-486). */
+export interface Background {
+  readonly steps: readonly string[];
+  /** "Every Monday night"; null: only when somebody presses the button (D-487). */
+  readonly schedule: string | null;
+  readonly last: Run | null;
+  readonly nextAt: string | null;
+  /** It may wait for more important work, but no longer than this; null: no limit. */
+  readonly latestAfterDays: number | null;
+}
+
+export interface ProjectInfo extends Project {
+  /** What it is for: the project's description (D-301). */
+  readonly about: string;
+  readonly activity: Activity;
+  readonly paused: boolean;
+  /** AFClaude's own project, on every install: its name and purpose are fixed, and it can't be deleted. */
+  readonly builtIn: boolean;
+  readonly phases: readonly Phase[];
+  /** Null: an ordinary project, worked through phase by phase. */
+  readonly background: Background | null;
+  readonly decisions: number;
+  readonly notes: number;
+}
+
+export interface ProjectsData {
+  readonly now: string;
+  readonly timeZone: string;
+  /** The reader's highest role: owners and managers may create, rename, pause and start projects. */
+  readonly role: Role;
+  /** In today's order. */
+  readonly projects: readonly ProjectInfo[];
+}
+
+export interface NewProject {
+  readonly name: string;
+  readonly about: string;
+  readonly background: boolean;
+}
+
+export interface ProjectsActions {
+  send(projectId: string, text: string, files?: readonly File[]): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
+  dismissThread(projectId: string, threadId: string): void;
+  retry(projectId: string, threadId: string): void;
+  rename(projectId: string, name: string): void;
+  describe(projectId: string, about: string): void;
+  setPaused(projectId: string, paused: boolean): void;
+  runNow(projectId: string): void;
+  /** Returns the new project's id. */
+  create(project: NewProject): string;
+}
+
+export const mayManage = (data: ProjectsData, project: ProjectInfo): boolean =>
+  (data.role === "owner" || data.role === "manager") && project.canWrite;
+
+export const mayCreate = (data: ProjectsData): boolean => data.role === "owner" || data.role === "manager";
+
+export const stateOf = (project: ProjectInfo): ProjectState => project.paused ? "paused" : project.activity;
+
+/** A finishing phase counts as done (D-395). */
+export function progress(phases: readonly Phase[]): { readonly done: number; readonly total: number } {
+  return { done: phases.filter((phase) => phase.state === "done" || phase.state === "finishing").length,
+    total: phases.length };
+}
+
+/** The phase that ends next, of those with an estimate. */
+export function nextFinish(phases: readonly Phase[]): { readonly phase: Phase; readonly etaMs: number } | null {
+  let found: { phase: Phase; etaMs: number } | null = null;
+  for (const phase of phases) {
+    if (phase.state === "done" || phase.etaMs === null) continue;
+    if (found === null || phase.etaMs < found.etaMs) found = { phase, etaMs: phase.etaMs };
+  }
+  return found;
+}
