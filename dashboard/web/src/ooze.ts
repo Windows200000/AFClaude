@@ -314,6 +314,13 @@ export function washWay(of: Liquid, from: Paint, ms: number, seed: number): Pain
   }));
 }
 
+/** Over the button and out at the far side: in until `covered` of the time, then out, without a stop between. */
+export function coverWay(of: Liquid, ms: number, seed: number, covered: number): Paint[] {
+  const into = flowWay(of, empty(of), full(of), ms * covered, seed);
+  const out = flowWay(of, full(of), gone(of), ms * (1 - covered), seed + 1);
+  return [...into, ...out.slice(1)];
+}
+
 /** Whether the paint is over the middle of the button: what the words stand on. */
 export function overMiddle(of: Liquid, paint: Paint): boolean {
   const { u, v } = of.middle;

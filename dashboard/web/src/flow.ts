@@ -14,6 +14,7 @@
 // leads to with data-next. A group of which only one is ever chosen says so with data-one (or is a
 // radiogroup), so that the choice can start leaving with the touch. Nothing else to call: the attributes are
 // watched.
+import { installLeave } from "./leave.ts";
 import { motionLevel } from "./motion.ts";
 import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
@@ -603,6 +604,7 @@ export const painting = (): boolean => typeof document !== "undefined" && typeof
 
 /** Called by the two browser entry points, after installMotion. */
 export function installFlow(): void {
+  installLeave();
   document.addEventListener("pointerdown", onDown, true);
   document.addEventListener("pointerup", onUp, true);
   document.addEventListener("pointercancel", onCancel, true);

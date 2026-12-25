@@ -3859,6 +3859,14 @@ details[open] > summary::before {
   --flow-fill: var(--accent);
 }
 
+/* over a part that is leaving (leave.ts) */
+.leave-paint {
+  position: absolute;
+  inset: -1px;
+  z-index: 2;
+  border-radius: inherit;
+}
+
 /* its border is painted over too, where it fills or drains with being usable (flow.ts) */
 .button {
   --flow-border: 1px;

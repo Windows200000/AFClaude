@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
+import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay, coverWay,
   type Liquid, type Origin, type Paint, type Size } from "./ooze.ts";
 
 type Point = [number, number];
@@ -168,4 +168,17 @@ test("the paint never stands still on its way (the owner saw it freeze): at once
       }
     }
   }
+});
+
+test("leaving: over all of it and out at the far side without stopping between", () => {
+  const size = { w: 350, h: 160 };
+  const of = liquid(size, "bottom", 2);
+  const shares = shapes(of, coverWay(of, 700, 2, 0.45)).map((shape) => covered(shape, size));
+  const top = shares.indexOf(Math.max(...shares));
+  assert.equal(shares[0], 0);
+  assert.equal(shares[top], 1);
+  assert.equal(shares.at(-1), 0);
+  assert.ok(shares.filter((share) => share > 0.999).length <= 4, "no rest while covered");
+  const last = points(shapes(of, coverWay(of, 700, 2, 0.45)).at(-6)!);
+  assert.ok(inside(last, 175, 1) && !inside(last, 175, 159), "leaves at the side opposite to where it came in");
 });

@@ -82,7 +82,8 @@ page for, never from the fields the server has.
   same spot (D-517); choices in a row keep M4a.
 - M4c. The same paint runs when a button becomes usable or unusable, such as Answer once something is typed (D-518).
 - M4d. A button that opens something stays filled while that is open and drains when it closes, however; a one-off
-  press does not fill but splats a small uneven blot where it was pressed, which soaks in at once (`splat.ts`).
+  press does not fill but splats a small uneven blot where it was pressed, which soaks in at once (`splat.ts`). A press that puts its whole part away covers that part in the button's ink
+  and drains out on the far side while what is below moves up (D-551, `leave.ts`; mark the part `data-part`).
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
