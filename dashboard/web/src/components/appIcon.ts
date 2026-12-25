@@ -1,6 +1,5 @@
 // AFClaude's mark: a user picture that is away. The Claude AI symbol in AFClaude's own colour, with no
-// background; a gap
-// cut out at the bottom right holds a yellow "away" badge with a white clock (our own drawing, after the look
+// background; a gap cut out at the bottom right holds a yellow "away" badge with a white clock (our own drawing, after the look
 // of chat programs). The gap shows whatever is behind, so it works on a dark and a light page.
 // The symbol: https://commons.wikimedia.org/wiki/File:Claude_AI_symbol.svg, CC0 1.0 (copyright waived there);
 // it is Anthropic's mark, used here on the owner's decision. favicon.svg holds the same drawing, simplified.
