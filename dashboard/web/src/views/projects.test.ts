@@ -1,4 +1,4 @@
-// The Projects pages over the preview's made-up data: the list's order and words, each kind of project's
+// The Projects pages over the preview's made-up data: the list's order and sections, each kind of project's
 // page, and what a guest does not get.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -6,14 +6,14 @@ import { h } from "preact";
 import render from "preact-render-to-string";
 import { applyMessage, change } from "../preview/projectPreview.ts";
 import { PROJECT_STATES, projectSample, type ProjectsState } from "../preview/projectSamples.ts";
-import { PhaseStrip } from "./projectParts.ts";
+import { steps, workingLine } from "./projectParts.ts";
 import { Projects } from "./projects.ts";
-import { nextFinish, progress, type ProjectsActions } from "./projectTypes.ts";
+import { progress, type ProjectsActions } from "./projectTypes.ts";
 
 const nothing = (): void => {};
 const ACTIONS: ProjectsActions = {
   send: nothing, followUp: nothing, dismissThread: nothing, retry: nothing, rename: nothing, describe: nothing,
-  setPaused: nothing, runNow: nothing, create: () => "new-1",
+  setPaused: nothing, runNow: nothing, decideSuggestion: nothing, create: () => "new-1",
 };
 const link = (to: string | null) => ({ href: `#/queue${to === null ? "" : `/${to}`}`, onClick: nothing });
 const page = (state: ProjectsState, open: string | null = null): string => render(h(Projects, {
@@ -24,62 +24,61 @@ const page = (state: ProjectsState, open: string | null = null): string => rende
 const seen = (html: string): string => html.replace(/<span[^>]*role="tooltip"[\s\S]*?<\/span>/g, "")
   .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
 
-test("the list shows every project in today's order, with what it is doing", () => {
-  const html = page("typical");
-  const names = projectSample("typical").projects.map((project) => project.name);
-  const text = seen(html);
-  const at = names.map((name) => text.indexOf(name));
+test("highlighted projects come first, repeating ones in their own section below", () => {
+  const text = seen(page("typical"));
+  const order = ["Garden planner", "Recipe box", "Bike log", "Trip planner", "Old blog", "Repeating",
+    "Photo backup check", "Dead link sweep", "Self-improvement"];
+  const at = order.map((name) => text.indexOf(name));
   assert.ok(at.every((where, index) => where > (at[index - 1] ?? -1)), text);
-  for (const words of ["Working", "Waiting for you", "Waiting its turn", "Paused", "Nothing to do"]) {
+  for (const words of ["New", "1 for you", "Paused", "Nothing to do", "Failed", "Working on "]) {
     assert.ok(text.includes(words), words);
   }
-  assert.ok(!html.includes("draggable"), "nothing sets the order");
 });
 
-test("finishing counts as done, and the next finish is the nearest estimate", () => {
-  const phases = projectSample("typical").projects[0]!.phases;
-  assert.deepEqual(progress(phases), { done: 3, total: 7 });
-  assert.equal(nextFinish(phases)?.phase.name, "Reminders");
-  assert.equal(render(h(PhaseStrip, { phases })).match(/pj-stroke /g)?.length, 7);
+test("a step begun is half, finishing counts as done", () => {
+  const garden = projectSample("typical").projects[0]!;
+  assert.deepEqual(progress(garden.phases), { done: 3, total: 7 });
+  assert.deepEqual(steps(garden.phases, false).map((step) => step.state).filter((state) => state === "done").length,
+    3);
+  assert.match(workingLine(garden), /^Working on /);
 });
 
-test("an empty project is said calmly and still takes work", () => {
+test("an empty project is calm and takes work, its decisions kept", () => {
   const html = page("empty", "blog");
-  assert.ok(seen(html).includes("Nothing to do"));
-  assert.ok(html.includes("Give it something to do"));
-  assert.ok(!html.includes("status-error") && !html.includes("Run now"));
+  assert.ok(html.includes("Say what it should do first"));
+  assert.ok(seen(html).includes("Decisions"));
+  assert.ok(!html.includes("pp-trouble") && !seen(html).includes("Run"));
 });
 
-test("a background project shows its flow, schedule and last run", () => {
+test("a repeating project shows its steps, the next time and the last result", () => {
   const scheduled = seen(page("typical", "photos"));
-  for (const words of ["Each run", "Every Monday night", "at the latest after 10 days", "Went well", "Next",
-    "Run now"]) assert.ok(scheduled.includes(words), words);
-  const pressed = seen(page("typical", "links"));
-  assert.ok(pressed.includes("Only when you press the button") && pressed.includes("Failed"));
-  assert.ok(!pressed.includes("at the latest"));
+  for (const words of ["List the new photos", "Every Monday night", "212 new photos", "Run", "Decisions"]) {
+    assert.ok(scheduled.includes(words), words);
+  }
+  const failed = seen(page("typical", "links"));
+  assert.ok(failed.includes("On press") && failed.includes("The last run failed"));
 });
 
-test("AFClaude's own project can't be renamed, another can", () => {
-  assert.ok(!page("typical", "self").includes("Rename the name"));
-  assert.ok(seen(page("typical", "self")).includes("Built in"));
-  assert.ok(page("typical", "garden").includes("Rename the name"));
+test("a project's tiles say what is in them", () => {
+  const text = seen(page("typical", "recipes"));
+  for (const words of ["Lately", "Goals", "Reports", "Proposed", "Decisions", "Name, purpose, colour, people"]) {
+    assert.ok(text.includes(words), words);
+  }
 });
 
 test("a guest may only look", () => {
   const list = page("guest");
-  assert.ok(!list.includes("#/queue/new"));
+  assert.ok(!list.includes("#/queue/new") && !seen(list).includes("Run"));
   for (const id of ["garden", "photos", "blog"]) {
     const html = page("guest", id);
-    for (const word of ["<textarea", "Run now", "Change colour", "Rename", "toned"]) {
-      assert.ok(!html.includes(word), `${id}: ${word}`);
-    }
+    for (const word of [/<textarea/, /block-button(?!s)/, /Rename/, /Change colour/]) assert.doesNotMatch(html, word, id);
   }
   assert.ok(!seen(page("guest", "new")).includes("Create project"));
 });
 
 test("the first project is invited, and every state renders", () => {
-  assert.ok(page("first").includes("Create your first project"));
-  for (const { id } of PROJECT_STATES) assert.ok(page(id).includes("pj-list"), id);
+  assert.ok(seen(page("first")).includes("Your first project"));
+  for (const { id } of PROJECT_STATES) assert.ok(page(id).includes('class="pl"'), id);
 });
 
 test("the preview's messages and changes reach its projects", () => {

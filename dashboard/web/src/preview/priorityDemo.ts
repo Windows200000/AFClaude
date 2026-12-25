@@ -1,7 +1,7 @@
 // The Priority page over made-up data: the preview's projects, one of them split, and in one state some of
 // them marked. It reorders and marks its own copy in memory.
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { LinkProps } from "../views/projects.ts";
 import { leavesOf, moved, takenFrom, withProjects, type Leaf, type Opened } from "../views/priorityModel.ts";
 import { PriorityPage, type PriorityData } from "../views/priority.ts";
@@ -39,8 +39,16 @@ export function prioritySample(state: PriorityState): PriorityData {
 
 export function PriorityDemo(props: { readonly state: PriorityState; readonly colors: (projects:
   readonly ProjectInfo[]) => readonly ProjectInfo[]; readonly link: (to: string | null) => LinkProps;
-  readonly opened?: Opened }) {
-  const [data, setData] = useState(() => prioritySample(props.state));
+  readonly opened?: Opened;
+  /** The marks the whole preview shows: the normal day starts with them, and every change goes back. */
+  readonly marked?: ReadonlySet<string>; readonly onMarks?: (marked: ReadonlySet<string>) => void }) {
+  const [data, setData] = useState(() => {
+    const made = prioritySample(props.state);
+    return props.state === "normal" && props.marked !== undefined ? { ...made, marked: props.marked } : made;
+  });
+  useEffect(() => {
+    if (props.state !== "empty") props.onMarks?.(data.marked);
+  }, [data.marked]);
   return h(PriorityPage, {
     data: { ...data, projects: props.colors(data.projects) },
     link: props.link,
