@@ -6,7 +6,7 @@ import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { DEFAULT_CHECKS, type CheckId } from "../colorMath.ts";
 import { formatAge } from "../format.ts";
-import { recolored, setMotion, showSmear, showSplat, type MotionSetting } from "../motion.ts";
+import { setMotion, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -192,7 +192,6 @@ export function PreviewApp(props: PreviewAppProps) {
   };
   const change = (action: PreviewAction): void => {
     setData((current) => applyAction(current, action));
-    if (action.kind === "color") recolored(action.color);
   };
   useEffect(() => {
     if (!isSorting(data)) return undefined;
