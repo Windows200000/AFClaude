@@ -5444,11 +5444,6 @@ a.pj-new {
   font-size: 13px;
 }
 
-/* room for two lines on a phone, so that an answer moves nothing below it */
-.st-fate {
-  min-height: 2.8em;
-}
-
 .st-answer,
 .st-always {
   display: flex;
