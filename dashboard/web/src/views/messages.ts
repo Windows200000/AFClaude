@@ -4,7 +4,7 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Pictures } from "../components/pictures.ts";
+import { Files } from "../components/files.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { paintedClass, paintedLine } from "../components/marked.ts";
 import { choosing } from "../motion.ts";
@@ -95,10 +95,8 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
     return note("div", messageTip(props.messages, index, props.clock, props.canWrite !== false),
     { key: index, className }, [
       message.text === "" ? null : h("p", null, message.from === "assistant" ? rich(message.text) : message.text),
-      message.pictures === undefined ? null : h(Pictures, { pictures: message.pictures }),
-      message.files === undefined ? null
-        : h("ul", { className: "bubble-files", "aria-label": "Files" },
-          message.files.map((name, at) => h("li", { key: at }, name))),
+      message.pictures === undefined && message.files === undefined ? null
+        : h(Files, { files: message.files, pictures: message.pictures }),
       h("span", { className: "bubble-meta" }, [
         open ? h(MessageState, { message, clock: props.clock }) : null,
         open && message.failed === true && props.onRetry !== undefined

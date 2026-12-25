@@ -3,7 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { DAYS } from "../views/hoursModel.ts";
 import type { ProjectInfo, ProjectsActions, ProjectsData, Schedule } from "../views/projectTypes.ts";
-import { applyAction, isSorting, names, type PreviewAction } from "./previewActions.ts";
+import { applyAction, isSorting, sentFiles, type PreviewAction } from "./previewActions.ts";
 import { projectSample, type ProjectsState } from "./projectSamples.ts";
 import { sample } from "./samples.ts";
 
@@ -45,9 +45,9 @@ export function useProjectsPreview() {
   }, [data]);
   const set = (id: string, to: (project: ProjectInfo) => ProjectInfo): void => setData((now) => change(now, id, to));
   const actions: ProjectsActions = {
-    send: (project, text, files) => message({ kind: "send", project, text, files: names(files) }),
+    send: (project, text, files) => message({ kind: "send", project, text, files: sentFiles(files) }),
     followUp: (project, thread, text, files) =>
-      message({ kind: "followUp", project, thread, text, files: names(files) }),
+      message({ kind: "followUp", project, thread, text, files: sentFiles(files) }),
     dismissThread: (project, thread) => message({ kind: "dismissThread", project, thread }),
     retry: (project, thread) => message({ kind: "retry", project, thread }),
     rename: (id, name) => set(id, (project) => ({ ...project, name })),

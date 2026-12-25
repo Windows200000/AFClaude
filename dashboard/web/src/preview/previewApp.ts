@@ -30,7 +30,7 @@ import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
 import { NOT_DONE } from "./notDone.ts";
-import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
+import { applyAction, sentFiles, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
 import { DecisionsDemo } from "./recordsDemo.ts";
@@ -185,12 +185,12 @@ export function shellState(data: HomeData): ShellState {
 
 function actionsFor(change: (action: PreviewAction) => void, reload: () => void): HomeActions {
   return {
-    answer: (id, text, files) => change({ kind: "answer", id, text, files: names(files) }),
+    answer: (id, text, files) => change({ kind: "answer", id, text, files: sentFiles(files) }),
     decide: (id, accept) => change({ kind: "decide", id, accept }),
     dismissNotice: (id) => change({ kind: "dismissNotice", id }),
-    replyNotice: (id, text, files) => change({ kind: "replyNotice", id, text, files: names(files) }),
-    send: (project, text, files) => change({ kind: "send", project, text, files: names(files) }),
-    followUp: (project, thread, text, files) => change({ kind: "followUp", project, thread, text, files: names(files) }),
+    replyNotice: (id, text, files) => change({ kind: "replyNotice", id, text, files: sentFiles(files) }),
+    send: (project, text, files) => change({ kind: "send", project, text, files: sentFiles(files) }),
+    followUp: (project, thread, text, files) => change({ kind: "followUp", project, thread, text, files: sentFiles(files) }),
     dismissThread: (project, thread) => change({ kind: "dismissThread", project, thread }),
     retry: (project, thread) => change({ kind: "retry", project, thread }),
     reload,
