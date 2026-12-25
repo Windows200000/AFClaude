@@ -7,11 +7,11 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 3. [x] Phase 5a, users and roles: done, the last clean-up is live since 23.12. 20:48
 4. [~] Phase 5b, containers: live; the last clean-up comes after the move
 5. [x] Phase 5c, backups: done
-6. [~] Phase 5d, export of the Claude data: built and tested; a login cannot be copied, so the owner signs in once after the move
-7. [~] Phase 5e, move into its own folder: everything for it is live since 23.12. 20:48; next: two clean practice runs in a row
-8. [ ] The move itself: between Thu 24.12. 18:00 and Mon 28.12. 06:00, as early as possible
-9. [~] UI, phase 6a, the new dashboard's first pages: sign-in, set-up and account pages in the owner's review; login tables built
-10. [ ] UI, phases 6b, 6c: passkeys and sign-in with other accounts, then the pages to read everything
+6. [x] Phase 5d, export of the Claude data: done, used for the move on 24.12.
+7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
+8. [~] After the move: first night and first daily backup went well; next, the old folder can go once the owner agrees
+9. [~] UI, phase 6a, the new dashboard's first pages: sign-in and set-up redone with flowing paint; the owner tries the preview
+10. [~] UI, phases 6b, 6c: Projects, Decisions and Notes are in the preview; Hours and Stopped are next, all pages get a design check
 11. [ ] UI, phases 7a, 7b: changing work and settings from the new dashboard
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
 13. [~] Usage split between AFClaude and the owner: first two steps live, the finer split per request is next (after the dashboard)

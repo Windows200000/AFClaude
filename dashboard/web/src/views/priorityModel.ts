@@ -189,7 +189,8 @@ export function runsFirst(order: readonly Leaf[], repeating: readonly string[], 
 
 /** A project's part in words: the phases it holds, by name. */
 export function partWords(leaves: readonly Leaf[], run: Stretch): string {
-  const names = phasesOf(leaves, run).map((at) => leaves[at.start]!.phase?.name).filter((name) => name !== undefined);
+  const names = [...new Set(phasesOf(leaves, run).map((at) => leaves[at.start]!.phase?.name)
+    .filter((name) => name !== undefined))];
   if (names.length === 0) return "No plan yet";
   return names.length <= 2 ? names.join(", ") : `${names[0]} to ${names.at(-1)}`;
 }

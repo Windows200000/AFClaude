@@ -144,7 +144,10 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py notice post --title T --text TEXT|- [--project P]   a notice for the owner on the
                                            dashboard (D-306), shown until the owner dismisses it
     tasks.py notice list [--all]           the notices still shown (--all: the dismissed ones too)
-    tasks.py notice dismiss ID             dismiss one (the owner; the dashboard's Dismiss button)
+    tasks.py notice dismiss ID [--reason TEXT] [--solved | --replaced-by N]   dismiss one (the owner; the
+                                           dashboard's Dismiss button; the project's task-manager once it no longer
+                                           holds: a reason, and solved or replaced; notice post --replaces M does
+                                           post and replace at once)
     tasks.py machine code [--user ID] [--ttl MINUTES]   a one-time registration code for a machine user
                                            (phase 5a, D-195): shown once, valid 15 minutes (--ttl up to 60), single use;
                                            --user: re-issue the token of that machine
@@ -1709,6 +1712,8 @@ def run_notice(conn, args):
         return None
     if nc == "post" and bool(args.cutover) != bool(args.source):
         raise ValueError("--cutover and --source go together")
+    if nc == "post" and args.cutover and args.replaces is not None:
+        raise ValueError("--replaces doesn't go with --cutover")
     if nc == "post" and args.cutover:
         got = actions.perform(conn, "notice.post_once", {"title": args.title, "text": args.text, "source": args.source},
                               actor=identity.cli_identity(conn, claim=identity.CUTOVER).actor, via="cli")
@@ -1718,9 +1723,14 @@ def run_notice(conn, args):
         params = {"title": args.title, "text": text, **picture_params(args)}
         if args.project:
             params["project"] = doc_project(conn, args.project)["id"]
+        if args.replaces is not None:
+            params["replaces"] = args.replaces
+        if args.reason:
+            params["reason"] = args.reason
         n = act(conn, "notice.post", **params)
     else:   # dismiss
-        n = act(conn, "notice.dismiss", notice_id=args.id)
+        given = {"reason": args.reason, "solved": args.solved or None, "replaced_by": args.replaced_by}
+        n = act(conn, "notice.dismiss", notice_id=args.id, **{k: v for k, v in given.items() if v is not None})
     return dump(n) if args.json else print(f"notice #{n['id']}: {'dismissed' if n['dismissed_at'] else 'posted'}")
 
 
@@ -2083,11 +2093,16 @@ def parser():
     q.add_argument("--cutover", action="store_true",
                    help="only for tools/cutover_5e.py's steps for the owner: written as runner:cutover, once per --source")
     q.add_argument("--source", help="with --cutover: the notice's unique key")
+    q.add_argument("--replaces", type=int, metavar="M", help="dismiss notice M, which this one updates (needs --reason)")
+    q.add_argument("--reason", help="with --replaces: why M no longer holds")
     add_image_args(q)
     q = ns.add_parser("list", parents=[js], help="the notices still shown")
     q.add_argument("--all", action="store_true", help="also the dismissed ones")
     q = ns.add_parser("dismiss", parents=[js], help="dismiss a notice")
     q.add_argument("id", type=int)
+    q.add_argument("--reason", help="why it no longer holds, plain words for the owner (a task-manager must give one)")
+    q.add_argument("--solved", action="store_true", help="the matter is fully over (a task-manager: this or --replaced-by)")
+    q.add_argument("--replaced-by", type=int, metavar="N", help="the newer, shown notice with the current state")
 
     p = sub.add_parser("machine", help="machine users, one per machine running Claude Code (D-195, phase 5a): "
                                        "code | register | register-host | list | rename | revoke")

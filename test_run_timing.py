@@ -67,6 +67,20 @@ class RunStart(unittest.TestCase):
         self.assertEqual(p["rate"], 75.0)
         self.assertEqual(p["start"], S2 - timedelta(minutes=120))
 
+    def test_a_paced_run_does_not_pull_the_start_forward(self):
+        """Whole runs at 25 %/h (paced over their window) whose busiest hour made 40: the start goes by the 40,
+        the fill-up and the last stretch by the 25."""
+        rows = [{"start": f"2026-10-0{i}T21:00:00Z", "rate_pct_per_h": 25.0, "session_start_pct": 0.0,
+                 "trajectory": [[m, min(m, 60) * 40 / 60, 50.0] for m in range(0, 96, 5)]} for i in range(1, 4)]
+        p = plan(rows=rows)
+        self.assertAlmostEqual(p["rate"], 40.0)
+        self.assertIn("busiest hour, median of the last 3 runs", p["reason"])
+        self.assertEqual(p["start"], S2 - timedelta(minutes=225))
+        self.assertEqual(plan(rows=[dict(r, trajectory=[]) for r in rows])["start"], NIGHT)     # nothing measured: as before
+        self.assertEqual(fillup.plan(S2, 95.0, rows, 1.1, 0.1)["rate"], 25.0)
+        pace = fillup.last_stretch_pace(now=NIGHT, weekly_pct=90.0, weekly_reset=S2, target=99, ratio=0.1, rows=rows)
+        self.assertEqual(pace["run_rate"], 25.0)
+
     def test_never_before_the_window_start_or_now(self):
         self.assertEqual(plan(factor=5.0)["start"], NIGHT)
         self.assertEqual(plan(factor=0)["start"], NIGHT)                 # 0: at the session-window start
@@ -255,6 +269,21 @@ class PaceText(unittest.TestCase):
         self.assertIn("ends at 04:00 CEST", t)
         self.assertIn("from 03:00 CEST", t)
         self.assertNotIn("follows right after", t)                     # its session window resets 06:30
+
+    def test_the_pace_the_window_needs(self):
+        def t(u, before=225):
+            return ka.run_pace_text(SID, {"run_end": S2}, S2 - timedelta(minutes=before), {"session": u})
+        live = {"percent": 20.0, "resets_at": S2 + timedelta(milliseconds=400)}
+        self.assertIn("From 20% now, 95% by the window's end takes ~20 session %/h.", t(live))
+        self.assertIn("From 0% now, 95% by the window's end takes ~25 session %/h.", t({"percent": 0, "resets_at": None}))
+        self.assertIn("From 0% now", t({"percent": 80, "resets_at": S2 - timedelta(hours=5)}))      # that window is over
+        for u in ({}, {"percent": None, "resets_at": S2}, dict(live, percent=95.0),
+                  dict(live, resets_at=S2 - timedelta(hours=1))):                                   # resets on the way
+            self.assertNotIn("by the window's end takes", t(u))
+        self.assertNotIn("by the window's end takes", t(live, before=10))
+        testenv.set_setting("session_stop_pct", 80)
+        self.addCleanup(testenv.clear_settings)
+        self.assertIn("80% by the window's end takes ~16 session %/h", t(live))
 
     def test_chained_run(self):
         t = ka.run_pace_text(SID, {"run_end": S2}, NIGHT, {"session": {"percent": 0, "resets_at": None}})

@@ -15,6 +15,8 @@ sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic: a temp DB; before the AFClaude imports)
 import actions  # noqa: E402
 import inbox  # noqa: E402
+import models  # noqa: E402
+import usage_sampler  # noqa: E402
 import permissions  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
@@ -107,6 +109,84 @@ class Notices(Env):
         self.conn.commit()
         self.do("notice.post", title="the task-manager may post", text="x", project="Proj", actor="task-manager:" + tm,
                 via="mcp")
+
+    def test_the_task_manager_dismisses_its_own_out_of_date_ones(self):
+        """D-564: its project's notices, with a reason; the audit row and the past items keep it."""
+        tm, other = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002"
+        store.update_project(self.conn, "Proj", manager_session=tm)
+        store.add_project(self.conn, "Else")
+        store.update_project(self.conn, "Else", manager_session=other)
+        self.conn.commit()
+        n = self.do("notice.post", title="Storage full", text="x", project="Proj")
+        wide = self.do("notice.post", title="Wide", text="x")
+
+        def go(sid, nid=n["id"], actor="task-manager:", **params):
+            return self.do("notice.dismiss", actor=actor + sid, via="cli", notice_id=nid, **params)
+
+        with self.assertRaises(actions.Forbidden):
+            go(other, reason="old")
+        with self.assertRaises((actions.Forbidden, actions.Proposed)):
+            go(tm, actor="agent:", reason="old")
+        with self.assertRaises(actions.Forbidden):                    # install-wide: AFClaude's task-manager only
+            go(tm, wide["id"], reason="old")
+        newer = self.do("notice.post", title="Storage low", text="x", project="Proj")
+        for params in ({"reason": "old"}, {"solved": True}, {"reason": " ", "solved": True},
+                       {"reason": "old", "solved": True, "replaced_by": newer["id"]}):
+            with self.assertRaisesRegex(ValueError, "no longer holds"):
+                go(tm, **params)
+        elsewhere = self.do("notice.post", title="Other", text="x", project="Else")
+        for bad in (n["id"], elsewhere["id"]):
+            with self.assertRaisesRegex(store.InvalidTransition, "can't replace"):
+                go(tm, reason="old", replaced_by=bad)
+        with self.assertRaisesRegex(ValueError, "plain words"):
+            go(tm, reason="see tasks.py", solved=True)
+        self.assertIsNone(store.get_notice(self.conn, n["id"])["dismissed_at"])
+        self.assertIsNotNone(go(tm, reason="There is room again.", solved=True)["dismissed_at"])
+        row = self.audit(n["id"])[0]
+        self.assertEqual((row["action"], row["actor"], row["after"]["dismiss_reason"], row["after"]["solved"]),
+                         ("notice.dismiss", "task-manager:" + tm, "There is room again.", True))
+        item = next(i for i in inbox.past(self.conn)["items"] if i["kind"] == "notice")
+        self.assertEqual((item["title"], item["parts"][1]["text"]),
+                         ("Storage full", "Solved: There is room again."))
+        with mock.patch.object(permissions, "afclaude_project_id", return_value=self.p["id"]):
+            self.assertIsNotNone(go(tm, wide["id"], reason="Out of date.", replaced_by=newer["id"])["dismissed_at"])
+        self.assertEqual(self.audit(wide["id"])[0]["after"]["replaced_by"], newer["id"])
+
+    def test_post_replaces_in_one_go(self):
+        tm = "aaaaaaaa-0000-4000-8000-000000000001"
+        store.update_project(self.conn, "Proj", manager_session=tm)
+        self.conn.commit()
+        old = self.do("notice.post", title="Storage full", text="x", project="Proj")
+
+        def post(**params):
+            return self.do("notice.post", actor="task-manager:" + tm, title="Storage almost full", text="y",
+                           project="Proj", **params)
+
+        with self.assertRaisesRegex(ValueError, "no longer holds"):
+            post(replaces=old["id"])
+        self.assertEqual([x["id"] for x in store.list_notices(self.conn)], [old["id"]])     # nothing was posted
+        with self.assertRaisesRegex(ValueError, "goes with replaces"):
+            post(reason="Old.")
+        new = post(replaces=old["id"], reason="The state changed.")
+        self.assertEqual([x["id"] for x in store.list_notices(self.conn)], [new["id"]])
+        row = self.audit(old["id"])[0]
+        self.assertEqual((row["action"], row["after"]["replaced_by"], row["after"]["dismiss_reason"]),
+                         ("notice.dismiss", new["id"], "The state changed."))
+        item = next(i for i in inbox.past(self.conn)["items"] if i["kind"] == "notice")
+        self.assertEqual(item["parts"][1]["text"], "Replaced by a newer notice: Storage almost full")
+
+    def test_the_task_manager_leaves_a_warning_that_still_holds(self):
+        self.assertEqual((usage_sampler.UNPRICED_SOURCE, models.TROUBLE_SOURCE),
+                         ("sampler:unpriced-model:", "models:trouble:"))
+        tm = "aaaaaaaa-0000-4000-8000-000000000001"
+        store.update_project(self.conn, "Proj", manager_session=tm)
+        self.conn.commit()
+        n = self.do("notice.post_once", actor="runner:sampler", via="runner", title="t", text="x",
+                    source="sampler:unpriced-model:nobody-knows-1")["notice"]
+        with mock.patch.object(permissions, "afclaude_project_id", return_value=self.p["id"]):
+            with self.assertRaisesRegex(store.InvalidTransition, "still holds"):
+                self.do("notice.dismiss", actor="task-manager:" + tm, notice_id=n["id"], reason="Old.", solved=True)
+        self.do("notice.dismiss", actor="owner", via="dashboard", notice_id=n["id"])
 
     def test_post_once_per_source(self):
         """D-382: a runner's notice once per source; an existing one, shown or dismissed, stays as it is."""
@@ -225,6 +305,18 @@ class Replies(Env):
         with mock.patch.object(permissions, "afclaude_project_id", return_value=self.p["id"]):
             m = self.post("ok?", notice=n["id"])
         self.assertEqual((m["session_id"], m["notice_id"]), (self.SID, n["id"]))
+
+    def test_the_task_manager_waits_for_the_owners_reply_to_be_answered(self):
+        m = self.post("How much space?")
+        def go():
+            return self.do("notice.dismiss", actor="task-manager:" + self.SID, notice_id=self.n["id"], reason="Old.", solved=True)
+        with self.assertRaisesRegex(store.InvalidTransition, "without an answer"):
+            go()
+        self.answer(m["id"])
+        self.assertIsNotNone(go()["dismissed_at"])
+        items = [i for i in inbox.past(self.conn)["items"] if i["kind"] in ("thread", "notice")]
+        self.assertEqual([(i["kind"], i["parts"][-1]["text"]) for i in items],
+                         [("thread", "Solved: Old.")])
 
     def test_dismissing_an_answered_thread_takes_the_thread_along(self):
         m = self.post("How much space?")
