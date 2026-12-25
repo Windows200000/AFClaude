@@ -2329,8 +2329,9 @@ body:has(.welcome-pool) .preview-banner,
   border-radius: 50%;
   border: 2px solid var(--c);
   flex: none;
-  transition: background-color 500ms 350ms, width 500ms cubic-bezier(0.3, 2, 0.5, 1) 350ms,
-    height 500ms cubic-bezier(0.3, 2, 0.5, 1) 350ms, border-radius 500ms;
+  transition: background-color calc(500ms * var(--paint-pace)) calc(350ms * var(--paint-pace)),
+    width calc(500ms * var(--paint-pace)) cubic-bezier(0.3, 2, 0.5, 1) calc(350ms * var(--paint-pace)),
+    height calc(500ms * var(--paint-pace)) cubic-bezier(0.3, 2, 0.5, 1) calc(350ms * var(--paint-pace)), border-radius calc(500ms * var(--paint-pace));
 }
 
 .trail-drop--1 { --c: #e0479e; }
@@ -6459,7 +6460,7 @@ a.pp-tile {
 }
 
 :root[data-motion="vivid"] .sv-fresh {
-  animation: sv-pour 900ms cubic-bezier(0.3, 0.7, 0.2, 1) both;
+  animation: sv-pour calc(900ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.2, 1) both;
 }
 
 :root[data-motion="minimal"] .sv-fresh {
@@ -6700,7 +6701,7 @@ button.pl-patch { cursor: pointer; }
 
 .pl-share--manager { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
 
-:root[data-motion="vivid"] .pl-share { transition: clip-path 700ms cubic-bezier(0.3, 0.7, 0.3, 1); }
+:root[data-motion="vivid"] .pl-share { transition: clip-path calc(700ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.3, 1); }
 
 :root[data-motion="minimal"] .pl-share { transition: clip-path var(--m-soft); }
 
@@ -6851,15 +6852,16 @@ button.pl-everything { cursor: pointer; }
 
 /* vivid: the runs grow down, the splat and the drops are thrown, the swells come with them */
 :root[data-motion="vivid"] .mk > * {
-  transition: scale 480ms cubic-bezier(0.25, 1.5, 0.5, 1), clip-path 700ms cubic-bezier(0.3, 0.7, 0.4, 1),
+  transition: scale calc(480ms * var(--paint-pace)) cubic-bezier(0.25, 1.5, 0.5, 1),
+    clip-path calc(700ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.4, 1),
     opacity 200ms;
 }
 
 :root[data-motion="vivid"] .mk-run { clip-path: inset(0 -10px -10px); }
 :root[data-motion="vivid"] .mk[data-on="false"] .mk-run { clip-path: inset(0 -10px 100%); }
 :root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-splat, .mk-drop) { scale: 0.1; }
-:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: 150ms; }
-:root[data-motion="vivid"] .mk[data-on="true"] .mk-drop { transition-delay: 90ms; }
+:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: calc(150ms * var(--paint-pace)); }
+:root[data-motion="vivid"] .mk[data-on="true"] .mk-drop { transition-delay: calc(90ms * var(--paint-pace)); }
 
 :root[data-motion="minimal"] .mk > * {
   transition: opacity var(--m-soft);
@@ -7543,7 +7545,7 @@ a.block-button {
 
 /* it pours down, without moving anything around it */
 :root:not([data-motion="off"]) .pr-wait-one {
-  transition: clip-path 420ms cubic-bezier(0.3, 0.7, 0.4, 1), opacity 200ms;
+  transition: clip-path calc(420ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.4, 1), opacity 200ms;
   /* wide enough for what hangs out of a highlighted one */
   clip-path: inset(-40px);
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
+import { PAINT_PACE as P } from "../ooze.ts";
 import { setMotion } from "../motion.ts";
 import { mount } from "../testing/mount.ts";
 import { knobPose, liquidShapes, momentAt, STEP_MS, travel, turned } from "./slide.ts";
@@ -10,25 +11,25 @@ const rest = { p: 0, pv: 0, m: 0, mv: 0 };
 const points = (shape: string): [number, number][] => shape.slice(8, -1).split(", ")
   .map((pair) => pair.split(" ").map((value) => parseFloat(value)) as [number, number]);
 
-test("the knob runs ahead, the colour follows within about half a second", () => {
+test("the knob runs ahead, the colour follows within about a third of a second (D-566)", () => {
   const frames = travel(rest, 1, "vivid");
   const at = (ms: number) => momentAt(frames, ms);
-  assert.ok(at(120).p > at(120).m);
-  assert.ok(at(200).m > 0.4 && at(200).m < 0.8, "still pouring");
-  assert.ok(at(450).m > 0.93);
-  assert.ok((frames.length - 1) * STEP_MS < 900);
+  assert.ok(at(120 * P).p > at(120 * P).m);
+  assert.ok(at(200 * P).m > 0.4 && at(200 * P).m < 0.8, "still pouring");
+  assert.ok(at(450 * P).m > 0.93);
+  assert.ok((frames.length - 1) * STEP_MS < 900 * P);
   assert.ok(frames.some((moment) => moment.p > 1.02), "runs past and wobbles");
-  assert.ok(knobPose(at(100), 1).sx > 1.2, "drawn out while fast");
+  assert.ok(knobPose(at(100 * P), 1).sx > 1.2, "drawn out while fast");
   assert.deepEqual(knobPose(frames.at(-1)!, 1), { x: 1, sx: 1, sy: 1 });
 });
 
 test("turning round in the middle: the knob and both outlines start where they are", () => {
   const frames = travel(rest, 1, "vivid");
-  const middle = momentAt(frames, 150);
+  const middle = momentAt(frames, 150 * P);
   const back = travel(turned(middle), 0, "vivid");
   assert.equal(back[0]!.p, middle.p);
   assert.ok(back[1]!.p > middle.p, "it first runs on, then comes back");
-  assert.ok(back.every((moment, at) => at === 0 || Math.abs(moment.p - back[at - 1]!.p) < 0.1), "no jump");
+  assert.ok(back.every((moment, at) => at === 0 || Math.abs(moment.p - back[at - 1]!.p) < 0.1 / P), "no jump");
   // the colour that was coming is now the one going, and has the same outline: what one covered, the other does
   const before = liquidShapes(100, 32, middle, 1, 7);
   const after = liquidShapes(100, 32, back[0]!, -1, 7);
