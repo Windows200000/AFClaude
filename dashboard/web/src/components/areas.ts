@@ -8,7 +8,7 @@ export const NOTHING = "nothing here...";
 export const AREAS: readonly (readonly [string, Text])[] = [
   [".topbar", "Your quick look: whether AFClaude is running, what waits for you, and help."],
   [".nav", "Gets you around: the pages of the dashboard."],
-  [".preview-banner", "The preview's own line, not part of AFClaude: it switches the made-up data."],
+  [".preview-banner", "The preview's own line, not part of AFClaude: it switches the invented examples."],
   [".tiles", say`How much you have left, and when work goes on by itself: the ${kw("nextRun", "next run")}.`],
   [".notices", say`News that needs no answer: each one is a ${kw("notice", "notice")}.`],
   [".inbox", "Only what needs you: questions, replies and news."],

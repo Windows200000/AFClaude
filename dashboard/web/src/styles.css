@@ -202,16 +202,7 @@ sup {
 }
 
 .brand-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  display: inline-flex;
 }
 
 .brand-name {
@@ -804,13 +795,14 @@ h3 {
 .bubble--you {
   align-self: flex-end;
   border-bottom-right-radius: 3px;
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--edge) 18%, var(--surface-2));
 }
 
 .bubble--assistant {
   align-self: flex-start;
   border-bottom-left-radius: 3px;
-  background: var(--surface-2);
+  /* AFClaude's: all but neutral, a hint of the project's colour; which side it stands on says who wrote */
+  background: color-mix(in srgb, var(--edge) 5%, var(--surface-2));
 }
 
 .bubble--waiting {
@@ -1142,10 +1134,6 @@ h3 {
 
 .project h3 {
   color: var(--accent-text);
-}
-
-.themed .bubble--assistant {
-  border-left: 2px solid var(--edge);
 }
 
 .tag--project {

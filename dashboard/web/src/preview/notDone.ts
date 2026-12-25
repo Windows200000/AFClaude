@@ -4,5 +4,4 @@ export const NOT_DONE: readonly string[] = [
   "Opening the explanation of a marked keyword in a tooltip",
   "Sign-in and set-up as a big play of paint",
   "A check of every page against all the design wishes",
-  "The new icon, and calmer message bubbles",
 ];
