@@ -117,3 +117,12 @@ export function progress(phases: readonly Phase[]): { readonly done: number; rea
     total: phases.length };
 }
 
+/** The phase that ends next, of those with an estimate. */
+export function nextFinish(phases: readonly Phase[]): { readonly phase: Phase; readonly etaMs: number } | null {
+  let found: { phase: Phase; etaMs: number } | null = null;
+  for (const phase of phases) {
+    if (phase.state === "done" || phase.etaMs === null) continue;
+    if (found === null || phase.etaMs < found.etaMs) found = { phase, etaMs: phase.etaMs };
+  }
+  return found;
+}

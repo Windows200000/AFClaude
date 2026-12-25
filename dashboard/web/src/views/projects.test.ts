@@ -35,11 +35,12 @@ test("highlighted projects come first, repeating ones in their own section below
   }
 });
 
-test("a step begun is half, finishing counts as done", () => {
+test("each step keeps its own state, finishing counts as done", () => {
   const garden = projectSample("typical").projects[0]!;
   assert.deepEqual(progress(garden.phases), { done: 3, total: 7 });
-  assert.deepEqual(steps(garden.phases, false).map((step) => step.state).filter((state) => state === "done").length,
-    3);
+  assert.deepEqual(steps(garden.phases, false).map((step) => step.state),
+    garden.phases.map((phase) => phase.state === "pending" ? "open" : phase.state));
+  assert.match(seen(page("typical")), /3\/7 Reminders tomorrow/);
   assert.match(workingLine(garden), /^Working on /);
 });
 

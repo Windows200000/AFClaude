@@ -2,7 +2,7 @@
 // Priority (highlighted ones on top, D-503), the repeating ones two abreast below (D-506), New beside the
 // heading (D-507); and the way to one project's page.
 import { h } from "preact";
-import { forYou, standing, steps, workingLine } from "./projectParts.ts";
+import { forYou, nextText, standing, steps, workingLine } from "./projectParts.ts";
 import { NewProjectForm } from "./projectNew.ts";
 import { ProjectPage } from "./projectPage.ts";
 import { mayCreate, mayManage, progress, type ProjectInfo, type ProjectsActions, type ProjectsData }
@@ -52,6 +52,7 @@ function ProjectBlock(props: ItemProps) {
   const { project } = props;
   const { done, total } = progress(project.phases);
   const working = project.activity === "working" && !project.paused;
+  const next = nextText(project.phases, props.data);
   return h(Block, {
     project,
     name: project.name,
@@ -60,10 +61,11 @@ function ProjectBlock(props: ItemProps) {
     look: project.paused ? "drained" : "full",
     size: working ? "large" : "plain",
     marked: project.highlighted === true,
-    num: total === 0 ? undefined : `${done}/${total}`,
     status: status(project, project.activity === "idle" && total === 0 ? "Nothing to do" : null),
     line: working ? workingLine(project) : undefined,
     steps: steps(project.phases, working),
+    stepsAfter: [h("b", { key: "count" }, `${done}/${total}`),
+      next === null ? null : h("span", { key: "next" }, next)],
   });
 }
 
