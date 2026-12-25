@@ -23,6 +23,11 @@ starting the next turn); the usage split (limit_ratio.combine_spans) counts star
 AFClaude's run, so the work after an "idle" or "stopped" end is no longer booked as the owner's
 design chats (usage review 29.10., F2).
 
+A run that ended idle or with its session window often works on: to the keep-alive it is the same run until a
+stop, a limit, a /clear, the next run or 5 h after its start (keepalive.run_active), and no other row covers that work.
+Its readings go into the row as "resumed" (resumed_work), for the busiest hour (fillup.best_hour) alone:
+the run's end, its work_end, its trajectory and its rate stay as they are.
+
 Sources (read-only):
   - the usage readings of data/samples.jsonl (the sampler, every 15 min) plus
     data/run_usage.jsonl (the watcher's extra readings every RUN_SAMPLE_EVERY while a run is
@@ -34,7 +39,8 @@ Sources (read-only):
 
 compute_run() is pure (fire + readings + activity -> row), so phase 2c can move it into the DB
 (D-161). update() recomputes the rows that are not final yet and rewrites the small runs file
-atomically (a final row is never recomputed, D-130); the first update() after deployment
+atomically (a final row is never recomputed, D-130; only its "resumed" is added until the run's 5 h
+are over); the first update() after deployment
 backfills every run in the keepalive state. Called by usage_sampler.py after each sample.
 Phase 2c (telemetry.py, the dual-write): the rows also go into the DB table usage_runs (a
 record per run), the watcher's readings into usage_run_readings; read_rows() and
@@ -175,16 +181,17 @@ def fires_from_states(states, default_session=None):
 def group_fires(fires):
     """Fires closer than FIRE_MERGE to a run's first fire are one run (a duplicate fire of the same
     slot). A run started in chat is never merged: its record is written only when no run is going on.
-    -> [{run_id, at, kind, session, usage, by_owner, fires: [keys]}], oldest first."""
+    -> [{run_id, at, kind, session, usage, by_owner, fires: [keys], ats: [their times]}], oldest first."""
     import chat_run
     runs = []
     for f in sorted(fires, key=lambda f: f["at"]):
         if runs and f["at"] - runs[-1]["at"] < FIRE_MERGE and f["session"] == runs[-1]["session"] \
                 and chat_run.KIND not in (f["kind"], runs[-1]["kind"]):
             runs[-1]["fires"].append(f["key"])
+            runs[-1]["ats"].append(f["at"])
             continue
         runs.append({"run_id": f["key"], "at": f["at"], "kind": f["kind"], "session": f["session"],
-                     "usage": f.get("usage"), "result": f.get("result"), "fires": [f["key"]],
+                     "usage": f.get("usage"), "result": f.get("result"), "fires": [f["key"]], "ats": [f["at"]],
                      "by_owner": bool(f.get("by_owner"))})
     return runs
 
@@ -221,18 +228,20 @@ def reading_from_watch(row):
     return {"t": f or at, "at": at, "src": "watcher",
             "session": _num(row.get("session_pct")), "session_resets_at": ts(row.get("session_resets_at")),
             "weekly": _num(row.get("weekly_pct")), "weekly_resets_at": ts(row.get("weekly_resets_at")),
-            "stale": bool(row.get("stale")) or usage_stale.is_stale(f, at),
+            "stale": bool(row.get("stale")) or usage_stale.is_stale(f, at), "run_start": ts(row.get("run_start")),
             "own": None, "other": None, "since": None}
 
 
 def merge_readings(readings):
     """Sorted by reading time; the same cache reading seen by the sampler and the watcher (same fetch
-    time) is kept once (the sampler's, which carries the token split)."""
+    time) is kept once (the sampler's, which carries the token split, with the watcher's run_start)."""
     out = {}
     for r in sorted((r for r in readings if r), key=lambda r: (r["t"], r["src"] != "sampler")):
         k = r["t"].replace(microsecond=0)
         if k not in out:
             out[k] = r
+        elif r.get("run_start") and not out[k].get("run_start"):
+            out[k] = dict(out[k], run_start=r["run_start"])
     return [out[k] for k in sorted(out)]
 
 
@@ -546,14 +555,36 @@ def compute_run(run, readings, activity=None, limit_hits=(), now=None, next_fire
     }
 
 
+def resumed_work(run, row, readings, now):
+    """The readings of the run's work after its row's end (pure): the watcher's, which it takes only while
+    the keep-alive counts the run as going and marks with the run's fire (watch_sample's run_start). ->
+    {"resumed": [[[minutes since the fire, session %, weekly %], ...], ...] (a new part after RUN_IDLE without a
+    reading, and in a new session window), "resumed_final": no more can come}."""
+    fires, end, parts, prev = set(run.get("ats") or [run["at"]]), ts(row["end"]), [], None
+    for r in readings:
+        if r.get("run_start") not in fires or r["t"] <= end or r.get("stale") or r.get("session") is None:
+            continue
+        a, b = (prev or {}).get("session_resets_at"), r.get("session_resets_at")
+        if prev is None or r["t"] - prev["t"] > RUN_IDLE or r["session"] < prev["session"] \
+                or (a and b and abs(b - a) > RESET_JUMP):
+            parts.append([])
+        parts[-1].append([_mins(r["t"] - run["at"]), r["session"], r.get("weekly")])
+        prev = r
+    return {"resumed": parts, "resumed_final": now - max(fires) >= SESSION_LENGTH + END_GRACE}
+
+
 def summary(rows):
     """The quickview's fill-time line: the last run (fill time, or rate + extrapolated time to
     full) and the median empty-to-full time over the recorded runs with a rate (D-140: plus the
     spread), without the runs started in chat (how fast AFClaude fills a window by itself,
     as fillup.fill_rate says). A sprint's
     runs (kind "sprint", D-403) may be the last run shown but count in no median either: their pace is the
-    sprint's stop and keep-warm, not a night run's (sprint plan §3.7); their rows stay for the usage review. Pure."""
+    sprint's stop and keep-warm, not a night run's (sprint plan §3.7); their rows stay for the usage review.
+    busy_*: how fast a window fills while many workers run (fillup.busy_rate, the runs started in chat
+    included, D-417) and the time from empty to full at that rate, the number the dashboards show;
+    recent_empty_to_full_min: the same over the last whole runs, pauses and pacing included. Pure."""
     import chat_run
+    import fillup
     rows = [r for r in rows or [] if isinstance(r, dict)]
     if not rows:
         return {"n": 0}
@@ -564,7 +595,12 @@ def summary(rows):
     keys = ("run_id", "kind", "start_berlin", "end_berlin", "end_reason", "limit_kind", "ongoing",
             "duration_min", "session_start_pct", "session_end_pct", "weekly_delta", "t95_min",
             "fill_min", "fill_min_est", "rate_pct_per_h", "empty_to_full_min", "user_share")
+    busy, n_busy = fillup.busy_rate(rows)
+    recent = [r["empty_to_full_min"] for r in sorted(paced, key=lambda r: r.get("start") or "")
+              if r.get("empty_to_full_min")][-fillup.RECENT_RUNS:]
     return {"n": len(rows), "n_rated": len(rated),
+            "busy_rate_pct_per_h": _r(busy), "busy_full_min": _r(100.0 / busy * 60) if busy else None, "n_busy": n_busy,
+            "recent_empty_to_full_min": _r(statistics.median(recent)) if recent else None,
             "median_empty_to_full_min": _r(statistics.median(rated)) if rated else None,
             "p25_p75_empty_to_full_min": [_r(x) for x in statistics.quantiles(rated, n=4)[::2]]
             if len(rated) >= 2 else None,
@@ -764,7 +800,8 @@ def write_rows(rows, path=None):
 
 def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_path=None,
            projects_dir=None, session=None, activity_fn=None):
-    """Recompute every run whose row is missing or not final yet, keep the final rows untouched,
+    """Recompute every run whose row is missing or not final yet, keep the final rows untouched (but for
+    their "resumed" readings until "resumed_final"; a row from before them gets them once),
     rewrite the runs file (only if something changed). A run ends at the next one of its own session
     (session_successors) at the latest; runs of different sessions may overlap. Where that next run was
     started by the owner in chat (by_owner, D-417), the row also has "forecast_end" and "forecast_work_end": the
@@ -786,7 +823,8 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
             session = None
     runs = group_fires(fires_from_states(load_states(state_paths), session))
     rows = {r.get("run_id"): r for r in read_rows(out_path) if isinstance(r, dict)}
-    todo = [i for i, r in enumerate(runs) if not (rows.get(r["run_id"]) or {}).get("final")]
+    todo = [i for i, r in enumerate(runs)
+            if not all((rows.get(r["run_id"]) or {}).get(k) for k in ("final", "resumed_final"))]
     if not todo:
         return [rows[r["run_id"]] for r in runs if r["run_id"] in rows]
     lo = min(runs[i]["at"] for i in todo) - START_MAX_AGE
@@ -806,6 +844,10 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
                 stops.append((t, sid))
     for i in todo:
         run = runs[i]
+        old = rows.get(run["run_id"]) or {}
+        if old.get("final"):
+            rows[run["run_id"]] = dict(old, **resumed_work(run, old, readings, now))
+            continue
         acts, hits, work = (None, [], None)
         chain, later = [], runs[i + 1:]
         if run.get("session"):   # up to now: the run's work may go on past its window (D-310, work_end)
@@ -827,7 +869,7 @@ def update(now=None, out_path=None, state_paths=None, samples_path=None, watch_p
             alone = compute_run(run, readings, acts, hits, now=now, next_fire=own_nxt, stops=own, work=work)
             row.update(forecast_end=alone["end"], forecast_work_end=alone["work_end"],      # pacing.fired_rows
                        final=row["final"] and alone["final"])
-        rows[run["run_id"]] = row
+        rows[run["run_id"]] = dict(row, **resumed_work(run, row, readings, now))
     ordered = [rows[r["run_id"]] for r in runs if r["run_id"] in rows]
     ordered += [r for k, r in rows.items() if k not in {x["run_id"] for x in runs}]   # never drop a row
     ordered.sort(key=lambda r: r.get("start") or "")

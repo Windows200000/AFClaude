@@ -76,9 +76,9 @@ CLASSES = [
       "decision.link refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
-    (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss", "notice.dismiss"],
+    (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
      NO_AGENT_NO_TM),
-    (["inbox.reply"], exp("AAAARRARARRRR")),
+    (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager
     (["project.edit"], exp("AAARRRRRARRRA")),
     (["request.add"], exp("AAARRRRRRRRRR")),                          # work_on_now: a forced run
@@ -251,6 +251,8 @@ class Rules(Base):
         other = self.cli("notice.post", title="b", text="x", project=self.B)["id"]
         wide = self.cli("notice.post", title="w", text="x")["id"]
         for who in ORDER:
+            if who.startswith("tm_"):                 # D-564: a task-manager dismisses its own, it replies to none
+                continue
             for nid in (own, other, wide):
                 self.assertEqual(permissions.check(self.conn, "inbox.post", {"notice": nid}, self.actor[who]).outcome,
                                  permissions.check(self.conn, "notice.dismiss", {"notice_id": nid},
@@ -570,7 +572,7 @@ FORMER_OWNER_ONLY = (
     "machine.rename machine.revoke machine.code "
 ).split()
 TASK_MANAGER_MAY = {
-    "tm_own": {"automation.set_project", "prompt_var.set", "prompt_var.reset"},                  # D-335, D-197
+    "tm_own": {"automation.set_project", "prompt_var.set", "prompt_var.reset", "notice.dismiss"},  # D-335, D-197, D-564
     "tm_other": set(),
     "tm_afclaude": set(("automation.set install.stamp install.legacy_root install.claude_config install.restored "  # D-283
                         "install.moved models.forget prompt_var.migrate setting.import start_insert.set "

@@ -850,15 +850,24 @@ def notice_brief(n: Mapping[str, Any]) -> dict[str, Any]:
 
 
 @tool("Notices for the owner on the AFClaude dashboard (D-306), shown until dismissed. post: title (one line), "
-      "text (the full content, no file pointers), optional project. list (all: also dismissed).")
-async def afclaude_notice(action: Literal["post", "list"], title: Optional[str] = None, text: Optional[str] = None,
-                          project: Optional[str] = None, all: bool = False, ctx: Optional[Context] = None) -> str:
+      "text (the full content, no file pointers), optional project, replaces (+ reason). list (all: also dismissed). "
+      "dismiss, only when it no longer holds: reason, and solved (fully over) or replaced_by.")
+async def afclaude_notice(action: Literal["post", "list", "dismiss"], title: Optional[str] = None,
+                          text: Optional[str] = None, project: Optional[str] = None, all: bool = False,
+                          notice_id: Optional[int] = None, reason: Optional[str] = None, solved: bool = False,
+                          replaced_by: Optional[int] = None, replaces: Optional[int] = None,
+                          ctx: Optional[Context] = None) -> str:
     conn = db()
     try:
         if action == "list":
             return out({"notices": [notice_brief(n) for n in visible(
                 conn, "notices", store.list_notices(conn, include_dismissed=all), lambda n: n["project_id"])]})
+        if action == "dismiss":
+            given = {"reason": reason, "solved": solved or None, "replaced_by": replaced_by}
+            n = act(conn, "notice.dismiss", notice_id=notice_id, **{k: v for k, v in given.items() if v is not None})
+            return out(notice_brief(n))
         params: dict[str, Any] = {"title": title, "text": text}
+        params.update({k: v for k, v in (("replaces", replaces), ("reason", reason)) if v is not None})
         if project is not None and project.strip():
             ref = await resolve_dir_arg(ctx, project)
             p = store.get_project(conn, ref)

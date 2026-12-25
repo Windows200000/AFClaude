@@ -6528,6 +6528,24 @@ def list_notices(conn: sqlite3.Connection, include_dismissed: bool = False, limi
     return [dict(r) for r in rows]
 
 
+def notice_removals(conn: sqlite3.Connection, limit: int = 100) -> list[Row]:
+    """The notices a task-manager dismissed (D-564), newest first, each with `note`, the past item's line from its
+    audit row: solved with the reason, or replaced by which notice."""
+    rows = conn.execute(
+        "SELECT n.*, a.after AS audit_after FROM audit_log a JOIN notices n ON n.id = CAST(a.target_id AS INTEGER) "
+        "WHERE a.target_type='notice' AND a.action='notice.dismiss' AND a.actor LIKE 'task-manager:%' "
+        f"ORDER BY a.id DESC LIMIT {int(limit)}").fetchall()
+    out = []
+    for r in rows:
+        why = json.loads(r["audit_after"])
+        if "dismiss_reason" not in why:          # a refused try has the action's name too
+            continue
+        new = get_notice(conn, why["replaced_by"]) if "replaced_by" in why else None
+        out.append(dict(r, note=f"Replaced by a newer notice: {new['title']}" if new is not None
+                        else f"Solved: {why['dismiss_reason']}"))
+    return out
+
+
 def update_notice(conn: sqlite3.Connection, notice_id: int, **fields: object) -> Row:
     unknown = set(fields) - set(NOTICE_FIELDS)
     if unknown:

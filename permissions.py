@@ -216,9 +216,9 @@ def _r_decision(conn: sqlite3.Connection, p: Params) -> Scope:
 
 
 def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope:
-    """What a task-manager or agent is held to: an install-wide decision (scope NULL) counts as a thing of
+    """What a task-manager or agent is held to: an install-wide decision or a dismissed notice (scope NULL) counts as a thing of
     AFClaude's own project, so only a task-manager that manages it (or an agent working in it) qualifies."""
-    if perm.scope != "decision" or None not in scope:
+    if perm.scope not in ("decision", "notice_dismiss") or None not in scope:
         return scope
     own = afclaude_project_id(conn)
     return tuple(own if p is None else p for p in scope)
@@ -335,7 +335,7 @@ SCOPES: dict[str, Resolver] = {
     "handoff": _r_handoff,
     "inbox_post": _r_inbox_post,
     "inbox_message": _r_inbox_message,
-    "notice": _r_notice,
+    "notice": _r_notice, "notice_dismiss": _r_notice,
     "request": _r_request,
     "grant": _r_grant,
     "proposal": _r_proposal,
@@ -683,7 +683,8 @@ MATRIX: dict[str, Perm] = {
     "inbox.retry": Perm(scope="inbox_message", human="editor"),
     "inbox.dismiss": Perm(scope="inbox_message", human="editor"),
     "notice.post": _proj("notice"),
-    "notice.dismiss": Perm(scope="notice", human="editor"),
+    "notice.dismiss": Perm(scope="notice_dismiss", human="editor", task_manager="own_project",
+                           note="out-of-date ones, with a reason (D-564)"),
     "notice.post_once": INTERNAL,      # a runner's notice, once per source (D-382)
     "refusal.import": INTERNAL,        # the hook's log of refused permission prompts (D-425)
     "refusal.followed": INTERNAL,
