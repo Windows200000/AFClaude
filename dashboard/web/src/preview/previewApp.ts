@@ -4,7 +4,9 @@
 // preact-render-to-string in a test, never touching the real DOM.
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { DEFAULT_CHECKS, type CheckId } from "../colorMath.ts";
+import { DEFAULT_CHECKS, suggest, type CheckId } from "../colorMath.ts";
+import { useMode } from "../colorPicker.ts";
+import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
 import { chooseMotion, motionLevel, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
@@ -14,8 +16,9 @@ import { note, tip } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
+import { NewProjectColor } from "../views/newProjectColor.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
-import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
+import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
 import { NOT_DONE } from "./notDone.ts";
@@ -29,7 +32,7 @@ const SCREENS = [
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
-  { name: "settings", label: "Project colours" },
+  { name: "settings", label: "Colours" },
 ] as const;
 
 /** Not one of the app's routes: a page of the preview alone. */
@@ -52,6 +55,7 @@ export interface Play {
   readonly splat: () => void;
   readonly smear: () => void;
   readonly finishStep: () => void;
+  readonly newProject: () => void;
 }
 
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
@@ -91,6 +95,10 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       props.view === "inbox"
         ? explained("Mark one step of the plan as done.", "To see what happens then.",
           h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
+        : null,
+      props.view === "settings"
+        ? explained("A new project appears.", "To see how it gets its colour.",
+          h("button", { type: "button", className: "link-button", onClick: props.play.newProject }, "New project"))
         : null,
     ]),
     NOT_DONE.length === 0 ? null : h("details", { className: "preview-todo" }, [
@@ -172,6 +180,13 @@ function watched(env: NavigationEnv, seen: (view: ViewName) => void): PreviewEnv
 /** How long the preview takes to sort a message, so that the loading mark can be seen. */
 const SORT_MS = 1500;
 
+const VIEW_AS: readonly { readonly id: Role; readonly label: string }[] = [
+  { id: "owner", label: "as owner" }, { id: "editor", label: "as editor" }, { id: "viewer", label: "as viewer" },
+];
+
+/** Names for the projects the preview can invent. */
+const NEW_PROJECTS = ["Book club", "Photo sorter", "Budget sheet", "Language cards"];
+
 const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function PreviewApp(props: PreviewAppProps) {
@@ -185,9 +200,33 @@ export function PreviewApp(props: PreviewAppProps) {
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
+  const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
+  const [viewAs, setViewAs] = useState<Role>("owner");
+  /** A new project whose own colour is still to be chosen. */
+  const [asked, setAsked] = useState<string | null>(null);
+  const [defaults, setDefaults] = useState<Readonly<Record<string, string>>>(() =>
+    Object.fromEntries(sample(props.scenario ?? "typical").projects.map((project) => [project.id, project.color])));
+  const mode = useMode();
+  const seenRoles = rolesSeen(colors);
+  useRoleColors(seenRoles, mode);
+  const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects) };
+  const newProject = (): void => {
+    const at = data.projects.length;
+    const id = `new-${at}`;
+    const name = NEW_PROJECTS[at % NEW_PROJECTS.length]!;
+    // the shared colour: the furthest from the shared ones
+    const color = suggest(data.projects, checks, statusColors(colors.shared));
+    setDefaults((current) => ({ ...current, [id]: color }));
+    setData((current) => ({ ...current,
+      projects: [...current.projects, { id, name, color, current: false, threads: [], canWrite: true }] }));
+    if (colors.onlyMe) setAsked(id);
+  };
+  const askedProject = data.projects.find((project) => project.id === asked);
+  const others = seen.projects.filter((project) => project.id !== asked);
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
+    setDefaults(Object.fromEntries(sample(next).projects.map((project) => [project.id, project.color])));
   };
   const change = (action: PreviewAction): void => {
     setData((current) => applyAction(current, action));
@@ -213,11 +252,14 @@ export function PreviewApp(props: PreviewAppProps) {
   const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
     : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
     : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
+    : view === "settings" ? { value: viewAs, options: VIEW_AS,
+      onChange: (next) => setViewAs(VIEW_AS.find((item) => item.id === next)?.id ?? viewAs) }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
     h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path),
       ...(view === "login" || view === "setup" || fileTest ? {} : { play: {
+        newProject,
         splat: showSplat,
         smear: showSmear,
         finishStep: () => {
@@ -231,7 +273,7 @@ export function PreviewApp(props: PreviewAppProps) {
       state: shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
-      home: h(Home, { key: scenario, data, actions }),
+      home: h(Home, { key: scenario, data: seen, actions }),
       login: h(SignInDemo, { key: signInAnswer, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);
@@ -246,9 +288,22 @@ export function PreviewApp(props: PreviewAppProps) {
           chooseMotion(next);
           setMotionChoice(next);
         } }),
-        h(ProjectSettings, { projects: data.projects,
+        h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
           onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
       ]),
+    }),
+    askedProject === undefined ? null : h(NewProjectColor, {
+      key: askedProject.id,
+      name: askedProject.name,
+      others: others.map((project) => ({ name: project.name, color: project.color })),
+      status: statusColors(seenRoles),
+      checks,
+      onChecks: setChecks,
+      onDone: (color) => {
+        setColors((current) => ({ ...current,
+          own: { ...current.own, projects: { ...current.own.projects, [askedProject.id]: color } } }));
+        setAsked(null);
+      },
     }),
     askZone ? h(TimeZonePopup, {
       browser: browserZone(),

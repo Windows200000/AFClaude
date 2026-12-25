@@ -448,6 +448,50 @@ export function underWhite(color: string): string {
   return shade;
 }
 
+/** "#rrggbb" of what was typed or pasted (#rgb too, with or without the #), or null. */
+export function parseColor(text: string): string | null {
+  const found = /^\s*#?([0-9a-f]{3}|[0-9a-f]{6})\s*$/i.exec(text)?.[1]?.toLowerCase();
+  if (found === undefined) return null;
+  return `#${found.length === 3 ? [...found].map((digit) => digit + digit).join("") : found}`;
+}
+
+/** Typing that no further character can turn into a code. */
+const hopeless = (text: string): boolean => !/^\s*#?[0-9a-f]{0,6}\s*$/i.test(text);
+
+/** The colour's code, to read, copy and type. Six characters count at once; three, which may be the start of
+ * six, when pasted or finished with Enter. */
+function CodeField(props: { readonly color: string; readonly onCode: (color: string) => void }) {
+  /** What is typed, while it stands for the colour it was typed at or led to. */
+  const [typed, setTyped] = useState<{ text: string; of: string; done: boolean } | null>(null);
+  const live = typed !== null && typed.of === props.color ? typed : null;
+  const wrong = live !== null && parseColor(live.text) === null && (live.done || hopeless(live.text));
+  const note = useId();
+  const read = (text: string, done: boolean): void => {
+    const code = parseColor(text);
+    const takes = code !== null && (done || text.trim().replace("#", "").length === 6);
+    setTyped({ text, of: takes ? code : props.color, done });
+    if (takes && code !== props.color) props.onCode(code);
+  };
+  return h("span", { className: "cp-code-field" },
+    h(Tooltip, { control: true, short: "The colour's code: type or paste another one.",
+      verbose: "Six characters 0-9 and a-f (#2a8fa8), or three (#abc). Each look draws the colour a little lighter "
+        + "or darker so that it looks the same.",
+      children: h("input", { type: "text", className: "cp-input", "aria-label": "Colour code",
+        "aria-describedby": note, "aria-invalid": wrong ? "true" : "false", spellcheck: false,
+        autocomplete: "off", autocapitalize: "off", size: 9, value: live === null ? props.color : live.text,
+        onInput: (event: Event) => {
+          const element = event.currentTarget as HTMLInputElement;
+          read(element.value, (event as InputEvent).inputType === "insertFromPaste");
+        },
+        onChange: (event: Event) => read((event.currentTarget as HTMLInputElement).value, true),
+        onKeyDown: (event: KeyboardEvent) => {
+          if (event.key === "Enter") read((event.currentTarget as HTMLInputElement).value, true);
+        },
+      }) }),
+    h("span", { id: note, className: "cp-code-note", "aria-live": "polite" },
+      wrong ? "Not a colour code, like #2a8fa8" : ""));
+}
+
 /** A button in the colour, and a line, as one look shows them. */
 function Example({ color, mode }: { readonly color: string; readonly mode: Mode }) {
   const { fill, line } = shown(color, mode);
@@ -473,19 +517,19 @@ function CheckButton(props: { readonly id: string; readonly label: string; reado
     children: h("button", {
       type: "button",
       name: props.id,
-      className: `cp-check cp-check--${props.id}`,
+      className: `cp-check cp-check--${props.id} flow flow--edged`,
       "aria-pressed": props.on ? "true" : "false",
       onClick: props.press,
       ...(props.colors === undefined ? {} : { style: props.colors }),
     }, props.label) });
 }
 
-/** The "others" button is split into the other projects' own colours. */
+/** The "others" button runs softly through the other projects' own colours. */
 function otherStripes(others: readonly NamedColor[]): Record<string, string> {
   const colors = (others.length === 0 ? ["#6e6e88"] : others.slice(0, 4).map((other) => other.color))
     .map(underWhite);
   const part = 100 / colors.length;
-  const stops = colors.map((color, at) => `${color} ${at * part}% ${(at + 1) * part}%`);
+  const stops = colors.map((color, at) => `${color} ${(at + 0.5) * part}%`);
   return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
 }
 
@@ -716,8 +760,11 @@ export function ColorPicker(props: ColorPickerProps) {
             + "warns: any colour can be taken.",
           children: why })),
       h("div", { className: "cp-chosen" },
-        h(Tooltip, { short: "The chosen colour's code.", verbose: "The colour as picked; each look draws it a little "
-          + "lighter or darker so that it looks the same.", children: h("code", null, color) }),
+        h(CodeField, { color, onCode: (code) => {
+          props.onGesture?.();
+          setTold(null);
+          tell(code, spotOf(hexToLch(code)));
+        } }),
         h(Tooltip, { control: true, short: "Picks the colour with the fewest clashes.",
           verbose: "Takes the colour with the least and weakest clashes under the checks that are on, and the most "
             + "room to the others. A new project gets its colour the same way.",

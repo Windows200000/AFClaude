@@ -3,23 +3,9 @@
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { formatSize } from "../components/attach.ts";
+import { askMicrophone, canRecord, micNotice, micReport } from "../components/microphone.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { note, tip } from "../views/explain.ts";
-
-/** Why the browser refused, in words that say what to do. `forbidden`: the page's own headers. */
-export function micError(name: string, forbidden: boolean): string {
-  if (forbidden) return "This site's headers forbid the microphone.";
-  if (name === "NotAllowedError") {
-    return "The microphone is blocked: refused here, or for the browser in the phone's settings.";
-  }
-  if (name === "NotFoundError") return "No microphone was found.";
-  if (name === "NotReadableError") return "Another app is using the microphone.";
-  return `The microphone failed (${name}).`;
-}
-
-interface PolicyDocument {
-  readonly featurePolicy?: { allowsFeature(feature: string): boolean };
-}
 
 export function SoundTest(props: { readonly onResult: (result: string) => void }) {
   const [state, setState] = useState<"idle" | "starting" | "recording">("idle");
@@ -43,18 +29,19 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
   };
 
   const start = async (): Promise<void> => {
-    if (navigator.mediaDevices?.getUserMedia === undefined || typeof MediaRecorder === "undefined") {
-      fail("This browser can't record here (it needs https).", "not available");
-      return;
-    }
     setState("starting");
     setSaid("");
     setSound(null);
-    const forbidden = (document as PolicyDocument).featurePolicy?.allowsFeature("microphone") === false;
     let stream: MediaStream | null = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (gone.current) {
+      const answer = await askMicrophone();
+      if (answer.stream === null) {
+        if (!gone.current) fail(micNotice(answer.failure), micReport(answer.failure));
+        return;
+      }
+      stream = answer.stream;
+      const permission = `permission ${answer.before} then ${answer.after}`;
+      if (gone.current || !canRecord()) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -72,7 +59,7 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
         }
         setSound(URL.createObjectURL(blob));
         setSaid(`${made.mimeType}, ${formatSize(blob.size)}`);
-        props.onResult(`ok ${made.mimeType} ${formatSize(blob.size)}`);
+        props.onResult(`ok ${made.mimeType} ${formatSize(blob.size)} (${permission})`);
       };
       recorder.current = made;
       made.start();
@@ -80,7 +67,7 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());
       const name = error instanceof Error ? error.name : String(error);
-      fail(micError(name, forbidden), forbidden ? "forbidden by the site" : name);
+      fail(`Recording did not start (${name}).`, name);
     }
   };
 

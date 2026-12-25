@@ -5,7 +5,6 @@ import render from "preact-render-to-string";
 import { asks, browserText, detect, NOT_TRIED, pack, summary, toggled, unpack, VARIANTS }
   from "./fileTestModel.ts";
 import { PreviewApp } from "./previewApp.ts";
-import { micError } from "./soundTest.ts";
 
 test("the browser is preselected only where it is certain", () => {
   const samsung = detect("Mozilla/5.0 (Linux; Android 10; K) SamsungBrowser/31.0 Chrome/148.0 Mobile Safari/537.36");
@@ -52,12 +51,6 @@ test("a reload keeps the entries and no file names", () => {
   assert.ok(!text.includes("private"));
   assert.deepEqual(unpack(text), { browser: "Firefox", recording: "ok", results: { 1: { opened: ["c-files"] } } });
   assert.deepEqual(unpack("null"), { browser: undefined, recording: NOT_TRIED, results: {} });
-});
-
-test("a refused microphone says why", () => {
-  assert.match(micError("NotAllowedError", true), /headers forbid/);
-  assert.match(micError("NotAllowedError", false), /blocked/);
-  assert.match(micError("OddError", false), /OddError/);
 });
 
 test("the preview has the page at its own address, with one button per variant", () => {

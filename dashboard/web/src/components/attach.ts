@@ -1,38 +1,106 @@
-// Files at a message box (D-451): the paperclip and its menu, the row of chosen files, and on a computer
-// dropping and pasting. Nothing is uploaded here; a field hands the chosen files to its onSend.
-import { h } from "preact";
+// Files at a message box (D-451): the paperclip and its menu, what is said when nothing came of it, the row
+// of chosen files, and on a computer dropping and pasting. No browser is told apart: every browser gets the
+// same menu, each entry asking in the way that opened something on all phones tried, and features are asked
+// for at the moment of use. Nothing is uploaded here; a field hands the chosen files to its onSend.
+import { h, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { note, tip } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
+import { flowOpen, flowShut } from "./menuFlow.ts";
+import { canRecord } from "./microphone.ts";
+import { Listen, newAudio, Recorder } from "./recorder.ts";
 import { Tooltip } from "./tooltip.ts";
 
-/** One way to choose: phones open a different chooser for each kind of file input. */
+/** One entry of the menu. */
 export interface Source {
-  readonly id: string;
+  readonly id: "photos" | "videos" | "photo" | "video" | "record" | "sound" | "files";
   readonly label: string;
   readonly tip: string;
   readonly verbose: string;
   readonly accept?: string;
-  readonly capture?: "environment" | "user";
+  readonly capture?: "environment";
   readonly multiple?: boolean;
-  /** Only on a touch screen: a computer ignores `capture`, so it would open the plain file dialog. */
+  /** Only on a touch screen: on a computer it is the file window again. */
   readonly touchOnly?: boolean;
 }
 
+/** Sound by file or by the phone's recorder, for where the page can't record. No entry of its own, and never
+ * with `capture`: that opened nothing in one browser. */
+export const SOUND: Source = { id: "sound", label: "Choose a sound", tip: "A sound file.",
+  verbose: "Opens your files, on some phones also their recorder.", accept: "audio/*", multiple: true };
+
+const FILES: Source = { id: "files", label: "Files", multiple: true, tip: "Any file.",
+  verbose: "Opens the file manager, including cloud drives set up on the device." };
+
 export const SOURCES: readonly Source[] = [
-  { id: "media", label: "Photos and videos", accept: "image/*,video/*", multiple: true,
-    tip: "Pictures and videos you already have.",
-    verbose: "Opens the gallery or photo picker. Several can be chosen at once." },
+  { id: "photos", label: "Photos", accept: "image/*", multiple: true, touchOnly: true,
+    tip: "Pictures you already have.", verbose: "Opens the gallery or a photo picker. Several can be chosen." },
+  { id: "videos", label: "Videos", accept: "video/*", multiple: true, touchOnly: true,
+    tip: "Videos you already have.", verbose: "Opens the gallery or a video picker. Several can be chosen." },
   { id: "photo", label: "Take a photo", accept: "image/*", capture: "environment", touchOnly: true,
     tip: "Opens the camera.", verbose: "Takes a new picture with the camera on the back and adds it." },
   { id: "video", label: "Record a video", accept: "video/*", capture: "environment", touchOnly: true,
     tip: "Opens the video camera.", verbose: "Records a new video with the camera on the back and adds it." },
-  { id: "audio", label: "Record audio", accept: "audio/*", capture: "user", touchOnly: true,
-    tip: "Opens a recorder, where the phone has one.",
-    verbose: "Records a voice note. Some phones offer their files or the video camera instead." },
-  { id: "files", label: "Files", multiple: true, tip: "Any file.",
-    verbose: "Opens the file manager, including cloud drives set up on the device." },
+  { id: "record", label: "Record sound", tip: "Records with the microphone, here.",
+    verbose: "Records in this page; the browser asks for the microphone first. The recording is added like a file." },
+  FILES,
 ];
+
+/** What a box says after a try that added nothing: it stays until it is dismissed or something else is
+ * tried. "quiet" where the page can't know whether anything went wrong. */
+export interface Notice {
+  readonly tone: "warn" | "quiet";
+  readonly text: string;
+  readonly ways: readonly ("again" | "files" | "sound")[];
+  /** What was tried. */
+  readonly of: Source;
+}
+
+/** A file window tells the page nothing about a refused permission, only "cancel" or nothing at all. */
+export function nothingAdded(of: Source): Notice {
+  if (of.capture !== undefined) {
+    return { tone: "quiet", of, ways: ["again", "files"],
+      text: "Nothing was added. If the camera was blocked, allow it in the browser's settings, or choose a file." };
+  }
+  if (of.id === "photos" || of.id === "videos") {
+    return { tone: "quiet", of, ways: ["again", "files"],
+      text: "Nothing was added. If something was blocked, allow it in the browser's settings, or choose a file." };
+  }
+  return { tone: "quiet", of, ways: ["again"], text: "Nothing was added." };
+}
+
+/** A file can reach the page a moment after the person does. */
+export const LATE_MS = 2000;
+
+/** After a file window was asked for: says `nothing` once the person is back on the page without a file (focus,
+ * the page shown again, or a touch of it, which also covers a window that never opened). The returned call
+ * ends the watch: a file came, or something else is tried. */
+export function watchChoice(nothing: () => void, late: number = LATE_MS): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const back = (): void => {
+    if (document.visibilityState === "hidden") return;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stop();
+      nothing();
+    }, late);
+  };
+  const stop = (): void => {
+    clearTimeout(timer);
+    window.removeEventListener?.("focus", back);
+    document.removeEventListener("visibilitychange", back);
+    document.removeEventListener("pointerdown", back, true);
+  };
+  window.addEventListener?.("focus", back);
+  document.addEventListener("visibilitychange", back);
+  document.addEventListener("pointerdown", back, true);
+  return stop;
+}
+
+type Picker = (options: { multiple: boolean }) => Promise<readonly { getFile(): Promise<File> }[]>;
+
+const picker = (): Picker | undefined => typeof window === "undefined" ? undefined
+  : (window as unknown as { showOpenFilePicker?: Picker }).showOpenFilePicker?.bind(window);
 
 export function hasTouch(): boolean {
   return typeof window !== "undefined" && window.matchMedia !== undefined
@@ -52,8 +120,8 @@ export function shortName(name: string, max = 24): string {
 
 const EDGE = 8;
 
-/** Above the paperclip when there is room below the top bar, else below it; never behind the phone's bottom
- * menu. With room on neither side the page moves. */
+/** Above the paperclip when there is room below the top bar, else below it, its right edge at the paperclip's;
+ * never behind the phone's bottom menu and never past a side of the screen. */
 function place(anchor: HTMLElement, menu: HTMLElement): void {
   const at = anchor.getBoundingClientRect();
   const size = menu.getBoundingClientRect();
@@ -67,20 +135,107 @@ function place(anchor: HTMLElement, menu: HTMLElement): void {
   if (top < ceiling) top = Math.max(ceiling, Math.min(at.bottom + 6, floor - size.height));
   const width = document.documentElement?.clientWidth ?? 0;
   menu.style.setProperty("top", `${Math.round(top)}px`);
-  menu.style.setProperty("left", `${Math.round(Math.max(EDGE, Math.min(at.left, width - EDGE - size.width)))}px`);
+  menu.style.setProperty("left",
+    `${Math.round(Math.max(EDGE, Math.min(at.right - size.width, width - EDGE - size.width)))}px`);
 }
 
-/** The paperclip with its menu. The inputs stay in the page while the menu is closed, or their choice would
- * be lost. */
-export function Attach(props: { readonly onFiles: (files: readonly File[]) => void }) {
+const WAYS = {
+  again: { label: "Try again", tip: "The same once more." },
+  files: { label: "Choose a file", tip: "Opens your files." },
+  sound: { label: "Choose a sound", tip: "A sound file, or the phone's recorder." },
+} as const;
+
+/** Everything about adding files to one box: `clip` is the paperclip with its menu, `status` what stands at the
+ * box (the recorder, or what did not work), `nothing` for a try that brought no file another way. */
+export function useAttach(onFiles: (files: readonly File[]) => void): {
+  readonly clip: ComponentChildren;
+  readonly status: ComponentChildren;
+  readonly nothing: () => void;
+} {
   const [open, setOpen] = useState(false);
+  const [onceMore, setOnceMore] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [recording, setRecording] = useState<{ readonly id: number; readonly audio: AudioContext | null } | null>(
+    null);
   const root = useRef<HTMLDivElement | null>(null);
+  const watch = useRef<(() => void) | null>(null);
+  const pickerFailed = useRef(false);
+  const drain = useRef<(() => void) | null>(null);
+  const takes = useRef(0);
+  // a file window answers long after this drawing of the box
+  const add = useRef(onFiles);
+  add.current = onFiles;
   const id = useId();
   const touch = hasTouch();
   const sources = SOURCES.filter((source) => touch || source.touchOnly !== true);
   const clip = (): HTMLButtonElement | null => root.current?.querySelector("button") ?? null;
 
+  const unwatch = (): void => {
+    watch.current?.();
+    watch.current = null;
+  };
+  const got = (files: readonly File[]): void => {
+    unwatch();
+    setNotice(null);
+    add.current(files);
+  };
+  const none = (of: Source): void => {
+    unwatch();
+    setNotice(nothingAdded(of));
+  };
+
+  /** Opened right here: a browser only opens a chooser while it handles the press. */
+  const press = (source: Source): void => {
+    const inputs = [...(root.current?.querySelectorAll("input") ?? [])];
+    const input = inputs.find((one) => one.getAttribute("data-source") === source.id);
+    if (input === undefined) return;
+    unwatch();
+    watch.current = watchChoice(() => none(source));
+    input.click();
+  };
+
+  const pickFiles = (choose: Picker): void => {
+    choose({ multiple: true })
+      .then((handles) => Promise.all(handles.map((handle) => handle.getFile())))
+      .then(got, (error: unknown) => {
+        if (error instanceof Error && error.name === "AbortError") {
+          none(FILES);
+          return;
+        }
+        // the plain input from now on; it needs the press to be still fresh, else one more tap
+        pickerFailed.current = true;
+        if (navigator.userActivation?.isActive === true) press(FILES);
+        else {
+          setOnceMore(true);
+          setOpen(true);
+        }
+      });
+  };
+
+  const run = (source: Source): void => {
+    setNotice(null);
+    setOnceMore(false);
+    if (source.id === "record") {
+      if (!canRecord()) {
+        press(SOUND);
+        setNotice({ tone: "warn", of: source, ways: ["sound"],
+          text: "This browser can't record in the page. Choose a sound instead." });
+      } else if (recording === null) {
+        takes.current += 1;
+        setRecording({ id: takes.current, audio: newAudio() });
+      }
+      return;
+    }
+    const choose = source.id === "files" && !pickerFailed.current ? picker() : undefined;
+    if (choose === undefined) press(source);
+    else {
+      unwatch();
+      pickFiles(choose);
+    }
+  };
+
   useEffect(() => guardDrops(document), []);
+  useEffect(() => unwatch, []);
 
   useLayoutEffect(() => {
     const box = root.current;
@@ -93,6 +248,19 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
     menu.querySelector("button")?.focus();
     document.addEventListener("scroll", move, true);
     return () => document.removeEventListener("scroll", move, true);
+  }, [open, onceMore]);
+
+  // out of the paperclip and back into it
+  useLayoutEffect(() => {
+    const box = root.current;
+    const menu = box?.querySelector("ul");
+    const button = clip();
+    if (!open || !box || !menu || !button) return undefined;
+    drain.current?.();
+    flowOpen(menu, button);
+    return () => {
+      drain.current = flowShut(menu, box, button);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -111,7 +279,7 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
     };
   }, [open]);
 
-  return h("div", {
+  const menu = h("div", {
     ref: root,
     className: "attach",
     onFocusOut: (event: FocusEvent) => {
@@ -128,7 +296,7 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
   }, [
     h(Tooltip, {
       short: "Add files",
-      verbose: "Add pictures, videos or other files to this message.",
+      verbose: "Add pictures, videos, sound or other files to this message.",
       control: true,
       children: h("button", {
         type: "button",
@@ -136,27 +304,34 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
         "aria-label": "Add files",
         "aria-expanded": open ? "true" : "false",
         "aria-controls": open ? id : undefined,
-        onClick: () => setOpen((value) => !value),
+        onClick: () => {
+          setOnceMore(false);
+          setOpen((value) => !value);
+        },
       }, h(Icon, { name: "clip" })),
     }),
     open
-      ? h("ul", { id, className: "attach-menu", popover: "manual" }, sources.map((source) =>
-        h("li", { key: source.id }, h(Tooltip, {
+      ? h("ul", { id, className: "attach-menu", popover: "manual" }, [
+        !onceMore ? null : note("li", tip("The first way did not open.", "The next tap uses the plain one."),
+          { className: "attach-hint", role: "status" }, "Tap Files once more."),
+        ...sources.map((source) => h("li", { key: source.id }, h(Tooltip, {
           short: source.tip,
           verbose: source.verbose,
           control: true,
           children: h("button", {
             type: "button",
-            // opened right here: a browser only opens a chooser while it handles the press
-            onClick: () => {
-              root.current?.querySelectorAll("input")[sources.indexOf(source)]?.click();
-              clip()?.focus();
+            onClick: (event: Event) => {
+              // it stays filled while the menu drains
+              (event.currentTarget as Element | null)?.setAttribute("data-chosen", "");
               setOpen(false);
+              clip()?.focus();
+              run(source);
             },
           }, source.label),
-        }))))
+        }))),
+      ])
       : null,
-    ...sources.map((source) => h("input", {
+    ...[...sources, SOUND].filter((source) => source.id !== "record").map((source) => h("input", {
       key: source.id,
       type: "file",
       hidden: true,
@@ -164,15 +339,48 @@ export function Attach(props: { readonly onFiles: (files: readonly File[]) => vo
       accept: source.accept,
       capture: source.capture,
       multiple: source.multiple,
+      onCancel: () => none(source),
       onChange: (event: Event) => {
         const input = event.target as HTMLInputElement;
         const files = [...(input.files ?? [])];
         // emptied, so that the same file can be chosen again
         input.value = "";
-        if (files.length > 0) props.onFiles(files);
+        if (files.length > 0) got(files);
+        else none(source);
       },
     })),
   ]);
+
+  const status = recording !== null
+    ? h(Recorder, {
+      key: recording.id,
+      audio: recording.audio,
+      onDone: (file) => {
+        setRecording(null);
+        got([file]);
+      },
+      onFail: (text, failure) => {
+        setRecording(null);
+        const of = SOURCES.find((source) => source.id === "record") as Source;
+        setNotice({ tone: "warn", of, text,
+          ways: failure?.name === "unsupported" ? ["sound"] : ["again", "sound"] });
+      },
+      onDiscard: () => setRecording(null),
+    })
+    : notice === null ? null : h("div", { className: `attach-notice attach-notice--${notice.tone}`, role: "status" }, [
+      note("p", tip("What became of your last try.", "It stays until you dismiss it or try again."),
+        { className: "attach-said" }, notice.text),
+      ...notice.ways.map((way) => h(Tooltip, { key: way, control: true, short: WAYS[way].tip,
+        verbose: "Another way to add something.",
+        children: h("button", { type: "button", className: "button attach-way",
+          onClick: () => run(way === "again" ? notice.of : way === "files" ? FILES : SOUND) },
+        WAYS[way].label) })),
+      h(Tooltip, { control: true, short: "Puts this away.", verbose: "Nothing else changes.",
+        children: h("button", { type: "button", className: "chosen-remove", "aria-label": "Dismiss",
+          onClick: () => setNotice(null) }, "✕") }),
+    ]);
+
+  return { clip: menu, status, nothing: () => setNotice(nothingAdded(FILES)) };
 }
 
 const THUMB = 64;
@@ -245,6 +453,7 @@ export function Chosen(props: { readonly files: readonly File[]; readonly onRemo
       file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
       h("span", { className: "chosen-name" }, shortName(file.name)),
       h("span", { className: "age" }, formatSize(file.size)),
+      file.type.startsWith("audio/") ? h(Listen, { file }) : null,
       h(Tooltip, {
         short: "Take this file off.",
         verbose: "It is not sent with the message. The file itself stays on your device.",
@@ -279,7 +488,7 @@ export function guardDrops(page: Document): void {
 }
 
 /** On a computer: files dragged onto a box and pictures pasted into it. To spread into the box's props. */
-export function fileDrop(onFiles: (files: readonly File[]) => void) {
+export function fileDrop(onFiles: (files: readonly File[]) => void, onNothing?: () => void) {
   if (hasTouch()) return {};
   const take = (event: Event, files: readonly File[]): void => {
     if (files.length === 0) return;
@@ -290,7 +499,11 @@ export function fileDrop(onFiles: (files: readonly File[]) => void) {
     onDragOver: (event: DragEvent) => {
       if (event.dataTransfer?.types.includes("Files") === true) event.preventDefault();
     },
-    onDrop: (event: DragEvent) => take(event, [...(event.dataTransfer?.files ?? [])]),
+    onDrop: (event: DragEvent) => {
+      const files = [...(event.dataTransfer?.files ?? [])];
+      if (files.length === 0 && event.dataTransfer?.types.includes("Files") === true) onNothing?.();
+      take(event, files);
+    },
     onPaste: (event: ClipboardEvent) => {
       // cells and formatted text come with a picture of themselves: there the words are what is meant
       if (event.clipboardData?.types?.includes("text/plain") === true) return;

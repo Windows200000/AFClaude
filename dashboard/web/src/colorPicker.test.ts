@@ -2,19 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import {
-  CHECKS, DEFAULT_CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
+  CHECKS, DEFAULT_CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, BACKGROUNDS, type CheckId,
 } from "./colorMath.ts";
 import {
   AREA_HEIGHT, AREA_WIDTH, areaPoint, areaSpot, BEST_SHARE, borders, brushes, cellColor,
   COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, FREE_BELOW, hatchLevel, keyStep, markStrengths,
-  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite,
+  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite,
 } from "./colorPicker.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { sample } from "./preview/samples.ts";
+import { DEFAULT_PALETTE, projectsSeen, ROLE_COLORS, roleVariables, rolesSeen, statusColors, type Colors }
+  from "./palette.ts";
 import { contrast } from "./projectColor.ts";
 import { settle, type FakeElement } from "./testing/dom.ts";
 import { mount } from "./testing/mount.ts";
 import { ProjectSettings } from "./views/projectSettings.ts";
+import type { Role } from "./views/types.ts";
 
 const OTHERS = [{ name: "Garden planner", color: "#1e90a0" }];
 
@@ -28,6 +31,10 @@ async function fire(element: FakeElement, type: string, fields: object = {}): Pr
   await settle();
   return prevented;
 }
+
+/** What the code field shows. */
+const codeOf = (view: { root: FakeElement }): string =>
+  String(view.root.all().find((element) => element.getAttribute("aria-label") === "Colour code")!.value);
 
 function picker(value = "#2a8fa8", checks?: CheckId[]) {
   const chosen: string[] = [];
@@ -194,9 +201,10 @@ test("a new hue's overlay is quick once worked out, with 10 projects and every c
   const rules = judge(others, DEFAULT_CHECKS);
   const hues = Array.from({ length: 30 }, (_, at) => at * 12);
   for (const hue of hues) overlay(hue, rules);
-  const start = performance.now();
+  // this process's own computing time: the clock on the wall also counts what else the machine is doing
+  const start = process.cpuUsage();
   for (const hue of hues) slice(hue, rules);
-  const each = (performance.now() - start) / hues.length;
+  const each = process.cpuUsage(start).user / 1000 / hues.length;
   // some 4 ms on the server it was built on; far above that only if the work per step has grown a lot
   assert.ok(each < 40, `${each.toFixed(1)} ms per slice`);
 });
@@ -235,7 +243,7 @@ test("a press picks, a move says what is there, an unavailable spot changes noth
   await fire(area, "PointerMove", { clientX: x, clientY: y, pointerType: "mouse" });
   const there = positionHex(areaSpot(x / AREA_WIDTH, y / AREA_HEIGHT, hue));
   // the drag shows the colour at once and tells the caller only where it ends
-  assert.match(view.text(), new RegExp(there));
+  assert.equal(codeOf(view), there);
   assert.equal(chosen.length, 0);
   await fire(area, "PointerUp", { pointerId: 1 });
   assert.deepEqual(chosen, [there]);
@@ -267,6 +275,32 @@ test("the hue slider keeps the chosen spot: same lightness and saturation", asyn
   const before = spotOf(hexToLch("#2a8fa8"));
   assert.ok(Math.abs(picked.h - 30) < 2 && Math.abs(picked.l - before.l) < 0.01);
   assert.ok(Math.abs(spotOf(picked).s - before.s) < 0.03);
+});
+
+test("a typed or pasted code moves the picker at once; a wrong one changes nothing", async () => {
+  assert.equal(parseColor("ABC"), "#aabbcc");
+  assert.equal(parseColor(" #2a8fa8 "), "#2a8fa8");
+  assert.equal(parseColor("#2a8f"), null);
+  assert.equal(parseColor("red"), null);
+  const { view, chosen, one } = picker();
+  const field = one((element) => element.getAttribute("aria-label") === "Colour code");
+  const type = async (value: string, inputType = "insertText") => {
+    field.value = value;
+    await fire(field, "input", { inputType });
+  };
+  await type("#c");
+  await type("#c33");
+  assert.equal(chosen.length, 0, "three typed characters may be the start of six");
+  await fire(field, "KeyDown", { key: "Enter" });
+  assert.deepEqual(chosen, ["#cc3333"]);
+  await type("3a8f2a");
+  assert.equal(chosen.at(-1), "#3a8f2a");
+  await type("zz");
+  assert.equal(chosen.length, 2);
+  assert.match(view.text(), /Not a colour code/);
+  await type("#abc", "insertFromPaste");
+  assert.equal(chosen.at(-1), "#aabbcc");
+  assert.doesNotMatch(view.text(), /Not a colour code/);
 });
 
 const pressed = (element: FakeElement): boolean => element.getAttribute("aria-pressed") === "true";
@@ -312,16 +346,22 @@ test("every fixed colour has a place on the area", () => {
   }
 });
 
-function settings() {
+function settings(role: Role = "owner", start: Colors = DEFAULT_PALETTE) {
   let projects = sample("typical").projects;
+  const defaults = Object.fromEntries(projects.map((project) => [project.id, project.color]));
+  let colors = start;
   const changes: [string, string][] = [];
   const onColor = (id: string, color: string): void => {
     changes.push([id, color]);
     projects = projects.map((project) => project.id === id ? { ...project, color } : project);
     void view.redraw(element());
   };
-  const element = () => h(ProjectSettings, { projects, onColor, checks: ["others"] as CheckId[],
-    onChecks: () => {} });
+  const onColors = (next: Colors): void => {
+    colors = next;
+    void view.redraw(element());
+  };
+  const element = () => h(ProjectSettings, { projects, colors, onColors, onColor, defaults, role,
+    checks: ["others"] as CheckId[], onChecks: () => {} });
   const view = mount(element());
   const find = (match: (node: FakeElement) => boolean): FakeElement => {
     const found = view.root.all().find((node) => node.localName === "button" && match(node));
@@ -330,7 +370,8 @@ function settings() {
   };
   const named = (name: string) => find((node) => node.textContent === name);
   const hide = (name: string) => find((node) => node.getAttribute("aria-label") === `Hide ${name}`);
-  return { view, changes, named, hide, project: (id: string) => projects.find((item) => item.id === id)! };
+  return { view, changes, named, hide, find, colors: () => colors,
+    project: (id: string) => projects.find((item) => item.id === id)! };
 }
 
 test("one place for all: pressing another project moves that one, undo and as it was take back", async () => {
@@ -362,4 +403,46 @@ test("another project's colour can be hidden from the checks and shown again", a
   await view.press(hide("Recipe box"));
   assert.equal(marks(), before);
   assert.ok(!pressed(named("Recipe box")));
+});
+
+test("a meaning's colour is changed like a project's, and goes back to its default", async () => {
+  const { view, named, colors } = settings();
+  await view.press(named("errors"));
+  await view.press(named("Suggest a colour"));
+  assert.match(colors().shared.errors ?? "", /^#/);
+  assert.equal(statusColors(rolesSeen(colors())).find((one) => one.label === "errors")!.dark
+    === STATUS_COLORS[2]!.dark, false);
+  await view.press(named("Back to default"));
+  assert.deepEqual(colors().shared, {});
+});
+
+test("only owners change the shared colours; everyone may have their own, which are remembered", async () => {
+  for (const role of ["viewer", "editor", "manager"] as const) {
+    const { view, named, changes, colors, project } = settings(role);
+    assert.ok(named("Only for me"));
+    assert.ok(!view.root.all().some((node) => node.getAttribute("role") === "application"), role);
+    assert.match(view.text(), /Only an owner changes them/);
+    await view.press(named("Only for me"));
+    assert.ok(colors().onlyMe);
+    assert.match(view.text(), /Your own colours/);
+    await view.press(named("Suggest a colour"));
+    const mine = colors().own.projects.garden!;
+    assert.equal(changes.length, 0, "the shared one stays");
+    assert.equal(projectsSeen(colors(), [project("garden")])[0]!.color, mine);
+    await view.press(named("Only for me"));
+    assert.equal(projectsSeen(colors(), [project("garden")])[0]!.color, project("garden").color);
+    assert.equal(colors().own.projects.garden, mine);
+  }
+});
+
+test("a chosen meaning colour takes over its variables, readable in both looks", () => {
+  for (const mode of ["dark", "light"] as const) {
+    for (const role of ROLE_COLORS) {
+      for (const [name, value] of Object.entries(roleVariables(role.id, "#2a8fa8", mode))) {
+        assert.ok(name.startsWith("--") && value.length > 0, name);
+      }
+    }
+    assert.ok(contrast(roleVariables("errors", "#22c55e", mode)["--status-error"]!, BACKGROUNDS[mode]) >= 4.5);
+    assert.ok(contrast(roleVariables("errors", "#22c55e", mode)["--blocked"]!, "#ffffff") >= 4.5);
+  }
 });

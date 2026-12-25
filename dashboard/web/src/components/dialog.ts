@@ -7,6 +7,8 @@ import { around, tip } from "../views/explain.ts";
 export interface DialogProps {
   readonly title: string;
   readonly children: ComponentChildren;
+  /** Room for more than a question's few lines. */
+  readonly wide?: boolean;
   /** Escape was pressed. */
   readonly onClose: () => void;
 }
@@ -22,7 +24,7 @@ export function Dialog(props: DialogProps) {
   }, []);
   return h("dialog", {
     ref,
-    className: "dialog",
+    className: props.wide === true ? "dialog dialog--wide" : "dialog",
     "aria-labelledby": id,
     onCancel: (event: Event) => {
       event.preventDefault();
