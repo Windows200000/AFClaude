@@ -5,8 +5,9 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 
 import { plain, renderText, type Text } from "../glossary.ts";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
-import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, startGuide } from "./guide.ts";
-import { endDrop, glassBox, glassOf, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
+import { collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
+import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, startGuide } from "./guide.ts";
+import { endDrop, glassBox, glassOf, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { stopPour } from "./liquid.ts";
 import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
@@ -155,7 +156,11 @@ function standing(page: Document, element: Element, text: Text, bare: boolean): 
       }
       dress(paint as HTMLElement, bubble, how);
     },
-    stir: (at, energy, axis) => stirDrop(at, energy, axis),
+    stir: (at, energy, axis) => {
+      const bubble = shown?.firstElementChild ?? null;
+      if (hasWords(bubble)) stayDrop(true, inside(bubble!.getBoundingClientRect(), at));
+      stirDrop(at, energy, axis);
+    },
     hide(why) {
       const bubble = shown?.firstElementChild as HTMLElement | null | undefined;
       if (bubble !== null && bubble !== undefined && typeof bubble.getBoundingClientRect === "function") {
@@ -168,9 +173,44 @@ function standing(page: Document, element: Element, text: Text, bare: boolean): 
   return handle;
 }
 
+// ---- the bubble that is up, and its marked words (keywords.ts) --------------------
+
+/** The one showing, and where the finger or pointer last was on the thing it explains. */
+let shownBubble: HTMLElement | null = null;
+let from: Point = { x: 0, y: 0 };
+
+/** What is under a sliding finger: a marked word opens, and the way to the bubble counts as the bubble. */
+function under(page: Document, x: number, y: number): unknown {
+  const bubble = shownBubble;
+  const found: unknown = page.elementFromPoint?.(x, y) ?? null;
+  if (bubble === null || guiding() || !hasWords(bubble)) return found;
+  const word = wordAt(bubble, { x, y });
+  const box = bubble.getBoundingClientRect();
+  restOn(bubble, word, () => from);
+  if (word !== null || inside(box, { x, y })) return bubble;
+  if (anchorOf(found) === anchorOf(bubble)) from = { x, y };
+  else if (onTheWay(box, from, { x, y })) return bubble;
+  return found;
+}
+
+/** A marked word pressed (at once) or pointed at (after a rest) opens; nothing else happens. */
+function reach(event: Event, rest = false): boolean {
+  const word = (event.target as Element | null)?.closest?.<HTMLElement>(".kw[data-kw]") ?? null;
+  const bubble = word?.closest<HTMLElement>(".tooltip-bubble") ?? null;
+  if (word === null || bubble === null) return false;
+  const box = bubble.getBoundingClientRect();
+  // a pointer is on the bubble itself: it opens away from the thing explained
+  const away = bubble.hasAttribute("data-held") ? from : { x: (event as PointerEvent).clientX,
+    y: bubble.closest("[data-tip-side='below']") === null ? box.bottom + 1 : box.top - 1 };
+  if (rest) restOn(bubble, word, () => away);
+  else openWord(bubble, word, away);
+  return true;
+}
+
 /** The bubble goes: it pops, or leaves its drop to the next. */
 function leave(bubble: HTMLElement, why: ClosedBy): void {
   if (bubble.style?.getPropertyValue === undefined) return;
+  if (shownBubble === bubble) shownBubble = null;
   const box = bubble.getBoundingClientRect();
   const color = bubble.style.getPropertyValue("--tip");
   const popped = why === "pop" || why === "burst";
@@ -193,7 +233,13 @@ function controllerOf(page: Document): TipController {
   if (known !== undefined) return known;
   const controller = new TipController({
     anchorOf,
-    hit: (x, y) => page.elementFromPoint?.(x, y) ?? null,
+    hit: (x, y) => under(page, x, y),
+    stays: () => {
+      if (guiding() || shownBubble === null || !hasWords(shownBubble)) return false;
+      shownBubble.setAttribute("data-stays", "true");
+      restDrop();
+      return true;
+    },
     selecting: () => (typeof window === "undefined" ? "" : window.getSelection?.()?.toString() ?? "") !== "",
     guard: (on) => page.documentElement?.toggleAttribute("data-taphold", on),
     allows: (handle) => guideAllows(elements.get(handle)!),
@@ -205,7 +251,13 @@ function controllerOf(page: Document): TipController {
   controllers.set(page, controller);
   const listen = <E extends Event>(type: string, run: (event: E) => void, passive = true): void =>
     page.addEventListener(type, run as (event: Event) => void, { capture: true, passive });
-  listen<PointerEvent>("pointerover", (event) => controller.pointerOver(event));
+  listen<PointerEvent>("pointerover", (event) => {
+    if (event.pointerType === "mouse" && !reach(event, true)) {
+      if (shownBubble !== null) restOn(shownBubble, null, () => from);
+      from = { x: event.clientX, y: event.clientY };
+    }
+    controller.pointerOver(event);
+  });
   listen<PointerEvent>("pointerout", (event) => {
     if (event.pointerType === "mouse" && event.relatedTarget === null) controller.pointerLeft();
   });
@@ -215,7 +267,10 @@ function controllerOf(page: Document): TipController {
     passed: event.getCoalescedEvents?.().map((one) => ({ x: one.clientX, y: one.clientY,
       time: Date.now() + one.timeStamp - event.timeStamp })),
   }));
-  listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
+  listen<PointerEvent>("pointerdown", (event) => {
+    if (shownBubble?.contains(event.target as Node) !== true) from = { x: event.clientX, y: event.clientY };
+    controller.pointerDown(event);
+  });
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
   listen("touchcancel", () => controller.touchCancel());
@@ -237,13 +292,20 @@ function controllerOf(page: Document): TipController {
   }
   // the "?" itself is pressed at once, so that a second press ends its guide
   // a press always presses: explanations come by holding, never instead of the button's own action
-  listen<PointerEvent>("click", (event) => controller.click(event, hasHover()), false);
+  listen<PointerEvent>("click", (event) => {
+    if (reach(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else controller.click(event, hasHover());
+  }, false);
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
   listen("focusout", (event) => controller.focusOut(event.target));
   listen<KeyboardEvent>("keydown", (event) => {
     controller.key(event.key);
-    walk(page, event);
+    // while a bubble with marked words is up, up and down go through them
+    if (shownBubble !== null && keyWords(shownBubble, event.key)) event.preventDefault();
+    else walk(page, event);
   }, false);
   listen("input", (event) => controller.input(event.target));
   // scrolling under a resting mouse; a finger's scroll starts with a press, which closes by itself
@@ -329,6 +391,9 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
     root.getPropertyValue("--fg").trim()));
   bubble.setAttribute("data-by", by);
   bubble.removeAttribute("data-pop");
+  bubble.removeAttribute("data-stays");
+  collapse(bubble);
+  shownBubble = bubble;
   const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
   const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
   const box = bubble.getBoundingClientRect();
@@ -524,7 +589,7 @@ export function Tooltip(props: TooltipProps) {
       stir: (at, energy, axis) => {
         const bubble = bubbleOf(anchor);
         // a bubble with something of its own to point at holds still under the finger
-        if (bubble?.firstElementChild != null) stayDrop(inside(bubble.getBoundingClientRect(), at));
+        if (hasWords(bubble)) stayDrop(true, inside(bubble!.getBoundingClientRect(), at));
         stirDrop(at, energy, axis);
       },
       hide: (why) => {
@@ -571,6 +636,9 @@ export function Tooltip(props: TooltipProps) {
       if (float) document.removeEventListener("scroll", move, true);
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
       bubble?.removeAttribute("data-held");
+      bubble?.removeAttribute("data-stays");
+      if (bubble !== null) collapse(bubble);
+      if (shownBubble === bubble) shownBubble = null;
     };
     // elements are new at every redraw: only other words place it anew
   }, [open, typeof text === "string" ? text : JSON.stringify(props.text)]);
