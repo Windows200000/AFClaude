@@ -1,5 +1,6 @@
 // The glance (design F1, D-230): the usage and context tiles (tiles.ts), the current project's
 // phase strip and the lineup. Numbers only, no narrative.
+import { partsOf } from "./projectParts.ts";
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useId, useState } from "preact/hooks";
@@ -30,9 +31,7 @@ export function PhaseTile(props: { readonly phase: Phase; readonly number: numbe
       ? " No estimate yet."
       : ` Done in ${formatEta(phase.etaMs).replace("~", "about ")}.`;
   }
-  const total = phase.subtasks.length;
-  // finishing counts as done (D-395)
-  const done = phase.subtasks.filter((subtask) => subtask.state === "done" || subtask.state === "finishing").length;
+  const { done, total } = partsOf(phase);
   // a count only while it says something the colour doesn't (D-453)
   const partly = done > 0 && done < total;
   const className = `phase phase--${phase.state}`;
@@ -57,6 +56,7 @@ export function PhaseTile(props: { readonly phase: Phase; readonly number: numbe
       : h("button", {
         type: "button",
         className,
+        "data-spot": phase.id,
         "aria-expanded": props.open ? "true" : "false",
         "aria-controls": props.open ? props.panel : undefined,
         onClick: () => props.onToggle(),

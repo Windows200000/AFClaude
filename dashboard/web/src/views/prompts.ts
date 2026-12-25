@@ -49,7 +49,7 @@ function marked(text: string, ids: readonly KeywordId[] = MARKED): Text {
 type Loaded = Extract<PromptsData, { load: "ok" }>;
 
 function Press(props: { readonly label: string; readonly tip: Text; readonly disabled?: boolean;
-  readonly className?: string; readonly onClick: () => void }) {
+  readonly className?: string; readonly onClick: () => void; readonly spot?: string }) {
   return h(Tooltip, {
     text: props.tip,
     control: true,
@@ -57,6 +57,7 @@ function Press(props: { readonly label: string; readonly tip: Text; readonly dis
       type: "button",
       className: props.className ?? "button button--quiet",
       disabled: props.disabled === true,
+      "data-spot": props.spot,
       onClick: props.onClick,
     }, props.label),
   });
@@ -153,7 +154,7 @@ function Editor(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
     // "try again" is no help while Save is off: the warnings above say what to do first
     found.fits ? h(Problem, { data, prompt }) : null,
     h("div", { className: "actions" }, [
-      h(Press, { label: busy ? "Saving…" : "Save", className: "button",
+      h(Press, { label: busy ? "Saving…" : "Save", spot: "save", className: "button",
         disabled: busy || !found.fits || draft === sent(prompt),
         tip: !found.fits ? "Not yet: the placeholders do not fit, see above."
           : draft === sent(prompt) ? "Nothing is changed yet."
@@ -326,7 +327,7 @@ export function PromptsPage(props: { readonly data: PromptsData; readonly action
         !shown ? null : h("div", { key: `${group.id} open`, className: "pr-moment" }, [
           h("div", { className: "pr-texts" }, group.prompts.map((item) => h(Tooltip, { key: item.key, control: true,
             text: marked(`${item.what} Press to read or change it.`),
-            children: h("button", { type: "button", className: "pr-pick flow", "aria-pressed": item.key === open,
+            children: h("button", { type: "button", className: "pr-pick flow", "data-spot": item.key, "aria-pressed": item.key === open,
               "aria-expanded": item.key === open ? "true" : "false",
               onClick: () => {
                 actions.dismiss();

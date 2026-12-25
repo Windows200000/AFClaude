@@ -89,6 +89,7 @@ export function ColourList(props: {
     const tip = `${short} Its code is ${entry.color}. ${
       use !== "pick" ? "" : on ? "Being edited. " : "Press to change it. "}${more}`;
     return h("span", { ...attributes, className: `${attributes.className} cp-project flow${state}${litClass(entry)}`,
+      "data-spot": entry.key,
       "data-on": on ? "true" : "false" },
       use === "compare" ? h(Tooltip, { text: tip, children: h("span", { className: "cp-name" }, entry.name) })
         : h(Tooltip, { control: true, text: tip,

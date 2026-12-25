@@ -122,7 +122,7 @@ export function NewProjectColor(props: {
   const swatch = (who: "everyone" | "me", value: string | null, filled: boolean, state: string, tip: string) =>
     h(Tooltip, { text: tip, children: h("span", {
       className: `themed flow cp-swatch${value === null ? " cp-swatch--empty" : ""}`,
-      "data-swatch": who, "data-on": filled ? "true" : "false",
+      "data-swatch": who, "data-spot": who, "data-on": filled ? "true" : "false",
       // not aria-current: the flow reads that as filled
       "data-current": step === who ? "true" : undefined,
       ...(value === null ? {} : { style: projectVars(value), "data-color": value }),

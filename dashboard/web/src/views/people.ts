@@ -60,10 +60,11 @@ interface Ctx {
 
 /** `open`: for a button that opens a question below, whether it is open; it then stays filled. */
 function Press(props: { readonly label: string; readonly tip: Text; readonly quiet?: boolean; readonly busy?: boolean;
-  readonly open?: boolean; readonly onPress: () => void }) {
+  readonly open?: boolean; readonly onPress: () => void; readonly spot?: string }) {
   return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button",
     className: props.quiet === false ? "button" : "button button--quiet",
     "aria-disabled": props.busy === true ? "true" : undefined,
+    "data-spot": props.spot,
     ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     onClick: () => { if (props.busy !== true) props.onPress(); } }, props.label) });
 }
@@ -209,7 +210,7 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: s
         !move ? null : h(Press, { label: `${go}, and give ${names} its own space`, quiet: false,
           tip: `${says} ${PLACE_MEANS.own} Checks that it is you, then makes both changes.`,
           onPress: () => { ask(null); actions.act({ ...asking, ownSpace: true }); } }),
-        h(Press, { label: into === null ? go : `${go} anyway`, quiet: move,
+        h(Press, { label: into === null ? go : `${go} anyway`, spot: "go", quiet: move,
           tip: `${says} Checks that it is you, then makes the change.`,
           onPress: () => { ask(null); actions.act(asking); } }),
         h(Press, { label: "Keep as it is", tip: "Closes this and changes nothing.", onPress: () => ask(null) }),
@@ -221,9 +222,10 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: s
 
 /** The paint of a patch: nothing but the edge (viewer), the half below the diagonal (editor), all (manager).
  * flow.ts pours it in and out; the step from half to all is the style sheet's. */
-const Paint = (props: { readonly role: ProjectRole | null }) =>
+const Paint = (props: { readonly role: ProjectRole | null; readonly spot: string }) =>
   h("span", { className: `pl-share pl-share--${props.role ?? "none"}`, "aria-hidden": "true" },
-    h("span", { className: "pl-paint flow", "data-on": steers(props.role) ? "true" : "false" }));
+    h("span", { className: "pl-paint flow", "data-spot": props.spot,
+      "data-on": steers(props.role) ? "true" : "false" }));
 
 /** One project's patch. */
 function Patch(props: { readonly project: PeopleProject; readonly role: ProjectRole | null; readonly tip: Text;
@@ -231,7 +233,7 @@ function Patch(props: { readonly project: PeopleProject; readonly role: ProjectR
   const { project, role } = props;
   const face = [
     h("span", { key: "area", className: `pl-area pl-area--${role ?? "none"}${role === "manager" ? litClass(project) : ""}` }, [
-      h(Paint, { role }),
+      h(Paint, { role, spot: project.id }),
       role === null ? null : h("span", { className: "pl-letter" }, ROLE_LETTER[role]),
       role === "manager" ? litMark(project) : null,
     ]),
@@ -244,7 +246,7 @@ function Patch(props: { readonly project: PeopleProject; readonly role: ProjectR
   const label = `${project.name}: ${role === null ? "no access" : ROLE_WORDS[role]}`;
   if (props.onPress === undefined) return note("span", props.tip, { ...attrs, "aria-label": label }, face);
   return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button", ...attrs,
-    "aria-label": label, "aria-expanded": props.open === true ? "true" : "false", onClick: props.onPress }, face) });
+    "data-spot": project.id, "aria-label": label, "aria-expanded": props.open === true ? "true" : "false", onClick: props.onPress }, face) });
 }
 
 /** The four choices for one project, or why there are none. */
@@ -275,7 +277,7 @@ function OwnerPart(props: { readonly ctx: Ctx; readonly member: Member }) {
   if (readerOf(ctx.data).kind !== "owner") return muted("An owner has everything already.", ROLE_MEANS.owner);
   const blocked = ownerBlock(ctx.data, member);
   if (blocked !== null) return muted(blocked, "So there is no button for this.");
-  return h("div", { className: "pl-buttons" }, h(Press, { label: member.owner ? "Stop being owner" : "Make owner",
+  return h("div", { className: "pl-buttons" }, h(Press, { label: member.owner ? "Stop being owner" : "Make owner", spot: `owner ${member.id}`,
     busy: ctx.data.job?.state === "running",
     tip: member.owner ? "Only the project roles count then. You read what happens first."
       : `${ROLE_MEANS.owner} You read what happens first.`,
@@ -399,7 +401,8 @@ function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
       !owner ? note("span", "So you know who shares a project you manage.", { className: "pl-who" }, name)
         : h(Tooltip, { control: true, text: computer ? "To rename it, see its key or change who owns it. Press to open or close."
           : "So you can manage who gets in: sign-in, ownership and removal. Press to open or close.",
-        children: h("button", { type: "button", className: "pl-who", "aria-expanded": spot === "name" ? "true" : "false",
+        children: h("button", { type: "button", className: "pl-who", "data-spot": member.id,
+          "aria-expanded": spot === "name" ? "true" : "false",
           onClick: () => toggle(ctx, member.id, "name") }, name) }),
       !waiting(member) ? null : h(Chip, { tone: "wait", tip: "They see nothing until you give them a project.",
         children: "No access yet" }),
@@ -469,7 +472,7 @@ function InviteForm(props: { readonly ctx: Ctx }) {
       !move ? null : h(Press, { label: `Make the link, and give ${intoNames} its own space`, quiet: false, busy: !ready,
         tip: ready ? `${PLACE_MEANS.own} Checks that it is you, then shows the link once.` : "Give a name first.",
         onPress: () => actions.act({ ...invite, ownSpace: true }) }),
-      h(Press, { label: into === null ? "Make the link" : "Make the link anyway", quiet: move, busy: !ready,
+      h(Press, { label: into === null ? "Make the link" : "Make the link anyway", spot: "link", quiet: move, busy: !ready,
         tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
         onPress: () => actions.act(invite) }),
     ]),

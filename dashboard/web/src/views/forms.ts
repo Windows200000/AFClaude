@@ -210,11 +210,14 @@ export function Check(props: { readonly name: string; readonly label: string; re
 /** A button that waits while something is being sent. It stays focusable (`disabled` would drop the
  * keyboard focus to the page) and does nothing meanwhile. */
 export function Button(props: { readonly text: string; readonly onClick: () => void; readonly busy?: boolean | undefined;
-  readonly quiet?: boolean; readonly label?: string; readonly tip: Text; readonly open?: boolean }) {
+  readonly quiet?: boolean; readonly label?: string; readonly tip: Text; readonly open?: boolean;
+  /** A fixed name for its paint (flow.ts), where the words change with its state. */
+  readonly spot?: string }) {
   return h(Tooltip, { text: props.tip, control: true, className: "tip-button", children: h("button", {
     type: "button",
     className: props.quiet === false ? "button" : "button button--quiet",
     "aria-label": props.label,
+    "data-spot": props.spot,
     "aria-disabled": props.busy === true ? "true" : undefined,
     "aria-expanded": props.open === undefined ? undefined : props.open ? "true" : "false",
     onClick: () => {

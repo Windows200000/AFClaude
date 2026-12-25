@@ -66,6 +66,7 @@ function Head(props: PageProps) {
       tip: project.paused ? "Paused: nothing new starts in this project. Press to let it go on."
         : "On: AFClaude works on it when its turn comes. Press to pause only this project.",
       on: !project.paused,
+      side: "left",
       onPress: () => actions.setPaused(project.id, !project.paused),
     }) : undefined,
     buttons: manage && !isEmpty(project) ? h(BlockButton, {
@@ -219,7 +220,7 @@ function Reports(props: PageProps) {
         : "Press to read it here."}`,
       control: true,
       className: "pp-report-wrap",
-      children: h("button", { type: "button", className: "pp-report", "aria-expanded": open === report.id
+      children: h("button", { type: "button", className: "pp-report", "data-spot": report.id, "aria-expanded": open === report.id
         ? "true" : "false", onClick: () => setOpen(open === report.id ? null : report.id) }, report.title),
     }),
     open === report.id ? h(ReportBody, { report }) : null,
@@ -260,7 +261,7 @@ function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
   const content = (label: string, value: string) => [h("b", null, value), h("span", null, label)];
   const drawer = (name: Drawer, label: string, value: string, tip: string) => h(Tooltip, {
     key: name, text: tip, control: true, className: "pp-tile-wrap",
-    children: h("button", { type: "button", className: "pp-tile flow", "aria-pressed": open === name
+    children: h("button", { type: "button", className: "pp-tile flow", "data-spot": name, "aria-pressed": open === name
       ? "true" : "false", "aria-expanded": open === name ? "true" : "false",
     ...(open === name ? { "aria-controls": id } : {}), onClick: () => setOpen(open === name ? null : name) },
     content(label, value)),
@@ -344,7 +345,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
         : "What this project is for, and its colour.",
       control: true,
       className: "pp-line-wrap",
-      children: h("button", { type: "button", className: "pp-line", "aria-expanded": open ? "true" : "false",
+      children: h("button", { type: "button", className: "pp-line", "data-spot": "line", "aria-expanded": open ? "true" : "false",
         "aria-controls": open ? id : undefined, onClick: () => setOpen(!open) }, line),
     }),
     !open ? null : h("div", { key: "panel", id, className: "pp-panel" }, [

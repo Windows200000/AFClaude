@@ -125,7 +125,7 @@ function Verdict(props: { readonly data: ServerState; readonly actions: ServerAc
   const [open, setOpen] = useState(false);
   const found = troubles(data);
   const toggle = (): void => setOpen(!open);
-  const again = h(BlockButton, { label: data.checking ? "Checking…" : "Check again", disabled: data.checking,
+  const again = h(BlockButton, { label: data.checking ? "Checking…" : "Check again", spot: "check", disabled: data.checking,
     tip: "Runs the server checks now, for right after you fixed something.",
     onPress: actions.check });
   const tip = `Whether AFClaude is all right. Checked ${ago(facts.checkedAt, facts.now)}. Press for every check.`;
@@ -255,7 +255,7 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
     ]),
     h(Track, { data, bar, at, moved, onMove: move }),
     h("div", { className: "sv-buttons" }, [
-      h(Button, { text: data.copying ? "Copying…" : "Make a copy now", busy: data.copying,
+      h(Button, { text: data.copying ? "Copying…" : "Make a copy now", spot: "copy", busy: data.copying,
         tip: "Makes a safety copy right away, besides the daily one. It asks that it is you first.",
         onClick: actions.copyNow }),
       h("span", { className: moved ? "sv-go" : "sv-go sv-go--rest" }, h(Button, { text: "Go back to here", quiet: false,
@@ -285,7 +285,7 @@ function Tiles(props: { readonly data: ServerState }) {
         facts.backup.at === null ? "No daily copy has been made yet." : `So your data can come back: the last good daily copy, ${
           formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in General.`),
       h(Tooltip, { text: "So you know what is running here. Press for this server's name and folders.", control: true,
-        className: "sv-tile-wrap", children: h("button", { type: "button", className: "tile sv-tile", "aria-expanded": open ? "true" : "false",
+        className: "sv-tile-wrap", children: h("button", { type: "button", className: "tile sv-tile", "data-spot": "version", "aria-expanded": open ? "true" : "false",
           onClick: () => setOpen(!open) }, [h("span", { className: "tile-caption" }, "AFClaude"),
           h("span", { className: "tile-value" }, data.version)]) }),
     ]),

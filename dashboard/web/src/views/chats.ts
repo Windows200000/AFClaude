@@ -73,7 +73,7 @@ export const stopStatus = (chat: Stopped, verdict: Verdict | null): Status => ch
 
 /** The layer that carries the paint of a change: when `status` becomes another one, its colour pours over the
  * block and runs out into the outline (flow.ts' pourOut: by the motion setting). Nothing on the first draw. */
-function Tint(props: { readonly status: Status }) {
+function Tint(props: { readonly status: Status; readonly spot: string }) {
   const layer = useRef<HTMLSpanElement | null>(null);
   const seen = useRef(props.status);
   useLayoutEffect(() => {
@@ -85,7 +85,7 @@ function Tint(props: { readonly status: Status }) {
       pourOut(host, getComputedStyle(host).getPropertyValue("--st").trim());
     }
   }, [props.status]);
-  return h("span", { ref: layer, className: "ch-tint", "aria-hidden": "true" });
+  return h("span", { ref: layer, className: "ch-tint", "data-spot": props.spot, "aria-hidden": "true" });
 }
 
 /** "17¹⁵", "tomorrow 04": the day only when it is not today. */
@@ -169,7 +169,7 @@ function Stop(props: StopProps) {
     status: fate(chat, verdict, props.paused, clock) ?? "waits for you",
     buttons: upper ? answers : undefined,
     children: [
-      h(Tint, { key: "tint", status }),
+      h(Tint, { key: "tint", status, spot: chat.id }),
       !open ? null : h("div", { key: "more", className: "ch-more" }, [
         h("p", { className: "ch-folder" }, chat.folder),
         h("p", null, `Stopped ${formatAge(chat.stoppedAt, clock.now)} ago${
@@ -223,10 +223,10 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
     look: props.other ? "unchosen" : "full",
     line: STATE_WORDS[session.state],
     status: direct ? "Open ↗" : url === null ? "No link" : undefined,
-    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open,
+    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open, spot: "more",
       tip: "So you can follow up: what it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
     children: [
-      h(Tint, { key: "tint", status: session.state }),
+      h(Tint, { key: "tint", status: session.state, spot: session.id }),
       !open ? null : h("div", { key: "more", className: "ch-more" }, [
         h(Notes, { handoff: session.handoff }),
         h("p", null, `Began ${formatAge(session.startedAt, clock.now)} ago (${
