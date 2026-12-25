@@ -238,6 +238,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const [query, setQuery] = useState<Query>(EVERYTHING);
   const [open, setOpen] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
+  const [topicsAsked, setTopicsAsked] = useState(false);
   const [shown, setShown] = useState(PAGE);
   /** A decision to bring into view once it is drawn. */
   const going = useRef<number | null>(null);
@@ -279,6 +280,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [more, shown]);
+  // the filters stay few until asked for; a topic that narrows the list is always to be seen
+  const topicsShown = topicsAsked || query.topics.length > 0;
   const canAdd = data.role === "owner" || data.projects.some((project) => mayAdd(data, project.id));
   const done = data.done !== null && (data.done.what === "confirmed" || data.done.what === "kept") ? data.done : null;
   const used = new Set(data.decisions.map((decision) => decision.project ?? FOR_ALL));
@@ -319,8 +322,14 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
           tip: `Shows the decisions for ${project.name}. Press more than one to see them together.`,
           onToggle: () => ask({ ...query, projects: toggled(query.projects, project.id) }),
         })),
+        h(Choice, { key: "topics", label: "Topics", className: "chip--topic", on: topicsShown,
+          tip: "Shows the topics to narrow by. Pressed again, they close and no longer narrow.",
+          onToggle: () => {
+            setTopicsAsked(!topicsShown);
+            if (topicsShown && query.topics.length > 0) ask({ ...query, topics: [] });
+          } }),
       ]),
-      h("div", { className: "chips", role: "group", "aria-label": "Topics" }, topics.map((topic) => h(Choice, {
+      !topicsShown ? null : h("div", { className: "chips", role: "group", "aria-label": "Topics" }, topics.map((topic) => h(Choice, {
         key: topic, label: topic, className: "chip--topic", on: query.topics.includes(topic),
         tip: `Shows the decisions filed under "${topic}".`,
         onToggle: () => ask({ ...query, topics: toggled(query.topics, topic) }),

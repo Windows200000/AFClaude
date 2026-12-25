@@ -44,7 +44,7 @@ function Glance(props: { readonly data: NotesData; readonly clock: Clock }) {
       h("h2", null, note("span", say`What the last ${kw("run", "run")} got done.`, {}, "Last run")),
       note("p", `From ${formatFull(run.from, data.timeZone)} to ${formatFull(run.to, data.timeZone)}.`,
         { className: "glance-when" },
-        `${dayName(run.to, data.now, data.timeZone)}, ${clockTime(run.from, clock)} to ${clockTime(run.to, clock)}`),
+        `${dayName(run.from, data.now, data.timeZone)} ${clockTime(run.from, clock)} to ${clockTime(run.to, clock)}`),
       ...run.projects.map((item) => {
         const project = projectOf(data, item.project);
         return note("div", `What was done for ${nameOf(project)}${item.stuck === null ? "." : ", and what stopped."}`,
