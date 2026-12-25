@@ -2250,25 +2250,102 @@ select {
   text-decoration: line-through;
 }
 
-.cp-fixed {
+/* whose colours these are, and the switch for one's own: filled with the knob at the right while on */
+.cp-whose {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem 0.85rem;
-  margin: 0.4rem 0 0.6rem;
+  gap: 0.5rem 0.85rem;
+  margin-bottom: 0.4rem;
+}
+
+.cp-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 44px;
+  padding: 0 0.95rem 0 0.4rem;
+  border: 2px solid var(--accent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cp-knob {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--track);
+}
+
+.cp-knob::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+.cp-switch[aria-checked="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.cp-switch[aria-checked="true"] .cp-knob {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.cp-switch[aria-checked="true"] .cp-knob::after {
+  transform: translateX(20px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) :is(.cp-switch, .cp-knob, .cp-knob::after) {
+    transition: background-color 200ms ease, transform 200ms ease;
+  }
+}
+
+.cp-whose-text {
+  flex: 1 1 12rem;
   color: var(--muted);
   font-size: 13px;
 }
 
-.cp-fixed .tooltip {
-  align-items: center;
-  gap: 0.35rem;
+.cp-group {
+  margin: 0.6rem 0 0.35rem;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* one that may only be read: its name and code, nothing to press */
+.cp-project .cp-name:disabled {
+  padding-right: 0.75rem;
+  color: var(--fg);
+  cursor: default;
+}
+
+.cp-code {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  user-select: all;
 }
 
 .cp-history {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.5rem;
-  margin-left: auto;
+  margin: 0.4rem 0;
 }
 
 .cp-history .link-button {
@@ -2471,6 +2548,60 @@ select {
 .cp-checks h3 {
   width: 100%;
   margin: 0;
+}
+
+.cp-code-field {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.cp-input {
+  width: 8.5rem;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: ui-monospace, monospace;
+  font-size: 16px;
+}
+
+.cp-input[aria-invalid="true"] {
+  border-style: dashed;
+}
+
+/* its line is always there, so that nothing moves when it says something */
+.cp-code-note {
+  height: 1.3em;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cp-new {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dialog--wide {
+  width: min(44rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+/* stays in sight under the picker, which may be taller than the screen */
+.cp-new-buttons {
+  position: sticky;
+  bottom: -1.25rem;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding: 0.6rem 0;
+  background: var(--surface);
 }
 
 /* filled while on, only the border while off; --a and --b stand for what is checked */
