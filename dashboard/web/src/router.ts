@@ -169,3 +169,37 @@ export class Router {
     }
   }
 }
+
+/** An env whose moves are heard, also the shell's own, and which can be moved from outside the shell. */
+export interface GoingEnv extends NavigationEnv {
+  /** Goes to a page from outside the shell, which has its own router. */
+  go(path: string): void;
+}
+
+export function watchedEnv(env: NavigationEnv, seen: (view: ViewName, path: string) => void): GoingEnv {
+  const listeners = new Set<() => void>();
+  const moved = (): void => seen(resolve(env.pathname()), env.pathname());
+  return {
+    ...env,
+    pushState: (path) => {
+      env.pushState(path);
+      moved();
+    },
+    onPopState: (listener) => {
+      listeners.add(listener);
+      const stop = env.onPopState(() => {
+        moved();
+        listener();
+      });
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    },
+    go: (path) => {
+      env.pushState(path);
+      moved();
+      for (const listener of listeners) listener();
+    },
+  };
+}

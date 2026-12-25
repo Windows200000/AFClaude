@@ -644,8 +644,8 @@ class RealRows(DbCase):
 
     def test_route_by_role_matrix(self):
         for ep in self.ENDPOINTS_UNDER_TEST:
-            if ep.name == "picture":                                    # an item's id in the path, and its project:
-                continue                                                # test_dashboard_page_pictures
+            if "{" in ep.path:                                          # an item's id in the path, and its
+                continue                                                # project: the page's test_dashboard_page_*
             if ep.name.startswith("auth_") or ep.name in BODY_WRITES:   # a body, and sign-out ends the session:
                 continue                                                # the login, setup and machine registration tests
             for who in (*self.users, "nobody"):

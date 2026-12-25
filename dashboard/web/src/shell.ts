@@ -15,7 +15,7 @@ import { turnTheme } from "./themeTurn.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { storedTheme, type Theme } from "./theme.ts";
 import { note } from "./views/explain.ts";
-import { SettingsBoard, type BoardData, type TileName } from "./views/settingsBoard.ts";
+import { SettingsBoard, type BoardData, type BoardPage, type TileName } from "./views/settingsBoard.ts";
 import { PageHead, SettingsBack } from "./views/shapes.ts";
 import type { Role } from "./views/types.ts";
 
@@ -316,7 +316,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
     const tiles = TILES.filter((name) => mayOpen(nav.role, name)).map((name) => ({ name, label: VIEW_LABELS[name],
       tip: VIEW_TIPS[name], link: nav.link(name) }));
     return h("main", { className: "view", "data-view": view },
-      h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
+      views.boardPage?.(tiles) ?? h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
   }
   // every other view shows what it was given, under a plain heading until it draws its own (PageHead);
   // without it, a placeholder until 6c and phase 7 build it
@@ -347,6 +347,8 @@ export interface ShellProps {
   readonly colors?: ComponentChildren;
   /** What the tiles of the Settings board show. */
   readonly board?: BoardData;
+  /** Instead of it: the board drawn by what reads its data (data/settings.ts). */
+  readonly boardPage?: (pages: readonly BoardPage[]) => ComponentChildren;
   /** Chats in one; without it the stopped and the running ones below each other. */
   readonly chats?: ComponentChildren;
   readonly decisions?: ComponentChildren;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RequestCore, createClient, stateForError, type Transport } from "./client.ts";
+import { RequestCore, address, createClient, stateForError, type Transport } from "./client.ts";
 import type { JsonValue } from "./types.gen.ts";
 
 function fakeResponse(status: number, body: JsonValue): Response {
@@ -121,4 +121,12 @@ test("an answer without the API's error body: a proxy's page, or `health`'s 503"
   const health = await client.api.health(null);
   assert.equal(health.ok ? "ok" : health.code, "unavailable");
   assert.deepEqual(health.ok ? null : health.details, down);
+});
+
+test("path parameters are filled in, the others are the query; left out ones are not sent", () => {
+  assert.equal(address("/api/v1/decisions/{id}", { id: "D-1/2" }), "/api/v1/decisions/D-1%2F2");
+  assert.equal(address("/api/v1/decisions", { project: 3, q: "a b&c", before: null, limit: undefined }),
+    "/api/v1/decisions?project=3&q=a+b%26c");
+  assert.equal(address("/api/v1/me", {}), "/api/v1/me");
+  assert.throws(() => address("/api/v1/decisions/{id}", {}), /no value/);
 });
