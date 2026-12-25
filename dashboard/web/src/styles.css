@@ -5122,104 +5122,107 @@ a.pp-tile {
 .hours {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  max-width: 46rem;
+  gap: 0.6rem;
+  max-width: var(--column);
 }
 
 .hours h2 {
-  margin: 0 0 0.3rem;
+  margin: 0;
+  font-size: 1rem;
 }
 
 .hours p {
   margin: 0;
 }
 
-.hr-next p,
-.hr-exception,
-.hr-sum,
-.hr-reset p {
-  color: var(--muted);
-}
-
-/* as high with the word of the last change as without it (nothing moves under the reader) */
-.hr-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 0.8rem;
-  min-height: 44px;
-}
-
-.hours .hr-title h2 {
-  margin: 0;
-}
-
-.hr-done,
-.hr-problem {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  min-height: 44px;
-}
-
-.hr-problem,
-.hr-warn {
-  padding-left: 0.7rem;
-  border-left: 3px solid var(--status-warn);
+.hr-field {
+  --day: 44px;
+  --count: 44px;
 }
 
 .hr-axis {
-  position: relative;
-  height: 1.2rem;
+  height: 1.1rem;
+  margin: 0 calc(var(--count) + 4px) 0 calc(var(--day) + 4px);
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
-.hr-axis span {
+.hr-axis-line {
+  display: block;
+  position: relative;
+  height: 100%;
+}
+
+.hr-axis-line > span {
   position: absolute;
   left: var(--at);
 }
 
 .hr-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .hr-row {
-  padding: 0.35rem 0;
-  border-top: 1px solid var(--border);
-}
-
-.hr-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--day) minmax(0, 1fr) var(--count);
   align-items: center;
-  gap: 0.6rem;
+  gap: 4px;
+  height: 44px;
 }
 
-.chip.hr-day {
-  min-width: 4rem;
-  min-height: 36px;
+.hr-row > .tooltip {
+  display: flex;
 }
 
-:root[data-input="touch"] .hours .chip,
-:root[data-input="touch"] .hours .button,
-:root[data-input="touch"] .hours .link-button,
-:root[data-input="touch"] .hours select {
-  min-height: 44px;
-}
-
-.hr-words {
-  font-variant-numeric: tabular-nums;
+.hr-day,
+.hr-count {
+  width: 100%;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
 }
 
 .hr-count {
-  color: var(--muted);
+  border: 2px solid var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.hr-day {
+  --flow-fill: var(--accent);
+  --flow-ink: var(--on-accent);
+}
+
+.hr-row--tonight .hr-day {
+  font-weight: 700;
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .hr-line {
   position: relative;
-  height: 46px;
+  height: 44px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.hr-row--reached .hr-line {
+  background: var(--accent-soft);
+}
+
+.hr-row--dragging .hr-line {
+  user-select: none;
 }
 
 .hr-tick {
@@ -5234,31 +5237,33 @@ a.pp-tile {
   border-left: 2px dashed var(--muted);
 }
 
-.hr-busy,
-.hr-key--busy {
-  background: repeating-linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px);
+.hr-off {
+  position: absolute;
+  top: 50%;
+  left: 0.6rem;
+  translate: 0 -50%;
+  color: var(--muted);
+  font-size: 13px;
 }
 
+/* above the pieces, and seen through: it says "yours", and takes no finger */
 .hr-busy {
   position: absolute;
+  top: 0;
   bottom: 0;
   left: var(--at);
   width: var(--len);
-  height: 9px;
-}
-
-.hr-usual {
-  position: absolute;
-  inset: auto 0 0;
-  height: 9px;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg) 45%, transparent) 0 1.5px,
+    transparent 1.5px 8px);
+  pointer-events: none;
 }
 
 .hr-block {
   position: absolute;
-  top: 1px;
+  top: 2px;
+  bottom: 2px;
   left: var(--at);
   width: var(--len);
-  height: 34px;
 }
 
 .hr-block > .tooltip.hr-grab {
@@ -5268,44 +5273,67 @@ a.pp-tile {
 
 .hr-segments {
   display: flex;
-  gap: 3px;
+  gap: 2px;
   width: 100%;
   height: 100%;
   padding: 0;
   border: 0;
   background: transparent;
+  color: var(--on-accent);
+  font: inherit;
   cursor: grab;
-  /* a sideways drag is the block's, an upward one still scrolls the page */
+  /* a sideways drag is the pieces', an upward one still scrolls the page */
   touch-action: pan-y;
 }
 
 .hr-segment {
+  display: flex;
   flex: 1;
-  border-radius: 5px;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  container-type: inline-size;
+  overflow: hidden;
+  border-radius: 6px;
   background: var(--accent);
 }
 
-/* reaches past the block's end, so that a finger finds it without covering the block */
-/* for a finger as high as everything else to press; what is seen of it stays the same */
-:where([data-finger]) .hr-block > .tooltip.hr-grab {
-  height: 44px;
-  margin-top: -5px;
+.hr-times {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
 }
 
-:where([data-finger]) .hr-segments {
-  padding-block: 5px;
+.hr-to {
+  opacity: 0.85;
 }
 
+@container (min-width: 72px) {
+  .hr-times {
+    flex-direction: row;
+    gap: 0.25rem;
+    font-size: 13px;
+  }
+
+  .hr-to::before {
+    content: "– ";
+  }
+}
+
+/* reaches past the pieces' end, so that a finger finds it without covering them */
 .hr-block > .tooltip.hr-end-wrap {
   position: absolute;
-  top: -5px;
-  bottom: -5px;
-  left: calc(100% - 6px);
+  top: 0;
+  bottom: 0;
+  left: calc(100% - 8px);
 }
 
 .hr-end {
   position: relative;
-  width: 30px;
+  width: 28px;
   height: 100%;
   border: 0;
   background: transparent;
@@ -5316,58 +5344,135 @@ a.pp-tile {
 .hr-end::before {
   content: "";
   position: absolute;
-  top: 12px;
-  bottom: 12px;
-  left: 9px;
-  width: 6px;
-  border-inline: 2px solid var(--accent-text);
+  top: 11px;
+  bottom: 11px;
+  left: 10px;
+  width: 5px;
+  border-radius: 3px;
+  background: var(--accent-text);
 }
 
-.hr-row:not(.hr-row--reached) .hr-segment {
-  opacity: 0.6;
+/* tonight and the days that follow the finger at full strength, the others a step back */
+.hr-row:not(.hr-row--reached):not(.hr-row--tonight) .hr-segment {
+  opacity: 0.7;
 }
 
-.hr-row--dragging .hr-segments {
-  cursor: grabbing;
+.hours .hr-say {
+  min-height: 3em;
+  font-size: 1.1rem;
+  font-weight: 600;
 }
 
-.hr-legend {
+.hours .hr-say--warn,
+.hours .hr-warn {
+  color: var(--status-warn);
+}
+
+.hr-status {
+  min-height: 44px;
+}
+
+.hr-done,
+.hr-problem {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+}
+
+.hr-problem {
+  color: var(--status-warn);
+}
+
+.hr-seg,
+.hr-moves {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+}
+
+.hr-seg > .tooltip,
+.hr-moves > .tooltip {
+  display: flex;
+}
+
+.hours .hr-seg .chip,
+.hr-moves .button {
+  flex: 1;
+  min-height: 44px;
+  padding-inline: 0.3rem;
+}
+
+.hours > .tooltip {
+  display: flex;
+}
+
+.hr-better {
+  flex: 1;
+  min-height: 52px;
+  padding: 0.6rem 0.8rem;
+  border: 0;
+  border-radius: 10px;
+  background: var(--status-warn);
+  color: #17171f;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hours .hr-past {
+  color: var(--muted);
+}
+
+.hr-amount {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+}
+
+.hr-amount-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.hr-key {
-  display: inline-block;
-  width: 14px;
-  height: 10px;
-}
-
-.hr-key--work {
-  border-radius: 3px;
-  background: var(--accent);
-}
-
-.hr-editor,
-.hr-confirm {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.7rem;
-}
-
-.hr-editor {
-  padding-left: 0.8rem;
-  border-left: 3px solid var(--accent);
-}
-
-.hr-start {
-  display: flex;
-  align-items: end;
+  justify-content: space-between;
   gap: 0.5rem;
+}
+
+.hr-amount .hr-seg {
+  min-width: 13rem;
+}
+
+.hr-stepper {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hr-stepper .button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.hr-value {
+  min-width: 3.5rem;
+  font-size: 1.4rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.hr-figures summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent-text);
+  cursor: pointer;
+}
+
+.hr-figures p {
+  color: var(--muted);
 }
 
 .hr-time {
@@ -5379,7 +5484,7 @@ a.pp-tile {
 
 .hr-time select {
   max-width: 100%;
-  min-height: 36px;
+  min-height: 44px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
@@ -5388,20 +5493,18 @@ a.pp-tile {
 
 .hr-reset {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 0.5rem;
-  padding-top: 0.8rem;
-  border-top: 1px solid var(--border);
 }
 
-/* the block slides to its new place; held by a finger it follows at once */
+/* the pieces slide to their new place; held by a finger they follow at once */
 :root[data-motion="vivid"] .hr-row:not(.hr-row--dragging) .hr-block {
   transition: left 420ms cubic-bezier(0.34, 1.45, 0.5, 1), width 420ms cubic-bezier(0.34, 1.45, 0.5, 1);
 }
 
 :root[data-motion="minimal"] .hr-row:not(.hr-row--dragging) .hr-block {
-  transition: left 140ms ease, width 140ms ease;
+  transition: left 200ms ease, width 200ms ease;
 }
 
 /* ---- chats (views/chats.ts, 16_pages.md "Chats") ---------------------------- */
@@ -5812,11 +5915,6 @@ a.pp-tile {
 
 .hl-head button {
   min-width: 7.2rem;
-}
-
-/* "Only Mon" to "Only Sun" differ in width: "Every day" beside it stays where it is */
-.hr-editor [aria-label="Which days change"] > :first-child button {
-  min-width: 6.5rem;
 }
 
 .hl-failed {
