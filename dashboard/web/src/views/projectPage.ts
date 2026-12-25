@@ -14,11 +14,11 @@ import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts"
 import { PhaseTile, Subtasks } from "./overview.ts";
 import { Age, Field, themed, WhenText, type Clock } from "./parts.ts";
 import { Editable } from "./projectEdit.ts";
-import { forYou, standing, workingLine } from "./projectParts.ts";
-import { mayManage, progress, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
+import { standing, workingLine } from "./projectParts.ts";
+import { mayManage, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
   type Report } from "./projectTypes.ts";
 import type { LinkProps, ProjectsProps } from "./projects.ts";
-import { Block, BlockButton, Blocks, Chip, openOut } from "./shapes.ts";
+import { Block, BlockButton, Blocks, openOut } from "./shapes.ts";
 import { newestFirst, threadTimes } from "./types.ts";
 
 interface PageProps {
@@ -49,8 +49,6 @@ function Head(props: PageProps) {
   const { project, data, actions } = props;
   const manage = mayManage(data, project);
   const running = project.activity === "working" && !project.paused;
-  const { done, total } = progress(project.phases);
-  const asked = forYou(project);
   return h(Blocks, { kind: "column", className: "pp-head" }, h(Block, {
     project,
     name: project.name,
@@ -58,12 +56,9 @@ function Head(props: PageProps) {
     size: "large",
     look: project.paused ? "drained" : "full",
     marked: project.highlighted === true,
-    num: project.background !== null || total === 0 ? undefined : `${done}/${total}`,
-    status: asked === 0 && (manage || !project.paused) ? undefined : [
-      asked === 0 ? null : h(Chip, { key: "asked", tone: "wait", children: `${asked} for you` }),
-      manage || !project.paused ? null : h("span", { key: "paused" }, "Paused"),
-    ],
-    line: headLine(project),
+    // the one who can't switch it reads how it stands; what is asked stands below, to be answered
+    status: manage || !project.paused ? undefined : "Paused",
+    foot: headLine(project),
     beside: manage ? h(BlockButton, {
       label: project.paused ? "Paused" : "On",
       tip: project.paused ? "Paused: nothing new starts in this project. Press to let it go on."
@@ -132,7 +127,7 @@ function Plan(props: PageProps) {
   const panel = useId();
   if (project.phases.length === 0) return null;
   const shown = project.phases.find((phase) => phase.id === open && phase.subtasks.length > 0);
-  return h("section", { className: "pp-plan phases" }, [
+  return h("section", { className: "pp-plan" }, [
     h("div", { className: "phase-grid" }, project.phases.map((phase, index) => h(PhaseTile, {
       key: phase.id, phase, number: index + 1, open: shown?.id === phase.id, panel,
       onToggle: () => setOpen((current) => current === phase.id ? null : phase.id),

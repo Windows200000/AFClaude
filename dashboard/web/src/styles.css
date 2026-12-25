@@ -3617,15 +3617,22 @@ body:has(.welcome-pool) .preview-banner,
   border-radius: 12px;
 }
 
+/* at the top of the screen and in the browser's top layer, so nothing lies over it */
 .guide-caption {
-  max-width: min(260px, calc(100vw - 16px));
-  padding: 0.45rem 0.75rem;
+  inset: calc(env(safe-area-inset-top, 0px) + 8px) 0 auto;
+  width: fit-content;
+  max-width: min(300px, calc(100vw - 16px));
+  margin: 0 auto;
+  overflow: visible;
+  padding: 0.45rem 0.9rem;
   border: 2px solid var(--ring, var(--accent));
   border-radius: 14px;
   background: var(--bg);
   color: var(--fg);
-  font-size: 14px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
+  font-size: 15px;
   font-weight: 700;
+  text-align: center;
 }
 
 /* the gesture shown (guideShow.ts): points of no size on a layer over the window */
@@ -3648,58 +3655,64 @@ body:has(.welcome-pool) .preview-banner,
   inset: 0;
 }
 
-.guide-at,
-.guide-hand,
-.guide-arrow {
+.guide-at {
   top: 0;
   left: 0;
   width: 0;
   height: 0;
 }
 
-.guide-hand svg,
-.guide-arrow svg {
-  position: absolute;
-  overflow: visible;
-  filter: drop-shadow(0 4px 6px rgb(0 0 0 / 0.45));
-}
-
-.guide-hand path,
-.guide-arrow path {
-  fill: var(--fg);
-  stroke: var(--bg);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-  paint-order: stroke;
-}
-
-.guide-hand .guide-nail {
-  fill: color-mix(in srgb, var(--paint) 45%, var(--fg));
-  stroke: none;
-}
-
-.guide-hand {
+/* the drop: a square with one corner drawn out, turned so that the point is up. Its rim in the text's colour
+   keeps it apart from a tile of the same paint */
+.guide-show .guide-body {
+  top: -19px;
+  left: -19px;
+  width: 38px;
+  height: 38px;
   z-index: 1;
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 0.45));
+}
+
+.guide-drop {
+  inset: 0;
+  box-sizing: border-box;
+  border: 2.5px solid var(--fg);
+  rotate: 45deg;
+  background: radial-gradient(circle at 36% 38%, color-mix(in srgb, var(--paint) 35%, #fff) 0 9%, var(--paint) 30%);
+}
+
+/* lies on the thing under a drop that does not touch it */
+.guide-shadow {
+  top: -7px;
+  left: -16px;
+  width: 32px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.7);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--fg) 30%, transparent);
+  filter: blur(1.5px);
 }
 
 .guide-spot,
-.guide-trail {
-  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
-}
-
-.guide-spot {
-  inset: -19px auto auto -19px;
+.guide-ripple {
+  top: -19px;
+  left: -19px;
+  box-sizing: border-box;
   width: 38px;
   height: 38px;
-  background: var(--paint);
+  border-radius: 46% 54% 57% 43% / 55% 44% 56% 45%;
   opacity: 0;
 }
 
-.guide-trail {
-  inset: -13px auto auto -13px;
-  width: 26px;
-  height: 26px;
-  background: var(--paint);
+.guide-spot {
+  border: 1.5px solid var(--fg);
+  background: color-mix(in srgb, var(--paint) 70%, transparent);
+}
+
+/* the ring of paint a tap pushes out */
+.guide-ripple {
+  border: 5px solid var(--paint);
+  box-shadow: 0 0 0 1.5px var(--fg);
 }
 
 .guide-ghost {
@@ -6739,55 +6752,26 @@ a.pp-tile {
   overflow: visible;
 }
 
-.mk-edge {
-  overflow: hidden !important;
+/* what hangs out goes over the next thing's edge, not under it */
+.marked-host:has(> .mk[data-on="true"]) {
+  z-index: 1;
 }
 
-.mk-edge--top,
-.mk-edge--bottom {
-  left: 3px;
-  width: calc(100% - 6px);
-  height: 12px;
-}
+.mk-swell--top { bottom: 100%; }
+.mk-swell--bottom { top: 100%; transform: scaleY(-1); }
+.mk-swell--left { right: 100%; }
+.mk-swell--right { left: 100%; transform: scaleX(-1); }
 
-.mk-edge--left,
-.mk-edge--right {
-  top: 3px;
-  height: calc(100% - 6px);
-  width: 12px;
-}
-
-.mk-edge--top { top: -6px; }
-.mk-edge--bottom { bottom: -6px; }
-.mk-edge--left { left: -6px; }
-.mk-edge--right { right: -6px; }
-
-.mk-splat {
-  top: -19px;
-  right: -17px;
-  width: 40px;
-  height: 40px;
-}
-
-/* a run of paint: down from the lower edge, a bead at its end */
 .mk-run {
   top: calc(100% - 2px);
-  width: 5px;
-  height: var(--mk-long);
-  background: var(--p-fill, var(--accent));
-  border-radius: 0 0 3px 3px;
 }
 
-.mk-run::after {
-  content: "";
-  position: absolute;
-  bottom: -2px;
-  left: -1px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: inherit;
+.mk-splat {
+  top: -13px;
 }
+
+.mk-splat--left { left: -17px; }
+.mk-splat--right { right: -17px; }
 
 .mk-drop {
   border-radius: 50%;
@@ -6798,22 +6782,34 @@ a.pp-tile {
   opacity: 0;
 }
 
-/* vivid: the edges swell out, the runs grow down, the splat and the drops are thrown */
+/* vivid: the runs grow down, the splat and the drops are thrown, the swells come with them */
 :root[data-motion="vivid"] .mk > * {
-  transition: transform 420ms cubic-bezier(0.25, 1.5, 0.5, 1), height 620ms cubic-bezier(0.3, 0.7, 0.4, 1),
-    opacity 160ms;
+  transition: scale 480ms cubic-bezier(0.25, 1.5, 0.5, 1), clip-path 700ms cubic-bezier(0.3, 0.7, 0.4, 1),
+    opacity 200ms;
 }
 
-:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-edge--top, .mk-edge--bottom) { transform: scaleY(0.2); }
-:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-edge--left, .mk-edge--right) { transform: scaleX(0.2); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-splat { transform: scale(0.1) rotate(-60deg); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-drop { transform: translate(0, 8px) scale(0); }
-:root[data-motion="vivid"] .mk[data-on="false"] .mk-run { height: 0; }
-:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: 160ms; }
+:root[data-motion="vivid"] .mk-run { clip-path: inset(0 -10px -10px); }
+:root[data-motion="vivid"] .mk[data-on="false"] .mk-run { clip-path: inset(0 -10px 100%); }
+:root[data-motion="vivid"] .mk[data-on="false"] :is(.mk-splat, .mk-drop) { scale: 0.1; }
+:root[data-motion="vivid"] .mk[data-on="true"] .mk-run { transition-delay: 150ms; }
 :root[data-motion="vivid"] .mk[data-on="true"] .mk-drop { transition-delay: 90ms; }
 
 :root[data-motion="minimal"] .mk > * {
   transition: opacity var(--m-soft);
+}
+
+@starting-style {
+  :root:not([data-motion="off"]) .mk--fresh[data-on="true"] > * {
+    opacity: 0;
+  }
+
+  :root[data-motion="vivid"] .mk--fresh[data-on="true"] .mk-run {
+    clip-path: inset(0 -10px 100%);
+  }
+
+  :root[data-motion="vivid"] .mk--fresh[data-on="true"] :is(.mk-splat, .mk-drop) {
+    scale: 0.1;
+  }
 }
 
 /* ---- shapes (views/shapes.ts, 16_pages.md) --------------------------------- */
@@ -7232,7 +7228,8 @@ button.pr-chip {
 .pr-now {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 1.3rem;
+  padding-bottom: 0.3rem;
 }
 
 .pr-now h2 {
@@ -7242,7 +7239,7 @@ button.pr-chip {
 .pr-next {
   display: flex;
   flex-direction: column;
-  gap: 1.1rem;
+  gap: 1.5rem;
 }
 
 .pr-card {
@@ -7282,6 +7279,35 @@ button.pr-chip {
 .pr-row--phase,
 .pr-row--task {
   min-height: 2.9rem;
+}
+
+/* a marked one counts on top: here only its outline keeps the place */
+.pr-row[data-marked="true"] {
+  background: transparent;
+  color: var(--p-ink);
+  border: 0 solid var(--p);
+  border-inline-width: 2px;
+}
+
+.pr-row[data-marked="true"][data-first="true"] { border-top-width: 2px; }
+.pr-row[data-marked="true"][data-last="true"] { border-bottom-width: 2px; }
+.pr-row[data-marked="true"][data-first="false"]::after { background: var(--p); }
+
+.pr-row[data-marked="true"] .pr-mark {
+  --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
+  border-color: var(--p);
+}
+
+.pr-chip[aria-pressed="true"],
+span.pr-chip[data-marked="true"] {
+  background: transparent;
+  color: var(--p-ink);
+  box-shadow: inset 0 0 0 2px var(--p);
+}
+
+:root:not([data-motion="off"]) :is(.pr-row, .pr-chip) {
+  transition: background-color var(--m-soft), color var(--m-soft);
 }
 
 .pr-row[data-first="true"] {
@@ -7424,7 +7450,12 @@ button.pr-chip {
   cursor: grabbing;
 }
 
-.pr--dragging .pr-row--taken {
+/* no explanation over a list that is being dragged */
+.pr--dragging .tooltip-bubble {
+  visibility: hidden;
+}
+
+.pr--dragging .pr-list .pr-row--taken {
   z-index: 2;
   filter: drop-shadow(0 6px 10px rgb(0 0 0 / 45%));
 }
@@ -7454,7 +7485,7 @@ button.pr-chip {
 
 /* over the page's end, never in its way: the room for it is below the list */
 .pr {
-  padding-bottom: 4rem;
+  padding-bottom: 5.5rem;
 }
 
 .pr-undo {

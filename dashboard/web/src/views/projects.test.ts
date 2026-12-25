@@ -71,9 +71,7 @@ test("a guest may only look", () => {
   assert.ok(!list.includes("#/queue/new") && !seen(list).includes("Run"));
   for (const id of ["garden", "photos", "blog"]) {
     const html = page("guest", id);
-    for (const word of ["<textarea", "block-button", "Rename", "Change colour"]) {
-      assert.ok(!html.includes(word), `${id}: ${word}`);
-    }
+    for (const word of [/<textarea/, /block-button(?!s)/, /Rename/, /Change colour/]) assert.doesNotMatch(html, word, id);
   }
   assert.ok(!seen(page("guest", "new")).includes("Create project"));
 });

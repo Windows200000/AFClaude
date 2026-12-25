@@ -57,7 +57,19 @@ const homeProject = (id: string) => HOME.projects.find((project) => project.id =
 
 const GARDEN: ProjectInfo = {
   ...base, ...homeProject("garden"), activity: "working", about: "Plan what grows where in the vegetable beds, "
-    + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23,
+    + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23, highlighted: true,
+  lately: lately("garden", 1, ["The beds are drawn to scale", "Sowing months added for 40 plants",
+    "Watering reminders follow the weather", "Plant list sorted by family", "Photos can be added to a bed",
+    "Frost dates for the region", "Print view for the shed wall"]),
+  goals: goals("garden", [["Know what grows where", "done"], ["A reminder for every sowing", "doing"],
+    ["A plan for next year", "open"], ["Plant list", "done"], ["Beds on a map", "done"]]),
+  reports: [
+    report("garden-soil", "What grows well in clay soil", 3, "Most of the list copes well with clay if the beds "
+      + "are raised a little.", ["Beans, leeks and kale do well", "Carrots need a sandy bed"]),
+    report("garden-water", "Watering with a rain barrel", 9, "One barrel covers the two small beds in a dry week."),
+    report("garden-frost", "Frost dates", 16, "The last frost usually falls in the middle of April."),
+    report("garden-goals", "Goals and notes", 30, "The goals as they were written down at the start."),
+  ],
 };
 const RECIPES: ProjectInfo = {
   ...base, ...homeProject("recipes"), activity: "you", about: "The family's recipes in one place, with photos "
