@@ -27,7 +27,7 @@ import actions
 import store
 
 BUILDER = 1                         # the payload format's version (status_snapshot.builder)
-SECTIONS = ("usage", "next_run", "threshold", "runner")
+SECTIONS = ("usage", "next_run", "threshold", "runner", "eta")
 ACTOR = "runner:status_snapshot"
 SELF_JOB = "status_snapshot"        # runner.JOBS name: its own running row is not "a run going"
 
@@ -58,6 +58,14 @@ def _runner(qv, conn, now):
     return {"payload": {"automation": qv.automation_block(), "running": running, "heartbeat_at": beat}}
 
 
+def _eta(qv, conn, u, now):
+    """Every open stage's ETA (stage_eta.gather, the quickview's numbers); titles and projects are the DB's."""
+    import stage_eta
+    res = stage_eta.gather(conn, u, now, runs_path=qv.RUNS_FILE)
+    keys = ("id", "sessions", "source", "cum_sessions", "done_at", "eta_days", "eta", "this_week")
+    return {"payload": dict(qv.eta_summary(res), stages=[{k: st[k] for k in keys} for st in res["stages"]])}
+
+
 def build(conn, now):
     """-> {section: {"payload": dict} | {"error": text}} (actions.snapshot_put's `sections`). One
     section's failure (any exception in building it) is that section's error row; the others stay."""
@@ -81,6 +89,7 @@ def build(conn, now):
     section("next_run", lambda: _wrap(qv.next_run_block(u, now, d)))
     section("threshold", lambda: _wrap(qv.threshold_block(now, d)))
     section("runner", lambda: _runner(qv, conn, now))
+    section("eta", lambda: _eta(qv, conn, u, now))
     for name, sec in list(out.items()):      # the cap: an oversized payload is an error row too
         if "payload" in sec:
             n = len(json.dumps(sec["payload"], ensure_ascii=False, default=str).encode("utf-8"))

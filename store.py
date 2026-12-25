@@ -822,6 +822,11 @@ WHEN NEW.version IS OLD.version
 BEGIN UPDATE status_snapshot SET version = OLD.version + 1 WHERE section = NEW.section AND account_id = NEW.account_id; END;
 """
 
+# Seconds between two builds of a section (status_snapshot.py; the job itself runs every minute). A section not
+# listed is built every time. A reader calls a section older than three times its cadence stale.
+SNAPSHOT_DEFAULT_CADENCE = 60
+SNAPSHOT_CADENCE: dict[str, int] = {}
+
 # ---- the resident runner (phase 3a, docs/phase3a_plan.md §3.3; runner.py, written only through
 # actions.py: runner_job_set, run_begin, run_pid, run_end, runner.prune). Additive, no version bump.
 # runner_jobs: one row per job (its next due time and last outcome) plus the row 'runner' (the
