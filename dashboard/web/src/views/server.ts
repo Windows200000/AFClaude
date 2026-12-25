@@ -280,11 +280,11 @@ function Tiles(props: { readonly data: ServerState }) {
     h("span", { className: "tile-caption" }, caption), h("span", { className: "tile-value" }, value)]);
   return h("div", { className: "sv-server" }, [
     h("div", { className: "sv-tiles" }, [
-      tile("Free", sizeWords(disk), `Room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
+      tile("Free", sizeWords(disk), `So the server doesn't run full: the room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
       tile("Last copy", facts.backup.at === null ? "none" : formatAge(facts.backup.at, facts.now),
-        facts.backup.at === null ? "No daily copy has been made yet." : `The last good daily copy, ${
+        facts.backup.at === null ? "No daily copy has been made yet." : `So your data can come back: the last good daily copy, ${
           formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in General.`),
-      h(Tooltip, { text: "The version running here. Press for this server's name and folders.", control: true,
+      h(Tooltip, { text: "So you know what is running here. Press for this server's name and folders.", control: true,
         className: "sv-tile-wrap", children: h("button", { type: "button", className: "tile sv-tile", "aria-expanded": open ? "true" : "false",
           onClick: () => setOpen(!open) }, [h("span", { className: "tile-caption" }, "AFClaude"),
           h("span", { className: "tile-value" }, data.version)]) }),

@@ -255,7 +255,7 @@ function Rights(props: { readonly ctx: Ctx; readonly member: Member; readonly pr
   const blocked = grantBlock(data, member, project.id);
   const busy = data.job?.state === "running";
   return h("div", { ...themed("pl-panel", project), role: "group", "aria-label": project.name }, [
-    h("h3", null, note("span", `Their rights in ${project.name} only.`,
+    h("h3", null, note("span", `So you can change what they may do in ${project.name} only.`,
       project.highlighted === true ? themed(`pj-name${litClass(project)}`, project) : {},
       [project.name, litMark(project)])),
     blocked !== null ? h(Fragment, null, [
@@ -396,9 +396,9 @@ function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
   }
   return h("li", { className: "pl-member", "data-part": "", "data-member": member.id }, [
     h("div", { className: "pl-head" }, [
-      !owner ? note("span", "Someone with a part in a project you manage.", { className: "pl-who" }, name)
-        : h(Tooltip, { control: true, text: computer ? "Its name, key and ownership. Press to open or close."
-          : "Sign-in, ownership and removal. Press to open or close.",
+      !owner ? note("span", "So you know who shares a project you manage.", { className: "pl-who" }, name)
+        : h(Tooltip, { control: true, text: computer ? "To rename it, see its key or change who owns it. Press to open or close."
+          : "So you can manage who gets in: sign-in, ownership and removal. Press to open or close.",
         children: h("button", { type: "button", className: "pl-who", "aria-expanded": spot === "name" ? "true" : "false",
           onClick: () => toggle(ctx, member.id, "name") }, name) }),
       !waiting(member) ? null : h(Chip, { tone: "wait", tip: "They see nothing until you give them a project.",
@@ -547,7 +547,7 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
       ? muted("Only you so far.", "Invite someone to let them in; nobody gets in without it.") : null,
     !owner ? null : h("section", { className: "pl-computers" }, [
       h("div", { className: "pl-section" }, [
-        h("h2", null, note("span", "Claude Code on other machines that may use AFClaude, each with its own rights.", {},
+        h("h2", null, note("span", "So Claude Code on other machines can use AFClaude too, each with its own rights.", {},
           "Computers")),
         h(Tooltip, { control: true, text: "Gives a one-time code and the command to run there. You read what happens first.",
           children: h("button", { type: "button", className: "head-button",

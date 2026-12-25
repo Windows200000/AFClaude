@@ -224,7 +224,7 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
     line: STATE_WORDS[session.state],
     status: direct ? "Open ↗" : url === null ? "No link" : undefined,
     ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open,
-      tip: "What it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
+      tip: "So you can follow up: what it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
     children: [
       h(Tint, { key: "tint", status: session.state }),
       !open ? null : h("div", { key: "more", className: "ch-more" }, [
@@ -341,7 +341,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
       chats(open),
     ]),
     done.length === 0 ? null : h(Fold, { title: "Finished", count: done.length,
-      tip: "The chats whose work is over, the latest first.", children: chats(done) }),
+      tip: "To look back: chats whose work is over, the latest first.", children: chats(done) }),
     rules.length === 0 && (!owner || data.removed === null) ? null : h(Fold, { title: "Standing answers", count: rules.length,
       tip: "Your standing answers: they hold for every later stop, without asking.",
       children: h(Blocks, { kind: "column" }, [

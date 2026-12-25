@@ -270,15 +270,15 @@ function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
   return h("section", { className: "pp-more" }, [
     h("div", { className: "pp-tiles", ref: tiles, "data-one": true }, [
       project.lately.length === 0 ? null : drawer("lately", "Lately", String(project.lately.length),
-        "What was done, the newest first."),
+        "So you see what happened: what was done, the newest first."),
       project.goals.length === 0 ? null : drawer("goals", "Goals", `${goalsDone}/${project.goals.length}`,
         "What the project is meant to reach, and how much of it is."),
       project.reports.length === 0 ? null : drawer("reports", "Reports", String(project.reports.length),
-        "Longer write-ups and the project's other documents."),
+        "To read more: longer write-ups and the project's other documents."),
       project.suggestions.length === 0 ? null : drawer("suggestions", "Suggested by Claude",
         String(project.suggestions.length), "What Claude's helper chats suggest. Nothing happens until you answer."),
       h(Tooltip, {
-        key: "decisions", text: "Opens what was decided for this project, in the words used.", control: true,
+        key: "decisions", text: say`To see and change what holds here: this project's ${kw("decision", "decisions")}, in the words used.`, control: true,
         className: "pp-tile-wrap",
         children: h("a", { className: "pp-tile", href: decisions.href, onClick: (event: MouseEvent) => {
           const tile = event.currentTarget as Element;
@@ -302,7 +302,7 @@ function Where(props: PageProps) {
     control: true, children: h("button", { type: "button", className: quiet ? "button button--quiet" : "button",
       onClick: onPress }, label) });
   return h("div", { className: "pp-where" }, [
-    note("h3", "The server itself, or a space only this project has.", {}, "Where its chats run"),
+    note("h3", "So you decide how far its chats can reach: the server itself, or a space only this project has.", {}, "Where its chats run"),
     h(PlaceChoice, { value: place, onChoose: (next) => {
       if (next === "server" && newcomers.length > 0) return setAsking(true);
       setAsking(false);
@@ -340,7 +340,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   });
   return h("section", { className: "pp-settings" }, [
     h(Tooltip, {
-      text: manage ? "What this project is called and for, how it looks and who is in it."
+      text: manage ? "To change what this project is called and for, its colour and who is in it."
         : "What this project is for, and its colour.",
       control: true,
       className: "pp-line-wrap",

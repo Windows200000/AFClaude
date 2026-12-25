@@ -146,12 +146,12 @@ function Open(props: Listing & { readonly decision: Decision }) {
   const lines = related(data, decision);
   const from = data.decisions.find((item) => item.id === props.trail.at(-1));
   const facts: ComponentChildren[] = [
-    note("span", formatFull(decision.at, data.timeZone), {},
+    note("span", `So you know how old it is: decided ${formatFull(decision.at, data.timeZone)}.`, {},
       `Decided by ${decision.by.you ? "you" : decision.by.name} ${ago(decision.at, data.now)}`),
     decision.source === null ? null : h("span", null, decision.source),
-    decision.changed === null ? null : note("span", formatFull(decision.changed.at, data.timeZone), {},
+    decision.changed === null ? null : note("span", `So you know whether it is still as first said: changed ${formatFull(decision.changed.at, data.timeZone)}.`, {},
       `Changed by ${decision.changed.by} ${ago(decision.changed.at, data.now)}`),
-    decision.confirmed === null ? null : note("span", formatFull(decision.confirmed.at, data.timeZone), {},
+    decision.confirmed === null ? null : note("span", `So you know a yes was given: confirmed ${formatFull(decision.confirmed.at, data.timeZone)}.`, {},
       `Confirmed by ${decision.confirmed.by} ${ago(decision.confirmed.at, data.now)}`),
     decision.proposed ? h("span", null, "Waiting to be confirmed") : null,
     decision.status === null ? null : h("span", null, decision.status),

@@ -77,7 +77,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   chats: "So nothing is left lying: chats stopped at a limit to go on with, and the ones Claude is in.",
   decisions: say`To see and change what holds: each ${kw("decision", "decision")}, in your own words.`,
   settings: "Makes it yours: every setting of the install, and who may get in.",
-  general: "The many settings of how AFClaude works, for the whole install and each project.",
+  general: "So AFClaude works your way: every setting, for the whole install and each project.",
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
   colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
@@ -86,7 +86,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   host: "So your work survives: whether AFClaude is all right, its safety copies, and moving to another server.",
   audit: "So changes can be traced and taken back: every one made here, with who and when.",
   login: "Sign in to use the dashboard.",
-  setup: "The first steps after installing.",
+  setup: "So AFClaude can start: the first steps after installing.",
 };
 
 /** The main menu, and the phone's tab bar. */

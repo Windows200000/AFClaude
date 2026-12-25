@@ -446,7 +446,7 @@ export function PriorityPage(props: PriorityProps) {
 
   return h("div", { ref: root, className: `pr${drag !== null && drag.moved ? " pr--dragging" : ""}` }, [
     h("div", { className: "pr-head" }, [
-      note("h1", "In what order AFClaude works on your projects: from the top.", {}, "Priority"),
+      note("h1", "So the right thing comes first: AFClaude works from the top down.", {}, "Priority"),
       h(Tooltip, { text: "Back to the Projects page.", control: true,
         children: h("a", { className: "button button--quiet", ...props.link(null) }, "Projects") }),
       may ? h(Tooltip, { text: "Gives AFClaude something new to work on. It starts at the bottom of the list.",

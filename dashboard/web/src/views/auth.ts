@@ -125,8 +125,8 @@ export function SignIn(props: SignInProps) {
         busy: props.busy,
         onSend: (value) => props.onSignIn(value("username"), value("password")),
         children: [
-          h(Input, { label: "Name", tip: "The name of your sign-in, chosen when it was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
-          h(Input, { label: "Password", tip: "The password of your sign-in. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
+          h(Input, { label: "Name", tip: "So AFClaude knows who you are: the name chosen when your sign-in was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+          h(Input, { label: "Password", tip: "So only you get in: your password. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
             maxlength: MAX_PASSWORD_INPUT }),
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
           h(Submit, { text: "Sign in", tip: "Sends name and password; Enter does the same.", busy: props.busy }),
