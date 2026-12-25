@@ -1810,7 +1810,7 @@ class UsedByTheDriverTest(Base):
         super().on_oneoff(argv)
         if "afclaude.py" in argv and "setup" in argv:
             self.make_new_db()
-        if "tasks.py" in argv and "append" in argv:            # the failure alert, by the real tasks.py on the new database
+        if "tasks.py" in argv and ("append" in argv or "notice" in argv):            # the failure alert and notice, by the real tasks.py on the new database
             r = self.tasks(argv[argv.index("tasks.py") + 1:])
             self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -1836,6 +1836,7 @@ class UsedByTheDriverTest(Base):
     def test_a_failed_validation_can_be_rolled_back(self):
         self.go_failing_at("validate --part a")
         self.assertEqual(self.audit("doc.append"), ["runner:cutover"])
+        self.assertEqual(self.audit("notice.post_once"), ["runner:cutover"])               # the owner's notice is no use of the new install
         self.assertEqual(self.make().rollback(), 0, self.text())
 
     def test_after_the_services_start_a_rollback_works_and_an_owner_write_stops_it(self):

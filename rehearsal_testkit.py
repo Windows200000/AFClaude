@@ -419,7 +419,7 @@ def steps(st: Stage) -> None:
     import store
     lines: list[str] = []
     cut = c5e.Cutover(st.run, apply=True, new_root=NEW_ROOT, new_data=NEW_DATA, rundir=RUN + "/rundir", out=lines.append,
-                      alert=lambda *_a: None, push=lambda _t: None, old_checkout=st.checkout, task_manager="")
+                      alert=lambda *_a: None, push=lambda _t: "push sent to the phone", old_checkout=st.checkout, task_manager="")
     try:
         cut.derive()
         head = subprocess.run(["git", "-C", st.checkout, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
