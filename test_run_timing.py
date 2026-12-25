@@ -67,6 +67,20 @@ class RunStart(unittest.TestCase):
         self.assertEqual(p["rate"], 75.0)
         self.assertEqual(p["start"], S2 - timedelta(minutes=120))
 
+    def test_a_paced_run_does_not_pull_the_start_forward(self):
+        """Whole runs at 25 %/h (paced over their window) whose busiest hour made 40: the start goes by the 40,
+        the fill-up and the last stretch by the 25."""
+        rows = [{"start": f"2026-10-0{i}T21:00:00Z", "rate_pct_per_h": 25.0, "session_start_pct": 0.0,
+                 "trajectory": [[m, min(m, 60) * 40 / 60, 50.0] for m in range(0, 96, 5)]} for i in range(1, 4)]
+        p = plan(rows=rows)
+        self.assertAlmostEqual(p["rate"], 40.0)
+        self.assertIn("busiest hour, median of the last 3 runs", p["reason"])
+        self.assertEqual(p["start"], S2 - timedelta(minutes=225))
+        self.assertEqual(plan(rows=[dict(r, trajectory=[]) for r in rows])["start"], NIGHT)     # nothing measured: as before
+        self.assertEqual(fillup.plan(S2, 95.0, rows, 1.1, 0.1)["rate"], 25.0)
+        pace = fillup.last_stretch_pace(now=NIGHT, weekly_pct=90.0, weekly_reset=S2, target=99, ratio=0.1, rows=rows)
+        self.assertEqual(pace["run_rate"], 25.0)
+
     def test_never_before_the_window_start_or_now(self):
         self.assertEqual(plan(factor=5.0)["start"], NIGHT)
         self.assertEqual(plan(factor=0)["start"], NIGHT)                 # 0: at the session-window start

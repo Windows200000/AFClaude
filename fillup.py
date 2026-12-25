@@ -36,6 +36,7 @@ night". The gate (D-141) still decides WHETHER a session window runs; run_start(
     remaining  = the session % the run can use before the session window's end: 100 - session % of
                  a live session window that lasts to that end, else 100 (a fresh one opens with the
                  run), at most the run's weekly budget / the session-to-week ratio
+    rate       = start_rate: the busy fill rate, else (no run of an hour measured yet) fill_rate
     start      = window end - remaining / rate x run_start_factor (default 1.5), not before the
                  session-window start or now (factor 0: at the session-window start, as before)
 chained() says whether the next start follows a run immediately (D-274's "2 runs in same night"):
@@ -51,7 +52,10 @@ continue message and --decide, and the task-manager throttles its worker load by
 
 The busy fill rate (busy_rate) answers another question than fill_rate: how fast a window fills while many
 workers run. fill_rate takes whole runs, with their pauses and the pacing that spreads a run over its window on
-purpose (D-309); busy_rate takes each run's best 60 minutes (best_hour). The dashboard shows it.
+purpose (D-309); busy_rate takes each run's best 60 minutes (best_hour). The dashboard shows it, and run_start
+times the normal runs by it (start_rate; the owner, 25.12.: "Definitely start later"). The fill-up and the last
+stretch's pace keep fill_rate: the few % of a fill-up are one short stretch that begins with the context's re-read,
+and last_stretch_pace compares with a typical whole run.
 """
 from __future__ import annotations
 
@@ -123,7 +127,7 @@ def test_key(reset: datetime) -> str:
 def fill_rate(rows: Sequence[Any], n: int = RECENT_RUNS) -> tuple[float, str]:
     """-> (session-%/h, source): the median rate of the last n runs that have one, else DEFAULT_RATE. The
     runs started in chat don't count (docs/chat_run_plan.md step 3): the owner's orders set how much works
-    at once, and this rate also times the starts of AFClaude's own runs (run_start) and the last stretch. A
+    at once, and this rate also times the fill-up and paces the last stretch. A
     sprint's runs don't either (D-403, sprint plan §3.7: not a night run's pace)."""
     rated = [r for r in rows if isinstance(r, dict) and not chat_run.is_chat(r) and r.get("kind") != "sprint"
              and (_num(r.get("rate_pct_per_h")) or 0) > 0]
@@ -197,6 +201,14 @@ def busy_rate(rows: Sequence[Any], n: int = RECENT_RUNS) -> tuple[Optional[float
             if len(best) == n:
                 break
     return (float(statistics.median(best)) if best else None), len(best)
+
+
+def start_rate(rows: Sequence[Any]) -> tuple[float, str]:
+    """-> (session-%/h, source) for run_start: busy_rate, else fill_rate. A run paced over its window (D-309)
+    measures the pacing, not how fast it could fill: with fill_rate, x 1.5 was longer than the window and no run
+    ever started late (D-274)."""
+    busy, n = busy_rate(rows)
+    return fill_rate(rows) if busy is None else (busy, f"busiest hour, median of the last {n} runs")
 
 
 def fill_time(remaining: float, rate: float) -> timedelta:
@@ -354,7 +366,7 @@ def run_start(*, now: datetime, window_start: datetime, window_end: datetime, se
         remaining, src = 100.0, "a fresh session window"
     if headroom is not None and ratio and ratio > 0 and headroom / ratio < remaining:
         remaining, src = max(headroom / ratio, 0.0), "the run's weekly budget"
-    rate, rate_src = fill_rate(rows)
+    rate, rate_src = start_rate(rows)
     t = fill_time(remaining, rate)
     start = max(window_end - t * factor, window_start, now) if factor > 0 else max(window_start, now)
     return {"start": start, "end": window_end, "remaining": remaining, "src": src, "rate": rate,
