@@ -39,6 +39,9 @@
   --edge: var(--accent);
   /* AFClaude's own colour, also inside a project's or a step's (D-470) */
   --app: var(--accent);
+  /* every page: the same left edge, beside the menu, and no wider than this; one column of reading or of rows */
+  --page: 1100px;
+  --column: 46rem;
 }
 
 /* light only when the reader switched (D-443): the system's setting is not asked */
@@ -338,6 +341,7 @@ sup {
 .view {
   flex: 1;
   min-width: 0;
+  max-width: calc(var(--page) + 2rem);
   padding: 1rem;
 }
 
@@ -586,8 +590,6 @@ h3 {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
-  max-width: 1100px;
-  margin: 0 auto;
 }
 
 .home-top,
@@ -1296,8 +1298,7 @@ h3 {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  max-width: 640px;
-  margin: 0 auto;
+  max-width: var(--column);
 }
 
 /* ---- tooltip (D-230): instant, in the colour of what it explains ----------- */
@@ -1488,10 +1489,6 @@ button {
 }
 
 /* ---- project settings ------------------------------------------------------ */
-
-.project-settings {
-  max-width: 1040px;
-}
 
 .project-settings > h2 {
   margin-bottom: 0.8rem;
@@ -2023,7 +2020,7 @@ select {
 .account {
   display: flex;
   flex-direction: column;
-  max-width: 34rem;
+  max-width: var(--column);
 }
 
 .account-part {
@@ -4100,7 +4097,7 @@ button.pill::before {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  max-width: 46rem;
+  max-width: var(--column);
 }
 
 .decisions ul,
@@ -4585,18 +4582,12 @@ button.pill::before {
 
 /* ---- Projects: the list and a project's page -------------------------------- */
 
-.pj {
-  max-width: 1000px;
-  margin: 0 auto;
-}
-
 .pj-list-view,
 .pj-new-form {
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  max-width: 640px;
-  margin: 0 auto;
+  max-width: var(--column);
 }
 
 .pj-first {
@@ -4846,6 +4837,12 @@ a.pj-new {
 
 .pj-edit-box {
   flex: 1 1 100%;
+}
+
+/* a name's box takes the name's own line, with its buttons beside it: nothing below moves */
+.pj-title .pj-edit-box {
+  flex: 1 1 10rem;
+  max-width: 30rem;
 }
 
 .tooltip.pj-edit-box > input,

@@ -38,9 +38,12 @@ screen can say what it is for.
 ### Shape
 
 - S1. No box in a box (D-442). Separate with space and a line, such as one line on the left (D-445).
-- S2. A choice is a button: filled = on, only the border = off. No checkbox or radio dot.
+- S2. A choice is a button: filled = on, only the border = off. No checkbox or radio dot. A yes or no beside a button that
+  goes on has a tick and its own shape, so that the two are never mistaken (`Check` in `views/forms.ts`).
 - S3. The fill is the colour of what it stands for: the project, the state, the colour check.
 - S4. Little on screen: simple numbers, short durations, important first, minor collapsed, no filler (D-230, D-297).
+- S5. Every page starts at the same left edge, right beside the menu, and is at most `--page` wide; one column of
+  text or rows is at most `--column` wide. No page is centred (sign-in and set-up, which have no menu, are).
 
 ### Movement
 
@@ -113,6 +116,7 @@ screen can say what it is for.
 | A project's name tag, a heading, a time | `ProjectTag`, `Heading`, `Age` in `views/parts.ts` |
 | A status colour | `statusClass()` (`theme.ts`), CSS `--status-*` |
 | Changeable colours per reader | `rolesSeen()`, `projectsSeen()`, `useRoleColors()`, `mayEditShared()` (`palette.ts`) |
+| What a role may do for everyone | `mayDo()` and `ROLE_PERMISSIONS` (`views/types.ts`) |
 | Pick or suggest a colour | `ColorPicker` (`colorPicker.ts`), `suggest()` (`colorMath.ts`), `NewProjectColor` |
 | A button that stays filled | class `flow` plus `aria-pressed` or `data-on`, fill in `--flow-fill`; `flow.ts` watches |
 | Two colours as fill and border | class `flow flow--edged` with `--flow-fill` and `--flow-edge` (hard edges, C7) |
@@ -122,6 +126,7 @@ screen can say what it is for.
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
 | A tooltip on a control | `Tooltip` with `control: true` and `text` (`components/tooltip.ts`) |
+| A tooltip that stands for a whole project | class `tip-project` on it: it wears the project's colour, not a state's |
 | A tooltip on something read | `note()` or `around()` (`views/explain.ts`) |
 | Marked words | `say` and `kw()`, entries in `GLOSSARY` (`glossary.ts`) |
 | Explanation of a whole area | a row in `AREAS` (`components/areas.ts`) |
@@ -158,7 +163,8 @@ Sessions, Server, History, Sign in, Set up, every dialog and menu, the top bar a
 12. Are marked words reachable, ending and uncut (E4, E5, E6)?
 13. Box on top, latest first, subtle bubbles (F1, F2)? Paperclip inside every box, on the right (F3)?
 14. Does every refusal leave a notice with a next step (F4), and every unadvised value say why (F5)?
-15. Does nothing stick out or get cut off at 390 px, bubbles and menus included?
+15. Does nothing stick out or get cut off at 390 px, bubbles and menus included? Does the page start beside the menu at
+    1280 px and wider (S5)?
 
 ## Tried and rejected: do not do again
 
