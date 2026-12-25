@@ -24,7 +24,6 @@ sent and the next pass looks again (the preflight never touches a busy session e
 A thread whose child has exited (keepalive.RC_EXITED) is not handled here: only a message from the
 app re-serves it, so the dispatcher leaves it to the owner ("continue it from the app").
 """
-import glob
 import json
 import os
 import re
@@ -59,7 +58,7 @@ def thread_entry(session_id):
     """The registry entry (+ "pid", "argv") of the live rc-server thread child holding
     `session_id`, read now. RcError: no entry, no live child, several, or not an rc thread."""
     found = []
-    for path in glob.glob(os.path.join(ka.sessions_dir(), "*.json")):
+    for path in ka.registry_files():
         try:
             with open(path) as fh:
                 d = json.load(fh)

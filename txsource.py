@@ -38,6 +38,11 @@ listing() / sessions_dir() cover all of them; each transcript path remembers the
 read from that one; the same path in two dirs raises (D-235), and a session whose row names a dir is looked up in that
 dir only. With no such row the behaviour is the single-dir one it always was.
 
+The host's own commands (mount mode) follow the same rule on the files themselves (the "local files" section): the dir
+the session's row names, and only that one; without one the default dir, then the other dirs that rows name. The database
+says which dirs count, never the caller's environment: a session proves the owner's words with its own transcript
+(owner_words.py) and must not choose where that is read from.
+
 A transcript path a reader holds may be the host's own form (the DB keeps `sessions.path` that way, inbox verify
 entries stored before the switch too): refresh_path maps a path below the host's projects dir to its mirror and
 returns the local path to open; a transcript path that is neither raises (bridge mode never reads the mount).
@@ -46,12 +51,13 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import glob
 import json
 import os
 import re
 import stat
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 import host
 
@@ -115,6 +121,30 @@ def config_id() -> str:
     return os.environ.get("AFCLAUDE_READ_CONFIG", "").strip() or "default"
 
 
+def row_config_dirs() -> list[str]:
+    """The Claude config dirs other than the default that session rows name (driven_sessions.config_dir), sorted."""
+    import store
+    conn = store.connect()
+    try:
+        return sorted(r[0] for r in conn.execute("SELECT DISTINCT config_dir FROM driven_sessions WHERE "
+                                                 "config_dir IS NOT NULL AND config_dir<>'default'"))
+    finally:
+        conn.close()
+
+
+def row_config_dir(session_id: str) -> Optional[str]:
+    """The Claude config dir the session's row names (an absolute path, or `default`), None without a row or a dir in it.
+    Both modes ask here which dir a session is read from."""
+    import store
+    conn = store.connect()
+    try:
+        row = store.get_driven_session(conn, session_id)
+    finally:
+        conn.close()
+    cdir = row.get("config_dir") if row else None
+    return None if cdir is None else str(cdir)
+
+
 def extra_config_dirs() -> dict[str, str]:
     """{absolute path: the kit's config id} of the config dirs other than the default that session rows name
     (driven_sessions.config_dir), mapped through host.json's `config_dirs`. No such row: {} and no bridge call. A row
@@ -122,13 +152,7 @@ def extra_config_dirs() -> dict[str, str]:
     global _extra
     if _extra is not None and time.monotonic() - _extra[0] <= EXTRA_TTL:
         return _extra[1]
-    import store
-    conn = store.connect()
-    try:
-        paths = sorted(r[0] for r in conn.execute("SELECT DISTINCT config_dir FROM driven_sessions WHERE "
-                                                  "config_dir IS NOT NULL AND config_dir<>'default'"))
-    finally:
-        conn.close()
+    paths = row_config_dirs()
     out: dict[str, str] = {}
     if paths:
         run: Callable[..., Any] = getattr(host, "host_config")
@@ -151,13 +175,7 @@ def config_ids() -> list[str]:
 def config_id_for_session(session_id: str) -> Optional[str]:
     """The kit's config id of the dir the session's row names (the default id for `default`), or None when the
     session has no row or no dir stored (a row from before 5d X1: searched in every dir)."""
-    import store
-    conn = store.connect()
-    try:
-        row = store.get_driven_session(conn, session_id)
-    finally:
-        conn.close()
-    cdir = row.get("config_dir") if row else None
+    cdir = row_config_dir(session_id)
     if cdir is None:
         return None
     if cdir == "default":
@@ -250,7 +268,7 @@ def scan_listing(base: str, top_level_only: bool) -> dict[str, int]:
     (top_level_only: the main transcripts, one per session: deciding_mains, as stalled.py scans). `base` is the
     path string the scan stores in its state (the host's projects dir), never opened in bridge mode. Always a fresh listing."""
     files = listing(0)
-    rels = deciding_mains(files) if top_level_only else list(files)
+    rels = deciding_mains(files, _rel_cfg, config_id_for_session) if top_level_only else list(files)
     return {os.path.join(base, *r.split("/")): files[r][0] for r in rels}
 
 
@@ -265,9 +283,11 @@ def newest_copies(files: dict[str, tuple[int, float]]) -> list[str]:
     return sorted(best.values())
 
 
-def deciding_mains(files: dict[str, tuple[int, float]]) -> list[str]:
+def deciding_mains(files: dict[str, tuple[int, float]], where: Mapping[str, str],
+                   named: Callable[[str], Optional[str]]) -> list[str]:
     """The one main transcript per session of the listing `files` that says what the session does: the copy in the
-    config dir its row names (as session_mains), several there or none: newest_copies. A scan with one state per
+    config dir its row names (as session_mains), several there or none: newest_copies. `where`: the config dir each file
+    is in, `named`: the one a session's row names (kit ids in bridge mode, paths in mount mode). A scan with one state per
     session would otherwise read every copy again on each pass, each overwriting the other's offset."""
     copies: dict[str, dict[str, tuple[int, float]]] = {}
     for rel, meta in files.items():
@@ -276,8 +296,8 @@ def deciding_mains(files: dict[str, tuple[int, float]]) -> list[str]:
     out: list[str] = []
     for name, group in copies.items():
         if len(group) > 1:
-            only = config_id_for_session(name[:-len(".jsonl")])
-            group = {r: m for r, m in group.items() if _rel_cfg.get(r) == only} or group
+            only = named(name[:-len(".jsonl")])
+            group = {r: m for r, m in group.items() if where.get(r) == only} or group
         out += newest_copies(group)
     return sorted(out)
 
@@ -615,6 +635,86 @@ def sessions_dir() -> str:
             os.unlink(os.path.join(path, name))
     _sessions_at = time.monotonic()
     return path
+
+
+# ------------------------------------------------------------------ the local files (mount mode)
+
+def _local_dir(config_dir: str, sub: str) -> str:
+    """<config_dir>/<sub> of a dir a session row names. One that is not there raises (as one host.json does not list does in
+    bridge mode, D-235): its sessions would silently count as having no transcript."""
+    if not os.path.isdir(config_dir):
+        raise TxError(f"a session row names the config dir {config_dir!r}, which can't be read here")
+    return os.path.join(config_dir, sub)
+
+
+def _local_roots(default: str, sub: str) -> Iterator[tuple[str, str]]:
+    """(config dir, its `sub` directory): the default one (`default`, the caller's PROJECTS_DIR / SESSIONS_DIR) first, then
+    those of the other dirs session rows name."""
+    yield "default", default
+    for d in row_config_dirs():
+        yield d, _local_dir(d, sub)
+
+
+def local_projects(session_id: str, default: str) -> str:
+    """The projects dir the session is read from: the one of the config dir its row names. Without one (a session started by
+    hand, or cleared a moment ago) the first of _local_roots that has its main transcript, else `default`."""
+    named = row_config_dir(session_id)
+    if named is not None:
+        return default if named == "default" else _local_dir(named, "projects")
+    return next((root for _d, root in _local_roots(default, "projects")
+                 if glob.glob(os.path.join(root, "*", f"{session_id}.jsonl"))), default)
+
+
+def local_mains(session_id: str, default: str) -> list[str]:
+    """session_mains on the local files: the paths of the session's main transcripts, sorted."""
+    return sorted(glob.glob(os.path.join(local_projects(session_id, default), "*", f"{session_id}.jsonl")))
+
+
+def local_scan(base: str, top_level_only: bool, other_dirs: bool = True) -> dict[str, str]:
+    """scan_listing on the local files: {the path below `base` the scan stores, as in bridge mode: the file to open}, so a
+    scan by hand and the runner's keep one state. other_dirs=False: `base` is a directory the caller chose, only it is read."""
+    files: dict[str, tuple[int, float]] = {}
+    where: dict[str, str] = {}
+    real: dict[str, str] = {}
+    for cdir, root in _local_roots(base, "projects") if other_dirs else [("default", base)]:
+        for path in glob.glob(os.path.join(root, *(("*",) if top_level_only else ("**",)), "*.jsonl"), recursive=True):
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            try:
+                st = os.stat(path)
+            except OSError:              # gone since the glob
+                continue
+            if rel in where:
+                raise TxError(f"the transcript {rel!r} is in two Claude config dirs ({where[rel]!r} and {cdir!r}): "
+                              "a reader could not tell which one is the session's")
+            files[rel], where[rel], real[rel] = (st.st_size, st.st_mtime), cdir, path
+    rels = deciding_mains(files, where, row_config_dir) if top_level_only else list(files)
+    return {os.path.join(base, *r.split("/")): real[r] for r in rels}
+
+
+def local_path(path: str, default: str) -> str:
+    """The file behind a stored transcript path: a scan names every transcript below the default projects dir `default`
+    (sessions.path), also one that is in another config dir. `path` itself when it exists or is nowhere."""
+    if os.path.exists(path) or not os.path.abspath(path).startswith(os.path.abspath(default) + os.sep):
+        return path
+    rel = os.path.relpath(path, default)
+    return next((p for _d, root in _local_roots(default, "projects") for p in [os.path.join(root, rel)]
+                 if os.path.exists(p)), path)
+
+
+def local_registry(default: str) -> list[str]:
+    """The running-session registry's files (<pid>.json) of every config dir in use; of one pid in two dirs the newer
+    file, as sessions_dir() has it in bridge mode."""
+    newest: dict[str, tuple[float, str]] = {}
+    for _d, root in _local_roots(default, "sessions"):
+        for path in glob.glob(os.path.join(root, "*.json")):
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:              # the process ended meanwhile
+                continue
+            name = os.path.basename(path)
+            if name not in newest or mtime >= newest[name][0]:
+                newest[name] = (mtime, path)
+    return sorted(p for _m, p in newest.values())
 
 
 # ------------------------------------------------------------------ the project docs

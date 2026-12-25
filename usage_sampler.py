@@ -46,7 +46,6 @@ weekly-reset `at` jobs, the run rows, a Haiku call) still saves the state (else 
 count the activity twice), then raises the error. No degraded fallbacks, no swallowed exceptions.
 """
 import argparse
-import glob
 import json
 import os
 import re
@@ -405,15 +404,16 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
     now = now_utc()
     rebase_offsets(offsets)
     sizes = txsource.scan_listing(PROJECTS, False) if txsource.bridge_on() else None
-    paths = list(sizes) if sizes is not None else glob.glob(os.path.join(PROJECTS, "**", "*.jsonl"), recursive=True)
+    local = {} if sizes is not None else txsource.local_scan(PROJECTS, False)
+    paths = list(local if sizes is None else sizes)
     if only:
         times = {os.path.join(PROJECTS, *r.split("/")): m for r, (_s, m) in txsource.listing().items()} if sizes is not None \
-            else {p: os.path.getmtime(p) for p in paths}
+            else {p: os.path.getmtime(f) for p, f in local.items()}
         now, cut = _ts(only[1]), _ts(only[0])
         paths = [p for p in paths if times.get(p, 0) >= int(cut.timestamp())]
     for path in sorted(paths, key=lambda p: (session_of(p)[1], p)):
         try:
-            size = sizes[path] if sizes is not None else os.path.getsize(path)
+            size = sizes[path] if sizes is not None else os.path.getsize(local[path])
         except OSError:
             continue
         off = offsets.get(path, 0)
@@ -426,7 +426,7 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
         if sizes is not None:
             chunk = txsource.read_scan_chunk(PROJECTS, path, off, size)
         else:
-            with open(path, "rb") as fh:
+            with open(local[path], "rb") as fh:
                 fh.seek(off)
                 chunk = fh.read(size - off)
         # only consume complete lines

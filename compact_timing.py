@@ -647,8 +647,8 @@ def context_block(path: Optional[str], now: datetime, m: Optional[Mapping[str, A
 
 def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[tuple[str, Optional[float]]]:
     """[(local path, mtime or None)] of the transcripts to read: every one under `projects_dir` (main sessions and
-    subagents), or the `main_session`'s main transcripts. Mount mode: `glob`, no mtime (the caller takes
-    getmtime). AFCLAUDE_READERS=bridge (txsource.py): the host's files, sorted, with the mtime of one listing and
+    subagents), or the `main_session`'s main transcripts. Mount mode: the local files, for the default projects
+    dir with the other config dirs in use (txsource.local_scan), no mtime (the caller takes getmtime). AFCLAUDE_READERS=bridge (txsource.py): the host's files, sorted, with the mtime of one listing and
     the mirror path (the reader's _iter_entries brings it up to date); a bridge failure raises TxError, never
     fewer files (D-235), and an explicit other projects dir raises (it would answer an empty scan once the
     mounts are gone)."""
@@ -656,6 +656,10 @@ def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[
         lst = txsource.listing()
         rels = txsource.session_mains(main_session) if main_session else sorted(lst)
         return [(txsource.mirror_path(r), lst[r][1]) for r in rels]
+    if os.path.normpath(projects_dir) == os.path.normpath(txsource.host_projects_dir()):
+        found = txsource.local_mains(main_session, projects_dir) if main_session else \
+            sorted(txsource.local_scan(projects_dir, False).values())
+        return [(p, None) for p in found]
     if main_session:
         return [(p, None) for p in glob.glob(os.path.join(projects_dir, "*", f"{main_session}.jsonl"))]
     return [(p, None) for p in glob.glob(os.path.join(projects_dir, "**", "*.jsonl"), recursive=True)]

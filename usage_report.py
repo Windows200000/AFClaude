@@ -103,7 +103,7 @@ def main_transcripts(session_id, since=None):
         rels = sorted(r for sid in ids for r in txsource.session_mains(sid))
         lst = txsource.listing()
         return [txsource.mirror(r) for r in _touched(rels, since, lambda r: lst.get(r, (0, 0.0))[1])]
-    return _touched(sorted(f for sid in ids for f in glob.glob(os.path.join(ka.PROJECTS_DIR, "*", f"{sid}.jsonl"))),
+    return _touched(sorted(f for sid in ids for f in txsource.local_mains(sid, ka.PROJECTS_DIR)),
                     since, os.path.getmtime)
 
 
@@ -118,8 +118,8 @@ def subagent_files(session_id, since=None):
             lst = txsource.listing()
             found = [txsource.mirror(r) for r in _touched(rels, since, lambda r: lst.get(r, (0, 0.0))[1])]
         else:
-            found = _touched(glob.glob(os.path.join(ka.PROJECTS_DIR, "*", sid, "subagents", "agent-*.jsonl")),
-                             since, os.path.getmtime)
+            found = _touched(glob.glob(os.path.join(txsource.local_projects(sid, ka.PROJECTS_DIR), "*", sid, "subagents",
+                                                    "agent-*.jsonl")), since, os.path.getmtime)
         for f in found:
             base = os.path.basename(f)
             agent_id = base[len("agent-"):-len(".jsonl")]
@@ -142,7 +142,7 @@ def load_meta(session_id, agent_id):
                     continue
         return {}
     for f in (f for sid in session_ids(session_id)
-              for f in glob.glob(os.path.join(ka.PROJECTS_DIR, "*", sid, "subagents",
+              for f in glob.glob(os.path.join(txsource.local_projects(sid, ka.PROJECTS_DIR), "*", sid, "subagents",
                                               f"agent-{agent_id}.meta.json"))):
         # a file that is there but unreadable or not a JSON object raises (D-235), as bridge mode does; only a
         # missing file (older agents have none) is "no description"
