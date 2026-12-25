@@ -115,11 +115,11 @@ page for, never from the fields the server has.
   next. Plain words (D-263), no colour names (people change colours): name the thing or its state.
 - E4. A word that needs explaining is marked with `kw`, not found by searching. Its entry has a purpose and a "how",
   and may mark further words, never one that leads back (D-465).
-- E5. At most 5 marked words show at once, the text's own and those opened from it. Every chain ends and nothing is
-  cut off; a text that is too long is written again. `npm test` checks all of this (D-465).
-- E6. A marked word opens in the same bubble, on the far side from the finger or pointer, so nothing already read
-  moves. Resting on it opens it, passing over does not. Such a bubble stays when let go of; a tap elsewhere or a
-  shake closes it. With the keyboard, down opens the next word and up takes the last one back.
+- E5. At most 5 marked words show at once, the text's own and those their explanations use. Every chain ends and
+  nothing is cut off; a text that is too long with its explanations is written again. `npm test` checks all of this.
+- E6. The explanations of the marked words are always there, under the text in the same bubble, each word in its
+  colour; nothing opens by tapping. A hint closes the moment the finger lifts, with no exception; a mouse's when the
+  pointer leaves; either on a shake (D-550).
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.
 - E8. The "?" starts a short guide the reader does themselves; each step waits long enough for a fast reader. It shows what to

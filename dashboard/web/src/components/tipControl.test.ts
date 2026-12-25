@@ -118,7 +118,6 @@ function setup(t: TestContext) {
   const log: string[] = [];
   let selected = false;
   let guarded = false;
-  const keeping = new Set<TipHandle>();
   const tips = new Map<unknown, TipHandle>();
   const under = new Map<number, unknown>();
   const make = (name: string, kind: { control?: boolean; content?: boolean; focusable?: boolean } = {}): void => {
@@ -138,7 +137,6 @@ function setup(t: TestContext) {
     hit: (x) => under.get(Math.floor(x / 100)) ?? null,
     selecting: () => selected,
     guard: (on) => { guarded = on; },
-    stays: (handle) => keeping.has(handle),
     now: () => Date.now(),
   });
   const at = (target: unknown, x = 0, y = 0, pointerType = "touch") =>
@@ -149,7 +147,6 @@ function setup(t: TestContext) {
     tick: (ms: number) => t.mock.timers.tick(ms),
     select: (value: boolean) => { selected = value; },
     guarded: () => guarded,
-    keep: (name: string) => { keeping.add(tips.get(name)!); },
     alias: (node: unknown, name: string) => { tips.set(node, tips.get(name)!); },
     tip: (name: string) => tips.get(name)!,
     /** A tap, then the finger down again and staying. */
@@ -192,19 +189,23 @@ test("a held finger slides from one thing to the next, pops on letting go and pr
   assert.equal(click(s.controller, "a"), false, "the next tap presses");
 });
 
-test("one with marked words stays up when let go, to be tapped, and a tap elsewhere closes it", (t) => {
+test("letting go always closes it, marked words or not, and a tap opens nothing", (t) => {
   const s = setup(t);
   s.make("a", { content: true });
-  s.keep("a");
-  s.tapHold("a", 10, 10);
-  s.controller.pointerUp(s.at("a", 10, 10));
-  assert.deepEqual(s.log, ["show a touch"], "it stays");
+  s.make("b");
+  for (const name of ["a", "b"]) {
+    s.log.length = 0;
+    s.tapHold(name, 10, 10);
+    s.controller.pointerUp(s.at(name, 10, 10));
+    assert.deepEqual(s.log, [`show ${name} touch`, `hide ${name} pop`]);
+    s.tick(1000);
+  }
+  s.log.length = 0;
+  s.controller.pointerDown(s.at("b", 10, 10));
+  s.controller.pointerUp(s.at("b", 10, 10));
+  assert.equal(click(s.controller, "b"), false);
   s.tick(1000);
-  s.controller.pointerDown(s.at("a:bubble", 10, 60));
-  assert.deepEqual(s.log, ["show a touch"], "a tap on it is for its words");
-  s.tick(1000);
-  s.controller.pointerDown(s.at(null, 400, 400));
-  assert.deepEqual(s.log, ["show a touch", "hide a plain"]);
+  assert.deepEqual(s.log, []);
 });
 
 test("a touch the browser took over still ends at the touch's end", (t) => {

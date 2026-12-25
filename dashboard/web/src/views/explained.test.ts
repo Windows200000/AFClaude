@@ -23,7 +23,7 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
-import { bare, GLOSSARY, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
+import { bare, GLOSSARY, explained, join, kw, MAX_BUBBLE, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
   type KeywordId, type Text } from "../glossary.ts";
 import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
@@ -126,7 +126,10 @@ const saysNothing = (text: string, label: string): boolean =>
 /** Every explanation the pages below showed: its words and the marked ones among them. */
 const bubbles: { readonly where: string; readonly words: string; readonly outside: string; readonly label: string;
   readonly marks: KeywordId[] }[] = [];
+/** The explanations under a bubble's text are the glossary's, checked there. */
+const added = (node: Node): boolean => (node.attributes["class"] ?? "").startsWith("kw-more");
 const wordsOf = (node: Node, marked = true): string => node.children.map((child) => typeof child === "string" ? child
+  : added(child) ? ""
   : marked || child.attributes["data-kw"] === undefined ? wordsOf(child, marked) : " ").join("");
 const unescaped = (words: string): string => words.replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
 const collect = (where: string, root: Node): void => {
@@ -139,7 +142,8 @@ const collect = (where: string, root: Node): void => {
       : child === node ? "" : wordsOf(child)).join(""));
     const words = unescaped(wordsOf(node));
     const outside = unescaped(wordsOf(node, false));
-    const marks = all(node).flatMap((found) => found.attributes["data-kw"] === undefined ? []
+    const under = new Set(node.children.flatMap((child) => typeof child !== "string" && added(child) ? all(child) : []));
+    const marks = all(node).flatMap((found) => found.attributes["data-kw"] === undefined || under.has(found) ? []
       : [found.attributes["data-kw"] as KeywordId]);
     bubbles.push({ where, words, outside, label, marks });
   }
@@ -345,6 +349,9 @@ test("every explanation shown is short, marks its technical words and shows few 
     const mine = (all: string): string => all.split("\n").filter((line) => !/^(Failing|Warning): /.test(line)).join("\n");
     const own = mine(words);
     if (own.length > MAX_TEXT) wrong.set(`${words} length`, `${where}: ${own.length} characters, at most ${MAX_TEXT}: ${words}`);
+    const whole = own.length + explained(marks.map((id) => kw(id, ""))).reduce((sum, id) => sum + GLOSSARY[id].name.length + 2
+        + plain(join([GLOSSARY[id].purpose, GLOSSARY[id].how])).length, 0);
+    if (marks.length > 0 && whole > MAX_BUBBLE) wrong.set(`${words} bubble`, `${where}: ${whole} characters with explanations, at most ${MAX_BUBBLE}: ${words}`);
     const most = mostShown(marks);
     if (most.count > MAX_KEYWORDS_SHOWN) wrong.set(`${words} count`, `${where}: ${most.count} marked words along ${most.path}: ${words}`);
     const missed = unmarked(mine(outside), marks);

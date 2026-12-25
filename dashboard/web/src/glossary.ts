@@ -1,5 +1,5 @@
 // The words that explanations use and explain (D-465, D-466, D-263): a text names one with `kw`, it shows as a
-// word in its colour, and reaching it shows what it is for and how it works here. A word's own explanation may
+// word in its colour, and the same bubble says what it is for and how it works here. A word's own explanation may
 // use further words, never one that leads back; glossary.test.ts keeps every chain short and ending. Nothing is
 // ever cut off: a text that is too long or marks too many words has to be written again.
 import { h, type ComponentChildren } from "preact";
@@ -34,7 +34,9 @@ export interface Entry {
 
 /** How long one explanation may be, so that it reads while a finger is down and fits a phone. */
 export const MAX_TEXT = 300;
-export const MAX_ENTRY = 220;
+export const MAX_ENTRY = 90;
+/** A hint and its explanations together, so that the bubble fits past the finger on a phone. */
+export const MAX_BUBBLE = 480;
 
 /** The most marked words on screen for a text with these marks: its own, and those of each explanation opened
  * from it, one after the other (one is open per step). `path` names the chain that gives the most. Throws when
@@ -106,7 +108,28 @@ export const plain = (text: Text): string => typeof text === "string" ? text
 export const refsOf = (text: Text): readonly KeywordId[] => typeof text === "string" ? []
   : text.flatMap((part) => typeof part === "string" ? [] : [part.kw]);
 
-/** What a bubble holds: the words, the marked ones in their colour. */
+/** The words a text's bubble explains: its own, then the ones their explanations use, five at most. */
+export function explained(text: Text): readonly KeywordId[] {
+  const out = [...new Set(refsOf(text))].slice(0, MAX_KEYWORDS_SHOWN);
+  for (let index = 0; index < out.length; index += 1) {
+    const entry = GLOSSARY[out[index]!];
+    for (const next of [...refsOf(entry.purpose), ...refsOf(entry.how)]) {
+      if (out.length < MAX_KEYWORDS_SHOWN && !out.includes(next)) out.push(next);
+    }
+  }
+  return out;
+}
+
+/** What a bubble holds: the text, and under it at once each marked word with its explanation (D-550). */
+export function renderBubble(text: Text): ComponentChildren {
+  return [renderText(text), ...explained(text).map((id) => {
+    const entry = GLOSSARY[id];
+    return h("span", { key: id, className: `kw-more kw--${entry.tone}` },
+      h("strong", null, entry.name), " ", renderText(entry.purpose), " ", renderText(entry.how));
+  })];
+}
+
+/** The words of a text, the marked ones in their colour. */
 export function renderText(text: Text): ComponentChildren {
   if (typeof text === "string") return text;
   return text.map((part, index) => typeof part === "string" ? part : h("span", {
@@ -116,75 +139,75 @@ export function renderText(text: Text): ComponentChildren {
 
 export const GLOSSARY: Readonly<Record<KeywordId, Entry>> = {
   afclaude: { name: "AFClaude", forms: [], tone: "app",
-    purpose: "Uses the Claude usage you would leave unused, on your projects.",
-    how: "It works by itself inside your hours when your usage allows, and asks you when it needs you." },
+    purpose: "Uses your spare Claude usage on your projects.",
+    how: "Asks when it needs you." },
   run: { name: "run", forms: ["a run", "next run", "last run", "the run", "earlier runs"], tone: "app",
-    purpose: "Gets work done while you are away.",
-    how: say`One stretch of AFClaude working, started at the start of a ${kw("session", "session")} if there is room.` },
+    purpose: "Work done while you are away.",
+    how: say`Starts with a ${kw("session", "session")}, if there is room.` },
   nextRun: { name: "holding until", forms: [], tone: "app",
-    purpose: "Tells you when work goes on by itself.",
-    how: say`At each ${kw("session", "session")} start in your hours AFClaude checks that a full one fits without using up your week.` },
+    purpose: "When work goes on.",
+    how: say`Checked at each ${kw("session", "session")} start.` },
   session: { name: "session", forms: ["session", "sessions"], tone: "info",
-    purpose: "Tells how much you can use Claude right now.",
-    how: say`Claude counts usage in 5-hour stretches. At 100% everything waits for the ${kw("reset", "reset")}.` },
+    purpose: "How much Claude you can use now.",
+    how: say`5 hours; a full one waits for its ${kw("reset", "reset")}.` },
   week: { name: "week", forms: [], tone: "info",
-    purpose: "The bigger limit: what you don't use of it is lost.",
-    how: say`Claude also counts usage over seven days, until the ${kw("reset", "reset")}. AFClaude keeps a spare part of it for you.` },
+    purpose: "The bigger limit; unused is lost.",
+    how: say`Seven days, until the ${kw("reset", "reset")}.` },
   reset: { name: "reset", forms: ["reset", "resets"], tone: "info",
-    purpose: "Gives you the whole limit again.",
-    how: "The moment a limit starts again from zero. What was left unused is gone." },
+    purpose: "The whole limit again.",
+    how: "A limit starts again from zero." },
   cache: { name: "cache", forms: ["cache", "cached"], tone: "info",
     purpose: "Makes the next message cheap.",
-    how: "Claude keeps a chat ready for an hour after its last request. Later, the whole chat is read again, which costs usage." },
+    how: "A chat stays ready for an hour." },
   context: { name: "context", forms: ["context"], tone: "info",
-    purpose: "Shows how heavy a chat has become, so it stays affordable.",
-    how: "It is everything the chat holds. The more there is, the more every message costs." },
+    purpose: "How heavy a chat is.",
+    how: "All it holds; more costs more." },
   taskManager: { name: "task-manager", forms: ["task-manager"], tone: "app",
-    purpose: "Keeps your project moving without you.",
-    how: "The Claude chat that runs one project: it plans, hands the work to helpers and asks you when it is stuck." },
+    purpose: "Keeps a project moving.",
+    how: "Its Claude chat: plans and asks you." },
   project: { name: "project", forms: [], tone: "app",
-    purpose: "Keeps your things apart, so each gets on by itself.",
-    how: "Each has its own goals, messages and colour. AFClaude works on one at a time." },
+    purpose: "Keeps your things apart.",
+    how: "Own goals, messages and colour." },
   phase: { name: "phase", forms: ["phase", "phases"], tone: "neutral",
-    purpose: "Shows at a glance how far a project is.",
-    how: say`A phase groups the ${kw("task", "tasks")} for one part of the project, such as sign-in or backups.` },
+    purpose: "How far a project is.",
+    how: say`A group of ${kw("task", "tasks")} for one part.` },
   task: { name: "task", forms: [], tone: "neutral",
-    purpose: "Keeps work small enough to finish and check.",
-    how: "One piece of work with a clear end." },
+    purpose: "Small enough to finish.",
+    how: "One piece of work with an end." },
   review: { name: "usage review", forms: ["usage review"], tone: "app",
-    purpose: "Helps AFClaude learn how you use Claude, so it can fill your week without getting in your way.",
-    how: "About once a month Claude checks its forecasts against what really happened and corrects them." },
+    purpose: "Fills your week, out of your way.",
+    how: "A monthly check of its forecasts." },
   decision: { name: "decision", forms: [], tone: "warn",
-    purpose: "So that you are not asked twice.",
-    how: "What was settled, by you or AFClaude. Work follows it, and yours change only with your yes." },
+    purpose: "So you are not asked twice.",
+    how: "Yours change only with your yes." },
   question: { name: "question", forms: [], tone: "warn",
-    purpose: "Gets your say without stopping everything.",
-    how: "Only the work that needs the answer waits. The rest carries on." },
+    purpose: "Your say, without stopping all.",
+    how: "Only that work waits." },
   notice: { name: "notice", forms: [], tone: "app",
-    purpose: "Keeps you informed without holding anything up.",
-    how: "News from AFClaude. Nothing waits on it: put it away once you have read it." },
+    purpose: "News; nothing waits on it.",
+    how: "Dismiss it once read." },
   sorting: { name: "now or next run", forms: ["now or next run"], tone: "app",
     purpose: "Saves your usage.",
-    how: say`A question that can't wait is answered now. Anything else is read with the ${kw("run", "next run")}.` },
+    how: say`What is urgent now, the rest in the ${kw("run", "next run")}.` },
   stalled: { name: "stalled chat", forms: ["stalled chat"], tone: "warn",
-    purpose: "So a chat of yours does not sit idle after a limit.",
-    how: say`Your own Claude chat that stopped at a limit. If you allow it, AFClaude continues it at the ${kw("reset", "reset")}.` },
+    purpose: "So your chat is not left idle.",
+    how: say`Stopped at a limit; goes on at the ${kw("reset", "reset")}.` },
   passkey: { name: "passkey", forms: ["passkey", "passkeys"], tone: "ok",
-    purpose: "Signs you in without typing a password, and a fake page can't steal it.",
-    how: "A key kept by your phone, computer or security key, opened with your fingerprint, face or PIN." },
+    purpose: "Signs in with no password.",
+    how: "A key on your device; fake pages fail." },
   secondStep: { name: "second step", forms: ["second step"], tone: "ok",
-    purpose: "Keeps others out even if they learn your password.",
-    how: say`After the password, a code from your app or a ${kw("passkey", "passkey")}.` },
+    purpose: "Keeps others out.",
+    how: say`A code or ${kw("passkey", "passkey")} after the password.` },
   recoveryCode: { name: "recovery code", forms: ["recovery code", "recovery codes"], tone: "ok",
-    purpose: "Gets you back in when you lose what you sign in with.",
-    how: "One of the codes you saved when setting up. Each works once." },
+    purpose: "Gets you back in.",
+    how: "Saved at set-up; each works once." },
   hostChecks: { name: "server checks", forms: ["host checks", "server checks"], tone: "warn",
-    purpose: "Warn you early if the server AFClaude runs on is in trouble.",
-    how: "Disk, memory, services and safety copies are looked at every hour." },
+    purpose: "Early word of server trouble.",
+    how: "Checked every hour." },
   claudeAccount: { name: "Claude account", forms: ["Claude account"], tone: "app",
-    purpose: "It does the work, and the limits belong to it.",
-    how: "The Claude app on the server is signed in with it. Your own use counts against the same limits." },
+    purpose: "Does the work and has the limits.",
+    how: "The server is signed in with it." },
   backup: { name: "safety copy", forms: ["safety copy"], tone: "ok",
-    purpose: "Brings your data back after a mistake or a broken update.",
-    how: "AFClaude copies its data once a day and keeps a few older copies." },
+    purpose: "Brings your data back.",
+    how: "A copy a day; a few are kept." },
 };
