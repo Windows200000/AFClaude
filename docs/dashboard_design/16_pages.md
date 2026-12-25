@@ -205,7 +205,11 @@ above it. A page the reader may not open has no tile; with one or two tiles left
 - **First:** the week as one Field, all seven days on one screen: a 44 px row per day with solid app-colour pieces, one per
   session window, their times written in them; your usual hours hatched over it as in the picker; tonight at full strength.
   Below it the live sentence: "Tonight from 22³⁰, two sessions, done before you usually start."
-- **Actions:** drag a piece; for the chosen day: earlier and later, 0 to 4 sessions, and "This day / Same days / All week".
+- **Scale** (D-583): each row runs from 08:00 to 16:00 of the next day, midnight in its middle ("that day" and "next day"
+  written over it). A day's hours may begin after midnight and stay that day's. The other rows' sessions that fall into a
+  row's time show there as pale, outlined shadows (D-582); pressed, they lead to their row. Sunday and Monday wrap around.
+- **Actions:** drag a piece (it stops where another day's hours begin); for the chosen day: earlier and later, 0 to 4
+  sessions, its start typed, and "This day / Same days / All week".
 - **Then:** "Kept for you" and "Last hours before the week resets", each Automatic or a number. The figures behind them
   open from there. A past night, pressed, says what it did or why it did not start.
 - **Moves:** linked days follow the finger together. **Dropped:** the "Holding until" paragraph, the line of times per day.
