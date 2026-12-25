@@ -8,13 +8,13 @@ import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull } from "../format.ts";
 import {
   hits, inForce, mayEdit, numberOf, related, sharing,
-  type Decision, type DecisionsActions, type DecisionsData, type Related,
+  type Decision, type DecisionsActions, type DecisionsData, type Fix, type Related, type Settled,
 } from "./decisionModel.ts";
 import { note } from "./explain.ts";
 import { Bubbles } from "./messages.ts";
 import { Field, themed } from "./parts.ts";
 import { Chip } from "./shapes.ts";
-import { diffWords } from "./typoModel.ts";
+import { diffWords, typoParts } from "./typoModel.ts";
 import { mayConfirm, projectOf as findProject, type HomeData, type Project } from "./types.ts";
 
 export const projectOf = (data: DecisionsData, id: string | null): Project | null =>
@@ -25,21 +25,102 @@ const ago = (at: string, now: string): string => {
   return age === "now" ? "just now" : `${age} ago`;
 };
 
-/** One wording against another. "change": what goes is crossed out, the new filled beside it; "typo": the
- * new word stands above the wrong one; "marked": only the new wording, its changed pieces filled. */
+/** One wording against another. "change": what goes is crossed out, the new filled beside it; "marked": only
+ * the new wording, its changed pieces filled. */
 function Words(props: { readonly text: string; readonly next?: string;
-  readonly look?: "typo" | "change" | "marked" }) {
+  readonly look?: "change" | "marked" }) {
   if (props.next === undefined) return h("p", { className: "dec-words" }, props.text);
   const look = props.look ?? "change";
   return h("p", { className: `dec-words dec-words--${look}` },
     diffWords(props.text, props.next).map((part, at) => {
       if (part.to === undefined) return part.space + part.from;
       const gone = part.from === "" || look === "marked" ? null : h("del", { key: "del" }, part.from);
-      return [part.space, look === "typo"
-        ? h("ruby", { key: at }, [gone ?? h("span", { className: "dec-gap" }, "‸"), h("rt", null, part.to)])
-        : [gone, gone === null || part.to === "" ? null : " ",
-          part.to === "" ? null : h("ins", { key: "ins" }, part.to)]];
+      return [part.space, gone, gone === null || part.to === "" ? null : " ",
+        part.to === "" ? null : h("ins", { key: "ins" }, part.to)];
     }));
+}
+
+/** The original with each correction above its word (D-509). A word still open is pressed for its three
+ * choices (D-599); a settled one says by a sign and its line what became of it, not by colour alone. */
+function TypoFix(props: { readonly decision: Decision; readonly fix: Fix; readonly actions: DecisionsActions }) {
+  const { decision, fix, actions } = props;
+  const [asked, setAsked] = useState<number | null>(null);
+  /** The word being written instead; null: the three choices are shown. */
+  const [own, setOwn] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  const parts = typoParts(fix.from ?? decision.words, fix.words!);
+  const changed = parts.filter((part) => part.to !== undefined);
+  const open = asked !== null && fix.settled?.[asked] === undefined ? changed[asked] : undefined;
+  // the keyboard goes on in what has just opened
+  useEffect(() => {
+    root.current?.querySelector?.<HTMLElement>(".typo-choices input, .typo-choices button")?.focus();
+  }, [asked, own === null]);
+  const close = (): void => {
+    setAsked(null);
+    setOwn(null);
+  };
+  const choose = (how: Settled["how"], word?: string): void => {
+    const at = asked!;
+    close();
+    actions.word(decision.id, at, how, word);
+  };
+  const name = (part: { readonly from: string; readonly to?: string }): string =>
+    part.from === "" ? `Add “${part.to}”` : part.to === "" ? `Leave out “${part.from}”` : `“${part.from}” → “${part.to}”`;
+  let count = -1;
+  return h("div", { ref: root, className: "typo", onKeyDown: (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || asked === null) return;
+    const back = root.current?.querySelector?.<HTMLElement>(`[data-fix="${asked}"]`);
+    close();
+    back?.focus();
+  } }, [
+    h("p", { key: "words", className: "dec-words dec-words--typo" }, parts.map((part) => {
+      if (part.to === undefined) return part.space + part.from;
+      count += 1;
+      const at = count;
+      const settled = fix.settled?.[at];
+      if (settled !== undefined) {
+        const said = settled.how === "taken" ? `Taken: it read “${part.from}”.`
+          : settled.how === "written" ? `Your own word: it read “${part.from}”.` : "Dismissed: it stays as written.";
+        return [part.space, note("span", said, { key: at, className: `typo-set typo-set--${settled.how}` },
+          settled.word)];
+      }
+      return [part.space, h(Tooltip, { key: at, control: true,
+        text: `${name(part)}. Press to take it, write your own word or dismiss it.`,
+        children: h("button", { type: "button", className: "typo-word", "data-fix": at, "data-spot": `fix ${at}`,
+          "aria-expanded": asked === at ? "true" : "false", "aria-label": `Fix ${name(part)}`,
+          onClick: () => {
+            setOwn(null);
+            setAsked(asked === at ? null : at);
+          } },
+          h("ruby", null, [part.from === "" ? h("span", { className: "dec-gap" }, "‸") : h("del", null, part.from),
+            h("rt", null, part.to)])) })];
+    })),
+    open === undefined ? null : h("div", { key: "choices", className: "typo-choices", role: "group",
+      "aria-label": name(open) }, [
+      note("span", "The correction you are deciding on: the word as you wrote it, and what is proposed.",
+        { className: "typo-which" }, name(open)),
+      own === null ? h("div", { key: "three", className: "dec-buttons" }, [
+        h(Button, { label: "Take", tip: "Takes this one correction. It can be undone.",
+          onClick: () => choose("taken") }),
+        h(Button, { label: "Write it", quiet: true, tip: "You type the word that belongs there.",
+          onClick: () => setOwn(open.to === "" ? open.from : open.to!) }),
+        h(Button, { label: "Dismiss", quiet: true,
+          tip: "Leaves this word as you wrote it. It is not proposed again. It can be undone.",
+          onClick: () => choose("dismissed") }),
+      ]) : h("form", { key: "own", className: "dec-buttons", onSubmit: (event: Event) => {
+        event.preventDefault();
+        if (own.trim() !== "") choose("written", own);
+      } }, [
+        h(Tooltip, { control: true, text: "The word that belongs there.",
+          children: h("input", { className: "typo-own", value: own, "aria-label": "Your word",
+            autocapitalize: "off", onInput: (event: Event) => setOwn((event.target as HTMLInputElement).value) }) }),
+        h(Button, { label: "Put it in", tip: "Puts your word there. It can be undone.",
+          onClick: () => {
+            if (own.trim() !== "") choose("written", own);
+          } }),
+      ]),
+    ]),
+  ]);
 }
 
 export function Button(props: { readonly label: string; readonly tip: string; readonly quiet?: boolean;
@@ -239,12 +320,12 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
       h("li", { key: hit.label }, [h("span", { className: "dec-how" }, hit.label), " ", found(hit.text, typed)]))),
     // a correction waits to be taken, open or not
     typeof fix?.words !== "string" ? null : h("div", { key: "fix", className: "dec-fix", "data-part": "" }, [
-      h(Words, { text: decision.words, next: fix.words, look: "typo" }),
+      h(TypoFix, { decision, fix, actions }),
       h("div", { className: "dec-buttons" }, [
-        h(Button, { label: "Take it", tip: "Takes the corrected words. It can be undone.",
-          onClick: () => actions.take(decision.id) }),
-        h(Button, { label: "Keep mine", quiet: true, tip: "Leaves your words as they are.",
-          onClick: () => actions.keep(decision.id) }),
+        h(Button, { label: fix.settled === undefined ? "Take all" : "Take the rest",
+          tip: "Takes every correction still open. It can be undone.", onClick: () => actions.take(decision.id) }),
+        h(Button, { label: fix.settled === undefined ? "Keep mine" : "Keep the rest", quiet: true,
+          tip: "Leaves the words still open as you wrote them.", onClick: () => actions.keep(decision.id) }),
       ]),
     ]),
     fix?.words !== null ? null : h("div", { key: "unchecked", className: "dec-buttons", "data-part": "" }, [
@@ -253,7 +334,8 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
         onClick: () => actions.retry(decision.id) }),
     ]),
     done === null ? null : h(Undone, { words: done.what === "added" ? "Added." : done.what === "kept"
-      ? "Kept as it was." : done.what === "taken" ? "Corrected." : "Changed.", onUndo: actions.undo }),
+      ? "Kept as it was." : done.what === "taken" ? "Corrected." : done.what === "written" ? "Written."
+      : done.what === "dismissed" ? "Dismissed." : "Changed.", onUndo: actions.undo }),
     open ? h(Open, { ...props, key: "open" }) : null,
   ]);
 }

@@ -4706,7 +4706,76 @@ button.pill::before {
 
 /* a typo: the right word above the wrong one */
 .dec-words--typo {
-  line-height: 2.3;
+  line-height: 2.6;
+}
+
+/* a word to settle is pressed: room for a finger round a small word */
+.typo-word {
+  min-width: 44px;
+  min-height: 44px;
+  margin: 2px 0;
+  padding: 0 0.35rem;
+  border: 2px dashed var(--muted);
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  --flow-fill: var(--accent-soft);
+  --flow-border: 2px;
+}
+
+.typo-word[aria-expanded="true"] {
+  border-style: solid;
+  border-color: var(--accent);
+}
+
+/* settled: a sign after the word, and its own line under it */
+.typo-set {
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
+}
+
+.typo-set::after {
+  margin-left: 0.15em;
+  font-weight: 800;
+  content: "✓";
+}
+
+.typo-set--written {
+  text-decoration-style: double;
+}
+
+.typo-set--written::after {
+  content: "✎";
+}
+
+.typo-set--dismissed {
+  text-decoration-style: dotted;
+}
+
+.typo-set--dismissed::after {
+  content: "✕";
+}
+
+.typo,
+.typo-choices {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 0.5rem;
+}
+
+.typo-which {
+  font-weight: 700;
+}
+
+.typo-own {
+  min-width: 0;
+  max-width: 14rem;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  font: inherit;
 }
 
 .dec-words rt {
@@ -7579,7 +7648,7 @@ a.block-button {
   --flow-border: 2px;
 }
 
-.block-button[aria-pressed="true"] {
+.block-button:is([aria-pressed="true"], [data-on="true"]) {
   --flow-fill: var(--p-on);
   --flow-ink: var(--p-fill);
   border-color: var(--p-on);
@@ -7588,6 +7657,11 @@ a.block-button {
 .block-button:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/* filled with what it started: a state to be read, not a button out of use */
+.block-button[data-on="true"]:disabled {
+  opacity: 1;
 }
 
 :where([data-finger]) .block-button,

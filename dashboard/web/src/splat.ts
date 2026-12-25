@@ -3,7 +3,7 @@
 import { dice, type Size, type Spot } from "./ooze.ts";
 
 /** How long it is to be seen, in ms. */
-export const SPLAT_MS = 380;
+export const SPLAT_MS = 620;
 
 const clamp = (value: number, least: number, most: number): number => Math.max(least, Math.min(most, value));
 const round = (value: number): number => Math.round(value * 10) / 10;
@@ -27,15 +27,15 @@ function blot(at: Spot, radii: readonly number[], turn: number): string {
 /** The splat's way, as clip paths of one make: it lands small and spreads, the drops thrown a little further. */
 export function splat(size: Size, at: Spot, seed: number): string[] {
   const random = dice(seed);
-  const radius = clamp(size.h * 0.34, 9, 17);
+  const radius = clamp(size.h * 0.42, 14, 20);
   const radii = [...Array(11).keys()].map((index) => radius * (index % 2 === 0 ? 0.95 + random() * 0.45
     : 0.55 + random() * 0.3));
   const turn = random() * 2 * Math.PI;
   const count = 2 + (random() < 0.5 ? 0 : 1);
-  const first = random() * 2 * Math.PI;
   const drops = [...Array(count).keys()].map((index) => ({
-    angle: first + 2 * Math.PI * (index + random() * 0.5) / count, far: radius * (1.5 + random() * 0.6),
-    radii: [...Array(5).keys()].map(() => 1.6 + random() * 2.2),
+    // to the sides in turn, out from under the finger
+    angle: Math.PI * index + (random() - 0.5), far: radius * (1.9 + random() * 0.9),
+    radii: [...Array(5).keys()].map(() => 2.4 + random() * 2.6),
   }));
   return [0.4, 0.9, 1, 1.08].map((grown) => [
     blot(at, radii.map((value) => value * grown), turn),

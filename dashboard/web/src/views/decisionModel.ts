@@ -95,14 +95,24 @@ export interface Run {
   readonly at: number;
 }
 
+/** What became of one proposed fix (D-599), and the word that stands there now. */
+export interface Settled {
+  readonly how: "taken" | "written" | "dismissed";
+  readonly word: string;
+}
+
 /** What the run found for one decision: the fixed wording, or null when it could not be checked. */
 export interface Fix {
   readonly words: string | null;
+  /** The words as they were when the first fix was settled; before that the decision's own. */
+  readonly from?: string;
+  /** The fixes already settled, by their place among the fixes of this wording. */
+  readonly settled?: Readonly<Record<number, Settled>>;
 }
 
 /** The last thing done here, which can be taken back (D-075). */
 export interface Done {
-  readonly what: "added" | "confirmed" | "kept" | "taken";
+  readonly what: "added" | "confirmed" | "kept" | "taken" | "written" | "dismissed";
   /** The decision as it stands now; null: all corrections at once. */
   readonly decision: Decision | null;
 }
@@ -117,6 +127,8 @@ export interface DecisionsData {
   readonly talks: Readonly<Record<number, Talk>>;
   readonly run: Run | null;
   readonly fixes: Readonly<Record<number, Fix>>;
+  /** Fixes dismissed (`dismissKey`): they are not proposed again for the same words. */
+  readonly dismissed?: readonly string[];
   readonly done: Done | null;
 }
 
@@ -136,6 +148,8 @@ export interface DecisionsActions {
   fix(project?: string | null): void;
   retry(id: number): void;
   take(id: number): void;
+  /** One fix of a decision's: taken, another word written for it, or dismissed (D-599). */
+  word(id: number, at: number, how: Settled["how"], word?: string): void;
   keep(id: number): void;
   takeAll(): void;
   undo(): void;
@@ -143,6 +157,8 @@ export interface DecisionsActions {
 
 /** The key of the decisions that hold for every project, where a project's id names the others. */
 export const FOR_ALL = "";
+
+export const dismissKey = (id: number, from: string, to: string): string => `${id}\n${from}\n${to}`;
 
 export const keyOf = (project: string | null): string => project ?? FOR_ALL;
 
