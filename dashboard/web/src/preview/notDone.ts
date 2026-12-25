@@ -4,6 +4,7 @@ export const NOT_DONE: readonly string[] = [
   "On / Paused, the button fill, sign-in and set-up: not judged on a real phone yet",
   "Decisions and Notes pages: complete over made-up data, not checked on a phone yet",
   "Projects page: a first version; the order with repeating projects is still open",
-  "Hours and Stopped pages: being built",
+  "Hours page: works over made-up data, dragging not checked on a real phone yet",
+  "Stopped page: being built",
   "A check of every page against all the design wishes: running",
 ];
