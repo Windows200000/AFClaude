@@ -10,7 +10,7 @@ export const NOT_DONE: readonly string[] = [
   "Minimal animations: ordinary button effects, nothing from the paint theme",
   "A serious red warning for Go back in time",
   "Viewer, editor and manager fill like paint",
-  "Prompts: each {placeholder} explained with an example",
+  "Prompts: each part in {brackets} explained with an example",
   "Sign-in: no keyboard by itself, and the guide behind the question mark works",
   "Sign-up: the hint guide can't be skipped, new wording, more paint between the steps",
   "Sign-in options: only SSO, its set-up, and which group gets which role",
