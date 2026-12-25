@@ -6,7 +6,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hook
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge } from "../format.ts";
 import { Age, Field, themed, ProjectTag, WhenText, type Clock } from "./parts.ts";
-import type { Message, Project, Thread } from "./types.ts";
+import { saying, type Message, type Project, type Thread } from "./types.ts";
 
 /** The index of the first message with no reply after it (= length when the last is a reply). */
 export function firstUnanswered(messages: readonly Message[]): number {
@@ -61,7 +61,10 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
     let className = `bubble bubble--${message.from}`;
     if (open) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
     return h("div", { key: index, className }, [
-      h("p", null, message.text),
+      message.text === "" ? null : h("p", null, message.text),
+      message.files === undefined ? null
+        : h("ul", { className: "bubble-files", "aria-label": "Files" },
+          message.files.map((name, at) => h("li", { key: at }, name))),
       h("span", { className: "bubble-meta" }, [
         open ? h(MessageState, { message, clock: props.clock }) : null,
         open && message.failed === true && props.onRetry !== undefined
@@ -94,7 +97,8 @@ export function isQueued(thread: Thread): boolean {
 /** "Follow up" under a message that waits for its reply (D-377), as on today's page: a press opens its
  * field. What was typed is the caller's, so that closing a list loses nothing. */
 function FollowUp(props: { readonly about: string; readonly open: boolean; readonly text: string;
-  readonly onChange: (open: boolean, text: string) => void; readonly onSend: (text: string) => void;
+  readonly files: readonly File[]; readonly onChange: (open: boolean, text: string, files?: readonly File[]) => void;
+  readonly onSend: (text: string, files: readonly File[]) => void;
   /** No explanation: in a list that scrolls, which would cut it off. */
   readonly plain?: boolean }) {
   const root = useRef<HTMLDivElement | null>(null);
@@ -126,6 +130,8 @@ function FollowUp(props: { readonly about: string; readonly open: boolean; reado
         button: "Send",
         value: props.text,
         onValue: (text) => props.onChange(true, text),
+        files: props.files,
+        onFiles: (files) => props.onChange(true, props.text, files),
         onSend: props.onSend,
       })
       : null,
@@ -135,15 +141,20 @@ function FollowUp(props: { readonly about: string; readonly open: boolean; reado
 interface Draft {
   readonly open: boolean;
   readonly text: string;
+  readonly files: readonly File[];
 }
 
-const NO_DRAFT: Draft = { open: false, text: "" };
+const NO_DRAFT: Draft = { open: false, text: "", files: [] };
+
+/** A field reports its text and its files one after the other: what a call leaves out stays. */
+const redraft = (draft: Draft, open: boolean, text: string, files?: readonly File[]): Draft =>
+  ({ open, text, files: files ?? draft.files });
 
 /** The messages kept for the next run, at the message box: one line that says how many, and on a press
  * a list that opens upwards over the page, like a drop-down (D-250). Each can be followed up there (D-377).
  * Escape, a press outside or the focus moving away closes it. */
 export function Queued(props: { readonly threads: readonly Thread[]; readonly clock: Clock;
-  readonly onFollowUp: (threadId: string, text: string) => void }) {
+  readonly onFollowUp: (threadId: string, text: string, files: readonly File[]) => void }) {
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState<Readonly<Record<string, Draft>>>({});
   const root = useRef<HTMLDivElement | null>(null);
@@ -158,9 +169,9 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
     // itself just under the bar, the page moves down first
     const bar = document.querySelector(".topbar");
     let room = box.getBoundingClientRect().top - (bar === null ? 0 : bar.getBoundingClientRect().bottom) - 8;
-    if (room < 96) {
-      window.scrollBy(0, room - 96);
-      room = 96;
+    if (room < 220) {
+      window.scrollBy(0, room - 220);
+      room = Math.max(96, box.getBoundingClientRect().top - (bar === null ? 0 : bar.getBoundingClientRect().bottom) - 8);
     }
     list.style.setProperty("--queued-room", `${Math.floor(room)}px`);
   }, [open]);
@@ -211,18 +222,20 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
           const draft = drafts[thread.id] ?? NO_DRAFT;
           return h("li", { key: thread.id }, [
             ...thread.messages.map((message, index) => h("div", { key: index, className: "queued-line" }, [
-              h("span", { className: "queued-text" }, message.text),
+              h("span", { className: "queued-text" }, saying(message)),
               // plain text: the list scrolls, which would cut an explanation off
               h("span", { className: "age" }, message.sorting === true ? "Sending…"
                 : formatAge(message.at, props.clock.now)),
             ])),
             h(FollowUp, {
               plain: true,
-              about: thread.messages[0]?.text ?? "",
+              about: saying(thread.messages[0]),
               open: draft.open,
               text: draft.text,
-              onChange: (next, text) => setDrafts((all) => ({ ...all, [thread.id]: { open: next, text } })),
-              onSend: (text) => props.onFollowUp(thread.id, text),
+              files: draft.files,
+              onChange: (next, text, files) => setDrafts((all) =>
+                ({ ...all, [thread.id]: redraft(all[thread.id] ?? NO_DRAFT, next, text, files) })),
+              onSend: (text, files) => props.onFollowUp(thread.id, text, files),
             }),
           ]);
         }))
@@ -271,7 +284,7 @@ export function SendState(props: { readonly threads: readonly Thread[] }) {
 }
 
 export interface ThreadActions {
-  followUp(projectId: string, threadId: string, text: string): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
 }
@@ -296,7 +309,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       control: true,
       className: "block",
       children: h("button", { type: "button", className: "item thread thread--folded", onClick: () => setOpen(true) }, [
-        h("span", { className: "folded-text" }, thread.messages[0]?.text ?? ""),
+        h("span", { className: "folded-text" }, saying(thread.messages[0])),
         h("span", { className: "folded-meta" }, last === undefined ? "" : `replied ${formatShort(last.at, clock)}`),
       ]),
     });
@@ -327,17 +340,18 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
         button: "Send",
-        onSend: (text) => actions.followUp(project.id, thread.id, text),
+        onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
       : null,
     // a message still waiting can be added to as well (D-377)
     project.canWrite && !answered && pending
       ? h(FollowUp, {
-        about: thread.messages[0]?.text ?? "",
+        about: saying(thread.messages[0]),
         open: draft.open,
         text: draft.text,
-        onChange: (next, text) => setDraft({ open: next, text }),
-        onSend: (text) => actions.followUp(project.id, thread.id, text),
+        files: draft.files,
+        onChange: (next, text, files) => setDraft((now) => redraft(now, next, text, files)),
+        onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
       : null,
   ]);

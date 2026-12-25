@@ -306,7 +306,7 @@ export function sending(form: Element | null): void {
   if (form === null || motionLevel() === "off" || typeof form.querySelector !== "function"
     || typeof getComputedStyle !== "function") return;
   const box = form.querySelector("textarea");
-  const button = form.querySelector("button");
+  const button = form.querySelector("button[type=submit]");
   // an answer's card goes as a whole, with its own moment
   if (box === null || button === null || form.closest(".question") !== null) return;
   sent = { from: box.getBoundingClientRect(), color: colorOf(form), text: box.value.trim() };
