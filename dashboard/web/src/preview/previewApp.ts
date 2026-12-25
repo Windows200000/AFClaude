@@ -19,6 +19,7 @@ import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
+import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
 import { NOT_DONE } from "./notDone.ts";
@@ -55,6 +56,9 @@ export interface Play {
   readonly splat: () => void;
   readonly smear: () => void;
   readonly finishStep: () => void;
+  /** The two guides, started from the link pressed. */
+  readonly guide: (from: HTMLElement) => void;
+  readonly setupGuide: (from: HTMLElement) => void;
   readonly newProject: () => void;
 }
 
@@ -96,6 +100,13 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         ? explained("Mark one step of the plan as done.", "To see what happens then.",
           h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
         : null,
+      explained("Start the guide behind the question mark.", "The same as pressing it.",
+        h("button", { type: "button", className: "link-button",
+          onClick: (event: Event) => props.play!.guide(event.currentTarget as HTMLElement) }, "Guide")),
+      explained("Start the guide as it comes at the end of set-up.",
+        "It has to be finished, starts over when let go too early, and Escape gives it up.",
+        h("button", { type: "button", className: "link-button",
+          onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
       props.view === "settings"
         ? explained("A new project appears.", "To see how it gets its colour.",
           h("button", { type: "button", className: "link-button", onClick: props.play.newProject }, "New project"))
@@ -267,6 +278,8 @@ export function PreviewApp(props: PreviewAppProps) {
           document.querySelector(".phase-grid")?.scrollIntoView({ block: "center" });
           change({ kind: "finishPhase" });
         },
+        guide: (from: HTMLElement) => startGuide(from, false),
+        setupGuide: (from: HTMLElement) => startSetupGuide(from, () => {}),
       } }) }),
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
