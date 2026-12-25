@@ -1897,3 +1897,19 @@ Then: merge host-reader-dir 9d1dde0 (all tests green), deploy, record tonight's 
 - 22:19 Settings points (6c-settings) checked against D-610, D-611, D-613, D-614, D-615, D-585, D-544; being published. Red-warning list asked as #153. Next: typo fixes one by one + the Run button (6c-typos).
 - 22:21 Settings points published (8edf453edc49), worklist ticked. Worker on typo fixes and the Run button started (6c-typos); sign-in worker goes on. Usage 59%.
 - 22:22 Status: Minimal, Hours and settings points published; workers 6c-welcome and 6c-typos held for the hand-off; #149-#153 wait for the owner. Usage 59%, week 75%.
+- 22:21 [keepalive.py] cleared 0dd564bc after a hand-off (mid-run, D-328): context 161k >= threshold 150k, 169k -> 72k; goes on as 192199aa, hand-off #96 given back, est. cost ~2.07% session; the run goes on
+- 22:21 Went on after the hand-off: sign-in worker and typo worker released, keep-warm timer started; session 62%, week 76%, no new messages from the owner. Two workers stay the limit for now.
+- 22:47 [ALERT] quickview timed out (details in the alerts doc)
+- 22:48 [ALERT] AFClaude STOPPED: last-stretch slot time failed (details in the alerts doc)
+- 22:49 [ALERT] AFClaude STOPPED: open-call check failed: TimeoutExpired (details in the alerts doc)
+- 00:33 [ALERT] AFClaude STOPPED: the previous runner did not exit cleanly (details in the alerts doc)
+- 00:33 [ALERT] AFClaude STOPPED: missed session-window start (details in the alerts doc)
+- 00:33 [ALERT] a session stood still on a question: 192199aa (details in the alerts doc)
+- 00:37 [keepalive.py] fired continue for 192199aa via resume: continued-in-place (run-now request #4 by cli (D-153: no window, budget or timing gate))
+- 00:37 New run after a host restart: both UI workers were cut off about 22:46, their work is intact in the worktrees (6c-welcome, 6c-typos) and they go on. Session 67%, week 76%; window ends 01:30.
+- 00:40 Cause of the server freeze (22:44 to the reboot at 00:32): a web test of the sign-in worker (authFlow.test.ts, after its uncommitted change) looped and took all memory; it did so again after the restart (10.8 GB in 30 s) and was ended in time. For this run a guard ends own test processes above 3 GB; worker 'memguard' builds a lasting cap. Third UI worker: files with previews (6c-files). Owner told in chat.
+- 00:46 Owner ordered memory protection for all of AFClaude (D-659, task 154): Sonnet worker writes the plan (docs/memory_protection_plan.md, branch memory-plan). Merged: tools/memcap.py (limit for test runs) into main and the preview branch. Typo fixes and the Run button (6c-typos) checked against D-599, D-509, D-597, D-544, D-493; being published. Sign-in worker finishes D-627 and the desktop guide. Session 7x% see usage.
+- 00:47 Owner answered #149: word list approved, hints too long are written shorter and always fit (D-660; the existing size test over every hint enforces it); answered. Running: sign-in worker (D-627 rest), files with previews, memory plan; typo fixes being published. No further worker this window.
+- 00:48 Owner answered #150 (D-661): titles of the owner's entries may be changed by me; no maybe marks; a 'maybe' means do it, open only when the owner adds that something else might be better. Worker builds it (branch maybe-titles) and lists earlier 'maybe' wishes left undone; after merge and deploy the 274 waiting titles are applied.
+- 00:48 Typo fixes one by one and the Run button published in the preview (99c98ef28e9d), worklist ticked. Running: sign-in rest (6c-welcome), files with previews (6c-files), memory plan (memory-plan), titles and maybe rule (maybe-titles).
+- 00:49 Owner settled #151: the fluid colour design is the rule (D-462), 'rigid' is gone (D-074 to the history), status colours and purple stay (D-658); design document corrected.
