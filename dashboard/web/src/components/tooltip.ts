@@ -1,12 +1,13 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
-import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
+import { cloneElement, createContext, h, isValidElement, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
-import { endDrop, glassBox, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
+import { endDrop, glassBox, glassOf, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
+import { stopPour } from "./liquid.ts";
 import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
 
@@ -183,6 +184,7 @@ function leave(bubble: HTMLElement, why: ClosedBy): void {
     tipPop(box, color, why === "burst", glassBox());
   }
   trail = popped ? null : { box, color, time: Date.now() };
+  stopPour();
   // the next one takes the drop and its glass over
   if (why !== "moved") endDrop();
 }
@@ -340,12 +342,8 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   const last = trail !== null && Date.now() - trail.time < FLOW_OVER_MS ? trail : null;
   if (last !== null) tipRecolor(bubble, color, last.color);
   // a held one is already where the finger has it
-  if (bubble.hasAttribute("data-held")) return;
-  if (motionLevel() !== "off") {
-    swingDrop(bubble, last === null ? undefined : { x: last.box.left + last.box.width / 2 - box.left - box.width / 2,
-      y: last.box.top + last.box.height / 2 - box.top - box.height / 2 });
-  }
-  if (last === null) tipFlowOut(bubble, box, color, from);
+  if (!bubble.hasAttribute("data-held") && motionLevel() !== "off") swingDrop(bubble);
+  tipFlowOut(bubble, from, color, last, glassOf);
 }
 
 export interface TooltipProps {
@@ -477,6 +475,15 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
     `${Math.round(Math.max(EDGE, Math.min(middle - size.width / 2, width - EDGE - size.width)))}px`);
 }
 
+/** A button's words in a span of their own: a browser starts no selection on a `<button>` itself (Chromium:
+ * HTMLButtonElement::CanStartSelection is false), only on what is in one, and a long press has to select the
+ * words. The span is stretched over the whole button by styles.css. */
+function pressText(child: VNode<{ readonly children?: ComponentChildren }>): ComponentChildren[] {
+  const words = child.props.children;
+  return child.type === "button" && (typeof words === "string" || typeof words === "number")
+    ? [h("span", { className: "press-text" }, words)] : [];
+}
+
 /** Always the full explanation (the owner, 25.12.): both texts, unless the longer one already says the short one.
  * The two become one text in the next step. */
 function fullText(short: ComponentChildren, verbose: ComponentChildren): ComponentChildren {
@@ -510,7 +517,7 @@ export function Tooltip(props: TooltipProps) {
   traits.current = { control, content, focusable: props.focusable === true };
   // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
   const children = control && isValidElement(props.children)
-    ? cloneElement(props.children, { "aria-describedby": id })
+    ? cloneElement(props.children, { "aria-describedby": id }, ...pressText(props.children))
     : props.children;
 
   useLayoutEffect(() => {

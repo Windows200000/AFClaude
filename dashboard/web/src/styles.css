@@ -1416,6 +1416,26 @@ summary,
   user-select: text;
 }
 
+/* the blank space of a button belongs to its words (tooltip.ts pressText), so that a long press there takes
+   one, as on any other line; a button's own class still places it as it likes */
+button {
+  position: relative;
+  isolation: isolate;
+}
+
+/* said here too, so that nothing above decides it */
+.press-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.press-text::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
 :root[data-taphold] *:not(textarea):not(input),
 :root[data-taphold] textarea:not(:focus),
 :root[data-taphold] input:not(:focus) {
@@ -1511,6 +1531,23 @@ summary,
   content: none;
 }
 
+/* the liquid a tooltip comes out as (components/liquid.ts): over the window, out of anyone's way */
+.tip-pour {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 90;
+}
+
 /* ---- project settings ------------------------------------------------------ */
 
 .project-settings {
@@ -1567,13 +1604,6 @@ summary,
   background: color-mix(in srgb, var(--drop) var(--tip-mix), var(--surface-2));
 }
 
-.motion-strand {
-  position: absolute;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--drop);
-  transform-origin: 7px 7px;
-}
 
 .motion-wave {
   position: absolute;
