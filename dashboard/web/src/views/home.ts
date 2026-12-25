@@ -3,6 +3,7 @@
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
+import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
@@ -10,7 +11,7 @@ import { Age, Field, Heading, PROJECT_MORE, ProjectTag, themed, TimeAt, type Clo
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
 import { colorName } from "../projectColor.ts";
 import { statusClass } from "../theme.ts";
-import { projectOf, type HomeActions, type HomeData, type Project } from "./types.ts";
+import { newestFirst, projectOf, threadTimes, type HomeActions, type HomeData, type Project } from "./types.ts";
 
 /** Beside "Send" when the cache is cold, so an answer now would read the whole chat again (D-237); a
  * message that is only kept for later costs nothing extra. */
@@ -33,7 +34,8 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   // a thread shows once: one that asks the reader something sits in the inbox instead (D-324), and one
   // only kept for the next run sits in the list at the message box (D-250); a message just sent is only
   // the loading mark at the box until it is sorted (D-246)
-  const mine = project.canWrite ? project.threads.filter((thread) => !thread.needsYou) : [];
+  const mine = project.canWrite
+    ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
   return h("article", themed("project", project), [
@@ -51,15 +53,11 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
         })
         : null,
     ]),
-    threads.length === 0
-      ? null
-      : h("div", { className: "threads" }, threads.map((thread) =>
-        h(ThreadCard, { key: thread.id, project, thread, clock, actions }))),
     // one box per project (D-444): the person just writes, the message sorting decides whether it is answered
     // now or waits for the next run
     project.canWrite
       ? h("div", { className: "composer" }, [
-        h(Queued, { threads: queued, clock, onFollowUp: (id, text) => actions.followUp(project.id, id, text) }),
+        h(Queued, { threads: queued, clock, onFollowUp: (id, text, files) => actions.followUp(project.id, id, text, files) }),
         h(Field, {
           placeholder: "Message…",
           label: `Message to ${project.name}`,
@@ -71,11 +69,16 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
             verbose: "A question that can't wait is answered right away. Anything else is noted and picked up "
               + "with the next piece of work on this project.",
           },
-          onSend: (text) => actions.send(project.id, text),
+          onSend: (text, files) => actions.send(project.id, text, files),
         }),
         h(SendState, { threads: project.threads }),
       ])
       : null,
+    // the newest conversation first, under the box
+    threads.length === 0
+      ? null
+      : h("div", { className: "threads" }, threads.map((thread) =>
+        h(ThreadCard, { key: thread.id, project, thread, clock, actions }))),
   ]);
 }
 
@@ -98,7 +101,13 @@ function Past(props: { readonly data: HomeData }) {
   if (data.past.length === 0) return null;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("details", { className: "past" }, [
-    h("summary", null, h(Tooltip, {
+    h("summary", {
+      onClick: (event: Event) => {
+        // about to close: the list fades where it was
+        const details = (event.currentTarget as Element).parentElement as HTMLDetailsElement | null;
+        if (details?.open === true) leaving(details.querySelector("ul"));
+      },
+    }, h(Tooltip, {
       short: "Answered, confirmed and put away.",
       verbose: "Settled questions and decisions and the conversations you dismissed. Press to open.",
       children: ["Past", h("span", { className: "count count--quiet" }, String(data.past.length))],

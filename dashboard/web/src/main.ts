@@ -4,10 +4,12 @@
 import { h, render } from "preact";
 import { createClient } from "./api/client.ts";
 import { App } from "./app.ts";
+import { installMotion } from "./motion.ts";
 import { browserEnv } from "./router.ts";
 
 const root = document.getElementById("app");
 if (root === null) {
   throw new Error("index.html is missing #app");
 }
+installMotion();
 render(h(App, { env: browserEnv(), client: createClient() }), root);

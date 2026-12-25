@@ -6,7 +6,7 @@ import { Tooltip } from "../components/tooltip.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
-  mayAnswer, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
+  mayAnswer, newestFirst, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
   type Proposal, type Question,
 } from "./types.ts";
 
@@ -57,7 +57,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
           + "for it can go on. The question moves to Past." },
         value: text,
         onValue: setText,
-        onSend: (answer) => actions.answer(question.id, answer),
+        onSend: (answer, files) => actions.answer(question.id, answer, files),
       }),
   ]);
 }
@@ -154,7 +154,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
     h("p", { className: "item-text" }, notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
-      ? h(Field, { placeholder: "Reply", button: "Send", onSend: (text) => actions.replyNotice(notice.id, text) })
+      ? h(Field, { placeholder: "Reply", button: "Send", onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
       : null,
     h("div", { className: "actions actions--quiet" }, [
       replying
@@ -187,7 +187,8 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
       tip: "News from AFClaude. Nothing is waiting on these.",
       verbose: "Things that happened and that you may want to know. Reply if you want something done about one.",
     }),
-    ...data.notices.map((notice) => h(NoticeCard, {
+    ...newestFirst(data.notices, (notice) => [notice.at, ...notice.replies.map((reply) => reply.at)])
+      .map((notice) => h(NoticeCard, {
       key: notice.id, notice, clock, actions,
       project: projectOf(data, notice.project),
     })),

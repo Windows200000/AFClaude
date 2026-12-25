@@ -28,6 +28,11 @@
   --track: #4a4a5e;
   --radius: 8px;
   --tooltip-duration: 120ms;
+  /* motion.ts MS */
+  --m-press: 120ms;
+  --m-move: 200ms;
+  --m-soft: 240ms;
+  --m-wave: 600ms;
   /* written on the accent; a line or an edge in it. Both are the project's inside `.themed` */
   --on-accent: #fff;
   --edge: var(--accent);
@@ -1430,6 +1435,190 @@ h3 {
   margin-bottom: 0.8rem;
 }
 
+/* ---- motion (D-459; the rest is motion.ts) -------------------------------- */
+
+/* paint sits behind the page: never over text. A ghost is a fading picture of what just left. Neither takes
+   a press. */
+.motion-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.motion-layer--paint {
+  z-index: -1;
+}
+
+.motion-layer--ghost {
+  z-index: 15;
+}
+
+.motion-layer--ghost * {
+  animation: none !important;
+}
+
+.motion-paint {
+  position: absolute;
+  overflow: visible;
+}
+
+.motion-wave {
+  position: absolute;
+  width: 200px;
+  height: 200px;
+  margin: -100px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, transparent 55%, var(--wave) 88%, transparent);
+}
+
+.motion-drop {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px;
+  border-radius: 46% 54% 50% 50%;
+  background: var(--drop);
+}
+
+.motion-sent {
+  position: absolute;
+  overflow: hidden;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--drop);
+  border-radius: 12px 12px 3px 12px;
+  background: var(--surface-2);
+  font-size: 13.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.motion-setting {
+  display: flex;
+  gap: 1.2rem;
+  margin: 0 0 1.2rem;
+  padding: 0;
+  border: 0;
+}
+
+.motion-setting legend {
+  padding: 0 0 0.3rem;
+  font-weight: 750;
+}
+
+.motion-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+/* all of it only where the reader wants movement: their device's setting first, then the one under Settings */
+@media (prefers-reduced-motion: no-preference) {
+  /* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
+     amber edge) gets no ring of another colour. */
+  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+    .icon-button, .preview-link) {
+    transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
+      border-color var(--m-soft) ease, color var(--m-soft) ease;
+  }
+
+  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+    .icon-button, .preview-link):active {
+    transform: scale(0.95);
+    transition-duration: 40ms;
+  }
+
+  :root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
+    box-shadow: 0 0 0 4px var(--accent-soft);
+  }
+
+  /* a tile holds its own explanation, which is measured: only what is in it gives */
+  :root:not([data-motion="off"]) .tile {
+    transition: background-color var(--m-soft) ease, border-color var(--m-soft) ease;
+  }
+
+  :root:not([data-motion="off"]) .tile-value {
+    transition: scale var(--m-press) ease;
+  }
+
+  :root:not([data-motion="off"]) .tile:active .tile-value {
+    scale: 0.92;
+  }
+
+  :root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
+    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  }
+
+  :root:not([data-motion="off"]) .switch,
+  :root:not([data-motion="off"]) .switch::after {
+    transition: left var(--m-move) ease, background-color var(--m-move) ease, border-color var(--m-move) ease;
+  }
+
+  /* first show: the bars fill, the ring draws itself */
+  :root:not([data-motion="off"]) .bar rect {
+    animation: bar-in var(--m-wave) cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
+    transition: width var(--m-wave) ease;
+  }
+
+  :root:not([data-motion="off"]) .donut circle {
+    animation: donut-in var(--m-wave) ease backwards;
+  }
+
+  :root:not([data-motion="off"]) .past[open] > ul {
+    animation: drop-in var(--m-soft) ease;
+  }
+
+  /* the parts of a step come one after another */
+  :root:not([data-motion="off"]) .subtasks li {
+    animation: drop-in var(--m-soft) ease backwards;
+  }
+
+  :root:not([data-motion="off"]) .subtasks li:nth-child(2) { animation-delay: 30ms; }
+  :root:not([data-motion="off"]) .subtasks li:nth-child(3) { animation-delay: 60ms; }
+  :root:not([data-motion="off"]) .subtasks li:nth-child(n + 4) { animation-delay: 90ms; }
+
+  :root:not([data-motion="off"]) .subtasks .dot {
+    animation: dot-in var(--m-wave) ease backwards;
+  }
+
+  /* an explanation also leaves softly; only its opacity, as it is measured */
+  :root:not([data-motion="off"]) .tooltip-bubble {
+    opacity: 0;
+    transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
+  }
+
+  :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+    opacity: 1;
+  }
+
+  /* a new look or a new project colour: colours flow instead of jumping */
+  :root.motion-recolor,
+  :root.motion-recolor * {
+    transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
+      fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
+  }
+}
+
+:root[data-motion="off"] .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+  animation: none;
+}
+
+@keyframes bar-in {
+  from { transform: scaleX(0); }
+}
+
+@keyframes donut-in {
+  from { stroke-dasharray: 0 100; }
+}
+
+@keyframes drop-in {
+  from { opacity: 0; translate: 0 -5px; }
+}
+
+@keyframes dot-in {
+  from { scale: 0; }
+}
+
 /* ---- preview build only (D-211) ------------------------------------------- */
 
 .preview-banner {
@@ -1441,6 +1630,12 @@ h3 {
   padding: 0.35rem 1rem;
   border-bottom: 1px dashed var(--accent);
   font-size: 12.5px;
+}
+
+.preview-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .preview-banner select {
@@ -2246,4 +2441,141 @@ select {
   .cp .button {
     min-height: 44px;
   }
+}
+
+/* ---- files at a message box (D-451) --------------------------------------- */
+
+/* the chosen files take their own line above the box */
+.field {
+  flex-wrap: wrap;
+}
+
+.attach-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--accent-text);
+}
+
+.themed .attach-button {
+  color: var(--p);
+}
+
+.attach-menu {
+  position: fixed;
+  inset: auto;
+  z-index: 70;
+  width: 13rem;
+  margin: 0;
+  padding: 0.25rem 0;
+  overflow: visible;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.attach-menu .tooltip {
+  display: block;
+}
+
+.attach-menu button {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 0.8rem;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 14px;
+  text-align: left;
+}
+
+.attach-menu button:hover,
+.attach-menu button:focus-visible {
+  background: var(--surface-2);
+}
+
+.chosen {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.chosen li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+
+.chosen canvas {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+}
+
+.chosen-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chosen-remove {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.chosen-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bubble-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bubble-files li::before {
+  content: "+ " / "";
+}
+
+@media (pointer: coarse) {
+  .attach-button,
+  .chosen-remove {
+    width: 44px;
+    height: 44px;
+  }
+
+  .attach-menu button {
+    min-height: 44px;
+  }
+}
+
+/* the box stands where the list ran out of a phone's screen at the right */
+.queued-list {
+  width: min(28rem, calc(100vw - 4rem));
+}
+
+/* a menu or chosen files inside the waiting list are not lines of that list */
+.attach .attach-menu li,
+.queued-list .chosen li {
+  padding: 0;
+  border: 0;
 }
