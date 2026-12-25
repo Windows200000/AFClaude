@@ -60,7 +60,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   settings: "Settings",
   general: "Config",
   window: "Hours",
-  colors: "Colours",
+  colors: "Personalisation",
   people: "People",
   account: "Account",
   prompts: "Prompts",
@@ -357,7 +357,7 @@ export interface ShellProps {
   readonly priority?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
-  /** Settings, Colours. */
+  /** Settings, Personalisation. */
   readonly colors?: ComponentChildren;
   /** What the tiles of the Settings board show. */
   readonly board?: BoardData;

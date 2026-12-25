@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { flight, motionLevel, setMotion, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { dropStep, FINGER, LENS, shapeOf, stackAt, stretch, Wobble } from "./drop.ts";
-import { contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
+import { blobsFor, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
+import { hexToRgb, rgbToLab, simulate } from "../colorMath.ts";
 import { AGAIN_MS, IMITATED_MS, LONG_PRESS_MS, PRESS_DELAY_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
   from "./tipControl.ts";
 
@@ -642,4 +643,35 @@ test("the keyboard coming or going closes what is up", (t) => {
   s.tapHold("a");
   s.controller.resized();
   assert.equal(s.log.at(-1), "hide a plain");
+});
+
+test("D-585: five blobs are real colours, readable and told apart from each other and the hint, whatever its colour", () => {
+  const rgb = (text: string) => parseColor(text)!.rgb;
+  const hex = (parts: Rgb) => `#${parts.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
+  const apart = (one: string, other: string): number => {
+    const [a, b] = [one, other].map((text) => hexToRgb(hex(rgb(text))));
+    const far = (x: typeof a, y: typeof a) => {
+      const [p, q] = [rgbToLab(x!), rgbToLab(y!)];
+      return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    };
+    return Math.min(far(a, b), ...(["protan", "deutan", "tritan"] as const)
+      .map((sight) => far(simulate(a!, sight), simulate(b!, sight)) * 1.6));
+  };
+  // every hue a project can have, at full strength, and a grey for what has no colour
+  const tips = ["#808080", ...Array.from({ length: 24 }, (_, step) => hex([0, 8, 4].map((n) => {
+    const k = (n + step / 2) % 12;
+    return 255 * (0.5 - 0.4 * Math.max(-1, Math.min(k - 3, 9 - k, 1)));
+  }) as unknown as Rgb))];
+  for (const mode of ["dark", "light"] as const) {
+    for (const tip of tips) {
+      const { words, fills } = blobsFor(tip, mode);
+      assert.equal(new Set(fills).size, 5);
+      fills.forEach((fill, at) => {
+        assert.ok(isColour(fill), `${fill} is no colour of its own`);
+        assert.ok(contrast(rgb(fill), rgb(words)) >= 4.5, `${mode} ${fill}`);
+        assert.ok(apart(fill, tip) >= 0.07, `${mode} ${fill} on ${tip}`);
+        for (const other of fills.slice(at + 1)) assert.ok(apart(fill, other) >= 0.07, `${mode} ${fill} ${other}`);
+      });
+    }
+  }
 });

@@ -11,7 +11,7 @@ import { GLOSSARY, join, kw, say, type KeywordId, type Text } from "../glossary.
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
 import { Block, Blocks, Chip, PageHead } from "./shapes.ts";
-import { changed, check, filled, grouped, lineDiff, parts, sent, type Check, type Prompt,
+import { changed, check, filled, grouped, lineDiff, parts, sent, variableOf, type Check, type Prompt,
   type PromptProject, type Variable } from "./promptsModel.ts";
 
 export type PromptsData =
@@ -63,16 +63,21 @@ function Press(props: { readonly label: string; readonly tip: Text; readonly dis
   });
 }
 
+/** A placeholder's hint: what stands there, who fills it, and an example. */
+export const placeholderTip = (variable: Variable, own: boolean): Text => join([marked(`${variable.what}. ${
+  own ? "Each project's settings say what goes here." : "AFClaude fills it in when it sends the text."
+}`, ["run", "session", "review", "taskManager", "phase"]),
+// quoted and unmarked: what stands in the example is not a term of the page
+[`For example: “${variable.example ?? variable.sample}”`]], " ");
+
 /** A placeholder as a marked word, saying what is filled in. */
 function Mark(props: { readonly name: string; readonly prompt: Prompt;
   readonly variables: Readonly<Record<string, Variable>> }) {
   const { name } = props;
-  const variable = props.variables[name];
+  const variable = variableOf(props.variables, name, props.prompt.key);
   const own = props.prompt.project.includes(name);
-  const tip = variable === undefined ? "A placeholder AFClaude does not know."
-    : `${variable.what}. ${own ? "Each project's settings say what goes here."
-      : "AFClaude fills it in when it sends the text."}${variable.sample === "" ? "" : ` For example: ${variable.sample}`}`;
-  return note("span", marked(tip), { className: `pr-var${own ? " pr-var--own" : ""}` }, `{${name}}`, true);
+  const tip = variable === undefined ? "A placeholder AFClaude does not know." : placeholderTip(variable, own);
+  return note("span", tip, { className: `pr-var${own ? " pr-var--own" : ""}` }, `{${name}}`, true);
 }
 
 function Template(props: { readonly body: string; readonly prompt: Prompt;
@@ -214,7 +219,7 @@ function Body(props: { readonly prompt: Prompt; readonly data: Loaded; readonly 
   }
   return note("div", "What would be sent for that project. The patches are filled in; those of the moment are examples.",
     themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
-      "name" in part ? note("span", marked(`Filled in here: ${data.variables[part.name]?.what ?? part.name}.`),
+      "name" in part ? note("span", marked(`Filled in here: ${variableOf(data.variables, part.name, prompt.key)?.what ?? part.name}.`),
         { key: `${project.id} ${at}`, className: `pr-var pr-value${prompt.project.includes(part.name) ? " pr-var--own" : ""}` },
         part.value, true) : part.text));
 }

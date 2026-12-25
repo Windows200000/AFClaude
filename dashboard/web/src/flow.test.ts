@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -313,4 +314,13 @@ test("On / Paused: the green fills from the left and drains back to the left, al
   const back = press(pill, "warn", "ok").frames;
   assert.ok(out.frames.some((frame) => frame.clipPath === back[0]!.clipPath), "no jump");
   assert.ok(reach(back.at(-1)!) > 100);
+});
+
+test("D-544: what is filled because it stands open has the fill's text colour, or the page's on a grey fill", () => {
+  const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  const rule = (selector: string): string => css.slice(css.indexOf(selector)).split("}")[0]!;
+  assert.match(rule(".flow:is([aria-pressed=\"true\"],[aria-checked=\"true\"],[data-on=\"true\"],[aria-expanded=\"true\"]),"),
+    /\.people :is\(\.head-button, \.button--quiet, \.pl-who\)\[aria-expanded="true"\],\s*button\.sv-tile\[aria-expanded="true"\] \{\s*color: var\(--flow-ink, var\(--on-accent\)\);/);
+  assert.match(rule(":is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded=\"true\"],"),
+    /\[aria-expanded="true"\] \* \{\s*color: var\(--fg\);/);
 });

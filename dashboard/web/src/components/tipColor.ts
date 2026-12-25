@@ -44,10 +44,10 @@ export function mix(one: Rgb, other: Rgb, share: number): Rgb {
 }
 
 /** The blobs behind a bubble's marked words (D-585): pale ones with dark words on the dark page, deep ones with
- * white words on the light page. */
+ * white words on the light page. All are real colours: a grey or an almost white isn't one of its own. */
 const BLOBS = {
-  dark: { words: "#0d0d12", fills: ["#ffd93d", "#4fd8ff", "#ff8ad4", "#9be15d", "#ffa24c", "#b9a0ff", "#ff7b7b", "#e8e8f0"] },
-  light: { words: "#ffffff", fills: ["#7a5c00", "#00667f", "#a3186c", "#2f6b12", "#a84300", "#5b3fd6", "#b3261e", "#33333d"] },
+  dark: { words: "#0d0d12", fills: ["#ffd93d", "#4fd8ff", "#ff8ad4", "#9be15d", "#ffa24c", "#b9a0ff", "#ff7b7b", "#8ff0ff", "#6d8bff", "#4dff88"] },
+  light: { words: "#ffffff", fills: ["#7a5c00", "#00667f", "#a3186c", "#2f6b12", "#a84300", "#5b3fd6", "#b3261e", "#4a1fb8", "#59208f"] },
 } as const;
 const SIGHTS = ["protan", "deutan", "tritan"] as const;
 

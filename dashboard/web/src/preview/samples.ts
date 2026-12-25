@@ -343,7 +343,7 @@ const PROBLEM: HomeData = {
       ranAt: ago(20),
       total: 18,
       issues: [
-        { level: "fail", name: "Backup copy", detail: "no new copy for 2 days",
+        { level: "fail", name: "Safety copy", detail: "no new copy for 2 days",
           fix: "check that the backup disk is connected" },
         { level: "warn", name: "Disk space", detail: "91% full", fix: "delete old logs" },
         { level: "warn", name: "Updates", detail: "a restart is waiting", fix: "restart the server when quiet" },
