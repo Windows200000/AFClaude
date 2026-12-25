@@ -599,6 +599,7 @@ h3 {
   min-height: 36px;
   max-height: 10rem;
   padding: 7px 0.65rem;
+  padding-inline-end: 46px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
@@ -626,10 +627,22 @@ h3 {
   align-self: center;
 }
 
+/* the box and the paperclip inside it: centred on one line, at the bottom once the text grows */
+.field-input {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
 /* a box with an explanation: the wrapper takes the box's place in the row */
 .field-box {
   flex: 1;
   min-width: 0;
+}
+
+.field-box textarea {
+  width: 100%;
 }
 
 /* ---- home ----------------------------------------------------------------- */
@@ -784,13 +797,15 @@ h3 {
   width: 100%;
 }
 
-/* a line of its own for the box; the paperclip and the button follow below */
-.inbox .question .field .field-box {
+/* a line of its own for the box, its button follows below */
+.inbox .question .field .field-input {
   flex: 1 0 100%;
   order: -1;
 }
 
-.inbox .question .field .chosen {
+.inbox .question .field .chosen,
+.inbox .question .field .attach-notice,
+.inbox .question .field .recorder {
   order: -2;
 }
 
@@ -2609,6 +2624,13 @@ select {
   flex-wrap: wrap;
 }
 
+.attach {
+  position: absolute;
+  inset-inline-end: 1px;
+  bottom: 0;
+  display: flex;
+}
+
 .attach-button {
   display: inline-flex;
   align-items: center;
@@ -2845,6 +2867,11 @@ select {
   .chosen-remove {
     width: 44px;
     height: 44px;
+  }
+
+  /* one line of text sits in the middle of the taller box */
+  .field textarea {
+    padding-block: 11px;
   }
 
   .attach-menu button {

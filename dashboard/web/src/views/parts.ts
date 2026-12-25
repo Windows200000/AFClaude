@@ -163,8 +163,11 @@ export function Field(props: FieldProps) {
   }, [
     h(Chosen, { files, onRemove: (file) => setFiles(files.filter((other) => other !== file)) }),
     attach.status,
-    attach.clip,
-    h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
+    // the paperclip stands inside the box, at its right edge (beside the box's explanation, not in it)
+    h("div", { className: "field-input" }, [
+      h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
+      attach.clip,
+    ]),
     props.hint ?? null,
     h(Tooltip, { ...buttonTip, control: true, children: button }),
   ]);
