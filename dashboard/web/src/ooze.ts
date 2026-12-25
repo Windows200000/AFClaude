@@ -81,7 +81,7 @@ export const STEP_MS = 1000 / 60;
 /** Round the button, so that a border the fill also covers is covered. */
 const OVER = 5;
 /** How softly two tongues run into each other. */
-const SOFT = 2.5;
+const SOFT = 3.5;
 
 const clamp = (value: number, least: number, most: number): number => Math.max(least, Math.min(most, value));
 
@@ -108,14 +108,14 @@ export function liquid(size: Size, origin: Origin, seed: number): Liquid {
   const sin = Math.sin(angle);
   const least = -(far + OVER) * sin - OVER;
   const most = (wide + OVER) * cos + OVER;
-  const spacing = clamp(Math.min(h, w) * 0.34, 10, 24);
+  const spacing = clamp(Math.min(h, w) * 0.36, 11, 22);
   const random = dice(seed);
   // one tongue starts right where the paint comes from
   const first = side ? wide / 2 : 0;
   const tongues = (): Tongue[] => {
     const found: Tongue[] = [];
     for (let at = least + random() * spacing * 0.5; at < most + spacing * 0.5; at += spacing * (0.65 + random() * 0.7)) {
-      found.push({ c: at, r: spacing * (0.45 + random() * 0.75) });
+      found.push({ c: at, r: spacing * (0.55 + random() * 0.45) });
     }
     const near = nearest(found, first);
     found[near] = { c: first, r: found[near]!.r };
@@ -124,23 +124,26 @@ export function liquid(size: Size, origin: Origin, seed: number): Liquid {
   const count = Math.round(clamp((most - least) / 2.5, 24, 64));
   return { size, origin, cos, sin, length: (far + OVER) * cos + (side ? 0 : (wide + OVER) * sin),
     middle: { u: far / 2 * cos + wide / 2 * sin, v: wide / 2 * cos - far / 2 * sin },
-    reach: clamp(Math.min(h, w) * 0.6, 14, 30),
+    reach: clamp(Math.min(h, w) * 0.55, 14, 28),
     across: [...Array(count).keys()].map((at) => least + (most - least) * at / (count - 1)),
     front: tongues(), back: tongues() };
 }
 
 /** How far behind its head a tongue's side is, `q` half widths from its middle: a round head. */
-const drop = (reach: number, q: number): number => q < 1 ? reach * 0.8 * (1 - Math.sqrt(1 - q * q))
-  : reach * Math.min(1, 0.8 + (q - 1) * 0.2);
+const drop = (reach: number, q: number): number => reach * (1 - Math.exp(-0.9 * q * q));
 
 /** The edge at `v`: the tongues run into each other, the furthest ahead (`way` 1) or behind (-1) leading. Runs
  * for every point of every step, so it allocates nothing. */
 function edge(reach: number, tongues: readonly Tongue[], heads: readonly number[], v: number, way: 1 | -1): number {
+  // the tongues grow out of a level edge, so that at rest nothing of them shows
+  let lead = -Infinity;
+  for (let at = 0; at < heads.length; at += 1) lead = Math.max(lead, heads[at]!);
+  const long = reach * clamp((lead + soft(tongues) + 2) / reach, 0, 1);
   let top = -Infinity;
   let sum = 0;
   for (let at = 0; at < tongues.length; at += 1) {
     const { c, r } = tongues[at]!;
-    const value = way * heads[at]! - drop(reach, Math.abs(v - c) / r);
+    const value = way * heads[at]! - drop(long, Math.abs(v - c) / r);
     if (value > top) {
       sum = sum * Math.exp((top - value) / SOFT) + 1;
       top = value;
@@ -154,24 +157,24 @@ function edge(reach: number, tongues: readonly Tongue[], heads: readonly number[
 const soft = (tongues: readonly Tongue[]): number => SOFT * Math.log(tongues.length);
 
 /** The edges before the button and past it. */
-const before = (tongues: readonly Tongue[]): number[] => tongues.map(() => -soft(tongues) - OVER);
+const before = (tongues: readonly Tongue[]): number[] => tongues.map(() => -soft(tongues) - 2);
 const past = (of: Liquid, tongues: readonly Tongue[]): number[] =>
   tongues.map(() => of.length + of.reach + soft(tongues) + OVER);
 
 /** No paint yet, all of the button covered, and all of it gone out at the far side. */
-export const empty = (of: Liquid): Paint => ({ front: before(of.front).map((u) => u + OVER - 1), back: before(of.back).map((u) => u - of.reach) });
+export const empty = (of: Liquid): Paint => ({ front: before(of.front), back: before(of.back).map((u) => u - 1) });
 export const full = (of: Liquid): Paint => ({ front: past(of, of.front), back: empty(of).back });
 export const gone = (of: Liquid): Paint => ({ front: past(of, of.front), back: past(of, of.back) });
 
 /** How long one edge takes over the button: longer on a larger one, though not by as much. */
-export const duration = (size: Size): number => clamp(560 + 1.3 * Math.hypot(size.w, size.h), 620, 1000);
+export const duration = (size: Size): number => clamp(700 + 1.4 * Math.hypot(size.w, size.h), 760, 1100);
 
 /** Each tongue's own pace over the movement's share `x`: a late start or an early arrival, and a hesitation on
  * the way. It never stops altogether, and the first starts at once. */
 function paces(count: number, random: () => number, first: number): ((x: number) => number)[] {
   return [...Array(count).keys()].map((at) => {
-    const start = at === first ? 0 : random() * 0.24;
-    const end = at === (first + 1) % count ? 1 : 0.72 + random() * 0.28;
+    const start = at === first ? 0 : random() * 0.3;
+    const end = at === (first + 1) % count ? 1 : 0.66 + random() * 0.34;
     const often = random() < 0.5 ? 1 : 2;
     const phase = random() * 2 * Math.PI;
     const chance = random();
@@ -181,7 +184,7 @@ function paces(count: number, random: () => number, first: number): ((x: number)
       const z = clamp((x - start) / (end - start), 0, 1);
       const g = z + much * (Math.sin(2 * Math.PI * often * z + phase) - Math.sin(phase)) / (2 * Math.PI * often);
       // quick at the start, creeping at the end
-      return 0.45 * g + 0.55 * (1 - clamp(1 - g, 0, 1) ** 2.4);
+      return 0.7 * g + 0.3 * (1 - clamp(1 - g, 0, 1) ** 3);
     };
   });
 }

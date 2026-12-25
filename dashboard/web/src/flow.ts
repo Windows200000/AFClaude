@@ -18,11 +18,13 @@ import { cornerFor, duration, empty, flowWay, full, gone, liquid, overMiddle, sh
 
 /** A finger still down this long is holding, not pressing. */
 const HOLD_MS = 420;
+/** A click may take this long to change the state before it counts as one that changes nothing. */
+const CHANGE_MS = 500;
 /** The calm version: a short fade. */
 const FADE_MS = 160;
 /** A wash's back edge waits this share of the time before it follows. */
 const TRAIL = 0.26;
-const WASH_LONGEST = 1100;
+const WASH_LONGEST = 1200;
 /** The new choice starts this long after the old one begins to leave. */
 export const FOLLOW_MS = 60;
 
@@ -119,7 +121,9 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, from: si
   seed += 1;
   // a liquid under way keeps its shape and where it came from: paint never jumps across a button
   const at = touched === null ? null : { x: touched.x - box.left, y: touched.y - box.top - inset };
-  const fresh = now === null || now.running.goal === "gone" && !overMiddle(now.running.of, now.running.way[now.at]!);
+  // (one that is all but gone out is as good as none)
+  const fresh = now === null || now.running.goal === "gone" && now.at > now.running.way.length / 2
+    && !overMiddle(now.running.of, now.running.way[now.at]!);
   const of = fresh ? liquid(size, side ?? cornerFor(size, at), seed + Math.floor(performance.now())) : now.running.of;
   // one that goes out starts anew behind the button, never from the far side
   const from = fresh ? STILL[now === null ? rest : "empty"](of) : now.running.way[now.at]!;
@@ -166,23 +170,30 @@ export function wash(element: Element, stays = false): void {
   play(element, { part: "::before", goal: "gone", rest: "empty", stays });
 }
 
-/** A toned button's colour and words' colour if `name` had the value `value`: the attribute is put there for a
- * look. */
-function peek(element: Element, name: string, value: string | null, watch: MutationObserver | null):
-{ readonly ink: string; readonly tone: string } {
+/** The words' colour if `name` had the value `value`: the attribute is put there for a look. */
+function peek(element: Element, name: string, value: string | null, watch: MutationObserver | null,
+  read: (style: CSSStyleDeclaration) => string = (style) => style.color): string {
   const now = element.getAttribute(name);
   const set = (next: string | null): void => next === null ? element.removeAttribute(name)
     : element.setAttribute(name, next);
   set(value);
-  const style = getComputedStyle(element);
-  const seen = { ink: style.color, tone: style.backgroundColor };
+  const seen = read(getComputedStyle(element));
   set(now);
   watch?.takeRecords();
   return seen;
 }
 
+/** A toned button's colour and words' colour in the state `value`: from its variables, which no running
+ * movement changes. */
+function toneOf(element: Element, value: string | null, watch: MutationObserver | null):
+{ readonly ink: string; readonly tone: string } {
+  const read = (name: string): string => peek(element, "data-tone", value, watch,
+    (style) => style.getPropertyValue(name).trim());
+  return { ink: read("--tone-ink"), tone: read("--tone") };
+}
+
 /** A toned button from the state `from` to the state `to`, as they look. */
-function retone(element: Element, from: ReturnType<typeof peek>, to: ReturnType<typeof peek>, stays: boolean): void {
+function retone(element: Element, from: ReturnType<typeof toneOf>, to: ReturnType<typeof toneOf>, stays: boolean): void {
   const running = under(element)?.running;
   // back to what is still showing round the paint: that paint recedes
   if (running?.tones !== undefined && to.tone === running.tones.under) {
@@ -236,7 +247,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
   for (const { element, name, old, on } of turned) {
     if (foreseen.has(element)) continue;
     if (name === "data-tone") {
-      retone(element, peek(element, name, old, watch), peek(element, name, element.getAttribute(name), watch), false);
+      retone(element, toneOf(element, old, watch), toneOf(element, element.getAttribute(name), watch), false);
       continue;
     }
     // the choice moving from one button of a group to another
@@ -247,7 +258,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
       ? { from: sideOf(on ? others[0]!.element : element, on ? element : others[0]!.element),
         delay: on ? FOLLOW_MS : 0 }
       : undefined;
-    pour(element, on, "::before", [peek(element, name, old, watch).ink, getComputedStyle(element).color], choice);
+    pour(element, on, "::before", [peek(element, name, old, watch), getComputedStyle(element).color], choice);
   }
 }
 
@@ -325,8 +336,7 @@ function start(element: Element): Press | null {
   if (element.matches(".toned")) {
     const next = element.getAttribute("data-next");
     if (next === null) return null;
-    const from = peek(element, "data-tone", element.getAttribute("data-tone"), watching);
-    retone(element, from, peek(element, "data-tone", next, watching), true);
+    retone(element, toneOf(element, element.getAttribute("data-tone"), watching), toneOf(element, next, watching), true);
     return { element, rest: "empty", to: next, down: true };
   }
   const name = ON.find((held) => element.hasAttribute(held))
@@ -341,14 +351,14 @@ function start(element: Element): Press | null {
   if (on && (group !== null || element.getAttribute("role") === "radio" || name === "aria-current")) return null;
   const to = on ? "false" : name === "aria-current" ? "page" : "true";
   const filled = element.matches(FILLED);
-  const inks = filled ? [getComputedStyle(element).color, peek(element, name, to, watching).ink] as const : undefined;
+  const inks = filled ? [getComputedStyle(element).color, peek(element, name, to, watching)] as const : undefined;
   const partner = on || group === null ? undefined
     : [...group.querySelectorAll(FILLED)].find((other) => other !== element && onNow(other));
   const from = partner === undefined ? undefined : sideOf(partner, element);
   if (partner !== undefined) {
     const held = ON.find((attribute) => isOn(partner.getAttribute(attribute)))!;
     const ink = getComputedStyle(partner).color;
-    const off = peek(partner, held, held === "aria-current" ? null : "false", watching).ink;
+    const off = peek(partner, held, held === "aria-current" ? null : "false", watching);
     play(partner, { part: "::before", goal: "gone", rest: "full", stays: true, inks: [off, ink], from });
   }
   play(element, { part: "::before", goal: on ? "gone" : "full", rest: on ? "full" : "empty", stays: true,
@@ -401,7 +411,7 @@ function onClick(event: Event): void {
     press = null;
   } else {
     own.down = false;
-    own.timer = setTimeout(letGo, 120);
+    own.timer = setTimeout(letGo, CHANGE_MS);
   }
 }
 
