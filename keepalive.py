@@ -4407,21 +4407,62 @@ def newest_handoff_id(sid):
     return h["id"] if h else 0
 
 
+def _queued_id(e):
+    """The id of the queued message that the transcript entry `e` hands to a running turn (its "remove"
+    entry in the queue has it as commandUuid), or None."""
+    a = e.get("attachment")
+    return a.get("source_uuid") if isinstance(a, dict) and a.get("type") == "queued_command" else None
+
+
+def _queued_since(path, queue, since, delivered):
+    """inputs_since's part for the queue: the times after `since` of the entries of `queue` ([(time,
+    queue-operation entry)], the whole transcript's enqueue and remove) that are the session's own input.
+    Claude Code keeps one queue for the session and its subagents, so the notice of a background command a
+    subagent started is in it too. Such a notice is left out, with its enqueue, only on proof that a subagent
+    got it: the remove says so (delivered_to_agent), or a subagent's transcript holds the delivery and the
+    session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy). Who started
+    the command proves nothing, and all else counts, also a notice still waiting: a missed input is lost at
+    the /clear, one too many costs a hand-off."""
+    def notice(e):
+        return isinstance(e.get("content"), str) and e["content"].lstrip().startswith("<task-notification>")
+    ids = {e["commandUuid"] for ts, e in queue if ts > since and notice(e) and e.get("commandUuid")} - delivered
+    if ids:
+        ids &= {_queued_id(e) for f in subagent_files(path) if file_mtime(f) >= since.timestamp()
+                for e in iter_entries(f)}
+    times, waiting = [], {}     # waiting: {content: the places in `times` of its enqueues, None: before `since`}
+    for ts, e in queue:
+        new, same = ts > since, waiting.setdefault(str(e.get("content")), [])
+        if e["operation"] == "enqueue":
+            same.append(len(times) if new else None)
+        else:
+            at = same.pop(0) if same else None      # one notice can be queued twice: for the session and a subagent
+            if notice(e) and (e.get("reason") == "delivered_to_agent" or e.get("commandUuid") in ids):
+                if at is not None:
+                    times[at] = None
+                continue
+        if new:
+            times.append(ts)
+    return [t for t in times if t]
+
+
 def inputs_since(path, since):
     """What reached the session after `since` (D-307: after its hand-off was written, so the
     hand-off may miss it): a prompt (a task notification, a subagent's hand-back or other peer
     message, the owner's message, a keep-alive message; not a tool result or another meta entry)
-    or a message queued for it or delivered into a
-    running turn (a queue-operation entry). -> [(time, what)], oldest first."""
-    out = []
+    or a message queued for it or delivered into a running turn (a queue-operation entry; not one
+    a subagent got: _queued_since). -> [(time, what)], oldest first."""
+    out, queue, delivered = [], [], set()
     if not path or not os.path.exists(path):
         return out
     for e in iter_entries(path):
         ts = _entry_ts(e)
-        if e.get("isSidechain") or ts is None or ts <= since:
+        if e.get("isSidechain") or ts is None:
             continue
         if e.get("type") == "queue-operation" and e.get("operation") in ("enqueue", "remove"):
-            out.append((ts, "a queued message"))
+            queue.append((ts, e))
+            continue
+        delivered.add(_queued_id(e))
+        if ts <= since:
             continue
         kind = (e.get("origin") or {}).get("kind") if isinstance(e.get("origin"), dict) else None
         if e.get("type") != "user" or e.get("isCompactSummary") or (e.get("isMeta") and kind != "peer"):
@@ -4433,6 +4474,7 @@ def inputs_since(path, since):
         if text and not text.startswith("[Request interrupted"):
             out.append((ts, {"task-notification": "a task notification", "human": "a typed message",
                              "peer": "a subagent's message"}.get(kind, "a message")))
+    out += [(ts, "a queued message") for ts in _queued_since(path, queue, since, delivered)]
     return sorted(out, key=lambda x: x[0])
 
 
