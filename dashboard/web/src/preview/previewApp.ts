@@ -366,7 +366,9 @@ export function PreviewApp(props: PreviewAppProps) {
           setAskZone(true);
           env.go(href("inbox"));
         } }),
-      setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer, onDone: () => env.go(href("login")) }),
+      setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer,
+        next: { onProject: () => env.go(`${href("queue")}/${NEW_PATH}`), onSettings: () => env.go(href("settings")),
+          onColors: () => env.go(href("settings")), onSkip: () => env.go(href("inbox")) } }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {

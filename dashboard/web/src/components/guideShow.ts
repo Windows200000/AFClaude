@@ -73,23 +73,6 @@ function pointer(layer: Element, touch: boolean, color: string, mirrored: boolea
   return { at, art };
 }
 
-/** Waves that run out from a spot, one for each time given. */
-function waves(parent: Element, total: number, times: readonly number[], delay: number): void {
-  if (motionLevel() !== "vivid") return;
-  for (const time of times) {
-    play(node(parent, "guide-wave"), total, [[time, { scale: "0.3", opacity: 0 }], [time + 30, { scale: "0.5", opacity: 1 }],
-      [time + 620, { scale: "2.6", opacity: 0 }]], delay);
-  }
-}
-
-/** The ring that fills while one stays. */
-function filling(parent: Element, total: number, from: number, until: number, gone: number, delay: number): void {
-  const svg = shape(parent, "svg", { class: "guide-fill", width: 56, height: 56, viewBox: "0 0 56 56" });
-  const circle = shape(svg, "circle", { cx: 28, cy: 28, r: 24, pathLength: 1 });
-  play(circle, total, [[from, { strokeDashoffset: 1, opacity: 1 }], [until, { strokeDashoffset: 0, opacity: 1 }],
-    [gone, { strokeDashoffset: 0, opacity: 0 }]], delay);
-}
-
 /** What the gesture brings up, in small: a bubble with lines of words, above the finger. */
 function ghost(layer: Element, at: Point, color: string, beside = false): {
   readonly box: HTMLElement;
@@ -165,12 +148,12 @@ function hold(layer: Element, touch: boolean, at: Point, color: string, mirrored
     ? [[0, up(0)], [280, up()], [520, down], [640, down], [880, up()], [1160, down], [2650, down], [2950, up()], [3200, up(0)]]
     : [[0, up(0)], [200, up()], [900, down], [2750, down], [3050, up()], [3200, up(0)]], delay);
   const flat: Keyframe = { opacity: 0.75, scale: "1" };
+  // the paint under the finger swells while one stays, until the words come out of it
+  const full: Keyframe = { opacity: 0.75, scale: "1.7", rotate: "40deg" };
   const none: Keyframe = { opacity: 0, scale: "0.4" };
   play(contact, total, touch
-    ? [[500, none], [540, flat], [640, flat], [800, none], [1150, none], [1200, flat], [2650, flat], [2900, none]]
-    : [[900, none], [1000, flat], [2750, flat], [2950, none]], delay);
-  waves(spot, total, touch ? [520, 1180, 1700] : [1000, 1700], delay);
-  filling(spot, total, touch ? 1180 : 900, touch ? 2150 : 2000, 2750, delay);
+    ? [[500, none], [540, flat], [640, flat], [800, none], [1150, none], [1200, flat], [2150, full], [2650, full], [2900, none]]
+    : [[900, none], [1000, flat], [2000, full], [2750, full], [2950, none]], delay);
   const shown = touch ? 2150 : 2000;
   play(bubble.box, total, [[shown, { opacity: 0, scale: "0.3" }], [shown + 260, { opacity: 1, scale: "1" }],
     [2850, { opacity: 1, scale: "1" }], [3100, { opacity: 0, scale: "1" }]], delay);
@@ -180,7 +163,7 @@ function hold(layer: Element, touch: boolean, at: Point, color: string, mirrored
   }
 }
 
-/** Slides from the first to the second, without lifting: a trail of paint behind, waves at its edge. */
+/** Slides from the first to the second, without lifting: a trail of paint behind. */
 function slide(layer: Element, touch: boolean, first: Point, at: Point, color: string, mirrored: boolean): void {
   const total = LOOP.slide;
   const [start, end] = [500, 1800];
@@ -200,7 +183,6 @@ function slide(layer: Element, touch: boolean, first: Point, at: Point, color: s
   spot.style.setProperty("--paint", color);
   node(spot, "guide-spot").style.opacity = "0.75";
   play(spot, total, [...way(0, { opacity: 1 }), [2500, to(at, { opacity: 0 })]]);
-  waves(spot, total, [300, 650, 950, 1250, 1550, 1850], 0);
   const hand = pointer(layer, touch, color, mirrored);
   if (motionLevel() === "off") hand.at.style.translate = `${at[0]}px ${at[1]}px`;
   play(hand.at, total, [...way(0, { opacity: 1 }), [2500, to(at, { opacity: 1 })], [2750, to(at, { opacity: 0 })]]);
@@ -227,7 +209,6 @@ function shake(layer: Element, touch: boolean, at: Point, color: string, mirrore
       [2450, to(at, { opacity: 1 })], [2750, to(at, { opacity: 0 })]]);
   }
   contact.style.opacity = "0.75";
-  waves(spot, total, [520, 760, 1000, 1240, 1480], 0);
   play(bubble.box, total, [[0, { opacity: 0, scale: "1", rotate: "0deg" }], [250, { opacity: 1, scale: "1" }],
     ...swings.map((x, index): Frame => [times[index]!, vivid
       ? { opacity: 1, scale: `${1 + Math.abs(x) / 90} ${1 - Math.abs(x) / 90}`, rotate: `${-x / 2.5}deg`,
@@ -235,11 +216,9 @@ function shake(layer: Element, touch: boolean, at: Point, color: string, mirrore
       : { opacity: 1 }]),
     [POP + 90, { opacity: 0, scale: vivid ? "1.45" : "1" }]]);
   if (!vivid) return;
-  // the splat: a ring where it was, and drops flying off
+  // the splat: drops flying off
   const burst = node(layer, "guide-at", bubble.place);
   burst.style.setProperty("--paint", color);
-  play(node(burst, "guide-burst"), total, [[POP, { opacity: 0, scale: "0.6" }], [POP + 40, { opacity: 1, scale: "1" }],
-    [POP + 420, { opacity: 0, scale: "1.9" }]]);
   for (let drop = 0; drop < 11; drop += 1) {
     const angle = drop / 11 * Math.PI * 2 + 0.3;
     const far = 56 + (drop * 37 % 30);

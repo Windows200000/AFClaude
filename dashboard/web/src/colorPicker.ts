@@ -13,9 +13,11 @@ import {
   maxChroma, rgbToHex, sample, samples, shown, suggest, toByte, type CheckId, type FixedColor, type Judge,
   type Lch, type Mode, type NamedColor, type Samples,
 } from "./colorMath.ts";
+import { Icon } from "./components/icons.ts";
 import { Tooltip } from "./components/tooltip.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { colorName, contrast, mix } from "./projectColor.ts";
+import { note } from "./views/explain.ts";
 
 /** The area's own pixels; the style sheet stretches it to the page. */
 export const AREA_WIDTH = 360;
@@ -800,7 +802,12 @@ export function ColorPicker(props: ColorPickerProps) {
           colors: colorsOf(check.id),
           press: () => setChecks(CHECKS.map((other) => other.id)
             .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),
-        }))),
+        })),
+        // its room is always there, so that nothing moves when it says something
+        h("div", { className: "cp-unadvised", "aria-live": "polite" }, all ? null
+          : note("p", "So nobody is left out: a check that is off no longer warns you about its clashes.", {},
+            [h(Icon, { name: "warn" }), h("span", null,
+              "Not recommended: with a check off, some people may not tell the colours apart.")]))),
       h("div", { className: "cp-example" }, h(Example, { color, mode: "dark" }),
         h(Example, { color, mode: "light" }))));
 }

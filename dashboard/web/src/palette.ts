@@ -7,7 +7,7 @@ import { useLayoutEffect } from "preact/hooks";
 import { DEFAULT_CHECKS, STATUS_COLORS, type CheckId, type FixedColor, type Mode } from "./colorMath.ts";
 import { underWhite } from "./colorPicker.ts";
 import { colorName, projectVars } from "./projectColor.ts";
-import type { Project, Role } from "./views/types.ts";
+import { mayDo, type Project, type Role } from "./views/types.ts";
 
 export type RoleId = "done" | "finishing" | "warnings" | "errors" | "waiting" | "app";
 
@@ -50,8 +50,8 @@ export interface Colors {
 export const DEFAULT_PALETTE: Colors = { onlyMe: false, shared: {}, checks: DEFAULT_CHECKS,
   own: { roles: {}, projects: {} } };
 
-/** Shared colours are a global setting (D-149): only owners change them. Everyone may have their own. */
-export const mayEditShared = (role: Role): boolean => role === "owner";
+/** Shared colours are changed only by roles with that permission (D-473). Everyone may have their own. */
+export const mayEditShared = (role: Role): boolean => mayDo(role, "sharedColors");
 
 /** The checks that go with the colours this reader sees. */
 export function checksSeen(colors: Colors): readonly CheckId[] {

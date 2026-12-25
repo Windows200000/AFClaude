@@ -191,7 +191,7 @@ test("the preview shows each screen by its address", () => {
   assert.ok(at("/account").includes("Recovery codes") && at("/account").includes("topbar"));
   const demo = (node: VNode<never>): string => render(node);
   assert.ok(demo(h(SignInDemo, { answer: "works", onSignedIn: nothing }) as VNode<never>).includes("Sign in"));
-  assert.ok(demo(h(SetupDemo, { answer: "dead", onDone: nothing }) as VNode<never>).includes("no longer works"));
+  assert.ok(demo(h(SetupDemo, { answer: "dead", next: { onProject: nothing, onSettings: nothing, onColors: nothing, onSkip: nothing } }) as VNode<never>).includes("no longer works"));
   assert.ok(demo(h(AccountDemo, { answer: "works", role: "editor", now: NOW, timeZone: "Europe/Berlin",
     onSignOut: nothing, onTimeZone: nothing }) as VNode<never>).includes("Editor"));
 });

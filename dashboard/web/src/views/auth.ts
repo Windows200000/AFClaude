@@ -188,7 +188,7 @@ export function SecondStep(props: SecondStepProps) {
         children: [
           recovery ? h(RecoveryInput, {}) : h(CodeInput, {}),
           props.remember_days > 0
-            ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Tick it only on a device that is yours.", label: rememberLabel, onChange: setRemember })
+            ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Switch it on only on a device that is yours.", label: rememberLabel, onChange: setRemember })
             : null,
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
           h(Submit, { text: "Continue", tip: "Sends the code; Enter does the same.", busy: props.busy }),
@@ -197,7 +197,7 @@ export function SecondStep(props: SecondStepProps) {
         onPasskey === undefined ? note("p", say`This account signs in with a ${kw("passkey", "passkey")}, so use a browser that knows them.`, {},
           UNSUPPORTED) : null,
         onPasskey !== undefined && props.remember_days > 0
-          ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Tick it only on a device that is yours.", label: `Skip this step here for ${props.remember_days} days`,
+          ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Switch it on only on a device that is yours.", label: `Skip this step here for ${props.remember_days} days`,
             onChange: setRemember })
           : null,
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
@@ -265,7 +265,7 @@ export function AppStep(props: { readonly app: AppSecret; readonly button: strin
   ]);
 }
 
-/** The codes, shown once. One tap selects them all; going on needs the "saved" tick. */
+/** The codes, shown once. One tap selects them all; going on needs "I saved them". */
 export function RecoveryCodes(props: { readonly codes: readonly string[]; readonly onDone: () => void;
   readonly note?: string; readonly busy?: boolean | undefined; readonly error?: Failure | null;
   readonly onCancel?: () => void }) {
@@ -279,9 +279,9 @@ export function RecoveryCodes(props: { readonly codes: readonly string[]; readon
     h("ul", { className: "code-list", "aria-label": "Recovery codes" },
       props.codes.map((code) => note("li", "One code. Press it to select it, then copy.",
         { key: code }, h("code", null, code)))),
-    h(Check, { name: "saved", label: "I saved them", tip: "Tick it once the codes are stored; Done works only then.", onChange: setSaved }),
+    h(Check, { name: "saved", label: "I saved them", tip: "Press it once the codes are stored; Done works only then.", onChange: setSaved }),
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
-    h(Tooltip, { text: "Goes on with the codes saved. Greyed out until the box above is ticked.", control: true,
+    h(Tooltip, { text: "Goes on with the codes saved. Greyed out until the button above says so.", control: true,
       className: "tip-button", children: h("button", { type: "button", className: "button", disabled: !saved,
         "aria-disabled": props.busy === true ? "true" : undefined,
         onClick: () => {

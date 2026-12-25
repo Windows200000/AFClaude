@@ -295,7 +295,7 @@ export function onEdge(width: number, height: number, angle: number): readonly [
 }
 
 /** A skin of paint swells, tears, and flies apart: drops of many sizes from all round its edge, a few leaving
- * small splats, and a short ring. `big`: a burst from shaking. */
+ * small splats. `big`: a burst from shaking. */
 function popOne(box: TipBox, color: string, big: boolean, radius: number, into: HTMLElement): void {
   const skin = skinOf(box, color, radius, into);
   // the last swell, then it is gone at once
@@ -305,12 +305,6 @@ function popOne(box: TipBox, color: string, big: boolean, radius: number, into: 
   const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
   Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, color });
   into.append(svg);
-  const ring = svgPart("rect", { x: -box.width / 2, y: -box.height / 2, width: box.width, height: box.height,
-    rx: radius, fill: "none",
-    stroke: "currentColor", "stroke-width": big ? 4 : 2.5, opacity: 0 });
-  svg.append(ring);
-  run(ring, [{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(1.45)", opacity: 0 }],
-    { duration: MS.pop / 2, delay: 60, fill: "forwards" });
   const count = big ? 28 : 16;
   for (let index = 0; index < count; index += 1) {
     const angle = (index + Math.random() * 0.8) / count * 2 * Math.PI;

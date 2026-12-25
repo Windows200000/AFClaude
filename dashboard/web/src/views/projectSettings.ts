@@ -1,7 +1,7 @@
 // The colours (D-457, D-460), all in one place, so that they can be fitted to each other: the projects' and
 // the ones that carry a meaning. Every one is a button in its own colour; the pressed one is edited in the
 // colour picker, the others are what it is compared with, unless hidden. "Only for me" switches between the
-// shared colours, which only owners change (D-149), and the reader's own (D-495). Each of the two sets has
+// shared colours, which only roles with that permission change (D-473), and the reader's own (D-495). Each of the two sets has
 // its own checks (D-496).
 import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
@@ -209,7 +209,7 @@ export function ProjectSettings(props: {
 
   const whose = own ? "Your own colours. Only you see them."
     : mayEdit ? "Shared colours. Everyone sees what you change."
-      : "Shared colours. Only an owner changes them.";
+      : "Shared colours. Your role may not change them.";
 
   return h("section", { className: `project-settings${own ? " project-settings--own" : ""}` }, [
     h(Heading, {
