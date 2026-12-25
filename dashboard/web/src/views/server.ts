@@ -278,13 +278,6 @@ function MovePart(props: { readonly data: ServerState; readonly actions: ServerA
   const { move, movedAt } = data;
   return h("section", { className: "sv-part" }, [
     head("Move to another server", "Takes AFClaude, with everything it knows, to another server."),
-    movedAt === null ? null : h("div", { className: "sv-state sv-state--warn", role: "status" }, [
-      note("p", say`It can't work twice: two servers would act on the same projects with one ${kw("claudeAccount", "Claude account")}.`,
-        { className: "sv-strong" }, `Locked: AFClaude moved away ${formatAge(movedAt, clock.now)} ago`),
-      note("p", "Unlocking is only for when the new server never started.", {},
-        "Only an owner, in person, can unlock it. Do so only if the new server is not running:"),
-      command(UNLOCK_COMMAND, "Run it on this server. AFClaude cannot do this itself, and it stays paused afterwards."),
-    ]),
     move.phase === "making" ? h("div", { className: "sv-state sv-state--info", role: "status" }, [
       note("p", "It takes a few minutes. You can leave this page.", { className: "sv-strong" }, "Making the move file…"),
       h("ol", { className: "sv-progress" }, MOVE_STEPS.map((name, index) => {
@@ -301,6 +294,13 @@ function MovePart(props: { readonly data: ServerState; readonly actions: ServerA
         onClick: actions.download }),
       h(Guide, { data, login: move.login }),
     ]) : null,
+    movedAt === null ? null : h("div", { className: "sv-state sv-state--warn", role: "status" }, [
+      note("p", say`It can't work twice: two servers would act on the same projects with one ${kw("claudeAccount", "Claude account")}.`,
+        { className: "sv-strong" }, `Locked: AFClaude moved away ${formatAge(movedAt, clock.now)} ago`),
+      note("p", "Unlocking is only for when the new server never started.", {},
+        "Only an owner, in person, can unlock it. Do so only if the new server is not running:"),
+      command(UNLOCK_COMMAND, "Run it on this server. AFClaude cannot do this itself, and it stays paused afterwards."),
+    ]),
     movedAt !== null && move.phase === "none" ? h(Guide, { data, login: true }) : null,
     movedAt === null && move.phase === "none" ? h("details", { className: "sv-fold sv-move" }, [
       h("summary", null, h(Tooltip, { text: "Makes one file for the new server. Nothing happens until you confirm. Press to open or close.",

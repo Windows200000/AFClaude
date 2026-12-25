@@ -6335,13 +6335,6 @@ a.pj-new {
   align-self: stretch;
 }
 
-.sv-fold[open] {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.6rem;
-}
-
 .sv-fold > summary {
   display: flex;
   align-items: center;
@@ -6360,8 +6353,19 @@ a.pj-new {
   content: "▾";
 }
 
-.sv-fold li {
+.sv-fold ol,
+.sv-lost ul {
+  margin: 0;
+  padding-left: 1.3rem;
+}
+
+.sv-fold ol li {
+  list-style: decimal;
   margin-bottom: 0.3rem;
+}
+
+.sv-lost ul li {
+  list-style: disc;
 }
 
 .sv-fold input[type="datetime-local"] {
@@ -6374,11 +6378,6 @@ a.pj-new {
   flex-direction: column;
   align-items: flex-start;
   gap: 0.4rem;
-}
-
-.sv-lost ul {
-  margin: 0;
-  padding-left: 1.1rem;
 }
 
 /* a command to copy: it wraps, so nothing sticks out on a narrow screen */
@@ -6406,4 +6405,9 @@ a.pj-new {
 
 .sv-red {
   color: var(--status-error);
+}
+
+/* a <details> does not lay its content out as a flex box everywhere, so the space is set here */
+.sv-part .sv-fold > * + * {
+  margin-top: 0.6rem;
 }
