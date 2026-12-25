@@ -4775,6 +4775,7 @@ button.pill::before {
   max-width: 14rem;
   min-height: 44px;
   padding: 0 0.6rem;
+  font: inherit;
 }
 
 .dec-words rt {

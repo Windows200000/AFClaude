@@ -97,7 +97,8 @@ function TypoFix(props: { readonly decision: Decision; readonly fix: Fix; readon
     })),
     open === undefined ? null : h("div", { key: "choices", className: "typo-choices", role: "group",
       "aria-label": name(open) }, [
-      h("span", { className: "typo-which" }, name(open)),
+      note("span", "The correction you are deciding on: the word as you wrote it, and what is proposed.",
+        { className: "typo-which" }, name(open)),
       own === null ? h("div", { key: "three", className: "dec-buttons" }, [
         h(Button, { label: "Take", tip: "Takes this one correction. It can be undone.",
           onClick: () => choose("taken") }),
