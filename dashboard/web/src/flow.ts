@@ -58,12 +58,14 @@ export function cornerFor(size: Size, spot: Spot | null): Corner {
 export function paintShape(size: Size, corner: Corner, k: number, time: number): string {
   const { w, h } = size;
   const slant = Math.min(h * 1.25, w * 0.7);
+  // as long as on an ordinary button, or it would tear on a tall sheet
+  const bend = Math.min(1, 60 / Math.max(1, h));
   const amp = clamp(h * 0.16, 3, 9) * Math.sin(Math.PI * clamp(k, 0, 1));
   const x = (value: number): string => px(corner.right === 1 ? w - value : value);
   const y = (value: number): string => px(corner.bottom === 1 ? h - value : value);
   const front = [...Array(ROWS).keys()].map((row) => {
     const down = -1 + (h + 2) * row / (ROWS - 1);
-    const wave = (Math.sin(down * 0.17 + time * 13) * 0.7 + Math.sin(down * 0.39 - time * 19) * 0.3) * amp;
+    const wave = (Math.sin(down * bend * 0.17 + time * 13) * 0.7 + Math.sin(down * bend * 0.39 - time * 19) * 0.3) * amp;
     const along = -OVER + clamp(k, 0, 1) * (w + slant + 2 * OVER) - slant * clamp(down / h, 0, 1) + wave;
     return `${x(clamp(along, -OVER, w + OVER))} ${y(down)}`;
   });
