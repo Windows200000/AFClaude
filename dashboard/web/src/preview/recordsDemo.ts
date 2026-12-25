@@ -144,7 +144,8 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   }
 }
 
-export function DecisionsDemo(props: { readonly state: DecisionState }) {
+export function DecisionsDemo(props: { readonly state: DecisionState;
+  readonly marked?: ReadonlySet<string> }) {
   const [held, setHeld] = useState<Held>(() => ({ data: decisionSample(props.state), before: null }));
   const act = (action: RecordAction): void => setHeld((current) => applyRecord(current, action));
   const busy = running(held.data.run);
@@ -169,7 +170,8 @@ export function DecisionsDemo(props: { readonly state: DecisionState }) {
     takeAll: () => act({ kind: "takeAll" }),
     undo: () => act({ kind: "undo" }),
   };
-  return h(Decisions, { data: held.data, actions });
+  return h(Decisions, { data: held.data, actions,
+    ...(props.marked === undefined ? {} : { marked: props.marked }) });
 }
 
 export function NotesDemo(props: { readonly state: NotesState }) {

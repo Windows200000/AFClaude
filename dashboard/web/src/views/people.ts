@@ -4,6 +4,7 @@
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -206,9 +207,10 @@ function Patch(props: { readonly project: PeopleProject; readonly role: ProjectR
   readonly open?: boolean; readonly onPress?: () => void }) {
   const { project, role } = props;
   const face = [
-    h("span", { key: "area", className: `pl-area pl-area--${role ?? "none"}` }, [
+    h("span", { key: "area", className: `pl-area pl-area--${role ?? "none"}${role === "manager" ? litClass(project) : ""}` }, [
       h(Paint, { role }),
       role === null ? null : h("span", { className: "pl-letter" }, ROLE_LETTER[role]),
+      role === "manager" ? litMark(project) : null,
     ]),
     h("span", { key: "name", className: "pl-project" }, project.name),
   ];
@@ -227,7 +229,9 @@ function Rights(props: { readonly ctx: Ctx; readonly member: Member; readonly pr
   const blocked = grantBlock(data, member, project.id);
   const busy = data.job?.state === "running";
   return h("div", { ...themed("pl-panel", project), role: "group", "aria-label": project.name }, [
-    h("h3", null, note("span", `Their rights in ${project.name} only.`, {}, project.name)),
+    h("h3", null, note("span", `Their rights in ${project.name} only.`,
+      project.highlighted === true ? themed(`pj-name${litClass(project)}`, project) : {},
+      [project.name, litMark(project)])),
     blocked !== null ? h(Fragment, null, [
       muted(role === null ? "No access" : ROLE_WORDS[role], ROLE_MEANS[role ?? "none"]),
       muted(blocked, "So there are no buttons here."),

@@ -4,12 +4,14 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { AppIcon } from "../components/appIcon.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { themed, type Clock } from "./parts.ts";
 import { actorsOf, byDay, KIND_WORDS, matching, projectsOf, visible, type ActorKind, type Change,
-  type Undoing } from "./historyModel.ts";
+  type Undoing,
+  type HistoryProject } from "./historyModel.ts";
 import type { Role } from "./types.ts";
 
 export type HistoryData =
@@ -137,7 +139,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
 interface Chip {
   readonly id: string;
   readonly name: string;
-  readonly project: { readonly id: string; readonly color: string } | null;
+  readonly project: HistoryProject | null;
 }
 
 function Chips(props: { readonly label: string; readonly items: readonly Chip[]; readonly on: string | null;
@@ -147,8 +149,9 @@ function Chips(props: { readonly label: string; readonly items: readonly Chip[];
     [null, ...props.items].map((item) => h(Tooltip, { key: item?.id ?? "", control: true,
       text: item === null ? props.all : props.tip(item.name),
       children: h("button", { type: "button", "aria-pressed": (item?.id ?? null) === props.on,
-        ...themed("chip flow", item?.project ?? null), onClick: () => props.choose(item?.id ?? null) },
-        item?.name ?? (props.label === "Who" ? "Everyone" : "All projects")) })));
+        ...themed(`chip flow${litClass(item?.project ?? null)}`, item?.project ?? null),
+        onClick: () => props.choose(item?.id ?? null) },
+        [item?.name ?? (props.label === "Who" ? "Everyone" : "All projects"), litMark(item?.project ?? null)]) })));
 }
 
 export function HistoryPage(props: { readonly data: HistoryData; readonly actions: HistoryActions;

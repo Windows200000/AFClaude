@@ -44,6 +44,8 @@ export interface Variable {
 }
 
 export interface PromptProject {
+  /** Highlighted on Priority (D-503): it looks leaky wherever it is shown. */
+  readonly highlighted?: boolean;
   readonly id: string;
   readonly name: string;
   readonly color: string;

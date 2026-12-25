@@ -187,3 +187,10 @@ test("notes put the last run and what is next on top, and leave past notices out
   assert.ok(notes("empty").includes("Nothing written yet."));
   assert.ok(notes("long").includes("Show older"));
 });
+
+test("a highlighted project's block is marked, the others can be, the common one never", () => {
+  const html = render(h(Decisions, { data: decisionSample("normal"), actions: ACTIONS,
+    marked: new Set(["bikes"]) }) as VNode);
+  assert.equal(html.match(/block--marked/g)?.length, 1);
+  assert.equal(html.match(/marked-host/g)?.length, decisionSample("normal").projects.length);
+});
