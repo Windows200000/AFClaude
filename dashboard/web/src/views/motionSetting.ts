@@ -3,7 +3,7 @@ import { h } from "preact";
 import { useRef } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { fanfare, type MotionSetting } from "../motion.ts";
-import { note, tip } from "./explain.ts";
+import { note } from "./explain.ts";
 
 const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; readonly help: string }[] = [
   { id: "off", label: "Off", help: "Nothing moves." },

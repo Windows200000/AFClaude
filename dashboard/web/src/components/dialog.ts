@@ -2,7 +2,7 @@
 // it back afterwards, and Escape closes it.
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
-import { around, tip } from "../views/explain.ts";
+import { around } from "../views/explain.ts";
 
 export interface DialogProps {
   readonly title: string;

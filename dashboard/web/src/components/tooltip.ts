@@ -1,4 +1,4 @@
-// Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
+// Custom tooltip + the "?" button (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
 import { cloneElement, createContext, h, isValidElement, render, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -12,38 +12,32 @@ import { stopPour } from "./liquid.ts";
 import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
 
-// One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
-// on reload; 7b turns it into a per-user setting instead. A module-level value plus a tiny
-// listener set keeps every open Tooltip in sync without a state-management package.
-let verboseTooltips = false;
-const verboseListeners = new Set<() => void>();
+// Whether the "?" is pressed, in memory only (design §9.8), shared by every "?" on the page.
+let guideAsked = false;
+const guideListeners = new Set<() => void>();
 
-export function isVerboseTooltips(): boolean {
-  return verboseTooltips;
-}
-
-export function setVerboseTooltips(value: boolean): void {
-  verboseTooltips = value;
-  for (const listener of verboseListeners) {
+function askGuide(value: boolean): void {
+  guideAsked = value;
+  for (const listener of guideListeners) {
     listener();
   }
 }
 
-function useVerboseTooltips(): boolean {
-  const [value, setValue] = useState(verboseTooltips);
+function useGuideAsked(): boolean {
+  const [value, setValue] = useState(guideAsked);
   useEffect(() => {
-    const listener = (): void => setValue(verboseTooltips);
-    verboseListeners.add(listener);
+    const listener = (): void => setValue(guideAsked);
+    guideListeners.add(listener);
     listener();
     return () => {
-      verboseListeners.delete(listener);
+      guideListeners.delete(listener);
     };
   }, []);
   return value;
 }
 
 export function VerboseToggle() {
-  const verbose = useVerboseTooltips();
+  const asked = useGuideAsked();
   return h(
     Tooltip,
     {
@@ -53,12 +47,12 @@ export function VerboseToggle() {
         "button",
         {
           type: "button",
-          className: verbose ? "verbose-toggle verbose-toggle--on" : "verbose-toggle",
-          "aria-pressed": verbose ? "true" : "false",
-          "aria-label": "Longer explanations",
+          className: asked ? "verbose-toggle verbose-toggle--on" : "verbose-toggle",
+          "aria-pressed": asked ? "true" : "false",
+          "aria-label": "How to get explanations",
           onClick: (event: MouseEvent) => {
-            setVerboseTooltips(!verboseTooltips);
-            if (verboseTooltips) startGuide(event.currentTarget as HTMLElement, event.detail === 0);
+            askGuide(!guideAsked);
+            if (guideAsked) startGuide(event.currentTarget as HTMLElement, event.detail === 0);
             else endGuide();
           },
         },
@@ -360,9 +354,7 @@ export interface TooltipProps {
   /** Further attributes of that element. */
   readonly attrs?: Readonly<Record<string, unknown>> | undefined;
   /** The bubble's words, the ones explained further marked (glossary.ts). */
-  readonly text?: Text;
-  readonly short?: ComponentChildren;
-  readonly verbose?: ComponentChildren;
+  readonly text: Text;
   readonly children: ComponentChildren;
   /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
    * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
@@ -487,13 +479,6 @@ function pressText(child: VNode<{ readonly children?: ComponentChildren }>): Com
     ? [h("span", { className: "press-text" }, words)] : [];
 }
 
-/** Always the full explanation (the owner, 25.12.): both texts, unless the longer one already says the short one.
- * The two become one text in the next step. */
-function fullText(short: ComponentChildren, verbose: ComponentChildren): ComponentChildren {
-  if (typeof short !== "string" || typeof verbose !== "string") return short === verbose ? verbose : [short, " ", verbose];
-  return verbose.includes(short) ? verbose : `${short} ${verbose}`;
-}
-
 /**
  * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458). This component is the element and its
  * text; when it opens and closes is tipControl.ts, its colour tipColor.ts, its movement motion.ts. The "?"
@@ -502,8 +487,7 @@ function fullText(short: ComponentChildren, verbose: ComponentChildren): Compone
  */
 export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
-  const verbose = useVerboseTooltips();
-  const text: ComponentChildren = props.text === undefined ? fullText(props.short, props.verbose) : renderText(props.text);
+  const text = renderText(props.text);
   const ref = useRef<HTMLElement | null>(null);
   const control = props.control === true;
   const content = props.content === true;
@@ -589,7 +573,7 @@ export function Tooltip(props: TooltipProps) {
       bubble?.removeAttribute("data-held");
     };
     // elements are new at every redraw: only other words place it anew
-  }, [open, typeof text === "string" ? text : JSON.stringify(props.text) ?? verbose]);
+  }, [open, typeof text === "string" ? text : JSON.stringify(props.text)]);
 
   return h(
     props.as ?? "span",

@@ -7,7 +7,7 @@ import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { Dialog } from "../components/dialog.ts";
 import { providerRefusal } from "../session.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "./explain.ts";
+import { note } from "./explain.ts";
 import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, RecoveryInput,
   Submit } from "./forms.ts";
 

@@ -98,11 +98,10 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         ? explained("Mark one step of the plan as done. To see what happens then.",
           h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
         : null,
-      explained("Start the guide behind the question mark.", "The same as pressing it.",
+      explained("Starts the guide behind the question mark, the same as pressing it.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.guide(event.currentTarget as HTMLElement) }, "Guide")),
-      explained("Start the guide as it comes at the end of set-up.",
-        "It has to be finished, starts over when let go too early, and Escape gives it up.",
+      explained("Starts the guide as set-up ends with it: it starts over when let go too early; Escape gives it up.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
       props.view === "settings"
