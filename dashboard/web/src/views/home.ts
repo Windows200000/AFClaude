@@ -48,7 +48,7 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
       project.current
         ? h(Tooltip, {
           text: data.holding.kind === "now" ? say`Being worked on right now, in a ${kw("run", "run")}.`
-            : say`The ${kw("project", "project")} whose turn it is: by your ranking, the next one worked on.`,
+            : say`The ${kw("project", "project")} whose turn it is: first in your priority order.`,
           children: h("span", { className: "tag tag--current" }, "Current"),
         })
         : null,

@@ -126,15 +126,15 @@ function MarkButton(props: { readonly project: ProjectInfo; readonly on: boolean
   readonly onPress: (event: Event) => void }) {
   const { project, on } = props;
   return h(Tooltip, {
-    text: on ? `Takes the mark off ${project.name}. It goes back to exactly its place in the list.`
-      : `Marks ${project.name}: it then runs in full before anything else, for as long as the mark is on. Its place in the list stays as it is.`,
+    text: on ? `Ends the highlight of ${project.name}. It goes back to exactly its place in the list.`
+      : `Highlights ${project.name}: it then runs in full before anything else, as long as it is highlighted. Its place in the list stays as it is.`,
     control: true,
     className: "pr-mark-wrap",
     children: h("button", {
       type: "button",
       className: "pr-icon pr-mark flow",
       "aria-pressed": on ? "true" : "false",
-      "aria-label": `Mark ${project.name}`,
+      "aria-label": `Highlight ${project.name}`,
       onClick: props.onPress,
     }, h(Icon, { name: "drop" })),
   });
@@ -150,7 +150,7 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
   const card = (project: ProjectInfo, key: string, part: number, sub: string | null) => h("li", { key,
     "data-key": `now:${key}`, "data-part": "", ...themed(`pr-card ${MARKED_HOST}`, project) }, [
     h(Splatter, { on: true, seed: `${project.name} ${part}`, fresh: props.fresh === project.id }),
-    note("span", `${project.name} is marked, so it runs before everything that is not.`, { className: "pr-words" },
+    note("span", `${project.name} is highlighted, so it runs before everything that is not.`, { className: "pr-words" },
       [h("span", { className: "pr-name" }, project.name),
         sub === null ? null : h("span", { className: "pr-sub" }, sub)]),
     props.may ? h(MarkButton, { project, on: true, onPress: (event) => props.onMark(project.id, false, event) })
@@ -158,7 +158,7 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
   ]);
   return h("section", { className: "pr-now" }, [
     h("h2", null, h(Tooltip, {
-      text: "What is marked runs first, in this order. It is only for now: take the marks off and the list is as it was.",
+      text: "What is highlighted runs first, in this order. It is only for now: end the highlights and the list is as before.",
       children: "First, for now",
     })),
     first.together.length === 0 ? null : h("ul", { className: "pr-together", "data-many": String(first.together.length) },
@@ -354,7 +354,7 @@ export function PriorityPage(props: PriorityProps) {
     const at = pressed?.getBoundingClientRect?.().top;
     actions.mark(id, on);
     setFresh(on ? id : null);
-    setSaid(on ? `${of(id).name} is marked and runs first.` : `${of(id).name} is no longer marked.`);
+    setSaid(on ? `${of(id).name} is highlighted and runs first.` : `${of(id).name} is no longer highlighted.`);
     if (pressed !== null && at !== undefined && window.scrollY > 80) {
       requestAnimationFrame(() => {
         if (pressed.isConnected) window.scrollBy(0, pressed.getBoundingClientRect().top - at);
@@ -464,12 +464,12 @@ export function PriorityPage(props: PriorityProps) {
         const on = data.marked.has(project.id);
         const inner = [h("span", null, project.name), may ? h(Icon, { name: "drop" }) : null];
         return h("li", { key: project.id }, h(Tooltip, {
-          text: !may ? `${project.name} repeats${on ? " and is marked, so it runs first" : ""}.`
-            : on ? `Takes the mark off ${project.name}: it runs at its own times again.`
-              : `Marks ${project.name}: it then runs first, together with other marked repeating ones.`,
+          text: !may ? `${project.name} repeats${on ? " and is highlighted, so it runs first" : ""}.`
+            : on ? `Ends the highlight of ${project.name}: it runs at its own times again.`
+              : `Highlights ${project.name}: it then runs first, with the other highlighted repeating ones.`,
           control: may,
           children: may ? h("button", { type: "button", ...themed("pr-chip", project),
-            "aria-pressed": on ? "true" : "false", "aria-label": `Mark ${project.name}`,
+            "aria-pressed": on ? "true" : "false", "aria-label": `Highlight ${project.name}`,
             onClick: (event: Event) => mark(project.id, !on, event) }, inner)
             : h("span", { ...themed("pr-chip", project), "data-marked": on ? "true" : "false" }, inner),
         }));

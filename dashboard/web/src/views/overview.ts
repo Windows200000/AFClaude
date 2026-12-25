@@ -46,7 +46,7 @@ export function PhaseTile(props: { readonly phase: Phase; readonly number: numbe
       partly ? h("span", { className: "phase-count" }, `${done}/${total}`) : null,
     ]),
   ];
-  const text = say`A ${kw("phase", "phase")}, step ${props.number}: ${phase.name}. ${PHASE_WORDS[phase.state]}.${
+  const text = say`${kw("phase", "Phase")} ${props.number}: ${phase.name}. ${PHASE_WORDS[phase.state]}.${
     expected}${partly ? ` ${done} of ${total} done.` : ""}${total > 0 ? " Press to see them." : ""}`;
   return h(Tooltip, {
     text,
@@ -111,7 +111,7 @@ function Phases(props: { readonly data: HomeData }) {
       : h("div", { className: "lineup" }, [
         h(Heading, {
           text: "Up next",
-          tip: "So you know what comes after this. Ordered by your ranking; each time counts the steps before it.",
+          tip: say`So you know what comes after this. In your priority order; each time counts the ${kw("phase", "phases")} before it.`,
         }),
         h("ol", null, lineup.map((item, index) => {
           const project = projectOf(props.data, item.project);
@@ -125,7 +125,7 @@ function Phases(props: { readonly data: HomeData }) {
             ]),
             h(Tooltip, {
               text: item.etaMs === null ? "No estimate yet: too little is known to say how long it takes."
-                : "So you can plan: about when it is done, with the steps before it, from how long earlier ones took.",
+                : say`So you can plan: about when it is done, with the ${kw("phase", "phases")} before it, from how long earlier ones took.`,
               className: "lineup-eta",
               children: formatEta(item.etaMs),
             }),

@@ -1,6 +1,7 @@
 // One decision on the Decisions page (16_pages.md "Decisions", D-545, D-569): a title that opens into
 // everything the decision carries, the author's own words first, then what touches it, then the rest, and the
 // box for changing it by saying so (D-513). Nothing empty is shown (D-538).
+import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
@@ -193,7 +194,7 @@ function Open(props: Listing & { readonly decision: Decision }) {
     decision.before === null || marked !== null ? null : h(Part, { key: "before", label: "How it read before",
       children: h("p", { className: "dec-before" }, decision.before) }),
     h("p", { key: "facts", className: "dec-meta" }, [...facts,
-      note("span", "The task-manager names it by this number. The search finds it too.", {}, numberOf(decision.id))]),
+      note("span", say`The ${kw("taskManager", "task-manager")} names it by this number. The search finds it too.`, {}, numberOf(decision.id))]),
     !edits || change !== undefined || decision.proposed || fix !== undefined ? null
       : h("div", { key: "talk", className: "dec-talk" }, [
         talk === undefined ? null : h(Bubbles, { messages: talk.messages, clock: data, canWrite: edits }),

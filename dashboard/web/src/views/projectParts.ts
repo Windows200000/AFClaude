@@ -43,7 +43,7 @@ export const forYou = (project: ProjectInfo): number =>
 /** What a block's explanation says after its name: how it stands. */
 export function standing(project: ProjectInfo): string {
   const { done, total } = progress(project.phases);
-  const plan = project.background !== null || total === 0 ? "" : ` ${done} of ${total} steps of its plan done.`;
+  const plan = project.background !== null || total === 0 ? "" : ` Its plan: ${done} of ${total} done.`;
   const first = project.highlighted ? " Highlighted: it goes before everything else." : "";
   return `${STATE_TIPS[stateOf(project)]}${plan}${first}`;
 }
