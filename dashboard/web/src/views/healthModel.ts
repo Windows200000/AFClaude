@@ -224,7 +224,8 @@ export function problems(facts: HealthFacts): readonly Problem[] {
   if (facts.backupProblem !== null) {
     const { since, cause } = facts.backupProblem;
     found.push({ id: "backup", level: "error", group: "backups", title: "The daily safety copy is failing",
-      means: `The first failure was ${ago(since, facts.now)}. Work goes on, but a mistake could not be undone.`,
+      means: `${facts.backup.at === null ? `It has failed since ${ago(since, facts.now)}`
+        : `The last good copy was made ${ago(facts.backup.at, facts.now)}`}. Work goes on, but a mistake since then could not be undone.`,
       todo: cause === "disk" ? "The disk is too full for it: delete what you no longer need."
         : "See that the server has room and is healthy. AFClaude tries again by itself." });
   } else if (facts.backup.at !== null && facts.backup.verifiedAt === null) {
