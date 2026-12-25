@@ -6,6 +6,7 @@ import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
 import type { CheckId } from "../colorMath.ts";
 import { ColorPicker, useMode } from "../colorPicker.ts";
+import { SlideTrack } from "../components/slideSwitch.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { fixedColor, mayEditShared, projectsSeen, ROLE_COLORS, rolesSeen, statusColors, type Colors,
   type RoleId } from "../palette.ts";
@@ -226,9 +227,9 @@ export function ProjectSettings(props: {
         short: own ? "Go back to the shared colours." : "Change colours for yourself only.",
         verbose: "On: you start from the shared colours, and what you change only you see. A new project then asks "
           + "you for your colour. Off: you see the shared colours again, and yours are kept for next time.",
-        children: h("button", { type: "button", className: "cp-switch flow", role: "switch",
+        children: h("button", { type: "button", className: "cp-switch sw", role: "switch",
           "aria-checked": own ? "true" : "false", onClick: toggle },
-        h("span", { className: "cp-knob", "aria-hidden": "true" }), "Only for me") }),
+        h(SlideTrack, { level: own ? "dark" : "light", knob: own ? "right" : "left" }), "Only for me") }),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
         h(Tooltip, { short: whose, verbose: "Shared colours are a setting for the whole installation, so only owners "
           + "change them. \"Only for me\" gives you colours of your own.", children: whose }))),

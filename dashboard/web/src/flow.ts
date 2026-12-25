@@ -79,8 +79,8 @@ export function drainShapes(size: Size, from: Spot, seed: number): string[] {
 // ---- on the page -------------------------------------------------------------
 
 /** What shows its state by being filled. */
-const FILLED = ".flow, .option, .nav-link, .verbose-toggle, .filetest-button";
-const PRESSED = "button, summary, .flow, .nav-link, .subnav-link, .preview-link";
+const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button";
+const PRESSED = "button, summary, a[href], [role='button'], .flow";
 const STATES = ["aria-pressed", "aria-checked", "aria-current", "data-on", "data-level"];
 
 export const isOn = (value: string | null): boolean => value !== null && value !== "false";
@@ -235,7 +235,9 @@ function onClick(event: Event): void {
 export function installFlow(): void {
   document.addEventListener("pointerdown", onDown, true);
   document.addEventListener("keydown", onKey, true);
-  document.addEventListener("click", onClick, true);
+  // not while capturing: a tap that tipControl.ts holds back or swallows stops there, and only the press that
+  // really happens washes
+  document.addEventListener("click", onClick);
   const watch = new MutationObserver((records) => changed(records, watch));
   watch.observe(document.body, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: STATES });
 }

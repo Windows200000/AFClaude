@@ -8,7 +8,7 @@ import { DEFAULT_CHECKS, suggest, type CheckId } from "../colorMath.ts";
 import { useMode } from "../colorPicker.ts";
 import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
-import { setMotion, showSmear, showSplat, type MotionSetting } from "../motion.ts";
+import { chooseMotion, motionLevel, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -199,7 +199,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
-  const [motion, setMotionChoice] = useState<MotionSetting>("vivid");
+  const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
   /** A new project whose own colour is still to be chosen. */
@@ -223,7 +223,6 @@ export function PreviewApp(props: PreviewAppProps) {
   };
   const askedProject = data.projects.find((project) => project.id === asked);
   const others = seen.projects.filter((project) => project.id !== asked);
-  useEffect(() => setMotion(motion), [motion]);
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
@@ -284,7 +283,11 @@ export function PreviewApp(props: PreviewAppProps) {
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       settings: h(Fragment, null, [
-        h(MotionSettingChoice, { value: motion, onChange: setMotionChoice }),
+        h(MotionSettingChoice, { value: motion, onChange: (next) => {
+          // at once, before the redraw: the knob's own movement is already the chosen kind
+          chooseMotion(next);
+          setMotionChoice(next);
+        } }),
         h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
           onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
       ]),

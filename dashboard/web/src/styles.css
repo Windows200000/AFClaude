@@ -218,37 +218,6 @@ sup {
   font-weight: 700;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 34px;
-  padding: 0 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.pill--static {
-  cursor: default;
-}
-
-.pill--paused {
-  border-color: var(--status-warn);
-}
-
-.pill--problem {
-  border-color: var(--status-error);
-}
-
-.pill .icon {
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
-
 .tile-caption {
   color: var(--muted);
   font-size: 10px;
@@ -359,42 +328,6 @@ sup {
 .nav-link[aria-current] {
   color: var(--accent-text);
   background: var(--accent-soft);
-}
-
-/* the dark/light switch: the menu's last entry */
-.nav-item--theme {
-  margin-top: 0.75rem;
-}
-
-.switch {
-  position: relative;
-  flex: none;
-  width: 22px;
-  height: 13px;
-  margin: 0 -2px;
-  border: 1px solid var(--muted);
-  border-radius: 999px;
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-[aria-checked="true"] > .switch {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-[aria-checked="true"] > .switch::after {
-  left: 11px;
-  background: #fff;
 }
 
 .nav .tooltip-bubble {
@@ -1319,12 +1252,6 @@ h3 {
   to { rotate: 360deg; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation-duration: 3s;
-  }
-}
-
 .composer {
   display: flex;
   flex-direction: column;
@@ -1647,8 +1574,6 @@ button {
 }
 
 .motion-setting {
-  display: flex;
-  gap: 1.2rem;
   margin: 0 0 1.2rem;
   padding: 0;
   border: 0;
@@ -1659,13 +1584,56 @@ button {
   font-weight: 750;
 }
 
-/* a choice is a button: filled while chosen, else only the border (docs/dashboard_design/15_ui_guidelines.md) */
+/* three steps in one track, the knob a drop of paint under the chosen one; the further, the more colour */
+.ms {
+  --knob: var(--neutral);
+  --knob-ink: #101016;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: min(100%, 300px);
+  padding: 3px;
+  border: 1px solid var(--field-border);
+  border-radius: 999px;
+  touch-action: pan-y;
+}
+
+.ms[data-value="minimal"] {
+  --knob: color-mix(in srgb, var(--accent) 55%, var(--neutral));
+}
+
+.ms[data-value="vivid"] {
+  --knob: var(--accent);
+  --knob-ink: #fff;
+}
+
+.ms-knob {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 999px;
+  background: var(--knob);
+}
+
+.ms[data-value="minimal"] .ms-knob {
+  left: calc(3px + (100% - 6px) / 3);
+}
+
+.ms[data-value="vivid"] .ms-knob {
+  left: calc(3px + (100% - 6px) * 2 / 3);
+}
+
+.ms > .tooltip {
+  display: grid;
+}
+
 .motion-choice {
-  min-width: 44px;
-  min-height: 36px;
-  padding: 0 0.9rem;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
+  min-height: 38px;
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg);
   font-size: 14px;
@@ -1673,96 +1641,106 @@ button {
 }
 
 .motion-choice[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--on-accent);
+  color: var(--knob-ink);
 }
 
-/* all of it only where the reader wants movement: their device's setting first, then the one under Settings */
-@media (prefers-reduced-motion: no-preference) {
-  /* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
-     amber edge) gets no ring of another colour. */
-  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
-    .icon-button, .preview-link) {
-    transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
-      border-color var(--m-soft) ease, color var(--m-soft) ease;
-  }
+/* the arrival is in the manner of where it goes: vivid stretches and bounces (and motion.ts throws paint),
+   minimal slides, off jumps */
+:root[data-motion="vivid"] .ms-knob {
+  transition: left 0.42s cubic-bezier(0.3, 1.5, 0.45, 1), background-color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
-    .icon-button, .preview-link):active {
-    transform: scale(0.95);
-    transition-duration: 40ms;
-  }
+:root[data-motion="minimal"] .ms-knob {
+  transition: left var(--m-move) ease, background-color var(--m-move) ease;
+}
 
-  :root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
-    box-shadow: 0 0 0 4px var(--accent-soft);
-  }
+/* "off": nothing moves, whatever a rule above or below says. data-motion is what motion.ts says applies. */
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
 
-  /* a tile holds its own explanation, which is measured: only what is in it gives */
-  :root:not([data-motion="off"]) .tile {
-    transition: background-color var(--m-soft) ease, border-color var(--m-soft) ease;
-  }
+/* all of it only where movement is wanted */
+/* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
+   amber edge) gets no ring of another colour. */
+:root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+  .icon-button, .preview-link) {
+  transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
+    border-color var(--m-soft) ease, color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .tile-value {
-    transition: scale var(--m-press) ease;
-  }
+:root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+  .icon-button, .preview-link):active {
+  transform: scale(0.95);
+  transition-duration: 40ms;
+}
 
-  :root:not([data-motion="off"]) .tile:active .tile-value {
-    scale: 0.92;
-  }
+:root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
 
-  :root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  }
+/* a tile holds its own explanation, which is measured: only what is in it gives */
+:root:not([data-motion="off"]) .tile {
+  transition: background-color var(--m-soft) ease, border-color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .switch,
-  :root:not([data-motion="off"]) .switch::after {
-    transition: left var(--m-move) ease, background-color var(--m-move) ease, border-color var(--m-move) ease;
-  }
+:root:not([data-motion="off"]) .tile-value {
+  transition: scale var(--m-press) ease;
+}
 
-  /* first show: the bars fill, the ring draws itself */
-  :root:not([data-motion="off"]) .bar rect {
-    animation: bar-in var(--m-wave) cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
-    transition: width var(--m-wave) ease;
-  }
+:root:not([data-motion="off"]) .tile:active .tile-value {
+  scale: 0.92;
+}
 
-  :root:not([data-motion="off"]) .donut circle {
-    animation: donut-in var(--m-wave) ease backwards;
-  }
+:root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
 
-  :root:not([data-motion="off"]) .past[open] > ul {
-    animation: drop-in var(--m-soft) ease;
-  }
+/* first show: the bars fill, the ring draws itself */
+:root:not([data-motion="off"]) .bar rect {
+  animation: bar-in var(--m-wave) cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
+  transition: width var(--m-wave) ease;
+}
 
-  /* the parts of a step come one after another */
-  :root:not([data-motion="off"]) .subtasks li {
-    animation: drop-in var(--m-soft) ease backwards;
-  }
+:root:not([data-motion="off"]) .donut circle {
+  animation: donut-in var(--m-wave) ease backwards;
+}
 
-  :root:not([data-motion="off"]) .subtasks li:nth-child(2) { animation-delay: 30ms; }
-  :root:not([data-motion="off"]) .subtasks li:nth-child(3) { animation-delay: 60ms; }
-  :root:not([data-motion="off"]) .subtasks li:nth-child(n + 4) { animation-delay: 90ms; }
+:root:not([data-motion="off"]) .past[open] > ul {
+  animation: drop-in var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .subtasks .dot {
-    animation: dot-in var(--m-wave) ease backwards;
-  }
+/* the parts of a step come one after another */
+:root:not([data-motion="off"]) .subtasks li {
+  animation: drop-in var(--m-soft) ease backwards;
+}
 
-  /* an explanation also leaves softly; only its opacity, as it is measured */
-  :root:not([data-motion="off"]) .tooltip-bubble {
-    opacity: 0;
-    transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
-  }
+:root:not([data-motion="off"]) .subtasks li:nth-child(2) { animation-delay: 30ms; }
+:root:not([data-motion="off"]) .subtasks li:nth-child(3) { animation-delay: 60ms; }
+:root:not([data-motion="off"]) .subtasks li:nth-child(n + 4) { animation-delay: 90ms; }
 
-  :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-  :root:not([data-motion="off"]) .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
-    opacity: 1;
-  }
+:root:not([data-motion="off"]) .subtasks .dot {
+  animation: dot-in var(--m-wave) ease backwards;
+}
 
-  /* a new look or a new project colour: colours flow instead of jumping */
-  :root.motion-recolor,
-  :root.motion-recolor * {
-    transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
-      fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
-  }
+/* an explanation also leaves softly; only its opacity, as it is measured */
+:root:not([data-motion="off"]) .tooltip-bubble {
+  opacity: 0;
+  transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
+}
+
+:root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+:root:not([data-motion="off"]) .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
+  opacity: 1;
+}
+
+/* a new look or a new project colour: colours flow instead of jumping */
+:root.motion-recolor,
+:root.motion-recolor * {
+  transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
+    fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
 }
 
 @keyframes bar-in {
@@ -2166,10 +2144,6 @@ select {
     display: none;
   }
 
-  .pill {
-    padding: 0 0.55rem;
-  }
-
   .view {
     padding: 0.75rem 0.75rem 80px;
   }
@@ -2211,10 +2185,6 @@ select {
   }
 
   /* as high as the icons beside it */
-  .switch {
-    margin-block: 2.5px;
-  }
-
   .nav .tooltip-bubble {
     top: auto;
     bottom: 100%;
@@ -2311,7 +2281,7 @@ select {
   gap: 0.55rem;
   min-height: 44px;
   padding: 0 0.95rem 0 0.4rem;
-  border: 2px solid var(--accent);
+  border: 2px solid var(--field-border);
   border-radius: 999px;
   background: transparent;
   color: var(--fg);
@@ -2320,42 +2290,22 @@ select {
   cursor: pointer;
 }
 
-.cp-knob {
-  position: relative;
+.cp-switch[aria-checked="true"] {
+  border-color: var(--accent);
+}
+
+.cp-switch .sw-track {
   width: 46px;
   height: 26px;
-  border-radius: 999px;
-  background: var(--track);
 }
 
-.cp-knob::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
+.cp-switch .sw-knob {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: #ffffff;
 }
 
-.cp-switch {
-  --flow-fill: var(--accent);
-  --flow-border: 2px;
-}
-
-.cp-switch[aria-checked="true"] .cp-knob {
-  background: rgba(0, 0, 0, 0.35);
-}
-
-.cp-switch[aria-checked="true"] .cp-knob::after {
-  transform: translateX(20px);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"]) :is(.cp-switch, .cp-knob, .cp-knob::after) {
-    transition: background-color 200ms ease, transform 200ms ease;
-  }
+.cp-switch .sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 23px);
 }
 
 .cp-whose-text {
@@ -2489,10 +2439,8 @@ select {
   left: auto;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"]) .cp-mark {
-    transition: opacity 220ms ease;
-  }
+:root:not([data-motion="off"]) .cp-mark {
+  transition: opacity 220ms ease;
 }
 
 /* a finger on the slider or just beside it slides, and never moves the page */
@@ -3030,10 +2978,8 @@ select {
   display: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .listen-paint {
-    display: none;
-  }
+:root[data-motion="off"] .listen-paint {
+  display: none;
 }
 
 @media (pointer: coarse) {
@@ -3262,15 +3208,13 @@ select {
   border-radius: 46% 54% 50% 50%;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"]) .guide-ring::before,
-  :root:not([data-motion="off"]) .guide-ring::after {
-    animation: guide-ripple 1.6s ease-out infinite;
-  }
+:root:not([data-motion="off"]) .guide-ring::before,
+:root:not([data-motion="off"]) .guide-ring::after {
+  animation: guide-ripple 1.6s ease-out infinite;
+}
 
-  :root:not([data-motion="off"]) .guide-ring::after {
-    animation-delay: 0.8s;
-  }
+:root:not([data-motion="off"]) .guide-ring::after {
+  animation-delay: 0.8s;
 }
 
 @keyframes guide-ripple {
@@ -3297,31 +3241,6 @@ select {
   right: 0.5rem;
 }
 
-/* lifted, and not yet run (tipControl.ts): it keeps looking pressed */
-[data-pressing] {
-  filter: brightness(0.8);
-}
-
-/* the preview's touch log */
-.touch-log {
-  position: fixed;
-  left: 8px;
-  right: 8px;
-  bottom: 64px;
-  z-index: 90;
-  padding: 8px;
-  border: 2px solid var(--accent);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--fg);
-  font-size: 12px;
-}
-
-.touch-log pre {
-  margin: 0 0 6px;
-  white-space: pre-wrap;
-}
-
 /* ---- flow ------------------------------------------------------------------
    A button's fill is a liquid on its ::before (flow.ts moves it). At rest it is all there (on) or all gone, so
    without movement nothing is missing. --flow-fill: the fill, any background; --flow-ink: the text on it;
@@ -3333,7 +3252,8 @@ summary,
 .flow,
 .nav-link,
 .subnav-link,
-.preview-link {
+.preview-link,
+:where(a[href],[role="button"]) {
   position: relative;
   isolation: isolate;
 }
@@ -3343,7 +3263,8 @@ summary::before,
 .flow::before,
 .nav-link::before,
 .subnav-link::before,
-.preview-link::before {
+.preview-link::before,
+:where(a[href],[role="button"])::before {
   content: "";
   position: absolute;
   inset: calc(-1 * var(--flow-border, 0px));
@@ -3429,4 +3350,183 @@ summary::before,
 /* its own colour changes while the liquid passes it */
 :root:not([data-motion="off"]) .option-key {
   transition: color 80ms 70ms;
+}
+
+/* A press shows at once, in the thing's own colour, also without movement: the browser's :active (it ends when a
+   scroll takes the finger), and data-pressing while tipControl.ts holds a tap back. The paint that washes over
+   it afterwards is flow.ts's. */
+:is(button,summary,a[href],[role="button"],.flow):not(:disabled,[aria-disabled="true"]):is(:active,[data-pressing])::before {
+  clip-path: none;
+  opacity: 0.65;
+}
+
+/* the preview's touch log */
+.touch-log {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: 64px;
+  z-index: 90;
+  padding: 8px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.touch-log pre {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+}
+
+/* ---- sliding switches (components/slideSwitch.ts): On / Paused and dark mode. The track is the state's colour;
+   data-from is the one it had, under the new one while that floods over it. */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+button.pill {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+button.pill::before {
+  content: none;
+}
+
+/* not to be pressed: an outline in the state's colour, no knob */
+.pill--static {
+  height: 30px;
+  padding: 0 0.8rem;
+  border: 2px solid var(--status-ok);
+  border-radius: 999px;
+  cursor: default;
+}
+
+.pill--paused.pill--static {
+  border-color: var(--status-warn);
+}
+
+.pill--problem.pill--static {
+  border-color: var(--status-error);
+  border-style: dashed;
+}
+
+.sw-track {
+  --sw: var(--status-ok);
+  --sw-ink: #0c140e;
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  flex: none;
+  width: 100px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--sw);
+  color: var(--sw-ink);
+}
+
+:root[data-theme="light"] .sw-track {
+  --sw-ink: #fff;
+}
+
+.sw-track[data-level="warn"] { --sw: var(--status-warn); }
+.sw-track[data-level="error"] { --sw: var(--status-error); }
+.sw-track[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
+.sw-track[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
+.sw-track[data-from="ok"] { background: var(--status-ok); }
+.sw-track[data-from="warn"] { background: var(--status-warn); }
+.sw-track[data-from="error"] { background: var(--status-error); }
+.sw-track[data-from="dark"] { background: var(--accent); }
+.sw-track[data-from="light"] { background: var(--neutral); }
+
+.sw-liquid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--sw);
+}
+
+.sw-word {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 32px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+
+.sw-track[data-side="right"] .sw-word {
+  left: 6px;
+  right: 32px;
+}
+
+.sw-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--sw);
+}
+
+.sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 29px);
+}
+
+.sw-knob .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* the small one, in the menu */
+.nav-link .sw-track {
+  width: 34px;
+  height: 19px;
+}
+
+.nav-link .sw-knob {
+  width: 13px;
+  height: 13px;
+}
+
+.nav-link .sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 16px);
+}
+
+.sw:is(:active, [data-pressing]) .sw-knob {
+  scale: 1.14;
+}
+
+.sw:is(:active, [data-pressing]) .sw-liquid {
+  filter: brightness(0.85);
+}
+
+:root:not([data-motion="off"]) .sw-knob {
+  transition: left var(--m-soft) cubic-bezier(0.3, 1.3, 0.5, 1), scale var(--m-press) ease,
+    background-color var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .sw-knob {
+  transition: left var(--m-move) ease;
+}
+
+/* the theme switch is its track; the menu entry around it stays plain */
+.nav-link.sw::before {
+  content: none;
 }
