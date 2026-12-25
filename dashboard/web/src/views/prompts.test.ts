@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { h } from "preact";
 import { render } from "preact-render-to-string";
 import { PROMPT_STATES, PROMPTS, VARIABLES, promptProjects, promptsSample, type PromptState }
@@ -71,4 +72,14 @@ test("the list marks only what differs; an opened text shows what was changed an
   assert.ok(sent(prompt("continue")) === prompt("continue").text);
   for (const { id } of PROMPT_STATES) assert.ok(drawn(id).length > 50, id);
   assert.ok(drawn("failed").includes("Try again"));
+});
+
+test("a fold's arrow is not drawn on the summary's ::before, which is its press paint and clipped away", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /\.[\w-]+(\[open\])?\s*>\s*summary::before/);
+});
+
+test("the filled text wears the project's colour: themed() gives --p, there is no --project", () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /var\(--project\)/);
 });
