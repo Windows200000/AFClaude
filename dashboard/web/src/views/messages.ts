@@ -96,24 +96,41 @@ export function isQueued(thread: Thread): boolean {
     && message.failed !== true && message.heldUntil === undefined);
 }
 
+interface Draft {
+  readonly open: boolean;
+  readonly text: string;
+  readonly files: readonly File[];
+}
+
+const NO_DRAFT: Draft = { open: false, text: "", files: [] };
+
+/** A field whose text and files are the caller's draft. It reports them one after the other, so each names
+ * only what changed: the other one may already be newer than what was last drawn. */
+const drafted = (draft: Draft, onChange: (change: Partial<Draft>) => void) => ({
+  value: draft.text,
+  onValue: (text: string) => onChange({ text }),
+  files: draft.files,
+  onFiles: (files: readonly File[]) => onChange({ files }),
+});
+
 /** "Follow up" under a message that waits for its reply (D-377), as on today's page: a press opens its
  * field. What was typed is the caller's, so that closing a list loses nothing. */
-function FollowUp(props: { readonly about: string; readonly open: boolean; readonly text: string;
-  readonly files: readonly File[]; readonly onChange: (open: boolean, text: string, files?: readonly File[]) => void;
+function FollowUp(props: { readonly about: string; readonly draft: Draft;
+  readonly onChange: (change: Partial<Draft>) => void;
   readonly onSend: (text: string, files: readonly File[]) => void }) {
   const root = useRef<HTMLDivElement | null>(null);
   const pressed = useRef(false);
   useLayoutEffect(() => {
-    if (props.open && pressed.current) root.current?.querySelector("textarea")?.focus();
+    if (props.draft.open && pressed.current) root.current?.querySelector("textarea")?.focus();
     pressed.current = false;
-  }, [props.open]);
+  }, [props.draft.open]);
   const button = h("button", {
     type: "button",
     className: "link-button",
-    "aria-expanded": props.open ? "true" : "false",
+    "aria-expanded": props.draft.open ? "true" : "false",
     onClick: () => {
       pressed.current = true;
-      props.onChange(!props.open, props.text);
+      props.onChange({ open: !props.draft.open });
     },
   }, "Follow up");
   return h("div", { ref: root, className: "follow-up" }, [
@@ -123,33 +140,18 @@ function FollowUp(props: { readonly about: string; readonly open: boolean; reado
       control: true,
       children: button,
     }),
-    props.open
+    props.draft.open
       ? h(Field, {
         placeholder: "Follow up",
         label: `Follow up on: ${props.about}`,
         tip: tip("Something to add to this message.", "It goes along with it to AFClaude."),
         button: "Send",
-        value: props.text,
-        onValue: (text) => props.onChange(true, text),
-        files: props.files,
-        onFiles: (files) => props.onChange(true, props.text, files),
+        ...drafted(props.draft, props.onChange),
         onSend: props.onSend,
       })
       : null,
   ]);
 }
-
-interface Draft {
-  readonly open: boolean;
-  readonly text: string;
-  readonly files: readonly File[];
-}
-
-const NO_DRAFT: Draft = { open: false, text: "", files: [] };
-
-/** A field reports its text and its files one after the other: what a call leaves out stays. */
-const redraft = (draft: Draft, open: boolean, text: string, files?: readonly File[]): Draft =>
-  ({ open, text, files: files ?? draft.files });
 
 /** The messages kept for the next run, at the message box: one line that says how many, and on a press
  * a list that opens upwards over the page, like a drop-down (D-250). Each can be followed up there (D-377).
@@ -231,11 +233,9 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
             ])),
             h(FollowUp, {
               about: saying(thread.messages[0]),
-              open: draft.open,
-              text: draft.text,
-              files: draft.files,
-              onChange: (next, text, files) => setDrafts((all) =>
-                ({ ...all, [thread.id]: redraft(all[thread.id] ?? NO_DRAFT, next, text, files) })),
+              draft,
+              onChange: (change) => setDrafts((all) =>
+                ({ ...all, [thread.id]: { ...(all[thread.id] ?? NO_DRAFT), ...change } })),
               onSend: (text, files) => props.onFollowUp(thread.id, text, files),
             }),
           ]);
@@ -295,6 +295,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   const { project, thread, clock, actions } = props;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Draft>(NO_DRAFT);
+  const redraft = (change: Partial<Draft>): void => setDraft((now) => ({ ...now, ...change }));
   const answered = thread.messages.some((message) => message.from === "assistant");
   const waiting = firstUnanswered(thread.messages) < thread.messages.length;
   // one that is only on its way or kept: a message that failed has "Try again" instead
@@ -302,8 +303,9 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   const last = thread.messages[thread.messages.length - 1];
   let className = "item thread";
 
-  // a thread nobody wrote in for a while folds to one line; one still waiting never does (D-324)
-  if (thread.quiet && !waiting && !open) {
+  // a thread nobody wrote in for a while folds to one line; one still waiting never does (D-324), nor one
+  // that something is being written in
+  if (thread.quiet && !waiting && !open && draft.text === "" && draft.files.length === 0) {
     return h(Tooltip, {
       short: "An older conversation. Press to open it.",
       verbose: "Folded because nobody wrote in it for a while. Nothing in it is waiting.",
@@ -344,6 +346,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
         placeholder: waiting ? "Follow up" : "Reply",
         tip: tip("Write on in this conversation.", "For something new use the project's own box above."),
         button: "Send",
+        // the same draft as below: a reply that arrives while a follow-up is typed takes nothing away
+        ...drafted(draft, redraft),
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
       : null,
@@ -351,10 +355,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     project.canWrite && !answered && pending
       ? h(FollowUp, {
         about: saying(thread.messages[0]),
-        open: draft.open,
-        text: draft.text,
-        files: draft.files,
-        onChange: (next, text, files) => setDraft((now) => redraft(now, next, text, files)),
+        draft,
+        onChange: redraft,
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
       : null,

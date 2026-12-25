@@ -15,8 +15,9 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
-  return note("article", tip(`A question for you, asked ${ago(question.at, props.clock.now)}.`,
-    question.blocking ? "A task waits for your answer; the rest carries on." : "Nothing is stopped while it waits."),
+  return note("article", tip(`A question ${props.canAnswer ? "for you" : "to those who run the project"}, asked ${
+    ago(question.at, props.clock.now)}.`, question.blocking ? "A task waits for the answer; the rest carries on."
+    : "Nothing is stopped while it waits."),
   themed("item question", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
@@ -71,19 +72,26 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
 function ProposalCard(props: { readonly proposal: Proposal; readonly project: Project | null; readonly clock: Clock;
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { proposal, actions } = props;
-  return note("article", tip("A change to one of your decisions, waiting for your yes or no.",
-    "Until you press one of the two, your decision stays as it is."), themed("item proposal", props.project), [
+  const mine = props.canAnswer;
+  return note("article", mine
+    ? tip("A change to one of your decisions, waiting for your yes or no.",
+      "Until you press one of the two, your decision stays as it is.")
+    : tip("A change to a decision, waiting for a yes or no from those who run the project.",
+      "Until then the decision stays as it is."), themed("item proposal", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h(Tooltip, {
-        short: "Claude wants to change something you decided.",
-        verbose: "What you decided stays in force until you confirm the change here.",
+        short: mine ? "Claude wants to change something you decided."
+          : "Claude wants to change something that was decided.",
+        verbose: mine ? "What you decided stays in force until you confirm the change here."
+          : "What was decided stays in force until the change is confirmed.",
         children: h("span", { className: "tag tag--decision" }, "Confirm a change"),
       }),
       h("span", { className: "spacer" }),
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
-    note("p", tip("What Claude suggests to change, and why.", "Nothing changes before you confirm."),
+    note("p", tip("What Claude suggests to change, and why.", mine ? "Nothing changes before you confirm."
+      : "Nothing changes before it is confirmed."),
       { className: "item-text" }, proposal.text),
     !props.canAnswer ? null : h("div", { className: "actions" }, [
       h(Tooltip, {

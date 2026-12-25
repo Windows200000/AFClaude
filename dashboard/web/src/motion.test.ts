@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import {
   animatedFlush, motionLevel, MS, setMotion, smear, smearShapes, SpecialGate, splat, splatShapes,
+  tracked,
 } from "./motion.ts";
 
 const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
@@ -58,11 +59,21 @@ test("the page changes at once: an animation never holds a redraw back", () => {
   redraw();
   redraw();
   assert.deepEqual(order, ["look", "draw", "move", "look", "draw", "move"]);
+  order.length = 0;
+  assert.throws(() => animatedFlush(() => order.push("draw"), () => { throw new Error("no look"); },
+    () => order.push("move")), /no look/);
+  assert.deepEqual(order, ["draw"], "drawn all the same, and the error is not hidden");
   setMotion("off");
   order.length = 0;
   redraw();
   assert.deepEqual(order, ["draw"]);
   setMotion("on");
+});
+
+test("a second change leaves the fading picture of the first alone", () => {
+  const piece = (layer: object | null) => ({ closest: (selector: string) => selector === ".motion-layer" ? layer : null });
+  const [own, ghost] = [piece(null), piece({})];
+  assert.deepEqual(tracked({ querySelectorAll: () => [own, ghost] } as unknown as ParentNode), [own]);
 });
 
 test("paint is irregular and stays near its middle", () => {
