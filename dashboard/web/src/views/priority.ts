@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../components/icons.ts";
 import { MARKED_HOST, Splatter } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { kw, say } from "../glossary.ts";
 import { motionLevel } from "../motion.ts";
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
@@ -366,7 +367,7 @@ export function PriorityPage(props: PriorityProps) {
         }, h(Icon, { name: "grip" })),
       }) : null,
       row.expandable ? h(Tooltip, {
-        text: row.kind === "run" ? `Shows or hides the phases in this part of ${project.name}.`
+        text: row.kind === "run" ? say`Shows or hides the ${kw("phase", "phases")} in this part of ${project.name}.`
           : `Shows or hides the tasks of ${name}.`,
         control: true,
         className: "pr-open-wrap",
