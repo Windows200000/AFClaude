@@ -116,6 +116,9 @@ export interface Page {
   anchorOf(node: unknown): TipHandle | null;
   /** What is under a point of the window: a finger's events stay with where it went down. */
   hit(x: number, y: number): unknown;
+  /** The guide's say: whether a sliding finger may go to this one, and whether a mouse leaving keeps it. */
+  allows?(handle: TipHandle): boolean;
+  keeps?(handle: TipHandle): boolean;
   /** What is selected on the page, null when nothing is. */
   selection(): Selected | null;
   now(): number;
@@ -270,7 +273,9 @@ export class TipController {
     this.calm();
     if (handle === null) {
       // the mouse's way of letting go
-      if (this.openedBy === "mouse") this.close("pop");
+      if (this.openedBy === "mouse" && !(this.open !== null && this.page.keeps?.(this.open) === true)) {
+        this.close("pop");
+      }
     } else if (this.button) {
       return;
     } else if (!handle.content) {
@@ -332,7 +337,9 @@ export class TipController {
     if (Math.hypot(x - this.probed.x, y - this.probed.y) < 4) return;
     this.probed = { x, y };
     const under = this.page.anchorOf(this.page.hit(x, y));
-    if (under !== null && !this.quiet(under)) this.show(under, "touch", this.at);
+    if (under !== null && !this.quiet(under) && this.page.allows?.(under) !== false) {
+      this.show(under, "touch", this.at);
+    }
   }
 
   pointerDown(event: PagePointer): void {

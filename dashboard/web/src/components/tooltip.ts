@@ -3,7 +3,8 @@
 import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
-import { endDrop, glassBox, holdDrop, stirDrop, swingDrop } from "./lens.ts";
+import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
+import { endDrop, glassBox, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
   type TipHandle } from "./tipControl.ts";
@@ -45,8 +46,8 @@ export function VerboseToggle() {
     {
       control: true,
       short: verbose ? "Longer explanations are on." : "Longer explanations are off.",
-      verbose: "On: every explanation says more about how things work. On a phone, the first tap on a button then "
-        + "explains it and the second one presses it.",
+      verbose: "On: every explanation says more about how things work, and a short guide shows how to hold, slide "
+        + "and shake. On a phone, the first tap on a button then explains it and the second one presses it.",
       children: h(
         "button",
         {
@@ -54,7 +55,11 @@ export function VerboseToggle() {
           className: verbose ? "verbose-toggle verbose-toggle--on" : "verbose-toggle",
           "aria-pressed": verbose ? "true" : "false",
           "aria-label": "Longer explanations",
-          onClick: () => setVerboseTooltips(!verboseTooltips),
+          onClick: (event: MouseEvent) => {
+            setVerboseTooltips(!verboseTooltips);
+            if (verboseTooltips) startGuide(event.currentTarget as HTMLElement, event.detail === 0);
+            else endGuide();
+          },
         },
         "?",
       ),
@@ -74,6 +79,7 @@ export { LONG_PRESS_MS, LongPress, REST_MS };
 // ---- the page's one set of listeners ------------------------------------------
 
 const handles = new WeakMap<object, TipHandle>();
+const elements = new WeakMap<TipHandle, Element>();
 
 function anchorOf(node: unknown): TipHandle | null {
   for (let at = node as { parentNode?: unknown } | null | undefined; at !== null && at !== undefined;
@@ -94,6 +100,8 @@ function controllerOf(page: Document): TipController {
     anchorOf,
     hit: (x, y) => page.elementFromPoint?.(x, y) ?? null,
     selection: selectedText,
+    allows: (handle) => guideAllows(elements.get(handle)!),
+    keeps: (handle) => guideKeeps(elements.get(handle)!),
     now: () => Date.now(),
   });
   controllers.set(page, controller);
@@ -121,7 +129,9 @@ function controllerOf(page: Document): TipController {
       if (type === "touchend") controller.lift();
     }, false);
   }
-  listen<MouseEvent>("click", (event) => controller.click(event, hasHover(), verboseTooltips), false);
+  // the "?" itself is pressed at once, so that a second press ends its guide
+  listen<MouseEvent>("click", (event) => controller.click(event, hasHover(),
+    verboseTooltips && (event.target as Element | null)?.closest?.(".verbose-toggle") == null), false);
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
   listen("focusout", (event) => controller.focusOut(event.target));
@@ -224,6 +234,9 @@ function walk(page: Document, event: KeyboardEvent): void {
 let trail: { readonly box: DOMRect; readonly color: string; readonly time: number } | null = null;
 const FLOW_OVER_MS = 200;
 
+const inside = (box: DOMRect, at: Point): boolean =>
+  at.x >= box.left && at.x <= box.right && at.y >= box.top && at.y <= box.bottom;
+
 const bubbleOf = (anchor: HTMLElement): HTMLElement | null =>
   anchor.querySelector?.<HTMLElement>(":scope > .tooltip-bubble") ?? null;
 
@@ -265,9 +278,10 @@ export interface TooltipProps {
   readonly focusable?: boolean;
   /** Further attributes of that element. */
   readonly attrs?: Readonly<Record<string, unknown>> | undefined;
-  readonly short: string;
+  /** The bubble's words; elements too, where a word in them is to be explained itself. */
+  readonly short: ComponentChildren;
   /** What the "?" switch shows instead. */
-  readonly verbose: string;
+  readonly verbose: ComponentChildren;
   readonly children: ComponentChildren;
   /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
    * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
@@ -403,7 +417,8 @@ export function Tooltip(props: TooltipProps) {
   // plain text inside something explained is read as it is: a description on each would only be noise
   const described = !control && !(content && !stop && within);
   /** How it was opened, and where the pointer was. */
-  const opened = useRef<{ by: OpenedBy; at: Point | null }>({ by: "mouse", at: null });
+  const opened = useRef<{ by: OpenedBy; at: Point | null; words: string | null }>(
+    { by: "mouse", at: null, words: null });
   const traits = useRef({ control, content, focusable: props.focusable === true });
   traits.current = { control, content, focusable: props.focusable === true };
   // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
@@ -422,10 +437,15 @@ export function Tooltip(props: TooltipProps) {
       contains: (node) => anchor.contains(node as Node),
       inBubble: (node) => bubbleOf(anchor)?.contains(node as Node) === true,
       show: (by, at) => {
-        opened.current = { by, at };
+        opened.current = { by, at, words: guideOpened(anchor, by) };
         setOpen(true);
       },
-      stir: (at, energy, axis) => stirDrop(at, energy, axis),
+      stir: (at, energy, axis) => {
+        const bubble = bubbleOf(anchor);
+        // a bubble with something of its own to point at holds still under the finger
+        if (bubble?.firstElementChild != null) stayDrop(inside(bubble.getBoundingClientRect(), at));
+        stirDrop(at, energy, axis);
+      },
       dodge: () => {
         const bubble = bubbleOf(anchor);
         // a held one stands clear of the finger already; its glass hides itself
@@ -446,9 +466,11 @@ export function Tooltip(props: TooltipProps) {
           if (why !== "moved") endDrop();
         }
         setOpen(false);
+        guideClosed(anchor, why, opened.current.by);
       },
     };
     handles.set(anchor, handle);
+    elements.set(handle, anchor);
     if (stop) rove(document);
     return () => {
       if (stop) rove(document);
@@ -485,7 +507,8 @@ export function Tooltip(props: TooltipProps) {
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
       bubble?.removeAttribute("data-held");
     };
-  }, [open, text]);
+    // elements are new at every redraw: only other words place it anew
+  }, [open, typeof text === "string" ? text : verbose]);
 
   return h(
     props.as ?? "span",
@@ -501,6 +524,7 @@ export function Tooltip(props: TooltipProps) {
       "aria-describedby": described ? id : undefined,
     },
     h(Explained.Provider, { value: true },
-      [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)]),
+      [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" },
+        open && opened.current.words !== null ? opened.current.words : text)]),
   );
 }
