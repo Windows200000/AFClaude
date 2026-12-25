@@ -8274,3 +8274,32 @@ span.pr-chip[data-marked="true"] {
     opacity: 0;
   }
 }
+
+/* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
+
+/* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
+:root[data-turn]::view-transition-group(*),
+:root[data-turn]::view-transition-old(*),
+:root[data-turn]::view-transition-new(*) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* draining to dark, the light picture of before lies on top */
+:root[data-turn="dark"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+/* the new look is complete inside the paint from the first frame on */
+:root[data-turn] body * {
+  transition: none !important;
+}
+
+/* the switch stays live above the paint: its knob answers the press at once */
+:root[data-turn] .nav-item--theme .sw-track {
+  view-transition-name: theme-knob;
+}
+
+:root[data-turn]::view-transition-old(theme-knob) {
+  display: none;
+}
