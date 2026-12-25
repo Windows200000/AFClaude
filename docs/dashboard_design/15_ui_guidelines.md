@@ -30,7 +30,7 @@ screen can say what it is for.
 - C10. Every colour can be changed, today's being the default. "Only for me" gives a reader their own colours: a
   button that fills (not a slider), with a warning that this needs more upkeep (D-472, D-495).
 - C11. A new project's colour is first chosen for everyone, with everyone's checks, and says so; a reader with own
-  colours then chooses again with their own checks (D-496), starting from the colour furthest from theirs.
+  colours then chooses again with their own checks (D-496), starting from everyone's colour, or the one furthest from their others if that clashes.
 - C12. Shared colours are edited only by roles with that permission; others see them as name and code (D-473).
 - C13. AFClaude's mark is the Claude symbol in AFClaude's purple with a yellow away badge, on no background (at most
   an outline of the logo) (D-470, D-489).

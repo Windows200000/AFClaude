@@ -256,6 +256,10 @@ sup {
 .verbose-toggle--on {
   background: var(--accent);
   border-color: var(--accent);
+}
+
+/* by the attribute, so flow.ts can tell the colour before from the one after */
+.verbose-toggle[aria-pressed="true"] {
   color: var(--on-accent);
 }
 
@@ -1603,12 +1607,43 @@ button {
   background: var(--knob);
 }
 
+.ms {
+  isolation: isolate;
+}
+
+/* the track takes its value's colour; the old one only shows while slide.ts drains it */
+.ms-old, .ms-paint {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+}
+
+.ms-old {
+  z-index: -2;
+  visibility: hidden;
+}
+
+.ms[data-value="minimal"] .ms-paint, .ms-old[data-value="minimal"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.ms[data-value="vivid"] .ms-paint, .ms-old[data-value="vivid"] {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* a label takes the knob's ink once the knob is on its way there */
+:root:not([data-motion="off"]) .motion-choice {
+  transition: color 60ms 70ms;
+}
+
+/* one place is the knob's own width; the way there is slide.ts's */
 .ms[data-value="minimal"] .ms-knob {
-  left: calc(3px + (100% - 6px) / 3);
+  translate: 100% 0;
 }
 
 .ms[data-value="vivid"] .ms-knob {
-  left: calc(3px + (100% - 6px) * 2 / 3);
+  translate: 200% 0;
 }
 
 .ms > .tooltip {
@@ -1630,14 +1665,9 @@ button {
   color: var(--knob-ink);
 }
 
-/* the arrival is in the manner of where it goes: vivid stretches and bounces (and motion.ts throws paint),
-   minimal slides, off jumps */
-:root[data-motion="vivid"] .ms-knob {
-  transition: left 0.42s cubic-bezier(0.3, 1.5, 0.45, 1), background-color var(--m-soft) ease;
-}
-
-:root[data-motion="minimal"] .ms-knob {
-  transition: left var(--m-move) ease, background-color var(--m-move) ease;
+/* the arrival is in the manner of where it goes (slide.ts, and motion.ts throws paint for vivid); off jumps */
+:root:not([data-motion="off"]) .ms-knob {
+  transition: background-color var(--m-soft) ease;
 }
 
 /* "off": nothing moves, whatever a rule above or below says. data-motion is what motion.ts says applies. */
@@ -1649,22 +1679,11 @@ button {
 }
 
 /* all of it only where movement is wanted */
-/* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
-   amber edge) gets no ring of another colour. */
+/* colours ease; the press itself is flow.ts's paint, nothing shrinks first */
 :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
   .icon-button, .preview-link) {
   transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
     border-color var(--m-soft) ease, color var(--m-soft) ease;
-}
-
-:root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
-  .icon-button, .preview-link):active {
-  transform: scale(0.95);
-  transition-duration: 40ms;
-}
-
-:root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
-  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
 /* a tile holds its own explanation, which is measured: only what is in it gives */
@@ -1761,6 +1780,8 @@ button {
 .preview-play {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 0.5rem;
 }
 
@@ -2259,13 +2280,13 @@ select {
   margin-bottom: 0.4rem;
 }
 
-.cp-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
+/* filled while on, only the border while off (the flow) */
+.cp-only {
+  --flow-fill: var(--accent);
+  --flow-border: 2px;
   min-height: 44px;
-  padding: 0 0.95rem 0 0.4rem;
-  border: 2px solid var(--field-border);
+  padding: 0 1.1rem;
+  border: 2px solid var(--accent);
   border-radius: 999px;
   background: transparent;
   color: var(--fg);
@@ -2274,26 +2295,25 @@ select {
   cursor: pointer;
 }
 
-.cp-switch[aria-checked="true"] {
-  border-color: var(--accent);
+/* what one's own colours cost: the sign is amber, the words say it too */
+.cp-upkeep {
+  display: flex;
+  flex: 1 1 14rem;
+  align-items: flex-start;
+  gap: 0.45rem;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.35;
 }
 
-.cp-switch .sw-track {
-  width: 46px;
-  height: 26px;
-}
-
-.cp-switch .sw-knob {
-  width: 20px;
-  height: 20px;
-}
-
-.cp-switch .sw-track[data-side="right"] .sw-knob {
-  left: calc(100% - 23px);
+.cp-upkeep .icon {
+  flex: none;
+  color: var(--status-warn);
 }
 
 .cp-whose-text {
-  flex: 1 1 12rem;
+  flex: 1 1 100%;
+  margin: 0;
   color: var(--muted);
   font-size: 13px;
 }
@@ -2558,10 +2578,76 @@ select {
   white-space: nowrap;
 }
 
+/* ---- a new project's colour (D-496) ---------------------------------------- */
+
 .cp-new {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+}
+
+.cp-step h3 {
+  margin: 0 0 0.2rem;
+  font-size: 19px;
+}
+
+.cp-step p {
+  margin: 0;
+}
+
+.cp-step-count {
+  margin-right: 0.5rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* the two colours side by side: a dashed rim before there is one, the colour as a rim while it is chosen,
+   filled once it is; the step one is in has a ring */
+.cp-swatches {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.cp-swatches > * {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.cp-swatch {
+  --flow-fill: var(--p-fill);
+  --flow-border: 3px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 52px;
+  padding: 0.3rem 0.75rem;
+  border: 3px solid var(--p);
+  border-radius: var(--radius);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.cp-swatch small {
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.cp-swatch--empty {
+  border-style: dashed;
+  border-color: var(--field-border);
+  color: var(--muted);
+}
+
+.cp-swatch[data-current] {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.flow.cp-swatch[data-on="true"] {
+  border-color: transparent;
+  color: var(--p-on);
 }
 
 .dialog--wide {
@@ -2575,101 +2661,57 @@ select {
 .cp-new-buttons {
   position: sticky;
   bottom: -1.25rem;
+  z-index: 2;
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 0.6rem;
+  gap: 0.4rem 0.6rem;
   padding: 0.6rem 0;
+  border-top: 1px solid var(--field-border);
   background: var(--surface);
 }
 
-/* filled while on, only the border while off; --a and --b stand for what is checked. They blend into each
-   other, and the border takes the same blend in the same places, on and off (the flow, --flow-*) */
+.cp-new-closing {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.cp-new-buttons .cp-new-close {
+  margin-right: auto;
+}
+
+/* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
+   places in both. The label sits on a plate, so that no colour is changed for it to be read */
 .cp-check {
-  --blend: var(--fill, linear-gradient(105deg, var(--a) 30%, var(--b) 70%));
-  --flow-fill: var(--blend);
-  --flow-ink: #ffffff;
-  --flow-border: 3px;
-  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
-  --flow-edge: var(--edge-blend, linear-gradient(105deg, color-mix(in srgb, var(--a) 70%, var(--fg)) 30%,
-    color-mix(in srgb, var(--b) 70%, var(--fg)) 70%));
+  --flow-fill: var(--fill);
+  --flow-edge: var(--fill);
+  --flow-border: 4px;
   min-width: 44px;
-  min-height: 44px;
-  padding: 0 0.85rem;
-  border: 3px solid transparent;
+  min-height: 48px;
+  padding: 7px 14px;
+  border: 4px solid transparent;
   border-radius: var(--radius);
   background: transparent;
-  color: var(--fg);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.cp-check[aria-pressed="true"] {
-  --flow-edge: var(--blend);
-  text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
+/* white blocks are kept apart from a light page */
+.cp-check--mono,
+.cp-check--contrast,
+.cp-check--high {
+  box-shadow: 0 0 0 1px var(--field-border);
 }
 
-.cp-check--all {
-  --a: #b0382c;
-  --b: #1f5cc0;
-  --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--status {
-  --a: #157a3c;
-  --b: #b81f1f;
-  --fill: linear-gradient(105deg, #157a3c 12%, #95520a 37%, #b81f1f 63%, #5b3fd6 88%);
-  --edge-blend: var(--fill);
-}
-
-.cp-check--others {
-  --edge-blend: var(--fill);
-}
-
-.cp-check--deutan {
-  --a: #b0382c;
-  --b: #3d7a28;
-}
-
-.cp-check--protan {
-  --a: #8a2f4a;
-  --b: #5d6a1c;
-}
-
-.cp-check--tritan {
-  --a: #1f5cc0;
-  --b: #85650a;
-}
-
-.cp-check--mono {
-  --a: #45454d;
-  --b: #74747e;
-}
-
-/* contrast: the app's purple and black; off, a purple edge, which shows on either look */
-.cp-check--contrast {
-  --a: #6a45ef;
-  --b: #000000;
-  --edge-blend: linear-gradient(105deg, #7654ff, #7654ff);
-}
-
-/* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
-   alone would be lost on a light page */
-.cp-check.cp-check--high {
-  --flow-fill: #ffff00;
-  --flow-edge: linear-gradient(#ffff00, #ffff00);
-  --flow-ink: #000000;
-}
-
-.cp-check.cp-check--high[aria-pressed="false"] {
-  box-shadow: 0 0 0 2px #000000, inset 0 0 0 2px #000000;
-}
-
-/* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
-.cp-check.cp-check--high[aria-pressed="true"] {
-  text-shadow: none;
-  box-shadow: 0 0 0 2px #000000;
+.cp-check-label {
+  display: block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
 }
 
 .cp-example {
@@ -3378,7 +3420,7 @@ summary::before,
   inset: calc(-1 * var(--flow-border, 0px));
   z-index: -1;
   border-radius: inherit;
-  background: var(--flow-fill, color-mix(in srgb, currentColor 24%, transparent));
+  background: var(--flow-fill, color-mix(in srgb, currentColor 30%, transparent));
   pointer-events: none;
   clip-path: inset(0 0 0 100%);
 }
@@ -3460,10 +3502,10 @@ summary::before,
   transition: color 80ms 70ms;
 }
 
-/* A press shows at once, in the thing's own colour, also without movement: the browser's :active (it ends when a
-   scroll takes the finger), and data-pressing while tipControl.ts holds a tap back. The paint that washes over
-   it afterwards is flow.ts's. */
-:is(button,summary,a[href],[role="button"],.flow):not(:disabled,[aria-disabled="true"]):is(:active,[data-pressing])::before {
+/* The press's look is the paint that starts in a corner with the touch (flow.ts). Without movement it is this
+   tint: the browser's :active (it ends when a scroll takes the finger), and data-pressing while tipControl.ts
+   holds a tap back. */
+:root[data-motion="off"] :is(button,summary,a[href],[role="button"],.flow):not(:disabled,[aria-disabled="true"]):is(:active,[data-pressing])::before {
   clip-path: none;
   opacity: 0.65;
 }
@@ -3529,8 +3571,7 @@ button.pill::before {
 }
 
 .sw-track {
-  --sw: var(--status-ok);
-  --sw-ink: #0c140e;
+  --sw-go: 68px;
   position: relative;
   isolation: isolate;
   display: inline-block;
@@ -3538,30 +3579,46 @@ button.pill::before {
   width: 100px;
   height: 32px;
   border-radius: 999px;
+}
+
+/* the track and each of its faces take their colour from their own data-level */
+.sw-track, .sw-old, .sw-liquid {
+  --sw: var(--status-ok);
+  --sw-ink: #0c140e;
   background: var(--sw);
   color: var(--sw-ink);
 }
 
-:root[data-theme="light"] .sw-track {
+:root[data-theme="light"] :is(.sw-track, .sw-old, .sw-liquid) {
   --sw-ink: #fff;
 }
 
-.sw-track[data-level="warn"] { --sw: var(--status-warn); }
-.sw-track[data-level="error"] { --sw: var(--status-error); }
-.sw-track[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
-.sw-track[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
-.sw-track[data-from="ok"] { background: var(--status-ok); }
-.sw-track[data-from="warn"] { background: var(--status-warn); }
-.sw-track[data-from="error"] { background: var(--status-error); }
-.sw-track[data-from="dark"] { background: var(--accent); }
-.sw-track[data-from="light"] { background: var(--neutral); }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="warn"] { --sw: var(--status-warn); }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="error"] { --sw: var(--status-error); }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
 
-.sw-liquid {
+/* from the bottom: the empty glass, the colour draining, the one that is there. The first two only show while
+   slide.ts moves them. */
+.sw-glass, .sw-old, .sw-liquid {
   position: absolute;
   inset: 0;
-  z-index: -1;
   border-radius: inherit;
-  background: var(--sw);
+}
+
+.sw-glass {
+  z-index: -3;
+  visibility: hidden;
+  background: color-mix(in srgb, var(--fg) 22%, var(--bg));
+}
+
+.sw-old {
+  z-index: -2;
+  visibility: hidden;
+}
+
+.sw-liquid {
+  z-index: -1;
 }
 
 .sw-word {
@@ -3575,7 +3632,7 @@ button.pill::before {
   line-height: 1;
 }
 
-.sw-track[data-side="right"] .sw-word {
+:is(.sw-old, .sw-liquid)[data-side="right"] .sw-word {
   left: 6px;
   right: 32px;
 }
@@ -3591,10 +3648,11 @@ button.pill::before {
   border-radius: 50%;
   background: var(--bg);
   color: var(--sw);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 35%);
 }
 
 .sw-track[data-side="right"] .sw-knob {
-  left: calc(100% - 29px);
+  translate: var(--sw-go) 0;
 }
 
 .sw-knob .icon {
@@ -3604,6 +3662,7 @@ button.pill::before {
 
 /* the small one, in the menu */
 .nav-link .sw-track {
+  --sw-go: 15px;
   width: 34px;
   height: 19px;
 }
@@ -3613,25 +3672,13 @@ button.pill::before {
   height: 13px;
 }
 
-.nav-link .sw-track[data-side="right"] .sw-knob {
-  left: calc(100% - 16px);
-}
-
+/* a press swells the drop a little; slide.ts takes the swell over into the movement */
 .sw:is(:active, [data-pressing]) .sw-knob {
-  scale: 1.14;
-}
-
-.sw:is(:active, [data-pressing]) .sw-liquid {
-  filter: brightness(0.85);
+  scale: 1.12;
 }
 
 :root:not([data-motion="off"]) .sw-knob {
-  transition: left var(--m-soft) cubic-bezier(0.3, 1.3, 0.5, 1), scale var(--m-press) ease,
-    background-color var(--m-soft) ease;
-}
-
-:root[data-motion="minimal"] .sw-knob {
-  transition: left var(--m-move) ease;
+  transition: scale var(--m-press) ease;
 }
 
 /* the theme switch is its track; the menu entry around it stays plain */

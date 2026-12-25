@@ -17,6 +17,8 @@ import { Account, AccountLoading, type AccountActions } from "./account.ts";
 import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
 import { messageTip, threadTip } from "./explain.ts";
 import { Queued } from "./messages.ts";
+import { NewProjectColor } from "./newProjectColor.ts";
+import { DEFAULT_PALETTE } from "../palette.ts";
 import { StepUpDialog, StepUpDone, type StepUpActions } from "./stepUp.ts";
 import type { Message } from "./types.ts";
 
@@ -150,6 +152,14 @@ test("the other sign-in, setup, account and confirm screens explain everything t
     unsupported: false, busy: false, asking: true, error: { kind: "wrong" } };
   check("confirm", h(StepUpDialog, { view, name: "alex", actions: actions<StepUpActions>() }));
   check("confirmed", h(StepUpDone, { error: "", heard: false }));
+});
+
+test("a new project's popup explains everything, in each of its three cases", () => {
+  const projects = sample("typical").projects;
+  for (const [role, onlyMe] of [["owner", true], ["owner", false], ["editor", true]] as const) {
+    check(`new project ${role} ${onlyMe}`, h(NewProjectColor, { project: projects[0]!, projects, role,
+      colors: { ...DEFAULT_PALETTE, onlyMe }, onShared: nothing, onChecks: nothing, onDone: nothing }));
+  }
 });
 
 test("the opened waiting list and the file menu explain everything", async () => {

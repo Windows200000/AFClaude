@@ -1,8 +1,9 @@
 // The "Animations" slider under Settings, General (D-459): three steps, pressed or dragged.
 import { h } from "preact";
-import { useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { slideFill, slideKnob, type Running } from "../components/slide.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { fanfare, type MotionSetting } from "../motion.ts";
+import { droplets, type MotionSetting } from "../motion.ts";
 import { note } from "./explain.ts";
 
 const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; readonly help: string }[] = [
@@ -16,19 +17,23 @@ export function stepAt(x: number, left: number, width: number): number {
   return Math.max(0, Math.min(CHOICES.length - 1, Math.floor((x - left) / width * CHOICES.length)));
 }
 
-/** The colours thrown on arriving at "vivid": the app's own and those of the projects on the page. */
-function paints(track: Element): string[] {
-  const own = getComputedStyle(track).getPropertyValue("--accent").trim() || "#7654ff";
-  const projects = [...document.querySelectorAll(".themed")]
-    .map((element) => getComputedStyle(element).getPropertyValue("--p").trim()).filter((color) => color !== "");
-  return [...new Set([own, ...projects])].slice(0, 6);
-}
-
 /** How much the dashboard moves. Until one is chosen here, a device set to reduce motion has it off. */
 export function MotionSettingChoice(props: { readonly value: MotionSetting;
   readonly onChange: (next: MotionSetting) => void }) {
   const drag = useRef<{ x: number; pointer: number } | null>(null);
   const at = CHOICES.findIndex((choice) => choice.id === props.value);
+  const knob = useRef<HTMLSpanElement>(null);
+  const moving = useRef<{ at: number; running?: Running | undefined }>({ at });
+  // the knob is a drop: further to go, longer drawn out; a change on the way turns it from where it is
+  useLayoutEffect(() => {
+    const was = moving.current;
+    const element = knob.current;
+    if (element === null || was.at === at) return;
+    const track = element.parentElement;
+    if (track !== null) slideFill(track, CHOICES[was.at]!.id, at > was.at ? 1 : -1);
+    moving.current = { at,
+      running: slideKnob(element, was.running, was.at, at, element.offsetWidth, CHOICES.length - 1) };
+  }, [at]);
   const pick = (next: number, track: Element): void => {
     const choice = CHOICES[next];
     if (choice === undefined || choice.id === props.value) return;
@@ -37,7 +42,8 @@ export function MotionSettingChoice(props: { readonly value: MotionSetting;
     const box = track.getBoundingClientRect();
     const middle = (step: number): readonly [number, number] =>
       [box.left + box.width * (step + 0.5) / CHOICES.length, box.top + box.height / 2];
-    fanfare(middle(at), middle(next), paints(track));
+    droplets(middle(at), middle(next),
+      getComputedStyle(track).getPropertyValue("--accent").trim() || "#7654ff");
   };
   return h("fieldset", { className: "motion-setting" },
     note("legend", "How much the dashboard moves, at once on every page.", {}, "Animations"),
@@ -55,7 +61,10 @@ export function MotionSettingChoice(props: { readonly value: MotionSetting;
       onPointerUp: () => { drag.current = null; },
       onPointerCancel: () => { drag.current = null; },
     }, [
-      h("span", { key: "knob", className: "ms-knob", "aria-hidden": "true" }),
+      // the track's colour, and the one draining while it changes
+      h("span", { key: "old", className: "ms-old", "aria-hidden": "true" }),
+      h("span", { key: "paint", className: "ms-paint", "aria-hidden": "true" }),
+      h("span", { key: "knob", ref: knob, className: "ms-knob", "aria-hidden": "true" }),
       ...CHOICES.map((choice, index) => h(Tooltip, { key: choice.id, control: true, text: `${choice.help} Until you choose here, a phone or computer set to reduce motion has it off.`,
         children: h("button", { type: "button", className: "motion-choice", name: "motion", value: choice.id,
           "aria-pressed": props.value === choice.id ? "true" : "false",
