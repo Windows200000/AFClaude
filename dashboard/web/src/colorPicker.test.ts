@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
-import { CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId } from "./colorMath.ts";
 import {
-  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, ColorPicker, keyStep, markerText, MAX_AREA_CHROMA, MAX_LIGHTNESS,
-  MIN_LIGHTNESS, notThisStrong, positionHex, spotAt,
+  CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
+} from "./colorMath.ts";
+import {
+  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, areaPoint, ColorPicker, hatchLevel, keyStep, MAX_AREA_CHROMA,
+  MAX_LIGHTNESS, MIN_LIGHTNESS, notOnScreen, placeLabels, positionHex, shortReasons, underWhite,
 } from "./colorPicker.ts";
+import { sample } from "./preview/samples.ts";
+import { contrast } from "./projectColor.ts";
 import { settle, type FakeElement } from "./testing/dom.ts";
 import { mount } from "./testing/mount.ts";
+import { ProjectSettings } from "./views/projectSettings.ts";
 
 const OTHERS = [{ name: "Garden planner", color: "#1e90a0" }];
 
@@ -21,6 +26,8 @@ async function fire(element: FakeElement, type: string, fields: object = {}): Pr
   await settle();
   return prevented;
 }
+
+const pixels = (): Uint8ClampedArray => new Uint8ClampedArray(4 * AREA_WIDTH * AREA_HEIGHT);
 
 function picker(value = "#2a8fa8", checks?: CheckId[]) {
   const chosen: string[] = [];
@@ -40,93 +47,137 @@ function picker(value = "#2a8fa8", checks?: CheckId[]) {
   return { view, chosen, switched, area, one };
 }
 
-test("the area: hue across, colourfulness up", () => {
-  assert.deepEqual(areaColor(0.5, 0, 0.6), { l: 0.6, c: MAX_AREA_CHROMA, h: 180 });
-  assert.deepEqual(areaColor(2, 2, 0.6), { l: 0.6, c: 0, h: 360 });
+test("the area: one hue, colourfulness across, lightness up", () => {
+  assert.deepEqual(areaColor(0, 0, 200), { l: MAX_LIGHTNESS, c: 0, h: 200 });
+  const corner = areaColor(2, 2, 200);
+  assert.ok(Math.abs(corner.l - MIN_LIGHTNESS) < 1e-9 && corner.c === MAX_AREA_CHROMA);
+  const at = areaPoint(areaColor(0.3, 0.6, 10));
+  assert.ok(Math.abs(at.x - 0.3) < 1e-9 && Math.abs(at.y - 0.6) < 1e-9);
 });
 
-test("arrow keys step, shift steps further, other keys pass", () => {
+test("arrow keys step across the slice, page keys through the hues", () => {
   const at = { l: 0.6, c: 0.05, h: 1 };
-  assert.equal(keyStep(at, "ArrowRight", false)?.h, 4);
-  assert.equal(keyStep(at, "ArrowLeft", true)?.h, 346);
-  assert.ok(Math.abs((keyStep(at, "ArrowUp", false)?.c ?? 0) - 0.06) < 1e-9);
-  assert.equal(keyStep({ ...at, c: 0 }, "ArrowDown", false)?.c, 0);
+  assert.ok(Math.abs((keyStep(at, "ArrowRight", false)?.c ?? 0) - 0.06) < 1e-9);
+  assert.ok(Math.abs((keyStep(at, "ArrowUp", true)?.l ?? 0) - 0.65) < 1e-9);
+  assert.equal(keyStep({ ...at, c: 0 }, "ArrowLeft", false)?.c, 0);
+  assert.equal(keyStep(at, "PageDown", false)?.h, 351);
   assert.equal(keyStep(at, "Tab", false), null);
 });
 
 test("the picture: clear where no colour exists, hatched where it clashes", () => {
-  const pixels = new Uint8ClampedArray(4 * AREA_WIDTH * AREA_HEIGHT);
-  areaPixels(0.6, judge([], [], []), pixels);
-  const alpha = (x: number, y: number): number => pixels[4 * (y * AREA_WIDTH + x) + 3]!;
-  assert.equal(alpha(AREA_WIDTH * 195 / 360, 0), 0);
-  assert.equal(alpha(10, AREA_HEIGHT - 1), 255);
-  const hatched = new Uint8ClampedArray(pixels.length);
-  areaPixels(0.6, judge(OTHERS, ["others"], []), hatched);
-  const { c, h: hue } = hexToLch(OTHERS[0]!.color);
-  const x = Math.round(hue / 360 * AREA_WIDTH);
-  const y = Math.round((1 - c / MAX_AREA_CHROMA) * AREA_HEIGHT);
-  // a stripe passes within nine pixels of any clashing spot
-  const around = (all: Uint8ClampedArray): number[] =>
-    [...all.slice(4 * (y * AREA_WIDTH + x), 4 * (y * AREA_WIDTH + x + 9))];
-  assert.notDeepEqual(around(hatched), around(pixels));
-  assert.deepEqual([...hatched.slice(-4)], [...pixels.slice(-4)]);
+  const plain = pixels();
+  areaPixels(200, "dark", judge([], [], []), plain);
+  const alpha = (x: number, y: number): number => plain[4 * (y * AREA_WIDTH + x) + 3]!;
+  assert.equal(alpha(AREA_WIDTH - 1, AREA_HEIGHT / 2), 0);
+  assert.equal(alpha(10, AREA_HEIGHT / 2), 255);
+  const { h: hue, c, l } = hexToLch(OTHERS[0]!.color);
+  const before = pixels();
+  areaPixels(hue, "dark", judge([], [], []), before);
+  const hatched = pixels();
+  areaPixels(hue, "dark", judge(OTHERS, ["others"], []), hatched);
+  const point = areaPoint({ l, c, h: hue });
+  const start = 4 * (Math.round(point.y * AREA_HEIGHT) * AREA_WIDTH + Math.round(point.x * AREA_WIDTH));
+  // a stripe passes within a period of any clashing spot
+  assert.notDeepEqual([...hatched.slice(start, start + 4 * 16)], [...before.slice(start, start + 4 * 16)]);
 });
 
-test("the chosen colour's clash is said in words, and is no lock", () => {
+test("the two looks draw the same slice differently", () => {
+  const dark = pixels();
+  const light = pixels();
+  areaPixels(30, "dark", judge([], [], []), dark);
+  areaPixels(30, "light", judge([], [], []), light);
+  const at = 4 * (AREA_WIDTH * AREA_HEIGHT / 2 + 40);
+  assert.ok(light[at]! > dark[at]!);
+});
+
+test("hatching gets denser with the score", () => {
+  assert.deepEqual([0, 0.1, 0.3, 1, 5].map(hatchLevel), [0, 0, 1, 2, 3]);
+});
+
+test("the regions of the most similar colour are named, borders drawn between them", () => {
+  const rules = judge(OTHERS, [], STATUS_COLORS);
+  const out = pixels();
+  const labels = areaPixels(hexToLch("#1e90a0").h, "dark", rules, out);
+  assert.ok(labels.some((label) => label.text === "Garden planner"), JSON.stringify(labels));
+  assert.ok(labels.length <= 5);
+  assert.equal(labels.find((label) => label.text === "Garden planner")?.color,
+    rules.against[0]!.shade.dark);
+  assert.equal(rules.distances(hexToRgb("#1e90a0")).indexOf(Math.min(...rules.distances(hexToRgb("#1e90a0")))), 0);
+});
+
+test("a label sits where its region is widest, and not over another", () => {
+  // 20 x 10: the left half is region 0, the right half region 1
+  const regions = Array.from({ length: 200 }, (_, at) => at % 20 < 10 ? 0 : 1);
+  const labels = placeLabels(regions, 20, [{ text: "a", color: "#000000" }, { text: "b", color: "#ffffff" }]);
+  assert.deepEqual(labels.map((label) => label.text).sort(), ["a", "b"]);
+  const a = labels.find((label) => label.text === "a")!;
+  assert.ok(a.x < 0.5 && a.y > 0.2 && a.y < 0.8, JSON.stringify(a));
+  assert.deepEqual(placeLabels(Array.from({ length: 200 }, () => -1), 20, []), []);
+});
+
+test("an empty spot says why, and which way there is colour", () => {
+  const { h: hue } = hexToLch("#7654ff");
+  assert.match(notOnScreen({ l: 0.8, c: 0.2, h: hue }), /this light\. Go down or left/);
+  assert.match(notOnScreen({ l: 0.35, c: 0.17, h: hexToLch("#22c55e").h }), /this dark\. Go up or left/);
+  assert.match(notOnScreen({ l: 0.6, c: 0.4, h: hue }), /Go left, or move the hue slider/);
+});
+
+test("reasons are cut to the strongest and a count", () => {
+  assert.equal(shortReasons(["a"]), "a");
+  assert.equal(shortReasons(["a", "b", "c"]), "a (and 2 more)");
+});
+
+test("the text under the area: most similar colour, the clash, never a lock", () => {
   const { view, area } = picker();
-  assert.match(view.text(), /Clashes: too close to Garden planner\. You can still take it\./);
+  assert.match(view.text(), /Most like Garden planner\. Clashes: too close to Garden planner/);
   assert.equal(area.getAttribute("tabIndex"), "0");
 });
 
 test("an arrow key on the area gives a new colour", async () => {
   const { chosen, area } = picker();
-  assert.equal(await fire(area, "KeyDown", { key: "ArrowRight", shiftKey: true }), true);
+  assert.equal(await fire(area, "KeyDown", { key: "ArrowUp", shiftKey: true }), true);
   assert.equal(chosen.length, 1);
-  assert.ok(Math.abs(hexToLch(chosen[0]!).h - hexToLch("#2a8fa8").h - 15) < 1.5, chosen[0]);
+  assert.ok(Math.abs(hexToLch(chosen[0]!).l - hexToLch("#2a8fa8").l - 0.05) < 0.01, chosen[0]);
   assert.equal(await fire(area, "KeyDown", { key: "Tab", shiftKey: false }), false);
   assert.equal(chosen.length, 1);
 });
 
-test("a press picks, a move says why, an unavailable spot changes nothing", async () => {
-  const { view, chosen, area } = picker("#888888");
-  const l = hexToLch("#888888").l;
-  await fire(area, "PointerMove", { clientX: AREA_WIDTH * 195 / 360, clientY: 1, pointerType: "mouse" });
-  assert.match(view.text(), /Not this strong/);
-  assert.doesNotMatch(view.text(), /Not available/);
-  await fire(area, "PointerDown", { clientX: AREA_WIDTH * 195 / 360, clientY: 1, pointerId: 1 });
+test("a press picks, a move says what is there, an unavailable spot changes nothing", async () => {
+  const { view, chosen, area } = picker("#2a8fa8");
+  const hue = hexToLch("#2a8fa8").h;
+  await fire(area, "PointerMove", { clientX: AREA_WIDTH - 1, clientY: AREA_HEIGHT / 2, pointerType: "mouse" });
+  assert.match(view.text(), /No screen shows/);
+  await fire(area, "PointerDown", { clientX: AREA_WIDTH - 1, clientY: AREA_HEIGHT / 2, pointerId: 1 });
   assert.equal(chosen.length, 0);
-  const x = AREA_WIDTH * 300 / 360;
+  const x = AREA_WIDTH * 0.2;
   const y = AREA_HEIGHT / 2;
   await fire(area, "PointerMove", { clientX: x, clientY: y, pointerType: "mouse" });
-  assert.equal(chosen[0], positionHex(areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, l)));
-  await fire(area, "PointerUp");
-  const other = hexToLch(OTHERS[0]!.color);
-  await fire(area, "PointerMove", { clientX: AREA_WIDTH * other.h / 360,
-    clientY: AREA_HEIGHT * (1 - other.c / MAX_AREA_CHROMA), pointerType: "mouse" });
-  assert.match(view.text(), /Garden planner[.,]/);
+  assert.equal(chosen[0], positionHex(areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue)));
 });
 
-test("the lightness slider", async () => {
-  const { chosen, one } = picker();
+test("the hue slider keeps lightness and colourfulness", async () => {
+  const { chosen, one } = picker("#2a8fa8");
   const slider = one((element) => element.type === "range");
-  slider.value = "75";
+  slider.value = "30";
   await fire(slider, "input");
-  assert.ok(Math.abs(hexToLch(chosen[0]!).l - 0.75) < 0.01);
+  const picked = hexToLch(chosen[0]!);
+  assert.ok(Math.abs(picked.h - 30) < 2 && Math.abs(picked.l - hexToLch("#2a8fa8").l) < 0.01);
 });
 
-test("checks: the defaults, one switched, all on and off", async () => {
+const pressed = (element: FakeElement): boolean => element.getAttribute("aria-pressed") === "true";
+
+test("checks are buttons: all on by default, filled or not, one switched, all on and off", async () => {
   const { view, switched, one } = picker();
   const box = (name: string): FakeElement => one((element) => element.name === name);
-  assert.deepEqual(CHECKS.filter((check) => box(check.id).checked).map((check) => check.id),
-    ["others", "status", "contrast"]);
-  const others = box("others");
-  others.checked = false;
-  await fire(others, "Change");
-  assert.deepEqual(switched.at(-1), ["status", "contrast"]);
+  assert.deepEqual(CHECKS.filter((check) => pressed(box(check.id))).length, CHECKS.length);
+  assert.ok(pressed(box("all")));
+  await view.press(box("others"));
+  assert.ok(!switched.at(-1)!.includes("others"));
+  assert.ok(!pressed(box("others")) && !pressed(box("all")));
   assert.doesNotMatch(view.text(), /too close to/);
-  await view.press(view.button("All on"));
+  await view.press(box("all"));
   assert.equal(switched.at(-1)?.length, CHECKS.length);
-  await view.press(view.button("All off"));
+  await view.press(box("all"));
   assert.deepEqual(switched.at(-1), []);
   assert.match(view.text(), /No clashes/);
 });
@@ -137,42 +188,73 @@ test("remembered checks come from the caller", () => {
 });
 
 test("suggest gives a free colour", async () => {
-  const { view, chosen } = picker();
-  await view.press(view.button("Suggest a free one"));
-  assert.deepEqual(judge(OTHERS, ["others", "status", "contrast"]).reasons(
-    hexToRgb(chosen[0]!)), []);
+  const { view, chosen } = picker("#2a8fa8", ["others", "status", "contrast"]);
+  await view.press(view.button("Suggest a colour"));
+  assert.deepEqual(judge(OTHERS, ["others", "status", "contrast"]).reasons(hexToRgb(chosen[0]!)), []);
 });
 
-test("a marker always sits where there is colour, at any lightness", () => {
-  for (const { color } of [...STATUS_COLORS, ...OTHERS]) {
-    for (let l = MIN_LIGHTNESS; l <= MAX_LIGHTNESS + 0.001; l += 0.05) {
-      const at = spotAt(color, l);
-      const spot = areaColor(at.x / AREA_WIDTH, at.y / AREA_HEIGHT, l);
-      assert.ok(spot.c <= maxChroma(l, spot.h) + 1e-6, `${color} at ${l}`);
-      assert.ok(inGamut(lchToRgb({ ...spot, c: Math.max(0, spot.c - 0.001) })), `${color} at ${l}`);
-    }
+test("white can be read on a darkened check colour", () => {
+  for (const color of ["#ffffff", "#ffd400", "#19838f", "#000000"]) {
+    assert.ok(contrast(underWhite(color), "#ffffff") >= 4.5, color);
   }
 });
 
-test("a marker says what it is and whether it is lighter or darker", () => {
-  assert.equal(markerText("the app's purple", 0.01), "The app's purple.");
-  assert.equal(markerText("the app's purple", -0.08), "The app's purple, a little darker than this.");
-  assert.equal(markerText("Bike log", 0.2), "Bike log, lighter than this.");
+test("every mark lies on a slice where there is colour", () => {
+  for (const color of [...STATUS_COLORS.map((spot) => spot.dark), "#19838f"]) {
+    const own = hexToLch(color);
+    assert.ok(own.c <= maxChroma(own.l, own.h) + 0.001);
+    assert.ok(inGamut(lchToRgb({ ...own, c: own.c * 0.99 })));
+  }
 });
 
-test("hovering a marker never says it doesn't exist, also far from its lightness", async () => {
-  // a grey of lightness 0.7: the slider stands there, well above the purple's 0.58
-  const { view, area } = picker("#9e9e9e");
-  const at = spotAt("#7654ff", hexToLch("#9e9e9e").l);
-  await fire(area, "PointerMove", { clientX: at.x, clientY: at.y - 3, pointerType: "mouse" });
-  assert.match(view.text(), /The app's purple, (a little )?darker than this\./);
-  assert.doesNotMatch(view.text(), /Not this strong/);
+function settings() {
+  let projects = sample("typical").projects;
+  const changes: [string, string][] = [];
+  const onColor = (id: string, color: string): void => {
+    changes.push([id, color]);
+    projects = projects.map((project) => project.id === id ? { ...project, color } : project);
+    void view.redraw(element());
+  };
+  const element = () => h(ProjectSettings, { projects, onColor, checks: ["others"] as CheckId[],
+    onChecks: () => {} });
+  const view = mount(element());
+  const find = (match: (node: FakeElement) => boolean): FakeElement => {
+    const found = view.root.all().find((node) => node.localName === "button" && match(node));
+    assert.ok(found !== undefined);
+    return found;
+  };
+  const named = (name: string) => find((node) => node.textContent === name);
+  const hide = (name: string) => find((node) => node.getAttribute("aria-label") === `Hide ${name}`);
+  return { view, changes, named, hide, project: (id: string) => projects.find((item) => item.id === id)! };
+}
+
+test("one place for all: pressing another project moves that one, undo and as it was take back", async () => {
+  const { view, changes, named, project } = settings();
+  const first = project("garden").color;
+  assert.ok(pressed(named("Garden planner")) && !pressed(named("Recipe box")));
+  await view.press(named("Recipe box"));
+  assert.ok(pressed(named("Recipe box")) && !pressed(named("Garden planner")));
+  await view.press(named("Suggest a colour"));
+  assert.equal(changes.at(-1)?.[0], "recipes");
+  const recipes = changes.at(-1)![1];
+  await view.press(named("Garden planner"));
+  await view.press(named("Suggest a colour"));
+  await view.press(named("Undo"));
+  assert.equal(project("garden").color, first);
+  assert.equal(project("recipes").color, recipes);
+  await view.press(named("As it was"));
+  assert.equal(project("recipes").color, sample("typical").projects[1]!.color);
 });
 
-test("a spot that is too strong names the way on the slider that helps", () => {
-  const { h: hue } = hexToLch("#7654ff");
-  assert.equal(notThisStrong(0.7, 0.22, hue),
-    "Not this strong at this lightness. Make it darker for a stronger purple.");
-  assert.match(notThisStrong(0.45, 0.2, hexToLch("#22c55e").h), /lighter|any lightness/);
-  assert.equal(notThisStrong(0.6, 0.39, hue), "Not this strong at any lightness.");
+test("another project's colour can be hidden from the checks and shown again", async () => {
+  const { view, named, hide } = settings();
+  assert.ok(hide("Garden planner").getAttribute("disabled") !== null, "the edited one is always shown");
+  const marks = (): number => view.root.all().filter((node) => node.localName === "circle").length;
+  const before = marks();
+  await view.press(hide("Recipe box"));
+  assert.ok(pressed(hide("Recipe box")));
+  assert.equal(marks(), before - 1);
+  await view.press(hide("Recipe box"));
+  assert.equal(marks(), before);
+  assert.ok(!pressed(named("Recipe box")));
 });

@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   BACKGROUNDS, contrast, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, rgbToHex, simulate, suggest,
-  tint, TINT_MAX_SHIFT, TEXT_CONTRAST, STATUS_COLORS, CHECKS, DEFAULT_CHECKS, type NamedColor,
+  adjustedL, adjustExponent, shown, LINE_CONTRAST, SURFACES, STATUS_COLORS, CHECKS, DEFAULT_CHECKS,
+  type FixedColor, type NamedColor,
 } from "./colorMath.ts";
 
 const why = (color: string, others: NamedColor[], checks: Parameters<typeof judge>[1],
-    status: NamedColor[] = []): string[] => judge(others, checks, status).reasons(hexToRgb(color));
+    status: FixedColor[] = []): readonly string[] => judge(others, checks, status).reasons(hexToRgb(color));
 
 test("hex, OKLCH and back", () => {
   for (const hex of ["#000000", "#ffffff", "#ff0000", "#0000ff", "#7654ff", "#22c55e", "#123456"]) {
@@ -42,7 +43,7 @@ test("red and green clash for deutan, blue and orange don't", () => {
   const green = [{ name: "Garden planner", color: "#388e3c" }];
   assert.deepEqual(why("#d32f2f", green, ["others"]), []);
   assert.deepEqual(why("#d32f2f", green, ["deutan"]),
-    ["looks like Garden planner with red-green colour blindness (deutan)"]);
+    ["looks like Garden planner with red-green colour blindness, weak green"]);
   assert.deepEqual(why("#1e6fd9", [{ name: "B", color: "#e8890c" }], ["deutan", "protan"]), []);
 });
 
@@ -68,31 +69,75 @@ test("too close to a project and to a status colour, each only with its check", 
   assert.deepEqual(why("#e84a3c", [], ["others"], [...STATUS_COLORS]), []);
 });
 
-test("contrast is checked on both looks, after the tint the app may apply", () => {
+test("contrast is checked on both looks, after the shift the app may apply", () => {
   assert.deepEqual(why("#7654ff", [], ["contrast"]), []);
   assert.deepEqual(why("#10105a", [], ["contrast"]), ["hard to see on dark"]);
   assert.deepEqual(why("#f5e9a0", [], ["contrast"]), ["hard to see on light"]);
   assert.deepEqual(why("#f5e9a0", [], []), []);
-  // passes 4.5:1 with the tint, not 7:1
+  // passes 4.5:1 with the shift, not 7:1
   assert.ok(why("#9a7bff", [], ["high"]).every((text) => text.startsWith("not high contrast")));
   assert.ok(why("#9a7bff", [], ["high"]).length > 0);
 });
 
-test("a tint reaches its contrast without leaving the colour", () => {
-  for (const mode of ["dark", "light"] as const) {
-    const shown = tint("#7654ff", mode);
-    assert.ok(contrast(hexToRgb(shown), hexToRgb(BACKGROUNDS[mode])) >= TEXT_CONTRAST - 0.05, mode);
-    assert.ok(Math.abs(hexToLch(shown).l - hexToLch("#7654ff").l) <= TINT_MAX_SHIFT + 0.01);
+test("a colour is drawn darker on the dark background and lighter on the light one, to look the same", () => {
+  assert.ok(adjustExponent("dark") > 1 && adjustExponent("light") < 1);
+  assert.ok(adjustedL(0.6, "dark") < 0.6 && adjustedL(0.6, "light") > 0.6);
+  assert.ok(Math.abs(adjustedL(0.6, "dark") - 0.6) < 0.06 && Math.abs(adjustedL(0.6, "light") - 0.6) < 0.06);
+  for (const color of ["#19838f", "#9c585f", "#8885e1"]) {
+    const own = hexToLch(color).l;
+    assert.ok(hexToLch(shown(color, "dark").fill).l < own, color);
+    assert.ok(hexToLch(shown(color, "light").fill).l > own, color);
   }
 });
 
-test("suggest finds a colour that is free under the active checks", () => {
+test("legibility wins for lines: 3:1 on the page and the surface, whatever was picked", () => {
+  for (const color of ["#19838f", "#9c585f", "#8885e1", "#7654ff", "#8c8b25", "#f5e9a0", "#10105a"]) {
+    for (const mode of ["dark", "light"] as const) {
+      const { line, fill } = shown(color, mode);
+      for (const back of [BACKGROUNDS[mode], SURFACES[mode]]) {
+        assert.ok(contrast(hexToRgb(line), hexToRgb(back)) >= LINE_CONTRAST - 0.05, `${color} ${mode} ${back}`);
+      }
+      // black or white reads on any fill
+      const on = Math.max(contrast(hexToRgb(fill), [0, 0, 0]), contrast(hexToRgb(fill), [1, 1, 1]));
+      assert.ok(on >= 4.5, `${color} ${mode}`);
+    }
+  }
+});
+
+test("a clash in one look only says which", () => {
+  assert.deepEqual(why("#711e40", [{ name: "B", color: "#742400" }], ["others"]), ["too close to B in dark mode"]);
+});
+
+test("every check is on by default", () => {
+  assert.deepEqual(DEFAULT_CHECKS, CHECKS.map((check) => check.id));
+});
+
+test("the strongest reason comes first, and more clashes score more", () => {
+  const others = [{ name: "B", color: "#1e90a0" }];
+  const { assess } = judge(others, DEFAULT_CHECKS, []);
+  const same = assess(hexToRgb("#1e90a0"));
+  const near = assess(hexToRgb("#2a9aaa"));
+  assert.equal(same.reasons[0], "too close to B");
+  assert.ok(near.score > 0);
+  const plain = judge(others, ["others"], []);
+  assert.ok(plain.assess(hexToRgb("#1e90a0")).score > plain.assess(hexToRgb("#2a9aaa")).score);
+  assert.equal(judge(others, []).assess(hexToRgb("#1e90a0")).score, 0);
+});
+
+test("suggest always finds a colour, however many projects there are", () => {
+  const others: NamedColor[] = [];
+  for (let count = 0; count <= 20; count += 1) {
+    const color = suggest(others);
+    assert.match(color, /^#[0-9a-f]{6}$/);
+    if (count === 0) assert.deepEqual(judge(others, DEFAULT_CHECKS).reasons(hexToRgb(color)), []);
+    others.push({ name: `P${count}`, color });
+  }
+});
+
+test("suggest keeps clear of the others under the checks that are on", () => {
   const others = [{ name: "A", color: "#1e90a0" }, { name: "B", color: "#d0409a" }, { name: "C", color: "#3f6fe0" }];
-  for (const checks of [DEFAULT_CHECKS, ["others", "status", "deutan"] as const, []]) {
+  for (const checks of [["others", "status", "contrast"] as const, ["others", "status", "deutan"] as const, []]) {
     const color = suggest(others, checks);
     assert.deepEqual(judge(others, checks).reasons(hexToRgb(color)), [], `${color} ${checks.join()}`);
   }
-  // with every check on and many projects there may be nothing free: a colour still comes
-  assert.match(suggest(others, CHECKS.map((check) => check.id)), /^#[0-9a-f]{6}$/);
-  assert.match(suggest([], [], []), /^#[0-9a-f]{6}$/);
 });

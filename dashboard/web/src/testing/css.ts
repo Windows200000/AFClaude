@@ -43,7 +43,7 @@ export function cssRules(css: string): Rule[] {
 }
 
 /** Looks a press or the pointer gives, and parts that are no element: no box of the page as it lies there. */
-const PASSING = /:(hover|focus|focus-visible|active|disabled|read-only|empty)\b|::(before|after|backdrop|placeholder)/;
+const PASSING = /:(hover|focus|focus-visible|active|disabled|read-only|empty)\b|::(before|after|backdrop|placeholder|-(webkit|moz)-)/;
 
 function siblings(element: Styled): Styled[] {
   return (element.parent?.children ?? []).filter((child): child is Styled => typeof child !== "string");

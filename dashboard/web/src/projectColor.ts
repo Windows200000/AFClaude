@@ -3,14 +3,13 @@
 // new project's is the picker's `suggest()`. The colours that tell something (status, usage, errors) are
 // never taken from it.
 //
-// Each look shows the colour through the picker's own `tint()`, so that what its checks say is what the
-// screen does.
-import { contrast as ratio, hexToLch, hexToRgb, lchToRgb, maxChroma, rgbToHex, tint, type Mode }
+// Each look shows the colour through colorMath's `shades` (the adjustment for the background, and legibility),
+// so that what the picker's checks say is what the screen does.
+import { contrast as ratio, hexToLch, hexToRgb, lchToRgb, maxChroma, rgbToHex, shown, SURFACES, type Mode }
   from "./colorMath.ts";
 
-/** The darkest dark and the lightest light aside, what a project's text is drawn on: styles.css
- * `--surface-2` per look, and the share of the colour in `--p-soft`. */
-export const BEHIND: Readonly<Record<Mode, string>> = { dark: "#1f1f2a", light: "#efeff5" };
+/** What a project's text is drawn on, and the share of the colour in `--p-soft`. */
+export const BEHIND = SURFACES;
 export const SOFT_SHARE = 0.15;
 
 export const contrast = (one: string, other: string): number => ratio(hexToRgb(one), hexToRgb(other));
@@ -36,17 +35,18 @@ function readable(shade: string, mode: Mode): string {
   return candidate;
 }
 
-/** The custom properties that make an element the project's, per look: the shade for lines, edges and fills,
- * black or white to write on it, and the text shade. styles.css `.themed` picks the look's. Set through
- * Preact's `style` object, which goes through the CSSOM: the CSP's style-src 'self' refuses a `style`
- * attribute in the markup, not this. */
+/** The custom properties that make an element the project's, per look: the shade for fills and large areas
+ * with black or white to write on it, the one for lines and edges, and the text one. styles.css `.themed` picks
+ * the look's. Set through Preact's `style` object, which goes through the CSSOM: the CSP's style-src 'self'
+ * refuses a `style` attribute in the markup, not this. */
 export function projectVars(color: string): Readonly<Record<`--${string}`, string>> {
   const of = (mode: Mode): Record<`--${string}`, string> => {
-    const shade = tint(color, mode);
+    const { fill, line } = shown(color, mode);
     return {
-      [`--p-${mode}`]: shade,
-      [`--p-on-${mode}`]: contrast(shade, "#000000") >= contrast(shade, "#ffffff") ? "#000000" : "#ffffff",
-      [`--p-ink-${mode}`]: readable(shade, mode),
+      [`--p-fill-${mode}`]: fill,
+      [`--p-${mode}`]: line,
+      [`--p-on-${mode}`]: contrast(fill, "#000000") >= contrast(fill, "#ffffff") ? "#000000" : "#ffffff",
+      [`--p-ink-${mode}`]: readable(line, mode),
     };
   };
   return { ...of("dark"), ...of("light") };

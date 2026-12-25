@@ -17,7 +17,7 @@ import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
-import { tint } from "../colorMath.ts";
+import { shown } from "../colorMath.ts";
 import { Account, type AccountActions } from "./account.ts";
 import { Home } from "./home.ts";
 import { Overview } from "./overview.ts";
@@ -553,19 +553,19 @@ test("everything of a project carries its colour, what concerns all of them stay
   assert.deepEqual(marked("phases").map(of), [data.phases?.project]);
   for (const element of elements.filter((found) => of(found) !== undefined)) {
     assert.ok(classes(element).includes("themed"));
-    const shade = tint(colour.get(of(element) ?? "") ?? "", "dark");
+    const shade = shown(colour.get(of(element) ?? "") ?? "", "dark").line;
     assert.ok(element.attributes["style"]?.includes(`--p-dark:${shade};`), of(element));
   }
 });
 
 test("a project's colour is changed under Settings and everything of it follows", () => {
   const settings = page("typical", "/settings");
-  assert.ok(settings.includes("Change the colour of Garden planner"));
-  assert.ok(!settings.includes('class="cp"'), "the picker opens on a press");
+  assert.ok(settings.includes("Hide Garden planner"));
+  assert.ok(settings.includes('class="cp"'), "the picker is there at once");
   const changed = applyAction(sample("typical"), { kind: "color", project: "garden", color: "#9d3d74" });
   const html = render(h(Home, { data: changed, actions: NO_ACTIONS }));
-  assert.ok(html.includes(`--p-dark:${tint("#9d3d74", "dark")};`));
-  assert.ok(!html.includes(`--p-dark:${tint("#009e8e", "dark")};`));
+  assert.ok(html.includes(`--p-dark:${shown("#9d3d74", "dark").line};`));
+  assert.ok(!html.includes(`--p-dark:${shown("#19838f", "dark").line};`));
 });
 
 test("the colour picker under Settings recolours at once and keeps its checks (D-460)", async () => {
@@ -577,15 +577,15 @@ test("the colour picker under Settings recolours at once and keeps its checks (D
     button(start).dispatch("click");
     await new Promise((done) => setTimeout(done, 60));
   };
-  const checked = () => root.all().filter((node) => node.localName === "input" && node.type === "checkbox"
-    && node.checked).length;
-  await press("Change the colour of Garden planner");
+  const pressed = () => root.all().filter((node) => node.localName === "button"
+    && (node.attrs.get("class") ?? node.className).startsWith("cp-check ")
+    && node.attrs.get("aria-pressed") === "true").length;
   assert.ok(root.all().some((node) => node.className === "cp"));
-  await press("All off");
-  assert.equal(checked(), 0);
-  await press("Close the colour of Garden planner");
-  await press("Change the colour of Recipe box");
-  assert.equal(checked(), 0, "still off");
+  assert.equal(pressed(), 9, "every check, and All");
+  await press("All");
+  assert.equal(pressed(), 0);
+  await press("Recipe box");
+  assert.equal(pressed(), 0, "still off");
   const drawn = tree(root, { tag: "root", attributes: {}, children: [], parent: null });
   assert.deepEqual(await nested(drawn), [], "the open picker adds no box in a box");
   preactRender(null, container);

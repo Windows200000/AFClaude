@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { BACKGROUNDS, DEFAULT_CHECKS, hexToRgb, judge, tint } from "./colorMath.ts";
+import { BACKGROUNDS, DEFAULT_CHECKS, hexToRgb, judge, shown } from "./colorMath.ts";
 import { sample } from "./preview/samples.ts";
+import { SMALL_CLASH } from "./colorPicker.ts";
 import { BEHIND, colorName, contrast, mix, projectVars, SOFT_SHARE } from "./projectColor.ts";
 import { cssRules } from "./testing/css.ts";
 
@@ -26,8 +27,9 @@ test("each look shows the picker's shade, and text in any colour is 4.5:1 on it 
     const set = projectVars(color);
     for (const mode of MODES) {
       const shade = set[`--p-${mode}`] ?? "";
-      assert.equal(shade, tint(color, mode));
-      assert.ok(contrast(set[`--p-on-${mode}`] ?? "", shade) >= 4.5, `on ${color}, ${mode}`);
+      const fill = set[`--p-fill-${mode}`] ?? "";
+      assert.deepEqual({ fill, line: shade }, shown(color, mode));
+      assert.ok(contrast(set[`--p-on-${mode}`] ?? "", fill) >= 4.5, `on ${color}, ${mode}`);
       for (const behind of [BEHIND[mode], mix(shade, BEHIND[mode], SOFT_SHARE), BACKGROUNDS[mode]]) {
         assert.ok(contrast(set[`--p-ink-${mode}`] ?? "", behind) >= 4.5, `${color} text, ${mode}`);
       }
@@ -41,11 +43,13 @@ test("the contrast is judged against what the style sheet draws", () => {
   assert.ok(vars(".themed").get("--p-soft")?.includes(`${SOFT_SHARE * 100}%`));
 });
 
-test("the made-up projects clash with nothing, so the preview starts clean", () => {
+test("the made-up projects have only small clashes, so the preview starts calm with every check on", () => {
   const { projects } = sample("typical");
   for (const project of projects) {
     const others = projects.filter((other) => other !== project);
-    assert.deepEqual(judge(others, DEFAULT_CHECKS).reasons(hexToRgb(project.color)), [], project.name);
+    const { score, reasons } = judge(others, DEFAULT_CHECKS).assess(hexToRgb(project.color));
+    assert.ok(score < SMALL_CLASH, `${project.name} ${score} ${reasons.join("; ")}`);
+    assert.ok(reasons.every((reason) => /without colour vision|high contrast/.test(reason)), reasons.join("; "));
   }
 });
 

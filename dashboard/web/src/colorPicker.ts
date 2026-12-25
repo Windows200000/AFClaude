@@ -1,33 +1,51 @@
-// The project colour picker (D-460): a colour area (hue across, colourfulness up and down) with a
-// lightness slider, clashes hatched right on it, the checks switchable, and a small live example in both
-// looks. A clash warns and never locks. Colours no sRGB screen shows are left blank, not clipped.
-import { h, type ComponentChildren } from "preact";
+// The project colour picker (D-460): one hue's slice of the colour space (colourfulness across, lightness
+// up), with a slider through the hues. On the slice: what clashes is hatched, the more the denser, and thin
+// borders part the spots by which other colour is the most similar there. Colours are drawn as the current
+// look shows them (colorMath `shades`). A clash warns and never locks. Spots no sRGB screen shows stay dark.
+import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
-  CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, contrast, hexToLch, hexToRgb, inGamut, judge, lchToRgb,
-  maxChroma, rgbToHex, suggest, tint, toByte, type CheckId, type Judge, type Lch, type Mode, type NamedColor,
+  adjustedL, CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, hexToLch, hexToRgb, inGamut, judge, lchToRgb,
+  maxChroma, rgbToHex, shown, suggest, toByte, type CheckId, type FixedColor, type Judge, type Lch, type Mode,
+  type NamedColor,
 } from "./colorMath.ts";
 import { Tooltip } from "./components/tooltip.ts";
-import { colorName } from "./projectColor.ts";
+import { colorName, contrast, mix } from "./projectColor.ts";
 
 /** The area's own pixels; the style sheet stretches it to the page. */
 export const AREA_WIDTH = 360;
-export const AREA_HEIGHT = 216;
-/** Clashes are judged once per this many pixels in each direction, which keeps dragging smooth. */
-export const CELL = 4;
-/** The top of the area: all but the few most extreme colours a screen has lie below. */
-export const MAX_AREA_CHROMA = 0.28;
+export const AREA_HEIGHT = 264;
+/** Clashes are judged once per this many pixels in each direction, similarity on a grid this much coarser
+ * (and interpolated, for smooth borders): a new hue has to be drawn while a finger drags the slider. */
+export const CELL = 8;
+export const GRID = 12;
+export const MAX_AREA_CHROMA = 0.32;
 export const MIN_LIGHTNESS = 0.3;
-export const MAX_LIGHTNESS = 0.85;
-const HUE_STEP = 3;
+export const MAX_LIGHTNESS = 0.92;
+const LIGHT_STEP = 0.01;
 const CHROMA_STEP = 0.01;
-/** A marker's colour this much lighter or darker than the slider shows a different colour than the area. */
-export const LIGHTNESS_APART = 0.04;
+const HUE_STEP = 10;
+/** From these clash scores on the hatching gets denser; below the first it is left out. */
+export const HATCH_FROM = [0.2, 0.7, 1.5] as const;
+const HATCH = [{ period: 16, width: 2, ink: 0.35 }, { period: 10, width: 3, ink: 0.55 },
+  { period: 6, width: 3, ink: 0.7 }] as const;
+/** A chosen colour below this score has only small clashes. */
+export const SMALL_CLASH = 0.5;
+/** Other colours within this hue of the slice are dotted on it. */
+const SAME_HUE = 15;
+const MAX_LABELS = 5;
+const CACHED_SLICES = 40;
 
-/** Where a point of the area (0..1 from the left and from the top) lies in colour. */
-export function areaColor(x: number, y: number, l: number): Lch {
-  const clamp = (v: number): number => Math.min(1, Math.max(0, v));
-  return { l, c: (1 - clamp(y)) * MAX_AREA_CHROMA, h: clamp(x) * 360 };
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+
+/** Where a point of the area (0..1 from the left and from the top) lies in colour, at the slider's hue. */
+export function areaColor(x: number, y: number, hue: number): Lch {
+  return { l: MAX_LIGHTNESS - clamp01(y) * (MAX_LIGHTNESS - MIN_LIGHTNESS), c: clamp01(x) * MAX_AREA_CHROMA, h: hue };
+}
+
+/** The other way round: where a colour sits on the area, 0..1. */
+export function areaPoint({ l, c }: Lch): { readonly x: number; readonly y: number } {
+  return { x: clamp01(c / MAX_AREA_CHROMA), y: clamp01((MAX_LIGHTNESS - l) / (MAX_LIGHTNESS - MIN_LIGHTNESS)) };
 }
 
 /** The colour a position stands for: its own, or the most colourful one a screen has there. */
@@ -35,121 +53,229 @@ export function positionHex({ l, c, h }: Lch): string {
   return rgbToHex(lchToRgb({ l, c: Math.min(c, maxChroma(l, h)), h }));
 }
 
-/** An arrow key's move; null for any other key. Shift takes five steps at once. */
+/** An arrow key's move on the slice, PageUp/PageDown through the hues; null for any other key. Shift takes
+ * five steps at once. */
 export function keyStep(position: Lch, key: string, shift: boolean): Lch | null {
   const times = shift ? 5 : 1;
-  const hue = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
-  const chroma = key === "ArrowDown" ? -1 : key === "ArrowUp" ? 1 : 0;
-  if (hue === 0 && chroma === 0) return null;
+  if (key === "PageUp" || key === "PageDown") {
+    return { ...position, h: (position.h + (key === "PageUp" ? HUE_STEP : -HUE_STEP) + 360) % 360 };
+  }
+  const chroma = key === "ArrowLeft" ? -1 : key === "ArrowRight" ? 1 : 0;
+  const light = key === "ArrowDown" ? -1 : key === "ArrowUp" ? 1 : 0;
+  if (chroma === 0 && light === 0) return null;
   // from what is shown, which may be less colourful than what was asked for
-  const shown = Math.min(position.c, maxChroma(position.l, position.h));
+  const shownC = Math.min(position.c, maxChroma(position.l, position.h));
   return {
-    l: position.l,
-    c: chroma === 0 ? position.c
-      : Math.min(MAX_AREA_CHROMA, Math.max(0, shown + chroma * times * CHROMA_STEP)),
-    h: (position.h + hue * times * HUE_STEP + 360) % 360,
+    h: position.h,
+    c: chroma === 0 ? position.c : Math.min(MAX_AREA_CHROMA, Math.max(0, shownC + chroma * times * CHROMA_STEP)),
+    l: Math.min(MAX_LIGHTNESS, Math.max(MIN_LIGHTNESS, position.l + light * times * LIGHT_STEP)),
   };
 }
 
-/** The area's picture at one lightness as RGBA: clear where no screen colour exists, hatched where a
- * clash is, the colour still to be seen between the stripes. */
-export function areaPixels(l: number, rules: Judge, out: Uint8ClampedArray): void {
-  const clashing: boolean[] = [];
-  const shade = l < 0.5 ? 255 : 0;
+export interface AreaLabel {
+  readonly text: string;
+  readonly color: string;
+  /** 0..1 from the left and from the top. */
+  readonly x: number;
+  readonly y: number;
+}
+
+export function hatchLevel(score: number): number {
+  return HATCH_FROM.filter((from) => score >= from).length;
+}
+
+/** A label per region of most similar colour, where the region is widest; the biggest regions first, none
+ * over another. `regions` is a grid of region numbers, -1 where no colour exists. */
+export function placeLabels(regions: readonly number[], columns: number,
+    what: readonly { readonly text: string; readonly color: string }[]): AreaLabel[] {
+  const rows = regions.length / columns;
+  // how many steps each spot is from the edge of its region
+  const depth = regions.map(() => Infinity);
+  const near = (at: number): number[] => [at % columns > 0 ? at - 1 : -1,
+    at % columns < columns - 1 ? at + 1 : -1, at - columns, at + columns];
+  let front = regions.flatMap((region, at) => near(at).some((other) => regions[other] !== region) ? [at] : []);
+  for (const at of front) depth[at] = 0;
+  for (let step = 1; front.length > 0; step += 1) {
+    const next: number[] = [];
+    for (const at of front) {
+      for (const other of near(at)) {
+        if (regions[other] === regions[at] && depth[other]! > step) {
+          depth[other] = step;
+          next.push(other);
+        }
+      }
+    }
+    front = next;
+  }
+  const best = new Map<number, { at: number; size: number }>();
+  regions.forEach((region, at) => {
+    if (region < 0) return;
+    const found = best.get(region) ?? { at, size: 0 };
+    found.size += 1;
+    if (depth[at]! > depth[found.at]!) found.at = at;
+    best.set(region, found);
+  });
+  const labels: AreaLabel[] = [];
+  for (const [region, { at }] of [...best].sort((one, two) => two[1].size - one[1].size)) {
+    if (labels.length >= MAX_LABELS || depth[at]! < 2) continue;
+    // kept far enough from the sides that the text fits
+    const x = Math.min(0.8, Math.max(0.2, (at % columns + 0.5) / columns));
+    const y = Math.min(0.94, Math.max(0.06, (Math.floor(at / columns) + 0.5) / rows));
+    if (labels.some((other) => Math.abs(other.x - x) < 0.34 && Math.abs(other.y - y) < 0.1)) continue;
+    labels.push({ ...what[region]!, x, y });
+  }
+  return labels;
+}
+
+/** One hue's slice as RGBA into `out` (clear where no screen colour exists, hatched where it clashes, with
+ * the borders between the regions of the most similar colour), and the regions' labels. */
+export function areaPixels(hue: number, mode: Mode, rules: Judge, out: Uint8ClampedArray): AreaLabel[] {
+  const picked = (x: number, y: number): Lch => {
+    const spot = areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue);
+    return { ...spot, c: Math.min(spot.c, maxChroma(spot.l, hue)) };
+  };
+  const columns = AREA_WIDTH / GRID + 1;
+  const grid: number[][] = [];
+  if (rules.against.length > 1) {
+    for (let y = 0; y <= AREA_HEIGHT / GRID; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        grid[y * columns + x] = rules.distances(lchToRgb(picked(x * GRID, y * GRID)));
+      }
+    }
+  }
+  /** The most similar colour of a spot, by the four grid points around it. */
+  const region = (x: number, y: number): number => {
+    if (grid.length === 0) return 0;
+    const column = Math.min(columns - 2, Math.floor(x / GRID));
+    const row = Math.min(AREA_HEIGHT / GRID - 1, Math.floor(y / GRID));
+    const fx = x / GRID - column;
+    const fy = y / GRID - row;
+    const top = row * columns + column;
+    let best = 0;
+    let least = Infinity;
+    for (let at = 0; at < rules.against.length; at += 1) {
+      const distance = (grid[top]![at]! * (1 - fx) + grid[top + 1]![at]! * fx) * (1 - fy)
+        + (grid[top + columns]![at]! * (1 - fx) + grid[top + columns + 1]![at]! * fx) * fy;
+      if (distance < least) {
+        least = distance;
+        best = at;
+      }
+    }
+    return best;
+  };
+
+  const levels: number[] = [];
+  const regions = new Int8Array(AREA_WIDTH * AREA_HEIGHT).fill(-1);
   for (let y = 0; y < AREA_HEIGHT; y += 1) {
+    const { l } = areaColor(0, (y + 0.5) / AREA_HEIGHT, hue);
+    // the whole row has one lightness: the edges of what exists are searched once
+    const exists = maxChroma(l, hue);
+    const drawnL = adjustedL(l, mode);
+    const drawnMax = maxChroma(drawnL, hue);
+    const shade = l < 0.55 ? 255 : 0;
     for (let x = 0; x < AREA_WIDTH; x += 1) {
-      const rgb = lchToRgb(areaColor((x + 0.5) / AREA_WIDTH, (y + 0.5) / AREA_HEIGHT, l));
+      const c = (x + 0.5) / AREA_WIDTH * MAX_AREA_CHROMA;
       const at = 4 * (y * AREA_WIDTH + x);
-      if (!inGamut(rgb)) {
+      if (c > exists) {
         out[at + 3] = 0;
         continue;
       }
-      const cell = Math.floor(y / CELL) * Math.ceil(AREA_WIDTH / CELL) + Math.floor(x / CELL);
-      let clash = clashing[cell];
-      if (clash === undefined) {
-        const middle = lchToRgb(areaColor((x - x % CELL + CELL / 2) / AREA_WIDTH,
-          (y - y % CELL + CELL / 2) / AREA_HEIGHT, l));
-        // the edge cells' middles may lie outside: judged by the pixel then
-        clash = clashing[cell] = rules.reasons(inGamut(middle) ? middle : rgb).length > 0;
-      }
-      const stripe = clash && (x + y) % 9 < 3;
+      const rgb = lchToRgb({ l: drawnL, c: Math.min(c, drawnMax), h: hue });
+      const cell = Math.floor(y / CELL) * (AREA_WIDTH / CELL) + Math.floor(x / CELL);
+      const level = levels[cell] ??= hatchLevel(rules.assess(lchToRgb(picked(x - x % CELL + CELL / 2,
+        y - y % CELL + CELL / 2))).score);
+      const hatch = level === 0 ? null : HATCH[level - 1]!;
+      const stripe = hatch !== null && (x + y) % hatch.period < hatch.width;
       for (let channel = 0; channel < 3; channel += 1) {
         const value = toByte(rgb[channel]!);
         // between the stripes the colour stays as it is; on dark colours the stripes are light
-        out[at + channel] = stripe ? value * 0.4 + shade * 0.6 : value;
+        out[at + channel] = stripe ? value * (1 - hatch.ink) + shade * hatch.ink : value;
       }
       out[at + 3] = 255;
+      regions[y * AREA_WIDTH + x] = region(x + 0.5, y + 0.5);
     }
   }
-}
-
-/** "Make it darker for a stronger purple": which way on the slider there is a colour this strong, if any. */
-export function notThisStrong(l: number, c: number, h: number): string {
-  const nearest = (step: number): number | null => {
-    for (let at = l + step; at >= MIN_LIGHTNESS - 0.005 && at <= MAX_LIGHTNESS + 0.005; at += step) {
-      if (maxChroma(at, h) >= c) return Math.abs(at - l);
+  for (let y = 0; y < AREA_HEIGHT - 1; y += 1) {
+    for (let x = 0; x < AREA_WIDTH - 1; x += 1) {
+      const at = y * AREA_WIDTH + x;
+      const own = regions[at]!;
+      const other = [regions[at + 1]!, regions[at + AREA_WIDTH]!].find((next) => next >= 0 && next !== own);
+      if (own < 0 || other === undefined) continue;
+      // a light line with a dark one beside it: seen on any colour
+      for (const [pixel, value] of [[at, 255], [at + 1, 0]] as const) {
+        for (let channel = 0; channel < 3; channel += 1) {
+          out[4 * pixel + channel] = out[4 * pixel + channel]! * 0.3 + value * 0.7;
+        }
+      }
     }
-    return null;
-  };
-  const darker = nearest(-0.01);
-  const lighter = nearest(0.01);
-  if (darker === null && lighter === null) return "Not this strong at any lightness.";
-  const way = lighter === null || (darker !== null && darker <= lighter) ? "darker" : "lighter";
-  const name = colorName(rgbToHex(lchToRgb({ l, c: maxChroma(l, h), h })));
-  return `Not this strong at this lightness. Make it ${way} for a stronger ${name}.`;
+  }
+  if (rules.against.length === 0) return [];
+  const coarse = 4;
+  const sampled: number[] = [];
+  for (let y = coarse / 2; y < AREA_HEIGHT; y += coarse) {
+    for (let x = coarse / 2; x < AREA_WIDTH; x += coarse) sampled.push(regions[y * AREA_WIDTH + x]!);
+  }
+  return placeLabels(sampled, AREA_WIDTH / coarse,
+    rules.against.map((other) => ({ text: other.label, color: other.shade[mode] })));
 }
 
-interface Spot {
-  readonly name: string;
-  readonly color: string;
-  readonly project: boolean;
+/** Why a spot of the area is empty, and which way there is colour. */
+export function notOnScreen({ l, c, h }: Lch): string {
+  let darker = false;
+  let lighter = false;
+  for (let step = 0.01; !darker && !lighter && step <= MAX_LIGHTNESS - MIN_LIGHTNESS; step += 0.01) {
+    darker = l - step >= MIN_LIGHTNESS && maxChroma(l - step, h) >= c;
+    lighter = l + step <= MAX_LIGHTNESS && maxChroma(l + step, h) >= c;
+  }
+  if (!darker && !lighter) return "No screen shows this hue this colourful. Go left, or move the hue slider.";
+  return `No screen shows a colour this strong this ${darker ? "light" : "dark"}. Go ${darker ? "down" : "up"} `
+    + "or left.";
 }
 
-/** Where a colour's marker sits at the slider's lightness `l`: at its own hue and colourfulness, but on the
- * edge of what exists here if it is stronger than that. `apart` is how much lighter the colour itself is. */
-export function spotAt(color: string, l: number): { readonly x: number; readonly y: number; readonly apart: number } {
-  const own = hexToLch(color);
-  const c = Math.min(own.c, MAX_AREA_CHROMA, maxChroma(l, own.h));
-  return { x: own.h / 360 * AREA_WIDTH, y: (1 - c / MAX_AREA_CHROMA) * AREA_HEIGHT, apart: own.l - l };
+/** The first, strongest reason, and how many more there are. */
+export function shortReasons(reasons: readonly string[]): string {
+  const more = reasons.length - 1;
+  return `${reasons[0] ?? ""}${more > 0 ? ` (and ${more} more)` : ""}`;
 }
 
-/** "The app's purple, a little darker than this." */
-export function markerText(name: string, apart: number): string {
-  const said = name.charAt(0).toUpperCase() + name.slice(1);
-  if (Math.abs(apart) <= LIGHTNESS_APART) return `${said}.`;
-  return `${said}, ${Math.abs(apart) <= 0.12 ? "a little " : ""}${apart > 0 ? "lighter" : "darker"} than this.`;
+const readMode = (): Mode =>
+  globalThis.document?.documentElement?.getAttribute?.("data-theme") === "light" ? "light" : "dark";
+
+/** The look the page has now; theme.ts switches it on the root element. */
+export function useMode(): Mode {
+  const [mode, setMode] = useState<Mode>(readMode);
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return undefined;
+    const observer = new MutationObserver(() => setMode(readMode()));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    setMode(readMode());
+    return () => observer.disconnect();
+  }, []);
+  return mode;
 }
 
-/** A dot per other project, a smaller square per status colour, a ring at the chosen spot. */
-function drawMarks(context: CanvasRenderingContext2D, spots: readonly Spot[], position: Lch): void {
-  for (const spot of spots) {
-    const { x, y, apart } = spotAt(spot.color, position.l);
-    // a colour that is really lighter or darker than the area is drawn smaller and fainter
-    const far = Math.abs(apart) > LIGHTNESS_APART;
-    const size = (spot.project ? 6 : 4) * (far ? 0.7 : 1);
-    context.globalAlpha = far ? 0.6 : 1;
+/** A dot for each other colour of about this hue, and a ring at the chosen spot. */
+function drawMarks(context: CanvasRenderingContext2D, marks: readonly { color: string; shade: string }[],
+    position: Lch): void {
+  const ring = (x: number, y: number, radius: number, outlines: readonly (readonly [number, string])[]): void => {
     context.beginPath();
-    if (spot.project) context.arc(x, Math.min(AREA_HEIGHT - size, Math.max(size, y)), size, 0, 2 * Math.PI);
-    else context.rect(x - size, Math.min(AREA_HEIGHT - 2 * size, Math.max(0, y - size)), 2 * size, 2 * size);
-    // the outlines first, so that the fill covers their inner halves
-    for (const [width, color] of [[6, "#000000"], [4, "#ffffff"]] as const) {
+    context.arc(x * AREA_WIDTH, y * AREA_HEIGHT, radius, 0, 2 * Math.PI);
+    for (const [width, color] of outlines) {
       context.lineWidth = width;
       context.strokeStyle = color;
       context.stroke();
     }
-    context.fillStyle = spot.color;
+  };
+  for (const mark of marks) {
+    const own = hexToLch(mark.color);
+    if (Math.abs((own.h - position.h + 540) % 360 - 180) > SAME_HUE) continue;
+    const { x, y } = areaPoint(own);
+    ring(x, y, 6, [[5, "#000000"], [3, "#ffffff"]]);
+    context.fillStyle = mark.shade;
     context.fill();
   }
-  context.globalAlpha = 1;
-  const x = position.h / 360 * AREA_WIDTH;
-  const y = (1 - Math.min(position.c, maxChroma(position.l, position.h)) / MAX_AREA_CHROMA) * AREA_HEIGHT;
-  for (const [width, color] of [[5, "#000000"], [2.5, "#ffffff"]] as const) {
-    context.beginPath();
-    context.arc(x, y, 10, 0, 2 * Math.PI);
-    context.lineWidth = width;
-    context.strokeStyle = color;
-    context.stroke();
-  }
+  const spot = areaPoint({ ...position, c: Math.min(position.c, maxChroma(position.l, position.h)) });
+  ring(spot.x, spot.y, 11, [[5, "#000000"], [2.5, "#ffffff"]]);
 }
 
 /** Sets custom properties through the DOM: the page's CSP forbids style attributes. */
@@ -162,21 +288,54 @@ function useColors<T extends Element>(colors: Readonly<Record<string, string>>):
   return ref;
 }
 
-/** A line, a button and a phase tile in the colour, as one look shows them. */
+/** A colour darkened until white can be read on it. */
+export function underWhite(color: string): string {
+  let shade = color;
+  for (let share = 0.9; share > 0 && contrast(shade, "#ffffff") < 4.5; share -= 0.1) {
+    shade = mix(color, "#000000", share);
+  }
+  return shade;
+}
+
+/** A button in the colour, and a line, as one look shows them. */
 function Example({ color, mode }: { readonly color: string; readonly mode: Mode }) {
-  const shown = tint(color, mode);
-  const rgb = hexToRgb(shown);
-  const ink = contrast(rgb, [0, 0, 0]) > contrast(rgb, [1, 1, 1]) ? "#000000" : "#ffffff";
-  const ref = useColors<HTMLDivElement>({ "--cp-color": shown, "--cp-ink": ink, "--cp-bg": BACKGROUNDS[mode] });
-  const tip = (short: string, child: ComponentChildren) => h(Tooltip, { short,
-    verbose: `${short} Shown as the ${mode} look draws the colour: made ${mode === "dark" ? "lighter" : "darker"} `
-      + "where it would be hard to read.",
-    className: "cp-part", children: child });
-  return h("div", { ref, className: `cp-mode cp-mode--${mode}`, "data-color": shown },
-    h("span", { className: "cp-mode-name" }, mode === "dark" ? "Dark" : "Light"),
-    tip("A line in the project's colour.", h("span", { className: "cp-line" })),
-    tip("A button of this project (an example only).", h("span", { className: "cp-button" }, "Button")),
-    tip("A phase of this project.", h("span", { className: "cp-phase" }, h("b", null, "2"), " Build")));
+  const { fill, line } = shown(color, mode);
+  const ink = contrast(fill, "#000000") > contrast(fill, "#ffffff") ? "#000000" : "#ffffff";
+  const ref = useColors<HTMLDivElement>({ "--cp-fill": fill, "--cp-line": line, "--cp-ink": ink,
+    "--cp-bg": BACKGROUNDS[mode] });
+  const tip = `The colour as the ${mode} look draws it: a little ${mode === "dark" ? "darker" : "lighter"}, so that `
+    + "it looks the same there.";
+  return h("div", { ref, className: `cp-mode cp-mode--${mode}`, "data-color": fill },
+    h(Tooltip, { short: tip, verbose: `${tip} Lines and edges may differ a little, where they would be hard to see.`,
+      className: "cp-part", children: [
+        h("span", { className: "cp-mode-name" }, mode === "dark" ? "Dark" : "Light"),
+        h("span", { className: "cp-line" }),
+        h("span", { className: "cp-button" }, "Button"),
+      ] }));
+}
+
+/** A check as a button, filled while on: its colours stand for what it checks. */
+function CheckButton(props: { readonly id: string; readonly label: string; readonly on: boolean;
+  readonly short: string; readonly verbose: string; readonly press: () => void;
+  readonly colors?: Readonly<Record<string, string>> }) {
+  return h(Tooltip, { control: true, short: props.short, verbose: props.verbose, className: "cp-check-tip",
+    children: h("button", {
+      type: "button",
+      name: props.id,
+      className: `cp-check cp-check--${props.id}`,
+      "aria-pressed": props.on ? "true" : "false",
+      onClick: props.press,
+      ...(props.colors === undefined ? {} : { style: props.colors }),
+    }, props.label) });
+}
+
+/** The "others" button is split into the other projects' own colours. */
+function otherStripes(others: readonly NamedColor[]): Record<string, string> {
+  const colors = (others.length === 0 ? ["#6e6e88"] : others.slice(0, 4).map((other) => other.color))
+    .map(underWhite);
+  const part = 100 / colors.length;
+  const stops = colors.map((color, at) => `${color} ${at * part}% ${(at + 1) * part}%`);
+  return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
 }
 
 export interface ColorPickerProps {
@@ -185,8 +344,10 @@ export interface ColorPickerProps {
   /** The other projects' colours. */
   readonly others: readonly NamedColor[];
   readonly onChange: (color: string) => void;
+  /** A new change begins (a press, a drag, a key): what undo goes back over. */
+  readonly onGesture?: () => void;
   /** What else not to look like; the dashboard's status colours if left out. */
-  readonly status?: readonly NamedColor[];
+  readonly status?: readonly FixedColor[];
   /** The checks that are on, as remembered by the caller; without it the picker holds them itself. */
   readonly checks?: readonly CheckId[];
   readonly onChecksChange?: (checks: CheckId[]) => void;
@@ -196,20 +357,27 @@ export function ColorPicker(props: ColorPickerProps) {
   const { value, others, onChange, status = STATUS_COLORS } = props;
   const [own, setOwn] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const checks = props.checks ?? own;
+  const mode = useMode();
   // the position keeps the asked-for colourfulness and the hue of greys, which the hex would lose
   const [held, setHeld] = useState(() => ({ value, position: hexToLch(value) }));
   const position = held.value === value ? held.position : hexToLch(value);
   if (held.value !== value) setHeld({ value, position });
   /** What the pointer is over, while it is over the area. */
   const [over, setOver] = useState<string | null>(null);
+  const [labels, setLabels] = useState<readonly AreaLabel[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const picture = useRef<{ key: string; image: ImageData } | null>(null);
+  const slices = useRef(new Map<string, { readonly image: ImageData; readonly labels: AreaLabel[] }>());
   const dragging = useRef(false);
   const whyId = useId();
 
   const rules = judge(others, checks, status);
-  const reasons = rules.reasons(hexToRgb(value));
-  const reduced = position.c - maxChroma(position.l, position.h) > 0.005;
+  const assessed = rules.assess(hexToRgb(value));
+  const hue = Math.round(position.h / 2) * 2 % 360;
+  const key = JSON.stringify([hue, mode, others, checks, status]);
+  // as `rules.against` is ordered: the projects, then the fixed colours
+  const marks = [...others.map((other) => other.color), ...status.map((spot) => spot[mode])]
+    .map((color, at) => ({ color, shade: rules.against[at]!.shade[mode], project: rules.against[at]!.project,
+      name: rules.against[at]!.name }));
 
   const choose = (next: Lch): void => {
     const color = positionHex(next);
@@ -228,41 +396,45 @@ export function ColorPicker(props: ColorPickerProps) {
     const frame = requestAnimationFrame(() => {
       const context = element.getContext("2d");
       if (context === null) throw new Error("the browser gave no 2d canvas for the colour area");
-      const key = JSON.stringify([position.l, others, checks, status]);
-      if (picture.current?.key !== key) {
+      let slice = slices.current.get(key);
+      if (slice === undefined) {
         const image = context.createImageData(AREA_WIDTH, AREA_HEIGHT);
-        areaPixels(position.l, rules, image.data);
-        picture.current = { key, image };
+        slice = { image, labels: areaPixels(hue, mode, rules, image.data) };
+        const oldest = slices.current.keys().next().value;
+        if (slices.current.size >= CACHED_SLICES && oldest !== undefined) slices.current.delete(oldest);
+        slices.current.set(key, slice);
       }
-      context.putImageData(picture.current.image, 0, 0);
-      drawMarks(context, [...status.map((spot) => ({ ...spot, project: false })),
-        ...others.map((spot) => ({ ...spot, project: true }))], position);
+      context.putImageData(slice.image, 0, 0);
+      drawMarks(context, marks, position);
+      setLabels(slice.labels);
     });
     return () => cancelAnimationFrame(frame);
   });
 
-  /** Whose marker the pointer is on, or why the point under it is shaded. */
-  const describe = (x: number, y: number, width: number, height: number): string => {
-    const marked = [...others, ...status].map((spot) => ({ name: spot.name, at: spotAt(spot.color, position.l) }))
-      .filter(({ at }) => Math.hypot((at.x / AREA_WIDTH - x / width) * width,
-        (at.y / AREA_HEIGHT - y / height) * height) < 10)
-      // of two on one spot, the one nearest in lightness
-      .sort((one, two) => Math.abs(one.at.apart) - Math.abs(two.at.apart))[0];
-    const spot = areaColor(x / width, y / height, position.l);
+  /** The most similar colour of a spot, in words. */
+  const likeness = (spot: Lch): string => {
+    const distances = rules.distances(lchToRgb(spot));
+    const found = rules.against[distances.indexOf(Math.min(...distances))];
+    return found === undefined ? "" : `Most like ${found.label}. `;
+  };
+  const verdict = (score: number, reasons: readonly string[]): string => {
+    if (reasons.length === 0) return "No clashes.";
+    return `${score < SMALL_CLASH ? "Small clash" : "Clashes"}: ${shortReasons(reasons)}.`;
+  };
+  const describe = (x: number, y: number): string => {
+    const spot = areaColor(x, y, position.h);
     const rgb = lchToRgb(spot);
-    const why = inGamut(rgb) ? rules.reasons(rgb) : [];
-    const here = why.length === 0 ? "" : `Here: ${why.join("; ")}.`;
-    if (marked !== undefined) return [markerText(marked.name, marked.at.apart), here].join(" ").trim();
-    if (!inGamut(rgb)) return notThisStrong(spot.l, spot.c, spot.h);
-    return here === "" ? "Free here." : here;
+    if (!inGamut(rgb)) return notOnScreen(spot);
+    const here = rules.assess(rgb);
+    return `${likeness(spot)}${verdict(here.score, here.reasons)}`;
   };
 
   const pointer = (event: PointerEvent): void => {
     const box = (event.currentTarget as Element).getBoundingClientRect();
-    const x = event.clientX - box.left;
-    const y = event.clientY - box.top;
+    const x = (event.clientX - box.left) / box.width;
+    const y = (event.clientY - box.top) / box.height;
     if (dragging.current) {
-      const next = areaColor(x / box.width, y / box.height, position.l);
+      const next = areaColor(x, y, position.h);
       // an unavailable spot leaves the colour as it is, and the line below says why
       if (inGamut(lchToRgb(next))) {
         choose(next);
@@ -270,97 +442,112 @@ export function ColorPicker(props: ColorPickerProps) {
         return;
       }
     }
-    setOver(describe(x, y, box.width, box.height));
+    setOver(describe(x, y));
   };
 
-  const why = over ?? (reasons.length === 0 ? "No clashes with the checks that are on."
-    : `Clashes: ${reasons.join("; ")}. You can still take it.`);
-  const tip = (short: string, verbose: string, child: ComponentChildren, className = "") =>
-    h(Tooltip, { control: true, short, verbose, className, children: child });
-  const button = (text: string, short: string, verbose: string, press: () => void) =>
-    tip(short, verbose, h("button", { type: "button", className: "button button--quiet", onClick: press }, text));
-  const lightness = Math.round(position.l * 100);
+  const why = over ?? `${likeness(position)}${verdict(assessed.score, assessed.reasons)}`;
+  const all = checks.length === CHECKS.length;
+  const lift = (): void => { dragging.current = false; };
 
   return h("div", { className: "cp" },
-    h("div", { className: "cp-main" },
-      h("div", { className: "cp-pick" },
-        h("div", {
-          className: "cp-area",
-          tabIndex: 0,
-          role: "application",
-          "aria-label": "Colour area. Left and right arrows change the hue, up and down how colourful it is; "
-            + "with Shift in bigger steps.",
-          "aria-describedby": whyId,
-          onKeyDown: (event: KeyboardEvent) => {
-            const next = keyStep(position, event.key, event.shiftKey);
-            if (next === null) return;
-            event.preventDefault();
-            setOver(null);
-            choose(next);
-          },
-          onPointerDown: (event: PointerEvent) => {
-            dragging.current = true;
-            (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
-            pointer(event);
-          },
-          onPointerMove: pointer,
-          onPointerUp: () => { dragging.current = false; },
-          onPointerCancel: () => { dragging.current = false; },
-          // a finger that lifts "leaves" too: what it was told stays
-          onPointerLeave: (event: PointerEvent) => { if (event.pointerType === "mouse") setOver(null); },
-        }, h("canvas", { ref: canvas, className: "cp-canvas", width: AREA_WIDTH, height: AREA_HEIGHT,
-          "aria-hidden": "true" })),
-        h("label", { className: "cp-light" }, h("span", null, "Lightness"),
-          tip("How light or dark the colour is.", "Left is darker, right is lighter. The area above shows the "
-            + "colours there are at this lightness.", h("input", {
+    h("div", { className: "cp-pick" },
+      h("div", {
+        className: "cp-area",
+        tabIndex: 0,
+        role: "application",
+        "aria-label": "Colour area of one hue. Left and right arrows change how colourful, up and down how light, "
+          + "Page up and Page down the hue; with Shift in bigger steps.",
+        "aria-describedby": whyId,
+        onKeyDown: (event: KeyboardEvent) => {
+          const next = keyStep(position, event.key, event.shiftKey);
+          if (next === null) return;
+          event.preventDefault();
+          if (!event.repeat) props.onGesture?.();
+          setOver(null);
+          choose(next);
+        },
+        onPointerDown: (event: PointerEvent) => {
+          dragging.current = true;
+          props.onGesture?.();
+          (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
+          pointer(event);
+        },
+        onPointerMove: pointer,
+        onPointerUp: lift,
+        onPointerCancel: lift,
+        // a finger that lifts "leaves" too: what it was told stays
+        onPointerLeave: (event: PointerEvent) => { if (event.pointerType === "mouse") setOver(null); },
+      },
+      h("canvas", { ref: canvas, className: "cp-canvas", width: AREA_WIDTH, height: AREA_HEIGHT,
+        "aria-hidden": "true" }),
+      labels.map((label) => h(AreaName, { key: label.text, label }))),
+      h("div", { className: "cp-hue" },
+        h(Tooltip, { control: true, short: "Which hue: the area above shows all colours of it.",
+          verbose: "Slide through the hues. The marks below show where the other colours lie: dots for projects, "
+            + "squares for the fixed ones.", className: "cp-range", children: h("input", {
             type: "range",
-            min: MIN_LIGHTNESS * 100,
-            max: MAX_LIGHTNESS * 100,
+            min: 0,
+            max: 359,
             step: 1,
-            value: String(lightness),
-            "aria-valuetext": `${lightness} percent`,
+            value: String(Math.round(position.h) % 360),
+            "aria-label": "Hue",
+            "aria-valuetext": `${Math.round(position.h)} degrees, ${colorName(value)}`,
+            onPointerDown: () => props.onGesture?.(),
+            onKeyDown: (event: KeyboardEvent) => { if (!event.repeat) props.onGesture?.(); },
             onInput: (event: Event) => {
               setOver(null);
-              choose({ ...position, l: Number((event.currentTarget as HTMLInputElement).value) / 100 });
+              choose({ ...position, h: Number((event.currentTarget as HTMLInputElement).value) });
             },
-          }), "cp-range")),
-        h("p", { id: whyId, className: reasons.length > 0 && over === null ? "cp-why cp-why--clash" : "cp-why",
-          "aria-live": "polite" }, why),
-        reduced && h("p", { className: "cp-note" },
-          `Less colourful than asked. ${notThisStrong(position.l, position.c, position.h)}`),
-        h("div", { className: "cp-chosen" },
-          h("code", null, value),
-          button("Suggest a free one", "Picks the colour that is told apart best with the checks that are on.",
-            "Takes the colour with the fewest clashes and the most room to the others. A new project gets its "
-              + "colour the same way.", () => {
-              const color = suggest(others, checks, status);
-              setOver(null);
-              setHeld({ value: color, position: hexToLch(color) });
-              onChange(color);
-            }))),
+          }) }),
+        h("svg", { className: "cp-marks", "aria-hidden": "true" }, marks.map((mark) => {
+          const x = `${hexToLch(mark.color).h / 3.6}%`;
+          return mark.project
+            ? h("circle", { key: mark.name, cx: x, cy: "8", r: "6", fill: mark.shade })
+            : h("rect", { key: mark.name, x, y: "4", width: "8", height: "8", transform: "translate(-4 0)",
+              fill: mark.shade });
+        }))),
+      h("p", { id: whyId, "aria-live": "polite",
+        className: over === null && assessed.score >= SMALL_CLASH ? "cp-why cp-why--clash" : "cp-why" },
+        h(Tooltip, {
+          short: assessed.reasons.length === 0 ? "No clashes with the checks that are on."
+            : `All clashes of the chosen colour: ${assessed.reasons.join("; ")}.`,
+          verbose: "Touch a spot of the area to hear what is most similar there and what would clash. A clash only "
+            + "warns: any colour can be taken.",
+          children: why })),
+      h("div", { className: "cp-chosen" },
+        h(Tooltip, { short: "The chosen colour's code.", verbose: "The colour as picked; each look draws it a little "
+          + "lighter or darker so that it looks the same.", children: h("code", null, value) }),
+        h(Tooltip, { control: true, short: "Picks the colour with the fewest clashes.",
+          verbose: "Takes the colour with the least and weakest clashes under the checks that are on, and the most "
+            + "room to the others. A new project gets its colour the same way.",
+          children: h("button", { type: "button", className: "button button--quiet", onClick: () => {
+            const color = suggest(others, checks, status);
+            props.onGesture?.();
+            setOver(null);
+            setHeld({ value: color, position: hexToLch(color) });
+            onChange(color);
+          } }, "Suggest a colour") }))),
+    h("div", { className: "cp-side" },
+      h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
+        h("h3", null, "Checks"),
+        h(CheckButton, { id: "all", label: "All", on: all,
+          short: all ? "Switch every check off." : "Switch every check on.",
+          verbose: "A check that is on hatches the spots that fail it and says why. Clashes only warn.",
+          press: () => setChecks(all ? [] : CHECKS.map((check) => check.id)) }),
+        CHECKS.map((check) => h(CheckButton, {
+          key: check.id, id: check.id, label: check.label, on: checks.includes(check.id), short: check.help,
+          verbose: `${check.help} ${check.term}`,
+          ...(check.id === "others" ? { colors: otherStripes(others) } : {}),
+          press: () => setChecks(CHECKS.map((other) => other.id)
+            .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),
+        }))),
       h("div", { className: "cp-example" }, h(Example, { color: value, mode: "dark" }),
-        h(Example, { color: value, mode: "light" }))),
-    h("fieldset", { className: "cp-checks" },
-      h("legend", null, "Checks"),
-      h("div", { className: "cp-all" },
-        button("All on", "Switches every check on.", "With every check on there may be little or nothing free. "
-          + "A clash only warns.", () => setChecks(CHECKS.map((check) => check.id))),
-        button("All off", "Switches every check off: nothing gets shaded.", "Any colour can be taken either way; "
-          + "the checks only warn.", () => setChecks([]))),
-      h("div", { className: "cp-list" }, CHECKS.map((check) =>
-        h(Tooltip, { key: check.id, control: true, short: check.help,
-          verbose: `${check.help} While on, the spots that fail it are hatched in the area, and the chosen colour `
-            + "says why.", children:
-          h("label", { className: "cp-check" },
-            h("input", {
-              type: "checkbox",
-              name: check.id,
-              checked: checks.includes(check.id),
-              onChange: (event: Event) => {
-                const on = (event.currentTarget as HTMLInputElement).checked;
-                setChecks(CHECKS.map((other) => other.id)
-                  .filter((id) => id === check.id ? on : checks.includes(id)));
-              },
-            }),
-            h("span", null, check.label)) })))));
+        h(Example, { color: value, mode: "light" }))));
+}
+
+/** A region's name on the area, at its place. */
+function AreaName({ label }: { readonly label: AreaLabel }) {
+  const ref = useColors<HTMLSpanElement>({ "--x": `${label.x * 100}%`, "--y": `${label.y * 100}%`,
+    "--dot": label.color });
+  return h("span", { ref, className: "cp-label", "aria-hidden": "true" }, label.text);
 }
