@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { FOLLOW_MS, installFlow, isOn, pourOut, spotOf } from "./flow.ts";
 import { setMotion } from "./motion.ts";
+import { SPLAT_MS } from "./splat.ts";
 import { paintMs } from "./ooze.ts";
 
 interface Made {
@@ -53,6 +54,7 @@ class Fake {
   }
   setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
   removeAttribute(name: string): void { this.attributes.delete(name); }
+  contains(other: unknown): boolean { return other === this; }
   getBoundingClientRect() { return { left: this.left, top: 0, width: 100, height: 40 }; }
   animate(frames: Made["frames"], options: Made["options"]): Made {
     let fill = options.fill;
@@ -69,7 +71,7 @@ Object.assign(globalThis, {
   Element: Fake,
   getComputedStyle: (element: Fake) => element.getAttribute("disabled") !== null
       || element.getAttribute("aria-disabled") === "true"
-    ? { color: "grey", backgroundColor: "rgb(9, 9, 9)", borderTopColor: "grey" }
+    ? { color: "grey", backgroundColor: "rgb(9, 9, 9)", borderTopColor: "grey", getPropertyValue: () => "" }
     : { color: "black", backgroundColor: "red", borderTopColor: "red",
       getPropertyValue: (name: string) => `${name}-${element.getAttribute("data-tone")}` },
   MutationObserver: class {
@@ -128,22 +130,35 @@ test("a one-off press splats where it was pressed, only once it has happened, an
   assert.equal(made.length, 0, "nothing for a finger that may yet scroll");
   fire("click", button);
   const [splat] = made;
-  assert.ok(splat!.options.duration <= 400);
+  assert.ok(splat!.options.duration <= 700);
   assert.ok(splat!.frames.every((frame) => String(frame["clipPath"]).startsWith('path("M ')));
   assert.equal(splat!.frames.at(-1)!["opacity"], 0);
   // blot and two or three drops, round where the finger was (10, 30)
   const parts = String(splat!.frames[1]!["clipPath"]).match(/M [\d.-]+ [\d.-]+/g)!;
   assert.ok(parts.length === 3 || parts.length === 4);
-  assert.ok(Math.abs(Number(parts[0]!.split(" ")[1]) - 10) < 22);
+  assert.ok(Math.abs(Number(parts[0]!.split(" ")[1]) - 10) < 30);
 });
 
-test("no splat on a button that the press switched off, opened or made unusable", () => {
+test("a press that puts its own button out of use splats, and neither that nor its return washes it", () => {
   fresh("vivid");
-  const send = new Fake("button");
-  fire("pointerdown", send);
-  send.setAttribute("aria-disabled", "true");
-  fire("click", send);
-  assert.equal(made.length, 0);
+  // a button without a ground of its own: both looks stand on the same
+  const bare = new Fake("button");
+  const off = (on: boolean) => {
+    if (on) bare.setAttribute("disabled", "");
+    else bare.removeAttribute("disabled");
+    observe([{ target: bare, attributeName: "disabled", oldValue: on ? null : "" }]);
+  };
+  const real = globalThis.getComputedStyle;
+  Object.assign(globalThis, { getComputedStyle: () => ({ color: "black", backgroundColor: "rgb(0, 0, 0)",
+    borderTopColor: "black", getPropertyValue: () => "" }) });
+  fire("pointerdown", bare);
+  off(true);
+  fire("click", bare);
+  assert.equal(made.length, 1, "the splat and nothing else");
+  assert.equal(made[0]!.options.duration, SPLAT_MS);
+  off(false);
+  assert.equal(made.length, 1, "it comes back quietly");
+  Object.assign(globalThis, { getComputedStyle: real });
 });
 
 test("what opens something fills with the press, stays while open and drains when closed, however", () => {

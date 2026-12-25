@@ -7579,7 +7579,7 @@ a.block-button {
   --flow-border: 2px;
 }
 
-.block-button[aria-pressed="true"] {
+.block-button:is([aria-pressed="true"], [data-on="true"]) {
   --flow-fill: var(--p-on);
   --flow-ink: var(--p-fill);
   border-color: var(--p-on);
@@ -7588,6 +7588,11 @@ a.block-button {
 .block-button:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/* filled with what it started: a state to be read, not a button out of use */
+.block-button[data-on="true"]:disabled {
+  opacity: 1;
 }
 
 :where([data-finger]) .block-button,
