@@ -5455,13 +5455,74 @@ a.pp-tile {
   max-width: 760px;
 }
 
-/* the colour of "go", poured over the waiting colour of a continued stop */
-.ch-go {
+/* a block is its project's colour (none: the app's), calmer than on Projects, with the page's words on it; its
+   state is the outline alone, at full strength (D-547) */
+.chats [data-status="wait"],
+.chats [data-status="waiting"] {
+  --st: var(--waiting);
+}
+
+.chats [data-status="go"],
+.chats [data-status="working"] {
+  --st: var(--status-ok);
+}
+
+.chats [data-status="saving"] {
+  --st: var(--status-info);
+}
+
+.chats [data-status="left"],
+.chats [data-status="away"],
+.chats [data-status="done"] {
+  --st: var(--neutral);
+}
+
+.chats .block {
+  --ch-fill: color-mix(in srgb, var(--p) 42%, var(--bg));
+  --p-on: var(--fg);
+}
+
+:root[data-theme="light"] .chats .block {
+  --ch-fill: color-mix(in srgb, var(--p) 30%, var(--bg));
+}
+
+.chats .block--full {
+  color: var(--fg);
+}
+
+.chats .block .block-paint {
+  --flow-fill: var(--ch-fill);
+}
+
+.chats .block-paint::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--st);
+  border-radius: inherit;
+}
+
+.chats .block-button[aria-pressed="true"] {
+  --flow-ink: var(--bg);
+}
+
+/* a highlighted one's splatter is the block's own paint */
+.chats .mk {
+  fill: var(--ch-fill);
+}
+
+.chats .mk-drop {
+  background: var(--ch-fill);
+}
+
+/* the new state's colour on its way through the block (flow.ts) */
+.ch-tint {
   position: absolute;
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  --flow-fill: #22c55e;
+  --flow-fill: var(--st);
+  opacity: 0.8;
   pointer-events: none;
 }
 
@@ -5475,10 +5536,6 @@ a.pp-tile {
 
 .ch-stop .block-status {
   white-space: nowrap;
-}
-
-.ch-stop--go .block-button[aria-pressed="true"] {
-  --flow-ink: #22c55e;
 }
 
 .ch-chat .block-status {
