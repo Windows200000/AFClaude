@@ -473,14 +473,14 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
             onChange: (event: Event) => type((event.target as HTMLInputElement).value, late) }),
         ]),
       !either ? null : h("div", { className: "hr-seg", role: "group", "data-one": true, "aria-label": "On which day" }, [
-        h(Button, { key: "own", label: shortDay(day), className: "chip", on: !late,
+        h(Button, { key: "own", label: shortDay(day), className: "chip", spot: "that day", on: !late,
           tip: `Starts on ${DAY_NAMES[day]} itself.`, onClick: () => type(clock(hours.start), false) }),
-        h(Button, { key: "next", label: shortDay(nextDay(day)), className: "chip", on: late,
+        h(Button, { key: "next", label: shortDay(nextDay(day)), className: "chip", spot: "next day", on: late,
           tip: `Starts on ${DAY_NAMES[nextDay(day)]}, still as part of ${DAY_NAMES[day]}'s hours.`,
           onClick: () => type(clock(hours.start), true) }),
       ]),
     ]),
-    better === null ? null : h(Button, { className: "hr-better",
+    better === null ? null : h(Button, { className: "hr-better", spot: "better",
       label: `Start ${better.days.map(shortDay).join(", ")} at ${short(better.hours.start)} instead: clear of your usual hours`,
       tip: say`You are usually active in these hours, and you share the same limits. Moves the start ${String(Math.abs(better.by))} minutes ${better.by < 0 ? "earlier" : "later"}; it can be undone.`,
       onClick: () => {
