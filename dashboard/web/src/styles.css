@@ -1198,8 +1198,13 @@ h3 {
 }
 
 /* yellow: these still wait for the task-manager (D-378) */
-.queued > .tooltip > .link-button {
+.queued > .tooltip > .link-button:not([aria-expanded="true"]) {
   color: var(--waiting);
+}
+
+/* open, the yellow is in the fill */
+.queued > .tooltip > .link-button {
+  --flow-fill: color-mix(in srgb, var(--waiting) 30%, transparent);
 }
 
 .queued-list {
@@ -4056,8 +4061,18 @@ details[open] > summary::before {
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
 }
 
-.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"]) {
+/* the words on the paint have its text colour, also on what is filled because it stands open (D-544) */
+.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"],[aria-expanded="true"]),
+.people :is(.head-button, .button--quiet, .pl-who)[aria-expanded="true"],
+button.sv-tile[aria-expanded="true"] {
   color: var(--flow-ink, var(--on-accent));
+}
+
+/* what has no paint of its own fills grey: the page's text colour reads on that, grey or coloured words and
+ * icons don't */
+:is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded="true"],
+:is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded="true"] * {
+  color: var(--fg);
 }
 
 .option {
@@ -6073,10 +6088,6 @@ a.pp-tile {
   --flow-ink: var(--on-accent);
 }
 
-.gs-door[aria-expanded="true"] {
-  color: var(--flow-ink);
-}
-
 .gs-marks {
   display: flex;
   flex-wrap: wrap;
@@ -7141,6 +7152,9 @@ button.pl-patch { cursor: pointer; }
 .pl-patches > :has(> .pl-everything) { grid-column: 1 / -1; }
 
 button.pl-everything { cursor: pointer; }
+
+/* open, its own colour runs deeper, so that the white word stays readable on it */
+button.pl-everything { --flow-fill: color-mix(in srgb, var(--accent) 78%, #000); }
 
 /* what opened: a wash of the project's colour, no frame */
 .pl-panel, .pl-ask, .pl-result, .pl-secret, .pl-invite-form { display: flex; flex-direction: column; gap: 0.6rem; }
