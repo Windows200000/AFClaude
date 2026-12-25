@@ -221,7 +221,9 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
   useEffect(() => {
     if (open && props.sought === decision.id) item.current?.scrollIntoView?.({ block: "start" });
   }, [open, props.sought]);
-  return h("li", { ref: item, "data-decision": decision.id, "data-part": "", ...themed("dec", projectOf(data, decision.project)) }, [
+  // only a proposal can be put away whole (D-551): a title gone to must not leave the old one in paint
+  return h("li", { ref: item, "data-decision": decision.id, ...(decision.proposed ? { "data-part": "" } : {}),
+    ...themed("dec", projectOf(data, decision.project)) }, [
     h(Tooltip, { control: true, className: "dec-row-box",
       text: open ? "Closes it again." : `Decided by ${by} ${ago(decision.at, data.now)}. Press for everything about `
         + "it: the words, what touches it, and the box to change it.",

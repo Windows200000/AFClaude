@@ -4375,6 +4375,12 @@ button.pill::before {
   --flow-ink: var(--p-on, var(--on-accent));
 }
 
+/* filled while open: its words in the ink that goes on the fill */
+.dec-row[aria-expanded="true"],
+.dec-tag[aria-expanded="true"] {
+  color: var(--p-on, var(--on-accent));
+}
+
 .dec-title {
   flex: 1;
   font-size: 17px;
