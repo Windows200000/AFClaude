@@ -5,7 +5,8 @@
     python3 runner_jobs.py at --key <scheduled job id>     an at-job (phase 3a S4, at_job)
     python3 runner_jobs.py request --key <request id>      a run-now request (phase 3b S5, run_now.run)
 
-runner.py starts one of these per run, in its own process group, with a timeout. It runs the
+runner.py starts one of these per run, in its own process group, with a timeout. It first raises its
+oom_score_adj (D-659: a container out of memory ends the job, not the runner). It runs the
 job's existing code the way its cron line does: the same script with the same arguments (runpy,
 so the script's own `__main__` error handling runs too) in the repo directory, its stdout appended
 to the same log file, and the same `flock -n` lock where the cron line has one. On its ORIGINAL
@@ -55,6 +56,9 @@ import runner_state  # noqa: E402
 EXIT_OK = 0
 EXIT_REPORTED = 3
 EXIT_USAGE = 2
+# D-659: in a container that runs out of memory the kernel ends a job (or what it started), not the runner above it
+JOB_OOM_SCORE_ADJ = 500
+OOM_SCORE_FILE = "/proc/self/oom_score_adj"
 
 
 class Reported(Exception):
@@ -681,11 +685,26 @@ def _result(out: TextIO, status: str, note: str = "", next_due: Optional[str] = 
     out.flush()
 
 
+def prefer_oom_victim(path: str = OOM_SCORE_FILE) -> None:
+    """Raise this process's oom_score_adj to JOB_OOM_SCORE_ADJ (never lower it; every process it starts inherits it).
+    A platform without the file has no such score; any other failure raises, and the runner reports the run (D-235)."""
+    try:
+        with open(path, encoding="ascii") as fh:
+            current = int(fh.read())
+    except FileNotFoundError:
+        return
+    if current >= JOB_OOM_SCORE_ADJ:
+        return
+    with open(path, "w", encoding="ascii") as fh:
+        fh.write(str(JOB_OOM_SCORE_ADJ))
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Run one resident-runner job (runner.py starts these).")
     ap.add_argument("job", help=f"one of {', '.join(sorted(set(HANDLERS) | set(FUNCTIONS) | set(PASSES) | {AT_JOB, REQUEST_JOB}))}")
     ap.add_argument("--key", default=None, help="the run's key (a keyed run: a window start, ...)")
     args = ap.parse_args(argv)
+    prefer_oom_victim()
     return run(args.job, args.key)
 
 
