@@ -133,6 +133,8 @@ interface Drop {
   to: Point;
   readonly size: { readonly width: number; readonly height: number };
   side: "above" | "below" | null;
+  /** Held still, with the glass put away: the finger is on the bubble itself. */
+  stays: boolean;
   energy: number;
   since: number;
   axis: readonly [number, number];
@@ -163,6 +165,10 @@ function draw(state: Drop, time: number): boolean {
   dropStep(state.body, goal.x, goal.y, seconds);
   const shape = shapeOf(state.body, energy, state.axis, time, 0.1);
   const { bubble } = state;
+  if (state.stays) {
+    if (state.lens !== null) state.lens.glass.style.visibility = "hidden";
+    return false;
+  }
   if (state.touch) {
     const stack = stackAt(state.body, state.size, screenOf(), state.side);
     state.side = stack.side;
@@ -228,7 +234,7 @@ export function holdDrop(bubble: HTMLElement, finger: Point, glass: boolean): vo
   bubble.showPopover?.();
   drop = { bubble, touch: true, lens, body: known?.body ?? still(finger), to: finger,
     size: { width: bubble.offsetWidth, height: bubble.offsetHeight }, side: known?.side ?? null,
-    energy: known?.energy ?? 0, since: performance.now(), axis: known?.axis ?? [1, 0], frame: 0, last: 0 };
+    stays: false, energy: known?.energy ?? 0, since: performance.now(), axis: known?.axis ?? [1, 0], frame: 0, last: 0 };
   draw(drop, performance.now());
   wake();
 }
@@ -237,7 +243,7 @@ export function holdDrop(bubble: HTMLElement, finger: Point, glass: boolean): vo
 export function swingDrop(bubble: HTMLElement, from: Point = { x: 0, y: 0 }): void {
   endDrop();
   drop = { bubble, touch: false, lens: null, body: still(from), to: from, size: { width: 0, height: 0 }, side: null,
-    energy: 0, since: 0, axis: [1, 0], frame: 0, last: 0 };
+    stays: false, energy: 0, since: 0, axis: [1, 0], frame: 0, last: 0 };
   wake();
 }
 
@@ -249,6 +255,10 @@ export function stirDrop(at: Point, energy: number, axis: readonly [number, numb
   drop.since = performance.now();
   drop.axis = axis;
   wake();
+}
+
+export function stayDrop(on: boolean): void {
+  if (drop !== null) drop.stays = on;
 }
 
 /** The magnifier's place and size, to pop with the bubble. */

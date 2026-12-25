@@ -3,7 +3,7 @@
 import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
-import { endDrop, glassBox, holdDrop, stirDrop, swingDrop } from "./lens.ts";
+import { endDrop, glassBox, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
   type TipHandle } from "./tipControl.ts";
@@ -224,6 +224,9 @@ function walk(page: Document, event: KeyboardEvent): void {
 let trail: { readonly box: DOMRect; readonly color: string; readonly time: number } | null = null;
 const FLOW_OVER_MS = 200;
 
+const within = (box: DOMRect, at: Point): boolean =>
+  at.x >= box.left && at.x <= box.right && at.y >= box.top && at.y <= box.bottom;
+
 const bubbleOf = (anchor: HTMLElement): HTMLElement | null =>
   anchor.querySelector?.<HTMLElement>(":scope > .tooltip-bubble") ?? null;
 
@@ -265,9 +268,10 @@ export interface TooltipProps {
   readonly focusable?: boolean;
   /** Further attributes of that element. */
   readonly attrs?: Readonly<Record<string, unknown>> | undefined;
-  readonly short: string;
+  /** The bubble's words; elements too, where a word in them is to be explained itself. */
+  readonly short: ComponentChildren;
   /** What the "?" switch shows instead. */
-  readonly verbose: string;
+  readonly verbose: ComponentChildren;
   readonly children: ComponentChildren;
   /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
    * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
@@ -425,7 +429,12 @@ export function Tooltip(props: TooltipProps) {
         opened.current = { by, at };
         setOpen(true);
       },
-      stir: (at, energy, axis) => stirDrop(at, energy, axis),
+      stir: (at, energy, axis) => {
+        const bubble = bubbleOf(anchor);
+        // a bubble with something of its own to point at holds still under the finger
+        if (bubble?.firstElementChild != null) stayDrop(within(bubble.getBoundingClientRect(), at));
+        stirDrop(at, energy, axis);
+      },
       dodge: () => {
         const bubble = bubbleOf(anchor);
         // a held one stands clear of the finger already; its glass hides itself
@@ -485,7 +494,8 @@ export function Tooltip(props: TooltipProps) {
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
       bubble?.removeAttribute("data-held");
     };
-  }, [open, text]);
+    // elements are new at every redraw: only other words place it anew
+  }, [open, typeof text === "string" ? text : verbose]);
 
   return h(
     props.as ?? "span",
