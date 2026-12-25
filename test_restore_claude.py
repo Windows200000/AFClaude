@@ -46,7 +46,8 @@ class StubRestoreKit:
     existing file, a project's clone that is missing, a name that escapes), in-process."""
 
     def __init__(self, root: str, cid: str = "afclaude", have_command: bool = True, listed: bool = True, data: str = "/data",
-                 other_roots: Sequence[str] = (), host: str = HOST_A) -> None:
+                 other_roots: Sequence[str] = (), host: str = HOST_A, repo: Optional[str] = None) -> None:
+        self.repo = repo
         self.root, self.cid, self.data, self.other_roots, self.host = root, cid, data, list(other_roots), host
         self.credentials: list[bool] = []
         self.cdir = os.path.join(root, ".claude-afclaude")
@@ -61,6 +62,7 @@ class StubRestoreKit:
     def host_config(self) -> dict[str, Any]:
         return {"roots": ([self.root] if self.listed else ["/elsewhere"]) + self.other_roots,
                 "config_dirs": {self.cid: self.cdir} if self.listed else {}, "data": self.data,
+                **({"repo": self.repo} if self.repo else {}),
                 "resolved": self.resolved or {"roots": [self.root, *self.other_roots], "data": [self.data]}}
 
     def host_id(self) -> str:
@@ -547,6 +549,22 @@ class SeparateRoundTrip(Restoring):
         self.assertIn("working folder", str(cm.exception))
         self.assert_nothing_restored()
         self.assertEqual(kit.calls, [])
+
+    def test_the_checkout_inside_the_new_root_is_accepted(self) -> None:
+        """D-396: the restore runs from <new root>/AFClaude into a data folder beside the new root."""
+        kit = StubRestoreKit(self.new_root, data=self.new_data, repo=os.path.join(self.new_root, "AFClaude"))
+        self.restore(self.bundle, kit=kit)
+        self.assertEqual(len(kit.calls), 1)
+        self.assertTrue(os.path.exists(self.new_db()))
+
+    def test_a_new_root_that_is_the_checkout_or_inside_it_is_refused(self) -> None:
+        for repo in (self.new_root, os.path.dirname(self.new_root)):
+            kit = StubRestoreKit(self.new_root, repo=repo)
+            with self.subTest(repo=repo), self.assertRaises(restore_claude.RestoreError) as cm:
+                self.restore(self.bundle, kit=kit)
+            self.assertIn("AFClaude's checkout", str(cm.exception))
+            self.assertEqual(kit.calls, [])
+        self.assert_nothing_restored()
 
     def test_the_kit_writes_last_and_a_failure_before_it_leaves_the_host_clean_so_a_retry_works(self) -> None:
         kit = StubRestoreKit(self.new_root)

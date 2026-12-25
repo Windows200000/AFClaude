@@ -605,8 +605,8 @@ def check_machine(ctx: Ctx) -> Result:
 def check_working_root(ctx: Ctx) -> Result:
     """The working root (X1) as the host sees it. Settings: a root without its origin, the legacy root with a separate dir
     (actions.launch_plan's own refusals) are a fail; an unfinished setup is a warn. host.json lists the root (a fail
-    otherwise: the kit refuses a cwd outside its roots); a root the setup chose is not an ancestor of the data folder, the repo
-    or another root. The legacy origin warns until the move (5e). With the kit's `claude-export`: the root exists on the host
+    otherwise: the kit refuses a cwd outside its roots); a root the setup chose is not an ancestor of the data folder or another
+    root, nor the repo or inside it (the repo may lie in the root, D-396). The legacy origin warns until the move (5e). With the kit's `claude-export`: the root exists on the host
     (a fail otherwise) and has its CLAUDE.md (a warn). Not read: whether it is writable (the kit has no read-only answer for
     it; the config apply writes into it) and the trust mark (reading it would copy the account block into the container every
     hour; ka_resume.sh itself stops the launch when the mark cannot be written, kit 13, D-235)."""

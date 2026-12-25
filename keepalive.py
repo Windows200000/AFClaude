@@ -167,9 +167,11 @@ SCRUBBED_ENV = {
 
 
 def at_env():
-    """The environment of an `at` call (docker/at_shim.py): the scrubbed one, times in UTC, and the data folder, which
-    the shim needs for the database and which has no default (D-180)."""
-    return dict(SCRUBBED_ENV, TZ="UTC", AFCLAUDE_DATA=datadir.import_dir())
+    """The environment of an `at` call (docker/at_shim.py): the scrubbed one, times in UTC, and what the shim needs for
+    the database: the data folder, which has no default (D-180), a set AFCLAUDE_DB, and the container's mark, without
+    which it counts as a host process and is refused once only the container may write (meta.writers)."""
+    more = {k: os.environ[k] for k in ("AFCLAUDE_IN_CONTAINER", "AFCLAUDE_DB") if os.environ.get(k)}
+    return dict(SCRUBBED_ENV, TZ="UTC", AFCLAUDE_DATA=datadir.import_dir(), **more)
 
 
 def load_prompt(name):

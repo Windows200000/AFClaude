@@ -97,8 +97,9 @@ PASSWORD_FILE = "move.pw"
 MOVE_DIR = "move"
 TMUX_SOCKET = "tmux.sock"
 # what marks a process as a Claude session's (identity.in_claude_session, and the agent id). The task-manager starts the driver, but neither it
-# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback
-SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR)
+# nor anything it runs is that session: a write of its deploy would otherwise count as use of the new install and refuse the rollback.
+# TMUX, TMUX_PANE: set by the driver's own private server, they make every plain `tmux` ask that server, where no AFClaude session is ever alive
+SESSION_ENV = (identity.SESSION_VAR, identity.CLAUDE_VAR, identity.AGENT_VAR, identity.GUARD_VAR, "TMUX", "TMUX_PANE")
 TMUX_SESSION = "afclaude-cutover-5e"
 CONTAINER_RUN = "/cutover"             # where the run folder is mounted in a one-off container
 CONTAINER_DATA = "/app/data"
@@ -1259,8 +1260,8 @@ class Cutover:
         self.cmd(*self.oneoff(True, self.start_insert_argv("<task-manager session>"), [self.run_mount("ro")]))
 
     def plan_ready(self) -> None:
-        self.out(f"    push: ready, finish the setup (`{SETUP_REST}`: the steps the answers file can't give), resume (one tap on "
-                 "the quickview or `automation resume`); the runner's next start resumes the task-manager")
+        self.out(f"    push: ready, finish the setup (`{SETUP_REST}`: the steps the answers file can't give), resume "
+                 "(`automation resume`); the runner's next start resumes the task-manager")
 
     # --- running the phases ------------------------------------------------------------------------------------
 
@@ -1804,8 +1805,7 @@ class Cutover:
 
     def do_ready(self) -> None:
         self.push(f"AFClaude's new copy is ready and paused. 1) Finish its setup at a terminal: `{SETUP_REST}` (a few questions; without it "
-                  "no session starts). 2) Tap resume on the quickview (or run `python3 tasks.py "
-                  f"automation resume` in {self.new_checkout()}). To get the old copy back instead, run "
+                  f"no session starts). 2) Resume it: `{self.resume_line(self.new_checkout())}`. To get the old copy back instead, run "
                   f"`{self.cmd_line('rollback')}` at a terminal before both steps.")
 
     # --- failure and the end --------------------------------------------------------------------------------------
@@ -1813,6 +1813,10 @@ class Cutover:
     def cmd_line(self, sub: str) -> str:
         """The driver's command with the OLD checkout's absolute path (where the owner runs it; from elsewhere `--rundir` names the run folder)."""
         return f"python3 {os.path.join(self.old, 'tools', 'cutover_5e.py')} {sub}"
+
+    def resume_line(self, checkout: str) -> str:
+        """The command that lifts the pause of that checkout's install (the quickview only shows the pause: it has no button for it)."""
+        return f"python3 {os.path.join(checkout, 'tasks.py')} automation resume"
 
     def failed(self, phase: str, reason: str) -> None:
         fenced = self.mode == "cutover" and (bool(self.state.get("fenced")) or (phase == FENCE_PHASE and self.safe_old_fenced()))
@@ -2125,7 +2129,8 @@ class Cutover:
         self.save_state()
         self.out("rolled back: the old copy runs again, automation is left paused for you to resume; the new folders stay for a look "
                  f"(`{self.cmd_line('clean --apply')}` empties them before the next attempt); the move file and its password are deleted")
-        self.push("AFClaude is back on its old copy and paused. Resume it when you are ready (tap resume on the quickview). The new folders "
+        self.push("AFClaude is back on its old copy and paused. Resume it when you are ready: "
+                  f"`{self.resume_line(self.old)}`. The new folders "
                   "are kept for a look until the next attempt.")
 
     def restored_files(self) -> dict[str, str]:
