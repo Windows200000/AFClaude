@@ -9,7 +9,7 @@ import { useMode } from "../colorPicker.ts";
 import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, withChecks,
   type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
-import { chooseMotion, motionLevel, showSmear, showSplat, type MotionSetting } from "../motion.ts";
+import { showSmear, showSplat } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -17,9 +17,8 @@ import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { replay } from "../welcome/pool.ts";
 import { Home } from "../views/home.ts";
-import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
-import { ProjectSettings } from "../views/projectSettings.ts";
+import { ColoursPage } from "../views/projectSettings.ts";
 import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
 import { PRIORITY_STATES, PriorityDemo, type PriorityState } from "./priorityDemo.ts";
@@ -38,12 +37,11 @@ import { DECISION_STATES, type DecisionState } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
 import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healthDemo.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
-import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
+import { CHATS_STATES, ChatsDemo, chatsRole, type ChatsState } from "./chatsDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
 import { PEOPLE_STATES, PeopleDemo, peopleRole, type PeopleDemoState } from "./peopleDemo.ts";
 import { HISTORY_STATES, HistoryDemo, historyRole, type HistoryDemoState } from "./historyDemo.ts";
 import { SERVER_STATES, ServerDemo, type ServerDemoState } from "./serverDemo.ts";
-import { SESSION_STATES, SessionsDemo, sessionsRole, type SessionDemoState } from "./sessionsDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 import type { BoardData } from "../views/settingsBoard.ts";
 
@@ -285,10 +283,9 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
   const [hoursState, setHoursState] = useState<HoursState>("normal");
-  const [stalledState, setStalledState] = useState<StalledState>("normal");
+  const [chatsState, setChatsState] = useState<ChatsState>("normal");
   const [healthState, setHealthState] = useState<HealthState>("normal");
   const [promptState, setPromptState] = useState<PromptState>("changed");
-  const [sessionState, setSessionState] = useState<SessionDemoState>("normal");
   const [historyState, setHistoryState] = useState<HistoryDemoState>("normal");
   const [peopleState, setPeopleState] = useState<PeopleDemoState>("normal");
   const [serverState, setServerState] = useState<ServerDemoState>("normal");
@@ -296,7 +293,6 @@ export function PreviewApp(props: PreviewAppProps) {
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
-  const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
   const [generalState, setGeneralState] = useState<GeneralState>("normal");
@@ -388,8 +384,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setPeopleState(PEOPLE_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "host" ? both(serverState, SERVER_STATES, setServerState, healthState, HEALTH_STATES, setHealthState,
       "Health: ")
-    : view === "chats" ? both(stalledState, STALLED_STATES, setStalledState, sessionState, SESSION_STATES,
-      setSessionState, "Running: ")
+    : view === "chats" ? { value: chatsState, options: CHATS_STATES,
+      onChange: (next) => setChatsState(CHATS_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
       onChange: (next) => {
         if (!isProjectsState(next)) return;
@@ -408,6 +404,8 @@ export function PreviewApp(props: PreviewAppProps) {
     : view === "colors" ? { value: viewAs, options: COLOR_ROLES,
       onChange: (next) => setViewAs(COLOR_ROLES.find((item) => item.id === next)?.id ?? "owner") }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
+  const chats = h(ChatsDemo, { key: chatsState, state: chatsState, now: data.now, timeZone: data.timeZone,
+    paused: data.paused !== null, projects: seen.projects });
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
     h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path),
@@ -429,10 +427,10 @@ export function PreviewApp(props: PreviewAppProps) {
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
       // what someone without the right sees: the page is not in their menu, and its address says nothing
-      state: (view === "window" && hoursState === "guest") || (view === "chats" && stalledState === "guest")
+      state: (view === "window" && hoursState === "guest")
         ? { ...shellState(data), role: "viewer" }
         : view === "prompts" ? { ...shellState(data), role: promptsRole(promptState) }
-        : view === "chats" && sessionState !== "normal" ? { ...shellState(data), role: sessionsRole(sessionState) }
+        : view === "chats" ? { ...shellState(data), role: chatsRole(chatsState) }
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
         : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
         : view === "colors" ? { ...shellState(data), role: viewAs }
@@ -443,14 +441,11 @@ export function PreviewApp(props: PreviewAppProps) {
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
       decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
-      stalled: h(StalledDemo, { key: stalledState, state: stalledState, now: data.now, timeZone: data.timeZone,
-        paused: data.paused !== null }),
+      chats,
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
       prompts: h(PromptsDemo, { key: promptState, state: promptState, now: data.now,
         projects: promptProjects(seen.projects) }),
-      driven: h(SessionsDemo, { key: sessionState, state: sessionState, now: data.now, timeZone: data.timeZone,
-        projects: seen.projects }),
       audit: h(HistoryDemo, { key: historyState, state: historyState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
       people: h(PeopleDemo, { key: peopleState, state: peopleState, now: data.now, timeZone: data.timeZone,
@@ -486,17 +481,10 @@ export function PreviewApp(props: PreviewAppProps) {
       priority: h(PriorityDemo, { key: priorityState, state: priorityState, marked: marks, onMarks: setMarks,
         colors: (list) => projectsSeen(colors, list) as typeof list,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
-      settings: h(Fragment, null, [
-        h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
+      settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
           paused: data.paused !== null, hours: linkTo(href("window")) }),
-        h(MotionSettingChoice, { value: motion, onChange: (next) => {
-          // at once, before the redraw: the knob's own movement is already the chosen kind
-          chooseMotion(next);
-          setMotionChoice(next);
-        } }),
-      ]),
       board: boardData(seen, projects.data.projects.length),
-      colors: h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
+      colors: h(ColoursPage, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
         onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {

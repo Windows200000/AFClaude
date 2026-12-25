@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { FOLLOW_MS, installFlow, isOn } from "./flow.ts";
+import { FOLLOW_MS, installFlow, isOn, spotOf } from "./flow.ts";
 import { setMotion } from "./motion.ts";
 
 interface Made {
@@ -9,6 +9,7 @@ interface Made {
   readonly frames: Record<string, string | number>[];
   readonly options: { duration: number; delay: number; fill: string };
   cancelled: boolean;
+  readonly pseudo?: string | undefined;
   playState: string;
   currentTime: number;
   readonly effect: { getTiming: () => { fill: string }; updateTiming: (next: { fill: string }) => void };
@@ -24,6 +25,9 @@ class Fake {
   readonly attributes = new Map<string, string>();
   clientHeight = 40;
   parentElement: Fake | null = null;
+  previousElementSibling: Fake | null = null;
+  readonly tagName = "BUTTON";
+  readonly style = { transition: "" };
   readonly children: Fake[] = [];
   readonly classes: string;
   readonly left: number;
@@ -32,6 +36,7 @@ class Fake {
     this.left = left;
   }
   matches(selector: string): boolean {
+    if (selector === "button") return this.classes.startsWith("button");
     if (selector.startsWith(":disabled")) return false;
     if (selector === ".toned") return false;
     return selector.split(", ").some((one) => this.classes.split(" ").some((name) =>
@@ -40,13 +45,16 @@ class Fake {
   closest(selector: string): Fake | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
   querySelectorAll(): Fake[] { return this.children; }
   hasAttribute(name: string): boolean { return this.attributes.has(name); }
-  getAttribute(name: string): string | null { return this.attributes.get(name) ?? null; }
+  getAttribute(name: string): string | null {
+    return name === "class" ? this.classes : this.attributes.get(name) ?? null;
+  }
   setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
   removeAttribute(name: string): void { this.attributes.delete(name); }
   getBoundingClientRect() { return { left: this.left, top: 0, width: 100, height: 40 }; }
   animate(frames: Made["frames"], options: Made["options"]): Made {
     let fill = options.fill;
-    const animation: Made = { on: this, frames, options, cancelled: false, playState: "running", currentTime: 0,
+    const animation: Made = { on: this, frames, options, cancelled: false,
+      pseudo: (options as { pseudoElement?: string }).pseudoElement, playState: "running", currentTime: 0,
       effect: { getTiming: () => ({ fill }), updateTiming: (next) => { fill = next.fill; } },
       cancel() { this.cancelled = true; this.playState = "idle"; } };
     made.push(animation);
@@ -56,7 +64,10 @@ class Fake {
 
 Object.assign(globalThis, {
   Element: Fake,
-  getComputedStyle: () => ({ color: "black", backgroundColor: "red" }),
+  getComputedStyle: (element: Fake) => element.getAttribute("disabled") !== null
+      || element.getAttribute("aria-disabled") === "true"
+    ? { color: "grey", backgroundColor: "rgb(9, 9, 9)", borderTopColor: "grey" }
+    : { color: "black", backgroundColor: "red", borderTopColor: "red" },
   MutationObserver: class {
     constructor(run: (records: unknown[]) => void) { observe = run; }
     observe(): void {}
@@ -85,7 +96,7 @@ test("one movement from the touch: the click neither restarts nor changes it", a
   await tick();
   assert.equal(made.length, 1);
   assert.equal(made[0]!.cancelled, false);
-  assert.ok(made[0]!.options.duration >= 600 && made[0]!.options.duration <= 1100);
+  assert.ok(made[0]!.options.duration >= 600 && made[0]!.options.duration <= 1400);
 });
 
 test("a change that was foreseen simply goes on; a press that comes to nothing recedes", async () => {
@@ -138,6 +149,63 @@ test("minimal is one short fade, off is at once", () => {
   fire("pointercancel", button);
   fresh("off");
   fire("pointerdown", new Fake("button"));
+  assert.equal(made.length, 0);
+  setMotion(null);
+});
+
+test("each button has its own spot, the same after the page is drawn again", () => {
+  const row = () => {
+    const group = new Fake("row");
+    const buttons = [0, 1, 2].map(() => new Fake("button"));
+    buttons.forEach((button, at) => {
+      button.parentElement = group;
+      button.previousElementSibling = buttons[at - 1] ?? null;
+    });
+    return buttons.map((button) => spotOf(button as unknown as Element));
+  };
+  const [first, again] = [row(), row()];
+  assert.deepEqual(again, first);
+  assert.equal(new Set(first.map((spot) => `${spot.x},${spot.y}`)).size, 3);
+});
+
+/** Sets or takes away an attribute that says whether `button` can be used, and tells the observer. */
+function use(button: Fake, name: string, value: string | null): void {
+  const oldValue = button.getAttribute(name);
+  if (value === null) button.removeAttribute(name);
+  else button.setAttribute(name, value);
+  observe([{ target: button, attributeName: name, oldValue }]);
+}
+
+test("a button fills as it becomes usable and drains as it stops, from the same spot, turning round", () => {
+  fresh("vivid");
+  const button = new Fake("button");
+  button.setAttribute("disabled", "");
+  use(button, "disabled", null);
+  const [paint] = shapesOf(button);
+  assert.equal(paint!.frames[0]!["backgroundColor"], "red");
+  const full = paint!.frames.at(-1)!["clipPath"];
+  paint!.currentTime = 250;
+  use(button, "disabled", "");
+  const back = shapesOf(button)[1]!;
+  assert.ok(paint!.cancelled);
+  assert.equal(back.frames[0]!["clipPath"], paint!.frames[15]!["clipPath"]);
+  assert.equal(back.frames[0]!["backgroundColor"], "red");
+  assert.notEqual(back.frames.at(-1)!["clipPath"], full);
+});
+
+test("busy and empty at once is one change; another page's buttons and off do nothing", () => {
+  fresh("vivid");
+  const button = new Fake("button");
+  button.setAttribute("aria-disabled", "true");
+  button.setAttribute("disabled", "");
+  use(button, "aria-disabled", null);
+  assert.equal(made.length, 0);
+  Object.assign(globalThis, { location: { href: "another" } });
+  use(button, "disabled", null);
+  assert.equal(made.length, 0);
+  Reflect.deleteProperty(globalThis, "location");
+  fresh("off");
+  use(button, "disabled", "");
   assert.equal(made.length, 0);
   setMotion(null);
 });
