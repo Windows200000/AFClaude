@@ -6,7 +6,7 @@
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { wash } from "../flow.ts";
+import { pourOut } from "../flow.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { join, kw, say, type Text } from "../glossary.ts";
 import { motionLevel, MS } from "../motion.ts";
@@ -72,16 +72,20 @@ export const stopStatus = (chat: Stopped, verdict: Verdict | null): Status => ch
   : verdict === "continue" ? "go" : verdict === "ignore" ? "left" : "wait";
 
 /** The layer that carries the paint of a change: when `status` becomes another one, its colour pours over the
- * block and drains again (flow.ts' wash: by the motion setting). Nothing on the first draw. */
+ * block and runs out into the outline (flow.ts' pourOut: by the motion setting). Nothing on the first draw. */
 function Tint(props: { readonly status: Status }) {
   const layer = useRef<HTMLSpanElement | null>(null);
   const seen = useRef(props.status);
   useLayoutEffect(() => {
     if (seen.current === props.status) return;
     seen.current = props.status;
-    if (layer.current !== null) wash(layer.current);
+    const host = layer.current;
+    // the colour as it is now: a later change must not repaint paint already on its way
+    if (host !== null && typeof getComputedStyle === "function") {
+      pourOut(host, getComputedStyle(host).getPropertyValue("--st").trim());
+    }
   }, [props.status]);
-  return h("span", { ref: layer, className: "ch-tint flow", "aria-hidden": "true" });
+  return h("span", { ref: layer, className: "ch-tint", "aria-hidden": "true" });
 }
 
 /** "17¹⁵", "tomorrow 04": the day only when it is not today. */

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { FOLLOW_MS, installFlow, isOn, spotOf } from "./flow.ts";
+import { FOLLOW_MS, installFlow, isOn, pourOut, spotOf } from "./flow.ts";
 import { setMotion } from "./motion.ts";
 
 interface Made {
@@ -203,4 +203,50 @@ test("everything that can be pressed has a look for the press, also without move
   for (const kind of ["button", "summary", "a[href]", '[role="button"]']) assert.ok(rule.includes(kind), kind);
   // only where nothing moves: elsewhere the paint that starts with the touch is the press's look
   assert.ok(rule.startsWith(':root[data-motion="off"] '));
+});
+
+/** A chat's tint, and the layers put into it. */
+function tinted(): { readonly host: HTMLElement; readonly layers: (Fake & { removed: boolean })[] } {
+  const layers: (Fake & { removed: boolean })[] = [];
+  const host = Object.assign(new Fake("ch-tint"), {
+    ownerDocument: { createElement: () => Object.assign(new Fake(""), { removed: false,
+      style: { transition: "", setProperty(this: Record<string, string>, name: string, value: string) { this[name] = value; } },
+      remove(this: { removed: boolean }) { this.removed = true; } }) },
+    appendChild: (layer: Fake & { removed: boolean }) => { layers.push(layer); },
+  });
+  return { host: host as unknown as HTMLElement, layers };
+}
+
+test("a change of status pours its colour in and runs it out into the edges, one layer per change (D-565)", () => {
+  setMotion("vivid");
+  const { host, layers } = tinted();
+  made.length = 0;
+  pourOut(host, "teal");
+  assert.equal(layers.length, 1);
+  assert.equal((layers[0]!.style as unknown as Record<string, string>)["--flow-fill"], "teal");
+  const [fill, hole] = made as [Made, Made];
+  assert.equal(made.length, 2);
+  assert.equal(fill.pseudo, "::before");
+  assert.ok(String(hole.frames[0]!["clipPath"]).startsWith("polygon(evenodd"));
+  // the hole opens before the paint is all there, and ends after it
+  assert.ok(hole.options.delay < fill.options.duration);
+  assert.ok(hole.options.delay + hole.options.duration > fill.options.duration);
+  // a second change goes on top, the first one untouched
+  pourOut(host, "grey");
+  assert.equal(layers.length, 2);
+  assert.ok(!fill.cancelled && !hole.cancelled);
+  (hole as unknown as { onfinish: () => void }).onfinish();
+  assert.deepEqual(layers.map((layer) => layer.removed), [true, false]);
+});
+
+test("a change of status is a fade when minimal and nothing when off", () => {
+  const { host, layers } = tinted();
+  made.length = 0;
+  setMotion("minimal");
+  pourOut(host, "teal");
+  assert.ok(made.length === 1 && made[0]!.frames.every((frame) => frame["clipPath"] === "none"));
+  setMotion("off");
+  pourOut(host, "teal");
+  assert.equal(layers.length, 1);
+  setMotion("vivid");
 });

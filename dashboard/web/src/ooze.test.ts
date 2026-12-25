@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
+import { duration, empty, holeShapes, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Size } from "./ooze.ts";
 
 type Point = [number, number];
@@ -168,4 +168,23 @@ test("the paint never stands still on its way (the owner saw it freeze): at once
       }
     }
   }
+});
+
+test("a hole opens in the middle and grows past every edge, never shrinking (D-565)", () => {
+  const size = { w: 360, h: 110 };
+  const holes = holeShapes(size, 600, 7);
+  const rings = holes.map((path) => {
+    assert.ok(path.startsWith("polygon(evenodd, -5px -5px, 365px -5px, 365px 115px, -5px 115px, -5px -5px, "), path);
+    return path.slice(0, -1).split(", ").slice(6, -2).map((pair) => pair.split(" ").map(parseFloat) as [number, number]);
+  });
+  const out = ([x, y]: [number, number]): number => Math.hypot(x - size.w / 2, y - size.h / 2);
+  // closed at first, and all round the button at the end
+  assert.ok(rings[0]!.every((point) => out(point) < 1));
+  for (const [x, y] of rings.at(-1)!) assert.ok(x <= 0 || x >= size.w || y <= 0 || y >= size.h, `${x} ${y}`);
+  for (let step = 1; step < rings.length; step += 1) {
+    rings[step]!.forEach((point, at) => assert.ok(out(point) >= out(rings[step - 1]![at]!) - 0.2, `${step} ${at}`));
+  }
+  // it never stands still on the way, and every keyframe has the same points
+  assert.equal(new Set(holes).size, holes.length);
+  assert.equal(new Set(rings.map((ring) => ring.length)).size, 1);
 });

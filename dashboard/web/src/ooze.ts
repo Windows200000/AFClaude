@@ -314,6 +314,67 @@ export function washWay(of: Liquid, from: Paint, ms: number, seed: number): Pain
   }));
 }
 
+/** Points round a hole, and the tongues they belong to. */
+const ROUND = 72;
+const LOBES = 9;
+
+/** The point a share `at` of the way round a box with rounded corners about 0, 0, and the way out of it there. */
+function rim(a: number, b: number, r: number, at: number): readonly [number, number, number, number] {
+  const flat = 2 * (a - r);
+  const upright = 2 * (b - r);
+  const arc = Math.PI / 2 * r;
+  let left = at * (2 * flat + 2 * upright + 4 * arc);
+  // the four sides from the top on, each with the corner after it
+  for (let side = 0; ; side += 1) {
+    const [long, half, across] = side % 2 === 0 ? [flat, a, b] : [upright, b, a];
+    const [cos, sin] = [[1, 0], [0, 1], [-1, 0], [0, -1]][side % 4]!;
+    let found: [number, number, number, number] | null = null;
+    if (left <= long) {
+      found = [left - long / 2, -across, 0, -1];
+    } else if (left <= long + arc || side === 3) {
+      const turn = r === 0 ? 0 : (left - long) / r;
+      found = [half - r + r * Math.sin(turn), -across + r - r * Math.cos(turn), Math.sin(turn), -Math.cos(turn)];
+    }
+    if (found !== null) {
+      const [x, y, outX, outY] = found;
+      return [x * cos! - y * sin!, x * sin! + y * cos!, outX * cos! - outY * sin!, outX * sin! + outY * cos!];
+    }
+    left -= long + arc;
+  }
+}
+
+/** A hole that opens in the middle of the button and grows until it has taken all of it (D-565): the paint runs
+ * out into the outline, on every side at once, its edge in tongues as alive as elsewhere. Clip paths for what
+ * holds the paint: everything round the hole. It only ever grows. */
+export function holeShapes({ w, h }: Size, ms: number, seed: number): string[] {
+  const random = dice(seed);
+  const pace = paces(LOBES, random, 0);
+  // how far each tongue bulges ahead of the round, or lags behind it
+  const lumps = pace.map((_, lobe) => (lobe % 2 === 0 ? 1 : -1) * (0.4 + random() * 0.6) * Math.min(w, h) * 0.13);
+  const from = random();
+  const steps = Math.max(2, Math.round(ms / STEP_MS));
+  const tenth = (value: number): number => Math.round(value * 10) / 10;
+  const [left, right, top, bottom] = [-OVER, w + OVER, -OVER, h + OVER];
+  const outer = `${left}px ${top}px, ${right}px ${top}px, ${right}px ${bottom}px, ${left}px ${bottom}px, ${left}px ${top}px`;
+  return [...Array(steps + 1).keys()].map((step) => {
+    const x = step / steps;
+    const far = pace.map((own) => x >= 1 ? 1 : 0.6 * (1 - (1 - x) ** 1.5) + 0.4 * own(x));
+    const ring = [...Array(ROUND).keys()].map((point) => {
+      const at = (point / ROUND + from) % 1 * LOBES;
+      const one = Math.floor(at) % LOBES;
+      const next = (one + 1) % LOBES;
+      const part = (1 - Math.cos(Math.PI * (at % 1))) / 2;
+      const g = far[one]! + (far[next]! - far[one]!) * part;
+      const [a, b] = [g * (w / 2 + OVER), g * (h / 2 + OVER)];
+      // round at first, then ever squarer, as the button is
+      const [u, v, outU, outV] = rim(a, b, Math.min(a, b) * (1 - 0.85 * g), point / ROUND);
+      const bulge = (lumps[one]! + (lumps[next]! - lumps[one]!) * part) * Math.min(g, 1 - g) * 2;
+      return `${tenth(w / 2 + u + outU * bulge)}px ${tenth(h / 2 + v + outV * bulge)}px`;
+    });
+    return `polygon(evenodd, ${outer}, ${ring.join(", ")}, ${ring[0]!}, ${left}px ${top}px)`;
+  });
+}
+
 /** Whether the paint is over the middle of the button: what the words stand on. */
 export function overMiddle(of: Liquid, paint: Paint): boolean {
   const { u, v } = of.middle;
