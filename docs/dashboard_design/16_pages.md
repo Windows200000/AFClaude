@@ -121,7 +121,7 @@ RUNNING
 ```
 
 - **Colour (D-547):** every block is filled in its project's colour, calmer than on Projects (none: the app's). Its state
-  is only the outline and a word; when the state changes, the new colour pours through the block once and drains again.
+  is only the outline and a word; when the state changes, the new colour pours over the block once and runs out into the outline, all round: a hole opens in the middle and grows (D-565; `pourOut` in flow.ts).
 - **Actions:** Continue or Leave; open a chat.
 - **Opens:** a stopped chat: folder, Always for this chat or folder, Run now. A running one: its notes, when it began, its
   technical name. "Rules" at the end, when there are any.

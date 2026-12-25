@@ -5486,9 +5486,15 @@ a.pp-tile {
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  --flow-fill: var(--st);
   opacity: 0.8;
   pointer-events: none;
+}
+
+.ch-tint > .flow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  --flow-border: 0px;
 }
 
 .ch-stop .block-name {

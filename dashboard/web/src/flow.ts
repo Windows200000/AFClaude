@@ -15,7 +15,7 @@
 // radiogroup), so that the choice can start leaving with the touch. Nothing else to call: the attributes are
 // watched.
 import { motionLevel } from "./motion.ts";
-import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
+import { duration, empty, flowWay, full, gone, holeShapes, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
 import { splat, SPLAT_MS } from "./splat.ts";
 
@@ -207,6 +207,48 @@ export function pour(element: Element, on: boolean, part: string | null, inks?: 
 /** The colour oozes over `element` and back: a button without a ground of its own that becomes usable or not. */
 export function wash(element: Element): void {
   play(element, { part: "::before", goal: "wash", rest: "empty" });
+}
+
+// ---- a change of status (D-565) ------------------------------------------------
+
+/** How much of the way in has gone when the hole opens: the two overlap, so the paint never stands still. */
+const HOLE_FROM = 0.6;
+/** How long the hole takes, as a share of the way in. */
+const HOLE_TAKES = 0.8;
+
+/** Paint of `color` oozes over `host` from its spot and runs on into its edges, all round: a hole opens in the
+ * middle and grows until only the outline is left. Each change is a layer of its own, gone at its end, so that
+ * a second one soon after starts over the first and nothing jumps. */
+export function pourOut(host: HTMLElement, color: string): void {
+  const level = motionLevel();
+  if (level === "off" || typeof host.animate !== "function") return;
+  const box = host.getBoundingClientRect();
+  if (box.width === 0) return;
+  const layer = host.ownerDocument.createElement("span");
+  layer.className = "flow";
+  layer.style.setProperty("--flow-fill", color);
+  host.appendChild(layer);
+  const size = { w: box.width, h: box.height };
+  const options = { id: "flow", pseudoElement: "::before" };
+  let last: Animation;
+  if (level === "minimal") {
+    last = layer.animate([0, 1, 0].map((opacity) => ({ clipPath: "none", opacity })),
+      { ...options, duration: FADE_MS });
+  } else {
+    seed += 1;
+    const own = seed + Math.floor(performance.now());
+    const of = liquid(size, spotOf(host), own);
+    const ms = duration(size);
+    const way = shapes(of, flowWay(of, empty(of), full(of), ms, own));
+    layer.animate(way.map((clipPath) => ({ clipPath })),
+      { ...options, duration: (way.length - 1) * STEP_MS, fill: "forwards" });
+    const holes = holeShapes(size, ms * HOLE_TAKES, own + 1);
+    last = layer.animate(holes.map((clipPath) => ({ clipPath })),
+      { id: "flow", duration: (holes.length - 1) * STEP_MS, delay: ms * HOLE_FROM, fill: "both" });
+  }
+  const gone = (): void => layer.remove();
+  last.onfinish = gone;
+  last.oncancel = gone;
 }
 
 // ---- a one-off press ------------------------------------------------------------
