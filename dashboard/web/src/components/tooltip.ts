@@ -4,7 +4,7 @@ import { cloneElement, createContext, h, isValidElement, type ComponentChildren,
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
-import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
+import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, startGuide } from "./guide.ts";
 import { endDrop, glassBox, glassOf, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
 import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { stopPour } from "./liquid.ts";
@@ -203,6 +203,7 @@ function controllerOf(page: Document): TipController {
     guard: (on) => page.documentElement?.toggleAttribute("data-taphold", on),
     allows: (handle) => guideAllows(elements.get(handle)!),
     keeps: (handle) => guideKeeps(elements.get(handle)!),
+    reading: (handle) => guideReading(elements.get(handle)!),
     now: () => Date.now(),
     focusesItself: typeof window !== "undefined" && "GestureEvent" in window,
   });

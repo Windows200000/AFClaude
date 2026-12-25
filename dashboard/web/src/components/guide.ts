@@ -1,13 +1,24 @@
 // The short guide behind the "?" (D-249, D-458): the person does it themselves. A drop of the app's purple
 // shows where to hold, then where to slide, then asks to shake; the real tooltips open, with two words of
-// their own. It never blocks the page. `Guide` is the steps alone; the rest draws them.
+// their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page; the one at
+// the end of set-up (startSetupGuide) has to be finished, and starts over when it is let go before that.
+// `Guide` is the steps alone; the rest draws them.
 import { motionLevel, splat } from "../motion.ts";
 import { paintOf } from "./tipColor.ts";
 import type { ClosedBy, OpenedBy } from "./tipControl.ts";
 
 export type Step = "first" | "second" | "shake" | "done";
 
-export const WORDS = { first: "Wow, so helpful!", second: "Interesting..." } as const;
+export interface Words {
+  readonly first: string;
+  readonly second: string;
+}
+
+export const WORDS: Words = { first: "Wow, so helpful!", second: "Interesting..." };
+export const SETUP_WORDS: Words = { first: "Tooltips can help you when you're lost", second: "Let's get back to the app" };
+
+/** Just long enough for a fast reader. */
+export const readMs = (text: string): number => Math.max(700, 60 * text.length);
 
 /** What the caption asks for; `touch`: a finger, else a mouse. */
 export function caption(step: Step, touch: boolean): string {
@@ -18,25 +29,51 @@ export function caption(step: Step, touch: boolean): string {
 
 export class Guide {
   step: Step = "first";
+  private readonly words: Words;
+  /** The one of set-up: whatever is let go unfinished starts over. */
+  private readonly strict: boolean;
+  private readonly now: () => number;
+  private readyAt = 0;
+
+  constructor(words: Words = WORDS, strict = false, now: () => number = () => Date.now()) {
+    this.words = words;
+    this.strict = strict;
+    this.now = now;
+  }
+
+  /** The words up now are still being read: the next step does not count yet. */
+  get reading(): boolean {
+    return this.step !== "done" && this.step !== "first" && this.now() < this.readyAt;
+  }
+
+  /** How long until it counts. */
+  get left(): number {
+    return Math.max(0, this.readyAt - this.now());
+  }
 
   /** An explanation opened; `which`: the first or the second element of the guide. Its words, if the guide
    * has its own for it. */
   opened(which: "first" | "second", by: OpenedBy): string | null {
     // a tap or the keyboard is not the gesture asked for
     if (by !== "touch" && by !== "mouse") return null;
-    if (which === "first" && this.step === "first") this.step = "second";
-    else if (which === "second" && this.step === "second") this.step = "shake";
+    if (which === "first" && this.step === "first") {
+      this.step = "second";
+      this.readyAt = this.now() + readMs(this.words.first);
+    } else if (which === "second" && this.step === "second" && !this.reading) {
+      this.step = "shake";
+      this.readyAt = this.now() + readMs(this.words.second);
+    }
     if (this.step === "done") return null;
-    if (which === "first") return WORDS.first;
-    return this.step === "shake" ? WORDS.second : null;
+    if (which === "first") return this.words.first;
+    return this.step === "shake" ? this.words.second : null;
   }
 
   /** It closed. Let go too early: back to the start, without a word about it. */
   closed(why: ClosedBy, by: OpenedBy): void {
     if (why === "moved" || this.step === "done" || (by !== "touch" && by !== "mouse")) return;
-    if (why === "burst" && this.step === "shake") this.step = "done";
+    if (why === "burst" && this.step === "shake" && !this.reading) this.step = "done";
     // a mouse leaves the first on its way to the second: that is no letting go
-    else if (by === "touch") this.step = "first";
+    else if (by === "touch" || (this.strict && this.step === "shake")) this.step = "first";
     else if (this.step === "shake") this.step = "second";
   }
 }
@@ -54,17 +91,28 @@ interface Run {
   /** Shows a finger how: it taps, comes down again and stays. */
   finger: HTMLElement | null;
   readonly stop: AbortController;
-  shownFor: Step | null;
+  /** The step drawn, with "?" behind it while its words are being read. */
+  shownFor: string | null;
+  /** Waits for the reading to be over. */
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Set-up's: told once, when it is finished or given up with Escape. */
+  readonly done: (() => void) | null;
 }
 
 let run: Run | null = null;
 
 export const guiding = (): boolean => run !== null;
 
-/** While it asks for a slide, a finger passing other things keeps what it has. */
+/** While it asks for a slide, a finger passing other things keeps what it has; so does one that goes to the
+ * second thing before the first words can have been read. */
 export function guideAllows(element: Element): boolean {
-  return run === null || run.steps.step === "first" || element === run.first || element === run.second;
+  if (run === null || run.steps.step === "first" || element === run.first) return true;
+  return element === run.second && !(run.steps.step === "second" && run.steps.reading);
 }
+
+/** Its words are still being read: no shake takes them away. */
+export const guideReading = (element: Element): boolean =>
+  run !== null && (element === run.first || element === run.second) && run.steps.reading;
 
 /** While it asks for a shake, a mouse wiggling off the element does not close it. */
 export const guideKeeps = (element: Element): boolean =>
@@ -87,12 +135,20 @@ export function guideClosed(element: Element, why: ClosedBy, by: OpenedBy): void
   // the end: a little more paint than usual
   const box = element.getBoundingClientRect();
   splat(box.left + box.width / 2, box.top + box.height / 2, paintOf(element).color, 0.8);
+  finish();
+}
+
+/** Over, and set-up is told. */
+function finish(): void {
+  const done = run?.done;
   endGuide();
+  done?.();
 }
 
 export function endGuide(): void {
   if (run === null) return;
   run.stop.abort();
+  if (run.timer !== null) clearTimeout(run.timer);
   run.caption.remove();
   run.ring.remove();
   run.finger?.remove();
@@ -139,20 +195,29 @@ function tapping(target: Element, delay: number): HTMLElement | null {
 /** Ring and caption where the current step is. */
 function show(): void {
   const state = run;
-  if (state === null || state.shownFor === state.steps.step) return;
-  const before = state.shownFor;
-  state.shownFor = state.steps.step;
+  if (state === null) return;
+  if (state.timer !== null) clearTimeout(state.timer);
+  state.timer = null;
+  const reading = state.steps.reading;
+  const key = reading ? `${state.steps.step}?` : state.steps.step;
+  if (reading) state.timer = setTimeout(show, state.steps.left);
+  if (state.shownFor === key) return;
+  const before = state.shownFor?.replace("?", "") ?? null;
+  state.shownFor = key;
   const target = state.steps.step === "first" ? state.first : state.second;
   const color = paintOf(target).color;
   state.ring.style.setProperty("--ring", color);
   state.caption.style.setProperty("--ring", color);
-  state.ring.hidden = state.steps.step === "shake";
+  // while the words are read nothing else asks to be looked at
+  state.ring.hidden = reading || state.steps.step === "shake";
+  state.caption.hidden = reading;
   state.caption.textContent = caption(state.steps.step, state.touch);
   settle(state, target);
   state.finger?.remove();
   state.finger = state.touch && state.steps.step === "first" ? tapping(target, before === null ? 420 : 0) : null;
+  if (reading) return;
   if (before === null) flow(state.from, target);
-  else if (before === "first" && state.steps.step === "second") flow(state.first, target);
+  else if (state.steps.step === "second" && before !== "shake") flow(state.first, target);
 }
 
 /** Ring and caption where their element is now. */
@@ -178,14 +243,14 @@ const ROOM = 240;
 
 /** Two things next to each other that are in full view, with no words one might select: tiles and marks, never
  * a button. */
-function pick(): readonly [HTMLElement, HTMLElement] | null {
+function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const bar = document.querySelector(".topbar");
   const nav = document.querySelector(".nav");
   const ceiling = bar?.getBoundingClientRect().bottom ?? 0;
   const fixed = nav !== null && getComputedStyle(nav).position === "fixed";
   const floor = fixed ? nav.getBoundingClientRect().top : window.innerHeight;
-  const all = [...document.querySelectorAll<HTMLElement>(".tooltip[data-stop]")]
-    .filter((element) => element.querySelector("button, a, textarea, input") === null)
+  const all = [...document.querySelectorAll<HTMLElement>(buttons ? ".tooltip" : ".tooltip[data-stop]")]
+    .filter((element) => buttons || element.querySelector("button, a, textarea, input") === null)
     .filter((element) => element.closest(".topbar, .nav") === null)
     .map((element) => ({ element, box: element.getBoundingClientRect() }))
     .filter(({ box }) => box.width >= 24 && box.height >= 16 && box.height <= 140);
@@ -213,10 +278,22 @@ function pick(): readonly [HTMLElement, HTMLElement] | null {
 /** Starts the guide from the button pressed. With the keyboard, and where there is nothing to hold, a
  * sentence says it instead. */
 export function startGuide(from: HTMLElement, keyboard: boolean): void {
+  start(from, keyboard, null);
+}
+
+/** The guide at the end of set-up: nothing else can be pressed until it is finished (Escape gives it up, so that
+ * nobody is caught), and then `done` is called. `keyboard`: started by a key; where the gesture can't be made it
+ * only says how a keyboard does it and calls `done` at once. */
+export function startSetupGuide(from: HTMLElement, done: () => void, keyboard = false): void {
+  start(from, keyboard, done);
+}
+
+function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null): void {
   endGuide();
   if (typeof window === "undefined" || typeof from.getBoundingClientRect !== "function") return;
   const touch = window.matchMedia?.("(hover: hover)").matches !== true;
-  const pair = keyboard ? null : pick();
+  // a page at the end of set-up may hold little but buttons
+  const pair = keyboard ? null : pick(false) ?? (done === null ? null : pick(true));
   const line = document.createElement("div");
   line.className = "guide-caption";
   line.setAttribute("role", "status");
@@ -234,26 +311,34 @@ export function startGuide(from: HTMLElement, keyboard: boolean): void {
     line.style.right = "8px";
   }
   const [first, second] = pair ?? [from, from];
-  run = { steps: new Guide(), touch, first, second, from, caption: line, ring, finger: null, stop, shownFor: pair ? null : "done" };
+  const strict = done !== null && pair !== null;
+  run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, ring,
+    finger: null, stop, shownFor: pair ? null : "done", timer: null, done: strict ? done : null };
   const options = { capture: true, signal: stop.signal };
   document.addEventListener("click", (event) => {
+    if (strict) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     const target = event.target as Node;
     if (!first.contains(target) && !second.contains(target) && !from.contains(target)) endGuide();
   }, options);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") endGuide();
+    if (event.key === "Escape") finish();
   }, options);
   // the gentle scroll to the first element takes them along
   document.addEventListener("scroll", () => {
     if (run?.shownFor != null) settle(run, run.shownFor === "first" ? run.first : run.second);
   }, options);
   // the page scrolled by hand
-  document.addEventListener("wheel", endGuide, options);
+  if (!strict) document.addEventListener("wheel", endGuide, options);
   document.addEventListener("pointercancel", (event) => {
-    if (event.pointerType === "touch" && !document.querySelector("[data-held]")) endGuide();
+    if (!strict && event.pointerType === "touch" && !document.querySelector("[data-held]")) endGuide();
   }, options);
   // once a gentle scroll has settled
   requestAnimationFrame(() => setTimeout(show, 350 * Number(pair !== null && !inView(first))));
+  if (done !== null && !strict) done();
 }
 
 const inView = (element: Element): boolean => {
