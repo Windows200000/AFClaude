@@ -3806,6 +3806,11 @@ summary::before,
   --flow-fill: var(--accent);
 }
 
+/* its border is painted over too, where it fills or drains with being usable (flow.ts) */
+.button {
+  --flow-border: 1px;
+}
+
 .option--picked,
 .option--picked .option-key {
   background: transparent;

@@ -3,7 +3,7 @@
 // paperclip. The words are uncovered and moved, never stretched. The menu can be pressed from the first
 // frame on; all of it is there after about 150 ms.
 import { motionLevel, MS, tipFlowOut } from "../motion.ts";
-import { cornerFor, empty, flowWay, full, liquid, shapes, type Corner } from "../ooze.ts";
+import { empty, flowWay, full, liquid, shapes, type Spot } from "../ooze.ts";
 
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 /** Between one entry of the wave and the next. */
@@ -21,9 +21,9 @@ interface Box {
 }
 
 /** The menu's corner next to the paperclip: all of it drains into that one. */
-export function cornerAt(menu: Box, clip: Box): Corner {
-  return cornerFor({ w: menu.width, h: menu.height },
-    { x: clip.left + clip.width / 2 - menu.left, y: clip.top + clip.height / 2 - menu.top });
+export function cornerAt(menu: Box, clip: Box): Spot {
+  return { x: clip.left + clip.width / 2 > menu.left + menu.width / 2 ? 1 : 0,
+    y: clip.top + clip.height / 2 > menu.top + menu.height / 2 ? 1 : 0 };
 }
 
 const colorOf = (element: Element): string => {

@@ -1,9 +1,10 @@
 // Colour that flows (D-459, guideline "Colour is the first language"): a button's fill is a liquid on its
-// `::before` (styles.css, section "flow"). It oozes in from a corner, the one nearest to the finger (ooze.ts),
-// and leaves forward. One movement (D-498): it starts with the touch and simply goes on; the click changes
-// nothing in it, and a press that becomes a scroll or a hold recedes. Where a choice moves from one button to
-// another, it is one liquid: out of the old on the side facing the new, into the new from the side facing the
-// old. The state counts at once: only the paint is late.
+// `::before` (styles.css, section "flow"). Each button has a spot of its own on its edge (D-517, ooze.ts): the
+// paint oozes out from there and drains back into it. One movement (D-498): it starts with the touch and simply
+// goes on; the click changes nothing in it, and a press that becomes a scroll or a hold recedes. Where a choice
+// moves from one button to another, it is one liquid: out of the old on the side facing the new, into the new
+// from the side facing the old. A button that becomes usable or unusable fills or drains the same way (D-518).
+// The state counts at once: only the paint is late.
 //
 // How a button takes part: every `button` and `summary` washes by itself. One that stays filled while on has
 // the class "flow" (or is one of FILLED) and says so with aria-pressed, aria-checked, aria-current or
@@ -13,7 +14,7 @@
 // radiogroup), so that the choice can start leaving with the touch. Nothing else to call: the attributes are
 // watched.
 import { motionLevel } from "./motion.ts";
-import { cornerFor, duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, STEP_MS,
+import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
 
 /** A finger still down this long is holding, not pressing. */
@@ -22,9 +23,7 @@ const HOLD_MS = 420;
 const CHANGE_MS = 500;
 /** The calm version: a short fade. */
 const FADE_MS = 160;
-/** A wash's back edge waits this share of the time before it follows. */
-const TRAIL = 0.26;
-const WASH_LONGEST = 1200;
+const WASH_LONGEST = 1400;
 /** The new choice starts this long after the old one begins to leave. */
 export const FOLLOW_MS = 60;
 
@@ -36,7 +35,8 @@ const clamp = (value: number, least: number, most: number): number => Math.max(l
 const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button";
 const PRESSED = "button, summary, a[href], [role='button'], .flow";
 const ON = ["aria-pressed", "aria-checked", "aria-current", "data-on"];
-const STATES = [...ON, "data-tone", "data-pressing"];
+const UNUSABLE = ["disabled", "aria-disabled"];
+const STATES = [...ON, ...UNUSABLE, "data-tone", "data-pressing"];
 /** A group of which one is chosen; the last two only say what belongs together. */
 const ONE = "[data-one], [role='radiogroup']";
 const GROUP = `${ONE}, [role='group'], [role='tablist'], nav`;
@@ -48,8 +48,34 @@ const onNow = (element: Element): boolean => element.matches(FILLED)
 
 const groupOf = (element: Element): Element | null => element.closest(GROUP) ?? element.parentElement;
 
-/** Where a movement leads: filled, back to nothing, or out at the far side. */
-type Goal = "full" | "empty" | "gone";
+// ---- a button's own spot -------------------------------------------------------
+
+const spots = new WeakMap<Element, Spot>();
+
+/** The spot of `element` (D-517), from its place in the page: the same at every press, after the page is drawn
+ * again and after a reload. Neighbours, and neighbouring wrappers of buttons, get different ones. */
+export function spotOf(element: Element): Spot {
+  let spot = spots.get(element);
+  if (spot !== undefined) return spot;
+  let kinds = 0;
+  let steps = 0;
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    // only its own kind counts: what comes and goes beside it does not move it
+    const kind = `${at.tagName}.${at.getAttribute("class")?.split(" ")[0] ?? ""}`;
+    for (let other = at.previousElementSibling; other !== null; other = other.previousElementSibling) {
+      if (`${other.tagName}.${other.getAttribute("class")?.split(" ")[0] ?? ""}` === kind) steps += 1;
+    }
+    for (const letter of kind) kinds = Math.imul(kinds ^ letter.charCodeAt(0), 16777619) >>> 0;
+  }
+  spot = SPOTS[(kinds + 3 * steps) % SPOTS.length]!;
+  spots.set(element, spot);
+  return spot;
+}
+
+// ---- the movement --------------------------------------------------------------
+
+/** Where a movement leads: filled, back to nothing, out at the far side, or over it and back. */
+type Goal = "full" | "empty" | "gone" | "wash";
 
 /** The two colours of a toned button's change: the paint's, and the one it runs over. */
 interface Tones {
@@ -65,6 +91,8 @@ interface Flowing {
   readonly goal: Goal;
   readonly delay: number;
   readonly tones?: Tones | undefined;
+  /** The two looks between which a change of usable or not runs. */
+  readonly look?: Look | undefined;
   readonly animations: Animation[];
 }
 
@@ -95,12 +123,13 @@ interface Ask {
   /** The words' colour with none of the paint and with all of it. */
   readonly inks?: readonly [string, string] | undefined;
   readonly tones?: Tones | undefined;
-  /** The side a choice flows from; without one, the corner nearest the finger. */
+  /** The side a choice flows from; without one, the button's own spot. */
   readonly from?: Origin | undefined;
   readonly delay?: number | undefined;
+  readonly look?: Look | undefined;
 }
 
-const STILL = { full, empty, gone };
+const STILL = { full, empty, gone, wash: empty };
 
 /** The words change colour as the paint passes under them. */
 function inkFrames(running: Pick<Flowing, "of" | "way" | "levels">, calm: boolean, inks: readonly [string, string]):
@@ -110,8 +139,10 @@ Keyframe[] {
 }
 
 /** Moves the paint of `element` to `goal`, from wherever it is. */
-function play(element: Element, { part, goal, rest, stays, inks, tones, from: side, delay = 0 }: Ask): void {
-  const now = under(element);
+function play(element: Element, { part, goal, rest, stays, inks, tones, look, from: side, delay = 0 }: Ask): void {
+  let now = under(element);
+  // a press's wash is not where a change of usable or not goes on from
+  if (look !== undefined && now?.running.look === undefined) now = null;
   for (const animation of flowing.get(element)?.animations ?? []) animation.cancel();
   const calm = motionLevel() === "minimal";
   const box = element.getBoundingClientRect();
@@ -120,23 +151,21 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, from: si
   const size = { w: box.width, h: box.height - 2 * inset };
   seed += 1;
   // a liquid under way keeps its shape and where it came from: paint never jumps across a button
-  const at = touched === null ? null : { x: touched.x - box.left, y: touched.y - box.top - inset };
   // (one that is all but gone out is as good as none)
   const fresh = now === null || now.running.goal === "gone" && now.at > now.running.way.length / 2
     && !overMiddle(now.running.of, now.running.way[now.at]!);
-  const of = fresh ? liquid(size, side ?? cornerFor(size, at), seed + Math.floor(performance.now())) : now.running.of;
+  const of = fresh ? liquid(size, side ?? spotOf(element), seed + Math.floor(performance.now())) : now!.running.of;
   // one that goes out starts anew behind the button, never from the far side
-  const from = fresh ? STILL[now === null ? rest : "empty"](of) : now.running.way[now.at]!;
-  const level = fresh ? (now === null && rest === "full" ? 1 : 0) : now.running.levels[now.at]!;
-  const trail = goal === "gone" && rest !== "full" ? TRAIL : 0;
-  const ms = calm ? FADE_MS : Math.min(WASH_LONGEST, duration(size) * (trail === 0 ? 1 : 1.3));
-  const way = flowWay(of, from, STILL[goal](of), ms, seed, trail);
+  const from = fresh ? STILL[now === null ? rest : "empty"](of) : now!.running.way[now!.at]!;
+  const level = fresh ? (now === null && rest === "full" ? 1 : 0) : now!.running.levels[now!.at]!;
+  const ms = calm ? FADE_MS : Math.min(WASH_LONGEST, duration(size) * (goal === "wash" ? 1.3 : 1));
+  const way = goal === "wash" ? washWay(of, from, ms, seed) : flowWay(of, from, STILL[goal](of), ms, seed);
   const to = goal === "full" ? 1 : 0;
   const levels = way.map((_, step) => {
     const x = step / (way.length - 1);
     const eased = 1 - (1 - x) ** 2;
     // the calm wash comes and goes
-    return trail === 0 ? level + (to - level) * eased : Math.max(level * (1 - x), Math.sin(Math.PI * x));
+    return goal !== "wash" ? level + (to - level) * eased : Math.max(level * (1 - x), Math.sin(Math.PI * x));
   });
   const wait = calm ? 0 : delay;
   const options: KeyframeAnimationOptions = { duration: (way.length - 1) * STEP_MS, id: "flow", delay: wait,
@@ -145,10 +174,11 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, from: si
   const frames: Keyframe[] = calm ? levels.map((opacity) => ({ clipPath: "none", opacity, ...paint }))
     : shapes(of, way).map((clipPath) => ({ clipPath, opacity: 1, ...paint }));
   const animations = [element.animate(frames, { ...options, ...(part === null ? {} : { pseudoElement: part }) })];
-  const running: Flowing = { of, way, levels, goal, delay: wait, tones, animations };
+  const running: Flowing = { of, way, levels, goal, delay: wait, tones, look, animations };
   if (inks !== undefined && inks[0] !== inks[1]) animations.push(element.animate(inkFrames(running, calm, inks), options));
   if (tones !== undefined) {
-    animations.push(element.animate(way.map(() => ({ backgroundColor: tones.under })), options));
+    const edge = look === undefined ? {} : { borderColor: look.edge };
+    animations.push(element.animate(way.map(() => ({ backgroundColor: tones.under, ...edge })), options));
   }
   flowing.set(element, running);
 }
@@ -158,16 +188,18 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, from: si
 export function pour(element: Element, on: boolean, part: string | null, inks?: readonly [string, string],
   choice?: { readonly from: Origin; readonly delay: number }): void {
   if (motionLevel() === "off" || typeof element.animate !== "function") return;
-  play(element, { part, goal: on ? "full" : "gone", rest: on ? "empty" : "full", from: choice?.from,
+  // switched off it drains back where it came from; a choice leaves for the next one
+  play(element, { part, goal: on ? "full" : choice === undefined ? "empty" : "gone", rest: on ? "empty" : "full",
+    from: choice?.from,
     delay: choice?.delay,
     // none of the paint, then all of it
     inks: inks === undefined ? undefined : on ? inks : [inks[1], inks[0]] });
 }
 
-/** A press on a button that keeps no state: the colour oozes over it and on, out at the far side. */
+/** A press on a button that keeps no state: the colour oozes over it and back. */
 export function wash(element: Element, stays = false): void {
   if (motionLevel() === "off" || typeof element.animate !== "function") return;
-  play(element, { part: "::before", goal: "gone", rest: "empty", stays });
+  play(element, { part: "::before", goal: "wash", rest: "empty", stays });
 }
 
 /** The words' colour if `name` had the value `value`: the attribute is put there for a look. */
@@ -205,15 +237,105 @@ function retone(element: Element, from: ReturnType<typeof toneOf>, to: ReturnTyp
     inks: [from.ink, to.ink] });
 }
 
+// ---- usable or not -------------------------------------------------------------
+
+/** A button's two looks: the paint and the words on it, and what it stands on without the paint. */
+interface Look {
+  readonly over: string;
+  readonly under: string;
+  readonly inks: readonly [string, string];
+  /** The border without the paint: the paint covers it. */
+  readonly edge: string;
+  /** Whether the usable button is the one with the paint. */
+  readonly painted: boolean;
+}
+
+const usableBy = (read: (name: string) => string | null): boolean =>
+  read("disabled") === null && read("aria-disabled") !== "true";
+
+const clear = (colour: string): boolean => colour === "transparent" || /[,/] ?0\)$/.test(colour);
+
+/** The looks of `element` usable and not, read by putting the other attributes there for a moment; null where both
+ * stand on the same. */
+function looks(element: HTMLElement, old: ReadonlyMap<string, string | null>, usable: boolean,
+  watch: MutationObserver | null): Look | null {
+  const eased = element.style.transition;
+  // or what is read would still be on its way from the old look
+  element.style.transition = "none";
+  const read = () => {
+    const style = getComputedStyle(element);
+    return { ground: style.backgroundColor, ink: style.color, edge: style.borderTopColor };
+  };
+  const next = read();
+  const now = new Map(UNUSABLE.map((name) => [name, element.getAttribute(name)]));
+  const put = (values: ReadonlyMap<string, string | null>): void => {
+    for (const [name, value] of values) {
+      if (value === null) element.removeAttribute(name);
+      else element.setAttribute(name, value);
+    }
+  };
+  put(new Map([...now, ...old]));
+  const before = read();
+  put(now);
+  // flush before the easing is back
+  void getComputedStyle(element).backgroundColor;
+  element.style.transition = eased;
+  watch?.takeRecords();
+  const [on, off] = usable ? [next, before] : [before, next];
+  if (on.ground === off.ground) return null;
+  const painted = !clear(on.ground);
+  const [over, bare] = painted ? [on, off] : [off, on];
+  return { over: over.ground, under: bare.ground, inks: [bare.ink, over.ink], edge: bare.edge, painted };
+}
+
+/** A button has become usable or unusable (D-518): its paint fills or drains as with a press; one without a
+ * ground of its own is washed over. Usable counts at once. */
+function usability(element: Element, old: ReadonlyMap<string, string | null>, watch: MutationObserver): void {
+  const usable = usableBy((name) => element.getAttribute(name));
+  if (usable === usableBy((name) => old.has(name) ? old.get(name)! : element.getAttribute(name))) return;
+  if (press?.element === element) {
+    clearTimeout(press.timer);
+    press = null;
+  }
+  if (typeof element.animate !== "function" || element.getBoundingClientRect().width === 0 || onNow(element)) return;
+  // turned round under way it keeps the looks it had: the running colours would only mislead
+  let look = under(element)?.running.look;
+  if (look === undefined) {
+    for (const animation of flowing.get(element)?.animations ?? []) animation.cancel();
+    look = looks(element as HTMLElement, old, usable, watch) ?? undefined;
+  }
+  if (look === undefined) {
+    wash(element);
+    return;
+  }
+  const full = usable === look.painted;
+  play(element, { part: "::before", goal: full ? "full" : "empty", rest: full ? "empty" : "full", inks: look.inks,
+    tones: look, look });
+}
+
+/** The address when the user last did something: what changes after another page has come is its first drawing. */
+let seen = "";
+const address = (): string => typeof location === "undefined" ? "" : location.href;
+
 function changed(records: readonly MutationRecord[], watch: MutationObserver): void {
   // one change per element: the value from before the first record of it
   const first = new Map<Element, MutationRecord>();
+  const unusable = new Map<Element, Map<string, string | null>>();
   for (const record of records) {
     if (!(record.target instanceof Element)) continue;
+    if (UNUSABLE.includes(record.attributeName!)) {
+      const held = unusable.get(record.target) ?? new Map<string, string | null>();
+      if (!held.has(record.attributeName!)) held.set(record.attributeName!, record.oldValue);
+      unusable.set(record.target, held);
+      continue;
+    }
     const held = first.get(record.target);
     if (held === undefined || held.attributeName === "data-pressing") first.set(record.target, record);
   }
   if (motionLevel() === "off") return;
+  if (address() === seen) {
+    for (const [element, old] of unusable) if (element.matches("button")) usability(element, old, watch);
+  }
   const turned: { readonly element: Element; readonly name: string; readonly old: string | null;
     readonly on: boolean }[] = [];
   for (const [element, record] of first) {
@@ -271,9 +393,6 @@ const sideOf = (old: Element, next: Element): Origin => {
 };
 
 // ---- the press -----------------------------------------------------------------
-
-/** The last touch of the screen or the mouse, in the window; null after a key. */
-let touched: Spot | null = null;
 
 interface Press {
   readonly element: Element;
@@ -361,14 +480,14 @@ function start(element: Element): Press | null {
     const off = peek(partner, held, held === "aria-current" ? null : "false", watching);
     play(partner, { part: "::before", goal: "gone", rest: "full", stays: true, inks: [off, ink], from });
   }
-  play(element, { part: "::before", goal: on ? "gone" : "full", rest: on ? "full" : "empty", stays: true,
+  play(element, { part: "::before", goal: on ? "empty" : "full", rest: on ? "full" : "empty", stays: true,
     inks: inks === undefined ? undefined : on ? [inks[1], inks[0]] : inks, from,
     delay: partner === undefined ? 0 : FOLLOW_MS });
   return { element, rest: on ? "full" : "empty", to, partner, down: true };
 }
 
 function onDown(event: PointerEvent): void {
-  touched = { x: event.clientX, y: event.clientY };
+  seen = address();
   const element = pressable(event.target);
   if (press !== null) {
     if (press.element !== element) press.down = false;
@@ -391,8 +510,9 @@ function onCancel(): void {
   letGo();
 }
 
-function onKey(): void {
-  touched = null;
+/** Typing or a key: what changes now changes on this page. */
+function onInput(): void {
+  seen = address();
 }
 
 function onClick(event: Event): void {
@@ -420,7 +540,9 @@ export function installFlow(): void {
   document.addEventListener("pointerdown", onDown, true);
   document.addEventListener("pointerup", onUp, true);
   document.addEventListener("pointercancel", onCancel, true);
-  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("keydown", onInput, true);
+  document.addEventListener("input", onInput, true);
+  seen = address();
   // not while capturing: a tap that tipControl.ts holds back or swallows stops there, and only the press that
   // really happens counts
   document.addEventListener("click", onClick);

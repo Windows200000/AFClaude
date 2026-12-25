@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cornerFor, duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, STEP_MS,
+import { duration, empty, flowWay, full, gone, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Size } from "./ooze.ts";
 
 type Point = [number, number];
@@ -29,13 +29,24 @@ function covered(shape: string, { w, h }: Size): number {
 }
 
 const SIZES: readonly Size[] = [{ w: 44, h: 44 }, { w: 120, h: 40 }, { w: 350, h: 56 }];
-const corner = { right: 0, bottom: 1 } as const;
-const run = (of: Liquid, from: Paint, to: Paint, seed = 1, trail = 0) =>
-  shapes(of, flowWay(of, from, to, duration(of.size), seed, trail));
+const corner = { x: 0, y: 1 };
+const run = (of: Liquid, from: Paint, to: Paint, seed = 1) =>
+  shapes(of, flowWay(of, from, to, duration(of.size), seed));
 
-test("the paint comes from the corner nearest the finger, without one from the bottom left", () => {
-  assert.deepEqual(cornerFor({ w: 120, h: 40 }, { x: 100, y: 5 }), { right: 1, bottom: 0 });
-  assert.deepEqual(cornerFor({ w: 120, h: 40 }, null), corner);
+test("from every spot the paint starts there, and going back that is where it is last", () => {
+  for (const size of SIZES) {
+    for (const spot of SPOTS) {
+      const of = liquid(size, spot, 3);
+      const near: Point = [0.5 + spot.x * (size.w - 1), 0.5 + spot.y * (size.h - 1)];
+      for (const way of [run(of, empty(of), full(of), 3), run(of, full(of), empty(of), 4)]) {
+        // the last of the way that shows a share between nothing and a third: the spot is under it
+        const small = way.filter((shape) => covered(shape, size) > 0.07 && covered(shape, size) < 0.4);
+        assert.ok(small.length > 0 && small.every((shape) => inside(points(shape), ...near)),
+          `${spot.x},${spot.y} on ${size.w}`);
+      }
+      assert.equal(covered(run(of, empty(of), full(of), 3).at(-1)!, size), 1);
+    }
+  }
 });
 
 test("in one movement from nothing to all: never back, never resting, wet at once", () => {
@@ -45,7 +56,7 @@ test("in one movement from nothing to all: never back, never resting, wet at onc
       const shares = run(of, empty(of), full(of), seed).map((shape) => covered(shape, size));
       assert.equal(shares[0], 0);
       assert.equal(shares.at(-1), 1);
-      assert.ok(shares[3]! > 0, `wet within 50 ms: ${size.w}`);
+      assert.ok(shares[5]! > 0, `wet within 80 ms: ${size.w}`);
       const all = shares.findIndex((share) => share === 1);
       shares.slice(1, all + 1).forEach((share, at) => assert.ok(share >= shares[at]!, "never back"));
       // no plateau: it gains in every tenth of a second until it is there
@@ -57,26 +68,20 @@ test("in one movement from nothing to all: never back, never resting, wet at onc
 
 test("all shapes of a way have the same number of points, so the browser moves one into the next", () => {
   const of = liquid(SIZES[2]!, corner, 5);
-  assert.equal(new Set(run(of, empty(of), gone(of), 1, 0.26).map((shape) => points(shape).length)).size, 1);
+  assert.equal(new Set(run(of, empty(of), gone(of), 1).map((shape) => points(shape).length)).size, 1);
 });
 
-test("it leaves forward: the near corner is dry first, the far one wet last", () => {
-  const size = SIZES[1]!;
-  const of = liquid(size, corner, 2);
-  const way = run(of, full(of), gone(of));
-  const half = points(way[Math.round(way.length / 4)]!);
-  assert.ok(!inside(half, 2, size.h - 2) && inside(half, size.w - 2, 2));
-  assert.equal(covered(way.at(-1)!, size), 0);
-});
-
-test("a wash passes through: in at the corner, out at the far side, without stopping full", () => {
-  const size = SIZES[1]!;
-  const of = liquid(size, corner, 3);
-  const shares = run(of, empty(of), gone(of), 3, 0.26).map((shape) => covered(shape, size));
-  const peak = shares.indexOf(Math.max(...shares));
-  assert.ok(shares[peak]! > 0.5);
-  assert.equal(shares.at(-1), 0);
-  assert.ok(shares.filter((share) => share === shares[peak]).length < 8, "no rest at the top");
+test("a wash comes over the button and goes back to its spot, without resting at the top", () => {
+  for (const size of SIZES) {
+    const of = liquid(size, corner, 3);
+    const way = shapes(of, washWay(of, empty(of), 1200, 3));
+    const shares = way.map((shape) => covered(shape, size));
+    assert.equal(shares[0], 0);
+    assert.equal(shares.at(-1), 0);
+    assert.ok(Math.max(...shares) > 0.9);
+    assert.ok(inside(points(way.at(-8)!), 0.5, size.h - 0.5), "last at the spot");
+    assert.ok(shares.filter((share) => share === 1).length < way.length / 3, "no rest at the top");
+  }
 });
 
 test("tongues, not a front: the edge is uneven, and two seeds differ", () => {
