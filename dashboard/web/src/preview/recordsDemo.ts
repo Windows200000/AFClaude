@@ -4,9 +4,8 @@ import { useEffect, useState } from "preact/hooks";
 import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
 import { headline, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
 import { Decisions } from "../views/decisions.ts";
-import { Notes } from "../views/notes.ts";
 import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
-import { decisionSample, notesSample, typoFix, type DecisionState, type NotesState } from "./recordSamples.ts";
+import { decisionSample, typoFix, type DecisionState } from "./recordSamples.ts";
 
 export interface Held {
   readonly data: DecisionsData;
@@ -179,9 +178,4 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
   return h(Decisions, { data, actions,
     ...(props.onShow === undefined ? {} : { open: props.open ?? null, onShow: props.onShow }),
     ...(props.marked === undefined ? {} : { marked: props.marked }) });
-}
-
-export function NotesDemo(props: { readonly state: NotesState }) {
-  const [data] = useState(() => notesSample(props.state));
-  return h(Notes, { data });
 }

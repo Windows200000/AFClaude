@@ -1293,6 +1293,46 @@ h3 {
   grid-row: 1;
 }
 
+/* a notice put away: its title opens what it said */
+.past .past-more summary {
+  color: var(--fg);
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.past-more p {
+  margin: 0.25rem 0 0.4rem;
+}
+
+/* ---- the last run on Home (views/lastRun.ts) ------------------------------ */
+
+.last-run .block {
+  min-height: 52px;
+}
+
+.lr-done {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--p) 14%, transparent);
+  font-size: 14px;
+}
+
+.lr-done ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.lr-stuck {
+  margin: 0.4rem 0 0;
+}
+
+.lr-stuck b {
+  color: var(--status-warn);
+}
+
 /* loading */
 
 .home-state {
@@ -4162,34 +4202,29 @@ button.pill::before {
   background: none;
 }
 
-/* ---- decisions and notes -------------------------------------------------- */
+/* ---- decisions ------------------------------------------------------------ */
 
-.decisions,
-.notes {
+.decisions {
   display: flex;
   flex-direction: column;
   gap: 1rem;
   max-width: var(--column);
 }
 
-.decisions ul,
-.notes ul,
-.notes ol {
+.decisions ul {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.chips,
-.tabs {
+.chips {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
 }
 
 /* a choice: the border when off, filled with its colour when on */
-.chip,
-.tab {
+.chip {
   min-height: 32px;
   padding: 0 0.7rem;
   border: 1.5px solid var(--edge);
@@ -4205,12 +4240,6 @@ button.pill::before {
 
 .chip:disabled {
   opacity: 0.5;
-}
-
-.quiet-head {
-  margin: 0.6rem 0 0.25rem;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 /* -- decisions (views/decisions.ts, 16_pages.md): blocks, one opens into bubbles -- */
@@ -4423,190 +4452,8 @@ button.pill::before {
   color: var(--fg);
 }
 
-/* -- notes -- */
-
-.glance {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
-  gap: 1.2rem;
-}
-
-.glance h2 {
-  margin-bottom: 0.15rem;
-}
-
-.glance-when {
-  margin-bottom: 0.6rem;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.line {
-  margin-bottom: 0.7rem;
-  padding-left: 0.8rem;
-  border-left: 3px solid var(--edge);
-}
-
-.line h3,
-.line b {
-  color: var(--accent-text);
-}
-
-.line h3 {
-  font-size: 14px;
-}
-
-.glance .line ul {
-  padding-left: 1rem;
-  list-style: disc;
-}
-
-.stuck {
-  margin: 0.25rem 0 0;
-}
-
-.stuck b {
-  color: var(--status-warn);
-}
-
-.library {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-
-.tab {
-  min-width: 6rem;
-  border-radius: var(--radius);
-}
-
-.day .line b {
-  display: block;
-  font-size: 12px;
-}
-
-.goal-group {
-  margin-bottom: 1.2rem;
-  padding-left: 0.8rem;
-  border-left: 3px solid var(--edge);
-}
-
-.goal-group h3 {
-  margin-bottom: 0.4rem;
-  color: var(--accent-text);
-}
-
-.goal-group h3 small {
-  margin-left: 0.6rem;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.goal-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.6rem;
-  padding: 0.25rem 0;
-}
-
-.goal-text {
-  flex: 1;
-}
-
-.goal-state {
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-/* done: a filled disc with a tick; in work: half filled; open: a ring */
-.goal-mark {
-  flex: none;
-  align-self: center;
-  box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  border: 2px solid var(--edge);
-  border-radius: 50%;
-}
-
-.goal--doing .goal-mark {
-  background: linear-gradient(90deg, var(--edge) 50%, transparent 50%);
-}
-
-.goal--done .goal-mark {
-  position: relative;
-  background: var(--edge);
-}
-
-.goal--done .goal-mark::after {
-  content: "";
-  position: absolute;
-  top: 1px;
-  left: 4px;
-  width: 3px;
-  height: 7px;
-  border: solid var(--bg);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
-
-.goal--done .goal-text {
-  color: var(--muted);
-}
-
-.goal--doing .goal-state {
-  color: var(--fg);
-  font-weight: 700;
-}
-
-.report-title {
-  display: block;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.article {
-  max-width: 40rem;
-  padding: 0.4rem 0 0.6rem;
-  font-size: 15.5px;
-  line-height: 1.6;
-}
-
-.article h3 {
-  margin: 0.9rem 0 0.3rem;
-}
-
-.article p {
-  margin: 0 0 0.6rem;
-}
-
-.notes .article ul {
-  padding-left: 1.2rem;
-  list-style: disc;
-}
-
-.past-notices summary {
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.past-notices ul {
-  margin-top: 0.7rem;
-}
-
-.past-notices strong {
-  display: block;
-}
-
-.past-notices p {
-  margin: 0.15rem 0 0.3rem;
-}
-
 :where([data-finger]) .chip,
-:where([data-finger]) .tab,
-:where([data-finger]) .decisions .button,
-:where([data-finger]) .notes .button {
+:where([data-finger]) .decisions .button {
   min-height: 44px;
 }
 

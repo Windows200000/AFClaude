@@ -8,7 +8,7 @@ import { litClass, litMark, paintedClass, paintedLine } from "../components/mark
 import { note } from "./explain.ts";
 import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
-import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
+import { Bubbles, isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { Overview } from "./overview.ts";
 import { Age, Field, Heading, PROJECT_MORE, ProjectTag, themed, TimeAt, type Clock } from "./parts.ts";
 import { cacheMinutes, rereadLevel } from "./tiles.ts";
@@ -115,7 +115,12 @@ function Past(props: { readonly data: HomeData }) {
       { key: item.id, ...themed(`past-item${paintedClass(project)}`, project) }, [
         paintedLine(project),
         h(ProjectTag, { project }),
-        h("span", { className: "past-text" }, item.text),
+        item.more === undefined ? h("span", { className: "past-text" }, item.text)
+          : h("details", { className: "past-text past-more" }, [
+            h("summary", null, item.text),
+            h("p", null, item.more.text),
+            item.more.replies.length === 0 ? null : h(Bubbles, { messages: item.more.replies, clock }),
+          ]),
         h("span", { className: "past-outcome" }, item.outcome),
         h(Age, { at: item.at, clock }),
       ]);
