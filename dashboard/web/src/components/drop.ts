@@ -7,9 +7,11 @@ const PIECE = 8;
 /** A turn back counts after a swing of at least this: reading, or an unsteady hand, is not shaking. */
 export const SWING = 24;
 /** The wobble fades to a third in this many milliseconds: gone about half a second after calm. */
-export const FADE_MS = 300;
-/** At this much wobble the drop bursts: about three turns back in quick succession. */
-export const BURST = 2;
+export const FADE_MS = 200;
+/** At this much wobble the drop bursts: two quick turns back are enough. The one number to tune it with. */
+export const BURST = 1.45;
+/** A turn back after a longer swing than this counts half: the way back to the next line, not a shake. */
+const SWEEP = 150;
 
 export class Wobble {
   private x = 0;
@@ -54,7 +56,7 @@ export class Wobble {
     if (along < 0) {
       // back again: a full turn counts one, a sharp corner less
       if (this.run >= SWING) {
-        this.level += -along;
+        this.level += -along * (this.run > SWEEP ? 0.5 : 1);
         this.axis = way;
       }
       this.run = length;
@@ -107,7 +109,7 @@ export function shapeOf(body: Body, energy: number, axis: readonly [number, numb
 
 /** How far the magnifier's near edge stays from the middle of a finger. */
 export const FINGER = 64;
-export const LENS = 104;
+export const LENS = { width: 206, height: 88 } as const;
 /** Between magnifier and bubble: room for the hint. */
 const BETWEEN = 24;
 /** Above again only with this much to spare, so that it does not flip to and fro. */
@@ -115,8 +117,8 @@ const AGAIN = 40;
 
 export interface Stack {
   readonly side: "above" | "below";
-  /** The magnifier's centre. */
-  readonly lens: { readonly x: number; readonly y: number };
+  /** The magnifier's centre and width. */
+  readonly lens: { readonly x: number; readonly y: number; readonly width: number };
   readonly bubble: { readonly left: number; readonly top: number };
 }
 
@@ -124,7 +126,8 @@ export interface Stack {
 export function stackAt(finger: { readonly x: number; readonly y: number }, bubble: { readonly width: number;
   readonly height: number }, screen: { readonly width: number; readonly ceiling: number; readonly floor: number },
   before: "above" | "below" | null, edge = 8): Stack {
-  const need = FINGER + LENS + BETWEEN + bubble.height;
+  const need = FINGER + LENS.height + BETWEEN + bubble.height;
+  const wide = Math.min(LENS.width, screen.width - 2 * edge);
   const room = finger.y - screen.ceiling;
   const under = screen.floor - finger.y;
   let side: "above" | "below" = before ?? "above";
@@ -133,9 +136,9 @@ export function stackAt(finger: { readonly x: number; readonly y: number }, bubb
   const within = (value: number, half: number): number =>
     Math.max(edge + half, Math.min(value, screen.width - edge - half));
   const way = side === "above" ? -1 : 1;
-  const y = finger.y + way * (FINGER + LENS / 2);
-  const near = y + way * (LENS / 2 + BETWEEN);
-  return { side, lens: { x: within(finger.x, LENS / 2), y },
+  const y = finger.y + way * (FINGER + LENS.height / 2);
+  const near = y + way * (LENS.height / 2 + BETWEEN);
+  return { side, lens: { x: within(finger.x, wide / 2), y, width: wide },
     bubble: { left: within(finger.x, bubble.width / 2) - bubble.width / 2,
       top: side === "above" ? near - bubble.height : near } };
 }

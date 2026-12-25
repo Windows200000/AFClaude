@@ -178,11 +178,14 @@ function draw(state: Drop, time: number): boolean {
     if (state.lens !== null) {
       const { glass, shown: { world, left, top } } = state.lens;
       glass.style.visibility = selecting() ? "hidden" : "";
-      glass.style.translate = `${(stack.lens.x - LENS / 2).toFixed(1)}px ${(stack.lens.y - LENS / 2).toFixed(1)}px`;
-      glass.style.transform = shapeOf(state.body, energy, state.axis, time, 0.14);
+      const { width } = stack.lens;
+      glass.style.width = `${width}px`;
+      glass.style.translate = `${(stack.lens.x - width / 2).toFixed(1)}px `
+        + `${(stack.lens.y - LENS.height / 2).toFixed(1)}px`;
+      glass.style.transform = shapeOf(state.body, energy, state.axis, time, 0.1);
       // the finger's own point in the middle of the glass, wherever the glass hangs
-      world.style.transform = `translate(${(LENS / 2 - ZOOM * (state.to.x + window.scrollX - left)).toFixed(1)}px, `
-        + `${(LENS / 2 - ZOOM * (state.to.y + window.scrollY - top)).toFixed(1)}px) scale(${ZOOM})`;
+      world.style.transform = `translate(${(width / 2 - ZOOM * (state.to.x + window.scrollX - left)).toFixed(1)}px, `
+        + `${(LENS.height / 2 - ZOOM * (state.to.y + window.scrollY - top)).toFixed(1)}px) scale(${ZOOM})`;
     }
   } else {
     bubble.style.translate = `${state.body.x.toFixed(1)}px ${state.body.y.toFixed(1)}px`;
