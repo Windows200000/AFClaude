@@ -5,7 +5,7 @@ import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { motionLevel } from "../motion.ts";
 import { projectVars } from "../projectColor.ts";
-import { holdPool, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
+import { holdPool, moved, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { AppIcon } from "../components/appIcon.ts";
@@ -31,6 +31,8 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
     arrive(ref.current);
+    // declared before the refusal's effect, and a refused screen keeps its title: no burst for a refusal
+    moved();
   }, [props.title, stage]);
   useLayoutEffect(() => {
     const card = ref.current;
@@ -386,7 +388,6 @@ export function Setup(props: SetupProps) {
       const waiting = props.busy === true || props.asking === true;
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
-        toField: state.name === undefined,
         busy: waiting,
         problem: error,
         children: [

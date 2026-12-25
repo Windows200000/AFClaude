@@ -3,6 +3,7 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { sendingNow } from "../welcome/pool.ts";
 import { AuthCard } from "./auth.ts";
 import { note } from "./explain.ts";
 import { PlaceChoice, type Offered, type Place, type Places } from "./places.ts";
@@ -37,6 +38,9 @@ export function PlacesSetup(props: { readonly onDone: (places: Places) => void }
     ]),
     h(Tooltip, { key: "go", text: "Keeps this and goes on.", control: true,
       children: h("button", { type: "button", className: "button",
-        onClick: () => props.onDone({ offered, usual: offered === "both" ? usual : offered }) }, "Continue") }),
+        onClick: () => {
+        sendingNow();
+        props.onDone({ offered, usual: offered === "both" ? usual : offered });
+      } }, "Continue") }),
   ] });
 }
