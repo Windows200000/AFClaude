@@ -125,7 +125,7 @@ test("the check sees what has no explanation", () => {
 
 test("every page of the preview explains everything on it", () => {
   for (const scenario of SCENARIOS.map((item) => item.id)) {
-    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/stalled", "/queue", "/queue/garden",
+    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/chats", "/queue", "/queue/garden",
       "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/nope"]) {
       const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
       check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));

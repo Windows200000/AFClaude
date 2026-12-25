@@ -22,10 +22,10 @@ const member = (data: ReturnType<typeof loaded>, id: string): Member =>
 const grant = (who: string, project: string, to: "viewer" | "editor" | "manager" | null): Change =>
   ({ kind: "grant", who, project, to });
 
-test("the page is in the menu of owners and managers only, after Account", () => {
+test("the page is in the menu of owners and managers only, before Account", () => {
   assert.ok(mayOpen("owner", "people") && mayOpen("manager", "people"));
   assert.ok(!mayOpen("editor", "people") && !mayOpen("viewer", "people"));
-  assert.equal(SETTINGS_PAGES[SETTINGS_PAGES.indexOf("account") + 1], "people");
+  assert.equal(SETTINGS_PAGES[SETTINGS_PAGES.indexOf("account") - 1], "people");
   const data = loaded();
   const editor = { ...data, you: "kim" };
   assert.equal(readerOf(editor).kind, "none");

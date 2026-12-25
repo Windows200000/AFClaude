@@ -33,8 +33,8 @@ import { NOT_DONE } from "./notDone.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
-import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
-import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
+import { DecisionsDemo } from "./recordsDemo.ts";
+import { DECISION_STATES, type DecisionState } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
 import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healthDemo.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
@@ -44,20 +44,21 @@ import { PEOPLE_STATES, PeopleDemo, peopleRole, type PeopleDemoState } from "./p
 import { HISTORY_STATES, HistoryDemo, historyRole, type HistoryDemoState } from "./historyDemo.ts";
 import { SERVER_STATES, ServerDemo, type ServerDemoState } from "./serverDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
+import type { BoardData } from "../views/settingsBoard.ts";
 
 const SCREENS = [
   { name: "inbox", label: "Home" },
   { name: "queue", label: "Projects" },
   { name: "priority", label: "Priority" },
   { name: "decisions", label: "Decisions" },
-  { name: "stalled", label: "Stopped" },
-  { name: "docs", label: "Notes" },
+  { name: "chats", label: "Chats" },
+  { name: "settings", label: "Settings" },
   { name: "window", label: "Hours" },
-  { name: "status", label: "Health" },
+  { name: "colours", label: "Colours" },
+  { name: "host", label: "Server" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
-  { name: "settings", label: "Colours" },
 ] as const;
 
 /** Not one of the app's routes: a page of the preview alone. */
@@ -140,7 +141,7 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       explained("Starts the guide as set-up ends with it: it starts over when let go too early; Escape gives it up.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
-      props.view === "settings"
+      props.view === "colours"
         ? h(Fragment, null, [
           explained("A new project appears. To see how it gets its colour.",
             h("button", { type: "button", className: "link-button", onClick: () => props.play!.newProject(newAs) },
@@ -187,6 +188,27 @@ function actionsFor(change: (action: PreviewAction) => void, reload: () => void)
     dismissThread: (project, thread) => change({ kind: "dismissThread", project, thread }),
     retry: (project, thread) => change({ kind: "retry", project, thread }),
     reload,
+  };
+}
+
+/** What the board's tiles show, from the made-up data. */
+function boardData(data: HomeData, projects: number): BoardData {
+  const colors = data.projects.map((project) => project.color);
+  const night = (from: number): readonly { readonly from: number; readonly to: number }[] =>
+    [{ from, to: from + 0.21 }, { from: from + 0.23, to: from + 0.44 }];
+  const stopped = data.problems.length > 0;
+  return {
+    window: { days: [night(0.54), night(0.54), night(0.52), [{ from: 0.52, to: 0.62 }, { from: 0.63, to: 0.72 }],
+      night(0.08)], state: "today 23" },
+    colours: colors,
+    host: { ok: !stopped, state: stopped ? "Needs you" : "All fine" },
+    people: [{ name: "Sam", patches: colors.slice(0, 3).map((color, at) => ({ color, looks: at === 2 })) },
+      { name: "Kim", patches: colors.slice(0, 1).map((color) => ({ color, looks: true })) }],
+    account: { good: [true, true, false], state: "3 codes left" },
+    audit: { colors: [0, 0, null, 1, 0, 2, null, 1].map((at) => at === null ? null : colors[at % projects] ?? null),
+      state: "8 today" },
+    prompts: { changed: [false, true, false], state: "2 changed" },
+    general: { changed: [false, true, false, false, true, false, false], state: "2 changed" },
   };
 }
 
@@ -252,7 +274,6 @@ export function PreviewApp(props: PreviewAppProps) {
   const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
-  const [notesState, setNotesState] = useState<NotesState>("normal");
   const [hoursState, setHoursState] = useState<HoursState>("normal");
   const [chatsState, setChatsState] = useState<ChatsState>("normal");
   const [healthState, setHealthState] = useState<HealthState>("normal");
@@ -328,26 +349,35 @@ export function PreviewApp(props: PreviewAppProps) {
       if (found !== undefined) set(found.id);
     },
   });
+  /** A page made of two parts: the states of both in one list; choosing one keeps the other. */
+  const both = <A extends string, B extends string>(first: A, firsts: readonly { readonly id: A; readonly label: string }[],
+    setFirst: (next: A) => void, second: B, seconds: readonly { readonly id: B; readonly label: string }[],
+    setSecond: (next: B) => void, named: string): Choice => ({
+    value: second === seconds[0]!.id ? first : `+${second}`,
+    options: [...firsts, ...seconds.slice(1).map((item) => ({ id: `+${item.id}`, label: `${named}${item.label}` }))],
+    onChange: (next) => {
+      const a = firsts.find((item) => item.id === next);
+      const b = seconds.find((item) => `+${item.id}` === next);
+      setFirst(a?.id ?? firsts[0]!.id);
+      setSecond(b?.id ?? seconds[0]!.id);
+    },
+  });
   const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
     : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
     : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
     : view === "decisions" ? { value: decisionState, options: DECISION_STATES,
       onChange: (next) => setDecisionState(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "docs" ? { value: notesState, options: NOTES_STATES,
-      onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "window" ? { value: hoursState, options: HOURS_STATES,
       onChange: (next) => setHoursState(HOURS_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "status" ? { value: healthState, options: HEALTH_STATES,
-      onChange: (next) => setHealthState(HEALTH_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "prompts" ? { value: promptState, options: PROMPT_STATES,
       onChange: (next) => setPromptState(PROMPT_STATES.find((item) => item.id === next)?.id ?? "changed") }
     : view === "audit" ? { value: historyState, options: HISTORY_STATES,
       onChange: (next) => setHistoryState(HISTORY_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "people" ? { value: peopleState, options: PEOPLE_STATES,
       onChange: (next) => setPeopleState(PEOPLE_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "host" ? { value: serverState, options: SERVER_STATES,
-      onChange: (next) => setServerState(SERVER_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "stalled" || view === "driven" ? { value: chatsState, options: CHATS_STATES,
+    : view === "host" ? both(serverState, SERVER_STATES, setServerState, healthState, HEALTH_STATES, setHealthState,
+      "Health: ")
+    : view === "chats" ? { value: chatsState, options: CHATS_STATES,
       onChange: (next) => setChatsState(CHATS_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
       onChange: (next) => {
@@ -358,7 +388,7 @@ export function PreviewApp(props: PreviewAppProps) {
       } }
     : view === "priority" ? { value: priorityState, options: PRIORITY_STATES,
       onChange: (next) => setPriorityState(PRIORITY_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "settings" ? { value: generalState, options: GENERAL_STATES,
+    : view === "general" ? { value: generalState, options: GENERAL_STATES,
       onChange: (next) => {
         const state = GENERAL_STATES.find((item) => item.id === next)?.id ?? "normal";
         setGeneralState(state);
@@ -388,32 +418,30 @@ export function PreviewApp(props: PreviewAppProps) {
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
       // what someone without the right sees: the page is not in their menu, and its address says nothing
-      state: (view === "window" && hoursState === "guest") 
+      state: (view === "window" && hoursState === "guest")
         ? { ...shellState(data), role: "viewer" }
         : view === "prompts" ? { ...shellState(data), role: promptsRole(promptState) }
-        : view === "driven" || view === "stalled" ? { ...shellState(data), role: chatsRole(chatsState) }
+        : view === "chats" ? { ...shellState(data), role: chatsRole(chatsState) }
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
         : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
-        : view === "status" ? { ...shellState(data), role: healthRole(healthState),
+        : view === "host" ? { ...shellState(data), role: healthRole(healthState),
           ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
       decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
-      notes: h(NotesDemo, { key: notesState, state: notesState }),
-      stalled: chats,
+      chats,
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
       prompts: h(PromptsDemo, { key: promptState, state: promptState, now: data.now,
         projects: promptProjects(seen.projects) }),
-      driven: chats,
       audit: h(HistoryDemo, { key: historyState, state: historyState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
       people: h(PeopleDemo, { key: peopleState, state: peopleState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
       server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
-        links: { health: linkTo(href("status")), general: linkTo(href("settings")) } }),
+        links: { health: linkTo(href("host")), general: linkTo(href("general")) } }),
       health: h(HealthDemo, { key: healthState, state: healthState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
@@ -422,7 +450,7 @@ export function PreviewApp(props: PreviewAppProps) {
         } }),
       setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer,
         next: { onProject: () => env.go(`${href("queue")}/${NEW_PATH}`), onSettings: () => env.go(href("settings")),
-          onColors: () => env.go(href("settings")), onSkip: () => env.go(href("inbox")) } }),
+          onColors: () => env.go(href("colours")), onSkip: () => env.go(href("inbox")) } }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {
@@ -442,9 +470,10 @@ export function PreviewApp(props: PreviewAppProps) {
       priority: h(PriorityDemo, { key: priorityState, state: priorityState,
         colors: (list) => projectsSeen(colors, list) as typeof list,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
-      settings: h(Fragment, null, [
-        h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
-          paused: data.paused !== null, hours: linkTo(href("window")) }),
+      settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
+        paused: data.paused !== null, hours: linkTo(href("window")) }),
+      board: boardData(seen, projects.data.projects.length),
+      colours: h(Fragment, null, [
         h(MotionSettingChoice, { value: motion, onChange: (next) => {
           // at once, before the redraw: the knob's own movement is already the chosen kind
           chooseMotion(next);

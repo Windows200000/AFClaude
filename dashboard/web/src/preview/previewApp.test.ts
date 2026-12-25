@@ -39,8 +39,8 @@ test("navigation works under a sub-path: the view is in the fragment, the path s
 });
 
 test("a link reloaded on its own shows its view, and links point into the fragment", () => {
-  const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/status").win) }));
-  assert.ok(html.includes('data-view="status"'));
+  const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/host").win) }));
+  assert.ok(html.includes('data-view="host"'));
   assert.ok(html.includes('href="#/queue"'));
   assert.ok(!html.includes('href="/queue"'));
 });
@@ -111,6 +111,6 @@ test("the preview can show the special moments: finishing a step, and the bar's 
   assert.ok(after?.subtasks.every((subtask) => subtask.state === "done"));
   const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("").win) }));
   for (const label of [">Splat<", ">Smear<", ">Finish a step<"]) assert.ok(html.includes(label), label);
-  const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings").win) }));
+  const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings/colours").win) }));
   assert.ok(settings.includes("Animations") && settings.includes('value="minimal"'));
 });
