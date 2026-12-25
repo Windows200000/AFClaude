@@ -1,18 +1,18 @@
 // What this version of the preview doesn't have yet, shown in the preview's own line, so whoever tries it
 // knows what is missing and what is a mistake. Edited with every published version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "Priority screen: dragging and the leaky look of highlighted projects not tried on a real phone yet; the leaky look comes to Home and Projects next",
-  "Colour checks: Contrast in purple and black, High contrast in yellow and black: being built right now",
-  "Decisions by project, chatting about them instead of editing, and fixing typos: being built right now",
-  "Projects: the repeating ones in their own section, the New button at the top: being built right now",
-  "Stopped and Sessions become one page, Chats: being built right now",
-  "Chats: suggested answers to press, pictures and clickable links: next",
+  "Priority screen: dragging and the leaky look of highlighted projects not tried on a real phone yet; a banner when the order inside a project was changed, less splatter, and splatter on the other pages: being built right now",
+  "Decisions: project blocks, chatting about a decision and fixing typos are new, over made-up answers, not tried on a real phone yet",
+  "Projects and the page of a project: new, not tried on a real phone yet",
+  "Chats (was Stopped and Sessions), the new menu and the settings as a board of tiles: first versions, not tried on a real phone yet",
+  "Suggested answers to press, pictures and links in questions and replies: new; pinching and swiping a large picture not tried on a real phone yet",
   "Setting when a repeating project runs: next",
   "The guide with its drop of paint: new, not judged on a real phone yet",
-  "Buttons: each always fills from and drains to its own same spot: being built right now",
+  "Buttons: each fills from and drains to its own same spot, also when it becomes usable or not: new, not judged on a real phone yet",
   "The hint popup: slower and flowing now, not judged on a real phone yet",
-  "Projects, Decisions, Notes, Stopped and all settings pages except the colour picker: work over made-up data, but get a new design in the style of Home and the picker",
-  "Button paint and On / Paused as one filled button: new, not judged on a real phone yet",
+  "The pages behind the settings tiles, except Colours: still the old look, they get their new design one by one",
+  "Home: what the last run did comes there from Notes, which is gone",
+  "Button paint stops for a moment partway: being fixed right now",
   "People: new, complete over made-up data, not checked on a phone yet",
   "Sign-in and set-up: not judged on a real phone yet",
 ];

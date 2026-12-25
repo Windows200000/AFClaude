@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { h } from "preact";
 import {
   CHECKS, DEFAULT_CHECKS, rgbToLab, shown, simulate, type Rgb, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, BACKGROUNDS, type CheckId,
@@ -13,8 +14,10 @@ import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { sample } from "./preview/samples.ts";
 import { DEFAULT_PALETTE, projectsSeen, ROLE_COLORS, roleVariables, rolesSeen, statusColors, type Colors }
   from "./palette.ts";
-import { contrast } from "./projectColor.ts";
+import { contrast, mix } from "./projectColor.ts";
 import { settle, type FakeElement } from "./testing/dom.ts";
+
+const style = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 import { mount } from "./testing/mount.ts";
 import { ProjectSettings } from "./views/projectSettings.ts";
 import type { Role } from "./views/types.ts";
@@ -323,9 +326,25 @@ test("checks are buttons: all on by default, filled or not, one switched, all on
 
 test("the contrast checks are their contrast, no colour vision is white, black and grey", () => {
   const { contrast: low, high } = CHECK_CONTRASTS;
-  assert.ok(contrast(low.text, low.ground) >= 4.5 && contrast(low.text, low.ground) < 5);
-  assert.ok(contrast(low.rim, low.ground) >= 3 && contrast(low.rim, low.ground) < 3.2);
-  assert.equal(contrast(high.text, high.ground), 21);
+  // on: black on purple at the check's own least, black on yellow far above it, in either look
+  assert.ok(contrast(low.text, low.ground) >= 4.5 && contrast(low.text, low.ground) < 4.7);
+  assert.ok(contrast(high.text, high.ground) >= 14);
+  for (const id of ["contrast", "high"] as const) {
+    const { ground, text } = CHECK_CONTRASTS[id];
+    const look = checkLook(id);
+    assert.deepEqual([look.fill, look.rim, look.ink, look.over], [ground, ground, text, undefined]);
+    assert.equal(look.off, `color-mix(in srgb, ${ground} 28%, var(--surface))`);
+    // off: a weak wash under the page's words, readable and clearly not the fill
+    for (const theme of [":root {", ':root[data-theme="light"] {']) {
+      const rules = style.slice(style.indexOf(theme));
+      const value = (name: string) => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(rules)![1]!;
+      const wash = mix(ground, value("surface"), 0.28);
+      assert.ok(contrast(value("fg"), wash) >= 7, `${id} ${theme} ${contrast(value("fg"), wash)}`);
+      // yellow's wash on white is pale, not darker: told apart as colours, not by lightness
+      const [a, b] = [rgbToLab(hexToRgb(wash)), rgbToLab(hexToRgb(ground))];
+      assert.ok(Math.hypot(...a.map((value, at) => value - b[at]!)) >= 0.12, `${id} ${theme}`);
+    }
+  }
   for (const color of CHECK_BLOCKS.mono) assert.match(color, /^#(..)\1\1$/);
   assert.doesNotMatch(checkLook("mono").fill, /#(?!(..)\1\1)/);
   assert.equal(blocks(["#000000", "#ffffff"]), "linear-gradient(105deg, #000000 0% 50%, #ffffff 50% 100%)");

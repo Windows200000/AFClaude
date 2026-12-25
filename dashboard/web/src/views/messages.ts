@@ -4,7 +4,10 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Pictures } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { choosing } from "../motion.ts";
+import { rich } from "../richText.ts";
 import { messageTip, note, threadTip } from "./explain.ts";
 import { formatAge } from "../format.ts";
 import { Age, Field, themed, ProjectTag, WhenText, type Clock } from "./parts.ts";
@@ -49,17 +52,49 @@ function MessageState(props: { readonly message: Message; readonly clock: Clock 
   });
 }
 
+/** The answers offered by the reply that is still open: none once the reader has written after it. */
+export function suggestionsOf(messages: readonly Message[]): readonly string[] {
+  let first = messages.length;
+  while (first > 0 && messages[first - 1]?.from === "assistant") first -= 1;
+  return [...new Set(messages.slice(first).flatMap((message) => message.suggestions ?? []))];
+}
+
+/** Pressing one sends it as it is, as the reader's own bubble, out of the button (D-440). */
+function Suggestions(props: { readonly offered: readonly string[]; readonly onSuggest: (text: string) => void }) {
+  return h("div", { className: "suggestions", role: "group", "aria-label": "Suggested answers" },
+    props.offered.map((text) => h(Tooltip, {
+      key: text,
+      text: "Sends exactly these words as your answer, at once. To say something else, write it in the box.",
+      control: true,
+      children: h("button", {
+        type: "button",
+        className: "suggestion",
+        onClick: (event: MouseEvent) => {
+          const button = event.currentTarget as HTMLElement;
+          choosing(button);
+          // by keyboard the focus goes on to the box, as the button is gone with the answer
+          if (event.detail === 0) button.closest?.("article")?.querySelector("textarea")?.focus();
+          props.onSuggest(text);
+        },
+      }, text),
+    })));
+}
+
 export function Bubbles(props: { readonly messages: readonly Message[]; readonly clock: Clock;
-  readonly onRetry?: () => void; readonly canWrite?: boolean }) {
+  readonly onRetry?: () => void; readonly canWrite?: boolean;
+  /** Where a pressed suggested answer goes; without it none are offered. */
+  readonly onSuggest?: (text: string) => void }) {
   const unanswered = firstUnanswered(props.messages);
-  return h("div", { className: "bubbles" }, props.messages.map((message, index) => {
+  const offered = props.onSuggest === undefined || props.canWrite === false ? [] : suggestionsOf(props.messages);
+  const bubbles = props.messages.map((message, index) => {
     const open = message.from === "you" && index >= unanswered;
     // one kept for the next run still waits for the task-manager, so it is yellow like the others (D-378)
     let className = `bubble bubble--${message.from}`;
     if (open) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
     return note("div", messageTip(props.messages, index, props.clock, props.canWrite !== false),
     { key: index, className }, [
-      message.text === "" ? null : h("p", null, message.text),
+      message.text === "" ? null : h("p", null, message.from === "assistant" ? rich(message.text) : message.text),
+      message.pictures === undefined ? null : h(Pictures, { pictures: message.pictures }),
       message.files === undefined ? null
         : h("ul", { className: "bubble-files", "aria-label": "Files" },
           message.files.map((name, at) => h("li", { key: at }, name))),
@@ -75,7 +110,12 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
         h(Age, { at: message.at, clock: props.clock }),
       ]),
     ]);
-  }));
+  });
+  return h("div", { className: "bubbles" }, [
+    ...bubbles,
+    offered.length === 0 ? null
+      : h(Suggestions, { key: "suggestions", offered, onSuggest: props.onSuggest! }),
+  ]);
 }
 
 /** Its messages whose fate is known: not one that is still being sorted. */
@@ -329,7 +369,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       ])
       : null,
     h(Bubbles, { messages: thread.messages, clock, canWrite: project.canWrite,
-      onRetry: () => actions.retry(project.id, thread.id) }),
+      onRetry: () => actions.retry(project.id, thread.id),
+      onSuggest: (text) => actions.followUp(project.id, thread.id, text) }),
     // an answered message keeps its own reply field (D-324); anything new goes into the project's one box (D-444)
     project.canWrite && answered
       ? h(Field, {

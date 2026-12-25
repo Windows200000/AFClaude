@@ -270,6 +270,8 @@ Tuesday 16, 14³⁰
 - **Actions:** change a value; "Back to Automatic" beside a changed one. **Opens:** a group in place, its reset at the end;
   "Reset all" is last on the page.
 - **Dropped:** "Most used" (now on Hours), default lines (tooltip), Animations (Colours), "AFClaude: On" (top bar).
+- **Only what applies** (D-538, holds for the whole app): a setting that has no effect with what is chosen is not on the
+  page; choosing something else flows its settings in and the others out. Its value is kept.
 - **Empty:** nothing changed: the groups come first. **Trouble:** a value not recommended is amber and says why (D-479).
 
 ## Notes: dissolved

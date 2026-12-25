@@ -510,8 +510,9 @@ function Example({ color, mode }: { readonly color: string; readonly mode: Mode 
 }
 
 /** What a check's button shows where the colours are not the dashboard's own (D-497, D-510): the colours that
- * get confused, fading into each other; flat blocks of light and dark only; text that stands exactly as far
- * from its button as the check asks for, and as far as it can. */
+ * get confused, fading into each other; flat blocks of light and dark only; a button that stands from its
+ * words exactly as far as the check asks for (black on purple), and as far as it can in colour (black on
+ * yellow). */
 export const CHECK_FADES = {
   deutan: ["#b0382c", "#3d7a28"],
   protan: ["#8a2f4a", "#5d6a1c"],
@@ -524,10 +525,10 @@ export const CHECK_BLOCKS = {
 /** The black block of "no colour vision" lies at the end, past the words, which the button keeps room for. */
 const MONO_END = "calc(100% - 2.25rem)";
 export const CHECK_CONTRASTS = {
-  // the least there may be: text 4.5:1, its rim 3:1
-  contrast: { ground: "#ffffff", text: "#767676", rim: "#949494" },
-  // the most there is
-  high: { ground: "#ffffff", text: "#000000", rim: "#000000" },
+  // about the least there may be between words and button: 4.5:1
+  contrast: { ground: "#7755ff", text: "#000000" },
+  // the high contrast yellow
+  high: { ground: "#ffd400", text: "#000000" },
 } as const;
 
 const SLANT = "105deg";
@@ -565,11 +566,8 @@ export interface CheckLook {
 
 export function checkLook(id: CheckId | "all", colors: readonly string[] = []): CheckLook {
   if (id === "contrast" || id === "high") {
-    const { ground, text, rim } = CHECK_CONTRASTS[id];
-    // off, a grey wash that the words still stand on as far as the check is about: little, or a lot
-    const grey = CHECK_CONTRASTS.contrast.rim;
-    return { fill: ground, off: `color-mix(in srgb, ${grey} ${id === "high" ? WEAK : WEAK / 2}%, var(--surface))`,
-      rim, ink: text };
+    const { ground, text } = CHECK_CONTRASTS[id];
+    return { fill: ground, off: weak(ground), rim: ground, ink: text };
   }
   if (id === "deutan" || id === "protan" || id === "tritan") {
     const [a, b] = CHECK_FADES[id];
