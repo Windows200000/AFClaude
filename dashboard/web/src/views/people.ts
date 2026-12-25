@@ -212,7 +212,10 @@ function Patch(props: { readonly project: PeopleProject; readonly role: ProjectR
       role === null ? null : h("span", { className: "pl-letter" }, ROLE_LETTER[role]),
       role === "manager" ? litMark(project) : null,
     ]),
-    h("span", { key: "name", className: "pl-project" }, project.name),
+    // a manager's area already leaks; else the name does (D-503)
+    project.highlighted === true && role !== "manager"
+      ? h("span", { key: "name", ...themed(`pl-project pj-name${litClass(project)}`, project) }, [project.name, litMark(project)])
+      : h("span", { key: "name", className: "pl-project" }, project.name),
   ];
   const attrs = themed("pl-patch tip-project", project);
   const label = `${project.name}: ${role === null ? "no access" : ROLE_WORDS[role]}`;
@@ -309,8 +312,9 @@ function Add(props: { readonly ctx: Ctx; readonly member: Member; readonly proje
   return h("div", { className: "pl-panel pl-add", role: "group", "aria-label": "Another project" },
     props.projects.map((project) => h(Tooltip, { key: project.id, control: true,
       text: `${member.name} has no part in ${project.name} yet. Press to choose their rights there.`,
-      children: h("button", { type: "button", ...themed("pl-pick tip-project", project),
-        onClick: () => { ctx.ask(null); ctx.show({ id: member.id, spot: project.id }); } }, project.name) })));
+      children: h("button", { type: "button", ...themed(`pl-pick tip-project${litClass(project)}`, project),
+        onClick: () => { ctx.ask(null); ctx.show({ id: member.id, spot: project.id }); } },
+      [project.name, litMark(project)]) })));
 }
 
 const Face = (props: { readonly member: Pick<Member, "name" | "picture">; readonly kind: "person" | "computer" | "invite" }) =>

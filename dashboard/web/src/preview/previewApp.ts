@@ -490,7 +490,8 @@ export function PreviewApp(props: PreviewAppProps) {
       settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
           paused: data.paused !== null, hours: linkTo(href("window")) }),
       board: boardData(seen, projects.data.projects.length),
-      colors: h(ColoursPage, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
+      colors: h(ColoursPage, {
+        projects: data.projects.map((project) => ({ ...project, highlighted: marks.has(project.id) })), colors, onColors: setColors, defaults, role: viewAs,
         onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {

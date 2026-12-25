@@ -11,9 +11,9 @@ import { SlideTrack } from "./components/slideSwitch.ts";
 import { StateButton } from "./components/stateButton.ts";
 import { kw, say, type Text } from "./glossary.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
-import { recolor } from "./motion.ts";
+import { turnTheme } from "./themeTurn.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
-import { chooseTheme, storedTheme, type Theme } from "./theme.ts";
+import { storedTheme, type Theme } from "./theme.ts";
 import { note } from "./views/explain.ts";
 import { SettingsBoard, type BoardData, type TileName } from "./views/settingsBoard.ts";
 import { PageHead, SettingsBack } from "./views/shapes.ts";
@@ -222,8 +222,7 @@ function ThemeSwitch() {
       className: "nav-link sw",
       onClick: () => {
         const next: Theme = dark ? "light" : "dark";
-        recolor();
-        chooseTheme(next);
+        turnTheme(next);
         setTheme(next);
       },
     }, [

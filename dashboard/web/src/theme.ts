@@ -35,13 +35,18 @@ export function showTheme(theme: Theme): void {
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLORS[theme]);
 }
 
-export function chooseTheme(theme: Theme): void {
-  if (typeof document !== "undefined") showTheme(theme);
+/** The choice alone, without showing it (themeTurn.ts shows it when its paint allows). */
+export function keepTheme(theme: Theme): void {
   try {
     localStorage.setItem(THEME_KEY, theme);
   } catch {
     // not kept (see above)
   }
+}
+
+export function chooseTheme(theme: Theme): void {
+  if (typeof document !== "undefined") showTheme(theme);
+  keepTheme(theme);
 }
 
 /** How much moves (the "Animations" slider). "vivid": everything. "minimal": short plain slides and fades in the

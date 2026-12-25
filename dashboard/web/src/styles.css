@@ -6799,6 +6799,8 @@ button.pl-patch { cursor: pointer; }
 
 .pl-project { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   font-size: 0.8rem; line-height: 1.25; overflow-wrap: anywhere; }
+/* a highlighted one's name is a tag of its paint */
+.themed.marked-host.pl-project.pj-name { padding: 0 0.3rem; border-radius: 6px; }
 
 .pl-everything { display: flex; grid-column: 1 / -1; align-items: center; justify-content: center; width: 100%;
   min-height: 58px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--accent); color: #fff;
@@ -6880,7 +6882,7 @@ button.pl-everything { cursor: pointer; }
 }
 
 /* a small highlighted thing is solid too, so that what runs out of it is its own paint */
-.themed.marked-host:is(.tag, .chip, .pj-name) {
+.themed.marked-host:is(.tag, .chip, .pj-name, .cp-project, .pl-pick) {
   --flow-fill: var(--p-fill);
   --flow-ink: var(--p-on);
   overflow: visible;
@@ -6895,8 +6897,14 @@ button.pl-everything { cursor: pointer; }
 }
 
 /* a chosen filter chip that is highlighted is solid either way: a ring says that it is chosen */
-.themed.chip.marked-host[aria-pressed="true"] {
+.themed.chip.marked-host[aria-pressed="true"],
+.themed.cp-project.marked-host[data-on="true"] {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--p);
+}
+
+/* on a highlighted colour chip's solid paint the eye and a struck name take its ink */
+.cp-project.marked-host :is(.cp-eye, .cp-name) {
+  color: inherit;
 }
 
 /* what hangs out goes over the next thing's edge, not under it */
@@ -8388,4 +8396,33 @@ span.pr-chip[data-marked="true"] {
 .fe-small:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+/* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
+
+/* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
+:root[data-turn]::view-transition-group(*),
+:root[data-turn]::view-transition-old(*),
+:root[data-turn]::view-transition-new(*) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* draining to dark, the light picture of before lies on top */
+:root[data-turn="dark"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+/* the new look is complete inside the paint from the first frame on */
+:root[data-turn] body * {
+  transition: none !important;
+}
+
+/* the switch stays live above the paint: its knob answers the press at once */
+:root[data-turn] .nav-item--theme .sw-track {
+  view-transition-name: theme-knob;
+}
+
+:root[data-turn]::view-transition-old(theme-knob) {
+  display: none;
 }
