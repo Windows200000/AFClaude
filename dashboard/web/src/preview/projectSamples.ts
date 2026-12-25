@@ -109,7 +109,7 @@ const BACKUPS: ProjectInfo = {
   reports: [report("photos-copy", "Where the second copies are", 14, "All on the second disk, sorted by year.")],
   background: {
     steps: ["List the new photos", "Look for each one in the copy", "Report the missing ones"],
-    schedule: "Every Monday night", nextAt: "2027-03-22T23:00:00+01:00", latestAfterDays: 10,
+    schedule: { days: ["mon"], every: 1 }, nextAt: "2027-03-22T23:00:00+01:00", latestAfterDays: 10,
     last: { at: ago(2 * DAY), ok: true, text: "212 new photos, all of them copied." },
   },
 };
@@ -132,7 +132,7 @@ const SELF: ProjectInfo = {
   decisions: 31, lately: lately("self", 5, ["Two small fixes, nothing to ask"]),
   background: {
     steps: ["Read what went wrong lately", "Fix what can be fixed", "Ask you about the rest"],
-    schedule: "Every second week", nextAt: "2027-03-26T23:00:00+01:00", latestAfterDays: 21,
+    schedule: { days: ["fri"], every: 2 }, nextAt: "2027-03-26T23:00:00+01:00", latestAfterDays: 21,
     last: { at: ago(5 * DAY), ok: true, text: "Two small fixes, nothing to ask." },
   },
 };

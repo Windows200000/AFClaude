@@ -23,8 +23,8 @@ export interface ProjectsProps {
   readonly open: string | null;
   /** A link to a project (by id), to the new form (`NEW_PATH`) or to the list (null). */
   readonly link: (to: string | null) => LinkProps;
-  /** A link to another page of the app. */
-  readonly page: (name: "colors" | "decisions" | "people") => LinkProps;
+  /** A link to another page of the app; `at` opens one project there (D-555). */
+  readonly page: (name: "colors" | "decisions" | "people", at?: string) => LinkProps;
   /** Goes to the new project's page. */
   readonly onCreated: (id: string) => void;
   readonly actions: ProjectsActions;

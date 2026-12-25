@@ -13,9 +13,10 @@ import { note } from "./explain.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { PhaseTile, Subtasks } from "./overview.ts";
 import { Age, Field, themed, WhenText, type Clock } from "./parts.ts";
+import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
 import { Editable } from "./projectEdit.ts";
 import { standing, workingLine } from "./projectParts.ts";
-import { mayManage, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
+import { mayManage, scheduleWords, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
   type Report } from "./projectTypes.ts";
 import type { LinkProps, ProjectsProps } from "./projects.ts";
 import { Block, BlockButton, Blocks, openOut } from "./shapes.ts";
@@ -142,6 +143,7 @@ function Flow(props: PageProps & { readonly background: Background }) {
   const { steps, schedule, nextAt, last, latestAfterDays } = background;
   const clock = clockOf(data);
   const next = schedule === null || nextAt === null || project.paused ? null : nextAt;
+  const nights = schedule === null ? null : scheduleWords(schedule);
   const waits = latestAfterDays === null ? ""
     : ` More important work may go first, but for ${latestAfterDays} days at most.`;
   return h("section", { className: "pp-flow" }, [
@@ -149,11 +151,11 @@ function Flow(props: PageProps & { readonly background: Background }) {
       h(Tooltip, { text: `Step ${index + 1} of ${steps.length}, done in this order each time.`,
         children: [h("b", null, String(index + 1)), h("span", null, step)] })))),
     note("p", schedule === null ? "It never starts by itself: only when somebody presses Run."
-      : `${schedule}${next === null ? "" : `, next ${formatFull(next, data.timeZone)}`}.${waits}`,
+      : `${nights}${next === null ? "" : `, next ${formatFull(next, data.timeZone)}`}.${waits}`,
     { className: "pp-next" }, [
       h("strong", null, next !== null ? h(WhenText, { at: next, clock })
         : schedule === null ? "On press" : "Paused"),
-      h("span", null, schedule ?? "Runs when you press Run"),
+      h("span", null, nights ?? "Runs when you press Run"),
     ]),
     last !== null && !last.ok ? null : note("p", say`How the last ${kw("run", "run")} went.`, { className: "pp-last" }, last === null
       ? "It has not run yet."
@@ -296,7 +298,9 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   const id = useId();
   const manage = mayManage(data, project);
   const fixed = !manage || project.builtIn;
-  const line = manage ? "Name, purpose, colour, people" : "Purpose and colour";
+  const flow = manage && project.background !== null ? project.background : null;
+  const line = !manage ? "Purpose and colour"
+    : flow === null ? "Name, purpose, colour, people" : "When it runs, steps, name, colour, people";
   const link = (to: "colors" | "people", label: string, tip: string): ComponentChildren => h(Tooltip, {
     text: tip, control: true, children: h("a", { className: "button button--quiet", ...page(to) }, label),
   });
@@ -322,6 +326,10 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
           multiline: true, tip: "The goal AFClaude works towards. A change is told to Claude once.",
           button: "Edit", placeholder: "What is it for?", onSave: (about) => actions.describe(project.id, about),
         }),
+      flow === null ? null : h(WhenItRuns, { key: "when", value: flow.schedule,
+        onChange: (schedule) => actions.setSchedule(project.id, schedule) }),
+      flow === null ? null : h(StepsEditor, { key: "steps", steps: flow.steps, keep: 1,
+        onChange: (steps) => actions.setSteps(project.id, steps) }),
       h("div", { key: "links", className: "pp-links" }, [
         h("span", { className: "pp-swatch", role: "img", "aria-label": `Colour: ${colorName(project.color)}` }),
         manage ? link("colors", "Change colour", "Opens the colour picker.") : null,
@@ -341,7 +349,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
     h(Head, props),
     h(Conversation, props),
     project.background === null ? h(Plan, props) : h(Flow, { ...props, background: project.background }),
-    h(Tiles, { ...props, decisions: page("decisions") }),
+    h(Tiles, { ...props, decisions: page("decisions", project.id) }),
     h(Settings, props),
   ]);
 }

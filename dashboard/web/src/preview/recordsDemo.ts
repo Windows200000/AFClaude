@@ -5,7 +5,7 @@ import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/d
 import { headline, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { Notes } from "../views/notes.ts";
-import { mayConfirm, type HomeData, type Message } from "../views/types.ts";
+import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
 import { decisionSample, notesSample, typoFix, type DecisionState, type NotesState } from "./recordSamples.ts";
 
 export interface Held {
@@ -145,6 +145,9 @@ export function applyRecord(held: Held, action: RecordAction): Held {
 }
 
 export function DecisionsDemo(props: { readonly state: DecisionState;
+  readonly open?: string | null; readonly onShow?: (key: string | null) => void;
+  /** The Projects page's projects: those the sample of decisions doesn't know have none yet. */
+  readonly also?: readonly Project[];
   readonly marked?: ReadonlySet<string> }) {
   const [held, setHeld] = useState<Held>(() => ({ data: decisionSample(props.state), before: null }));
   const act = (action: RecordAction): void => setHeld((current) => applyRecord(current, action));
@@ -170,7 +173,11 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
     takeAll: () => act({ kind: "takeAll" }),
     undo: () => act({ kind: "undo" }),
   };
-  return h(Decisions, { data: held.data, actions,
+  const listed = new Set(held.data.projects.map((project) => project.id));
+  const data = { ...held.data, projects: [...held.data.projects,
+    ...(props.also ?? []).filter((project) => !listed.has(project.id))] };
+  return h(Decisions, { data, actions,
+    ...(props.onShow === undefined ? {} : { open: props.open ?? null, onShow: props.onShow }),
     ...(props.marked === undefined ? {} : { marked: props.marked }) });
 }
 

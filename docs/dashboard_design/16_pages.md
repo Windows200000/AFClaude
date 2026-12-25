@@ -93,8 +93,9 @@ REPEATING
 - **Opens:** the four tiles open below their row, one at a time. *Lately*: what was done, newest first, five and then
   more. *Goals*: done ones filled. *Reports*: titles that open in
   place, all the project's documents included (D-084).
-  *Decisions* goes to its Decisions page. *Suggestions* is a fifth tile while its agents' proposals wait. A last line,
-  "Name, purpose, colour, people", opens the settings.
+  *Decisions* goes to the Decisions page with this project open (D-555). *Suggestions* is a fifth tile while its agents' proposals wait. A last line,
+  "Name, purpose, colour, people", opens the settings; a repeating project's also holds when it runs (regularly on
+  chosen nights, or only on a press; D-487) and its steps, the same two controls as when it is made.
 - **Repeating project:** the flow's steps as tiles, the next time as a large number, the last result in one line, Run.
 - **Moves:** the block arrives from the list; a tile's content flows out of the tile.
 - **Dropped:** the description on top, Rename, Edit and colour code as links (all in the last line).
@@ -157,6 +158,7 @@ Decisions [New] [Fix typos]
   Undo, until the chat is closed. Viewers only read.
 - **Fix typos:** entries with a correction show the wrong word crossed out with the right one above it, and "Take it" and
   "Keep mine"; the others step aside. While it runs, each block counts up. At the end "Take all that are left".
+- **Address:** holds the open project (`/decisions/<id>`), so reload and Back keep it (D-555).
 - **Opens:** how it read before, from "changed 2d ago" in the quiet line; linked decisions from their names there. At
   1280 px names left, entries right.
 - **Moves:** paint runs from the block closed to the one opened.

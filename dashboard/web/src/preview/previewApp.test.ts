@@ -8,6 +8,7 @@ import { hashEnv, type HashWindow } from "./hashEnv.ts";
 import { applyAction } from "./previewActions.ts";
 import { PreviewApp, PreviewBanner, shellState } from "./previewApp.ts";
 import { sample, SCENARIOS } from "./samples.ts";
+import { browser, mount } from "../testing/mount.ts";
 
 /** A window served from a sub-folder: the path says nothing, the fragment holds the view. */
 function fakeWindow(hash: string) {
@@ -124,4 +125,11 @@ test("colours have their own tab: nothing of them is left under General, and set
   assert.ok(!page("#/settings/general").includes('value="minimal"'));
   // the preview's own bar leads there
   assert.match(colours, /href="#\/settings\/colours"[^>]*>Colours</);
+});
+
+test("from a project, Decisions opens at that project, and the address keeps it (D-555)", () => {
+  assert.match(render(h(PreviewApp, { env: browser("/queue/garden").env })), /href="\/decisions\/garden"/);
+  const open = mount(h(PreviewApp, { env: browser("/decisions/garden").env })).root.all()
+    .filter((node) => node.localName === "button" && node.getAttribute("aria-expanded") === "true");
+  assert.ok(open.some((node) => node.getAttribute("aria-label") === "Garden planner"));
 });

@@ -179,13 +179,18 @@ function Entries(props: Listing & { readonly decisions: readonly Decision[] }) {
 }
 
 export function Decisions(props: { readonly data: DecisionsData; readonly actions: DecisionsActions;
-  /** Open at the start (tests, the preview): a project's key, `FOR_ALL` for the common ones. */
+  /** Open at the start where the address does not say (tests). */
   readonly start?: string;
+  /** The open project's key (`FOR_ALL` for the common ones) where the address holds it, and how to open
+   * another (D-555). Without them the page holds it itself. */
+  readonly open?: string | null;
+  readonly onShow?: (key: string | null) => void;
   /** Ids of the highlighted projects (D-503). */
   readonly marked?: ReadonlySet<string> }) {
   const { data, actions } = props;
   const [text, setText] = useState("");
-  const [project, setProject] = useState<string | null>(props.start ?? null);
+  const [held, setProject] = useState<string | null>(props.start ?? null);
+  const project = props.onShow === undefined ? held : props.open ?? null;
   const [changing, setChanging] = useState<number | null>(null);
   /** The box for a new decision is open. */
   const [adding, setAdding] = useState(false);
@@ -199,6 +204,15 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     going.current = null;
     entry?.scrollIntoView?.({ block: "center" });
   });
+  // one opened by the address (a link, Back, a reload) may stand below the fold: it is brought up
+  const pressed = useRef<string | null>(null);
+  const opened = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (project === null || pressed.current === project) return undefined;
+    // after the paint the press on the way here has set going
+    const timer = setTimeout(() => opened.current?.previousElementSibling?.scrollIntoView?.({ block: "start" }), 0);
+    return () => clearTimeout(timer);
+  }, [project]);
   const closeChat = (): void => {
     if (changing !== null) actions.close(changing);
     setChanging(null);
@@ -211,7 +225,9 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const show = (key: string | null): void => {
     closeChat();
     setAdding(false);
+    pressed.current = key;
     setProject(key);
+    props.onShow?.(key);
   };
   const go = (id: number): void => {
     const found = data.decisions.find((decision) => decision.id === id);
@@ -276,7 +292,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     // with corrections to take, the others step aside
     const taken = data.done?.what === "taken" ? data.done.decision?.id : undefined;
     const withFix = busy ? [] : all.filter((decision) => data.fixes[decision.id] !== undefined || decision.id === taken);
-    return h("div", { key: "panel", ...themed("dec-panel", item) }, [
+    return h("div", { key: "panel", ref: found === null ? opened : undefined, ...themed("dec-panel", item) }, [
       adding && mayAdd(data, item === null ? null : item.id) ? box(item) : null,
       all.length === 0 ? h("p", { key: "empty", className: "empty" }, "Nothing decided yet.") : null,
       h(Entries, { ...listing, key: `list ${key}`, decisions: withFix.length > 0 ? withFix : all }),
