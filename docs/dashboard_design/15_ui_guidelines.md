@@ -57,6 +57,11 @@ screen can say what it is for.
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way.
+- M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the
+  bubble in 450 to 700 ms by size, slow at the end, the words readable by half the way; it goes back in 300 to 400 ms;
+  to a neighbour it flows over; a broken-off movement goes on from where the paint is. Only clip-path and opacity
+  move, one outline computed ahead (`components/liquid.ts`). A held finger's unrest does not move it; shaking
+  bursts it (T7).
 - M7. Movement never delays anything: the state counts at once, the page is changed first and then shown changing.
   A new menu can be pressed from its first frame.
 - M8. Nothing moves the layout under the reader: lines that fill in later have their room already. Nothing loops.

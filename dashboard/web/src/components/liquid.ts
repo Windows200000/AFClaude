@@ -125,17 +125,44 @@ export function oozeOutline(p: number, { from, bubble }: Ends): Outline {
 export const boxOutline = (bubble: Box): Outline =>
   oozeOutline(1, { bubble, from: { left: bubble.left + bubble.width / 2, top: bubble.top - 1, width: 0, height: 0 } });
 
-/** From one outline to another, the places nearest the goal first: it flows over, stretching. */
+const centre = (outline: Outline): Point => ({ x: outline.reduce((sum, at) => sum + at.x, 0) / outline.length,
+  y: outline.reduce((sum, at) => sum + at.y, 0) / outline.length });
+
+/** From one outline to another, the places nearest the goal first: it flows over as a drop with a tail. */
 export function flowOutline(from: Outline, to: Outline, t: number): Outline {
-  const goal = { x: to.reduce((sum, at) => sum + at.x, 0) / to.length, y: to.reduce((sum, at) => sum + at.y, 0) / to.length };
+  const [start, goal] = [centre(from), centre(to)];
   const far = from.map((at) => Math.hypot(at.x - goal.x, at.y - goal.y));
   const least = Math.min(...far);
   const range = Math.max(1, Math.max(...far) - least);
-  return to.map((at, index) => {
-    const late = 0.3 * (far[index]! - least) / range;
-    const by = out(span(t, late, late + 0.7));
+  let outline = to.map((at, index) => {
+    const late = 0.2 * (far[index]! - least) / range;
+    const by = smooth(span(t, late, late + 0.8));
     return { x: lerp(from[index]!.x, at.x, by), y: lerp(from[index]!.y, at.y, by) };
   });
+  // none of it at either end; in between it gathers into a drop that drags a tail behind, then spreads again
+  const under = Math.sin(clamp(t) * Math.PI);
+  const [ax, ay] = [goal.x - start.x, goal.y - start.y];
+  const far2 = Math.hypot(ax, ay);
+  if (far2 > 20) {
+    const middle = centre(outline);
+    outline = outline.map((at) => {
+      const [dx, dy] = [at.x - middle.x, at.y - middle.y];
+      const length = Math.max(1, Math.hypot(dx, dy));
+      const behind = Math.max(0, -(dx * ax + dy * ay) / (length * far2));
+      const radius = Math.min(length, 24 + Math.min(70, far2 * 0.3) * behind ** 4);
+      const by = under;
+      return { x: lerp(at.x, middle.x + dx / length * radius, by), y: lerp(at.y, middle.y + dy / length * radius, by) };
+    });
+  }
+  for (let pass = 0; pass < 6; pass += 1) {
+    const count = outline.length;
+    outline = outline.map((at, index) => {
+      const [before, after] = [outline[(index + count - 1) % count]!, outline[(index + 1) % count]!];
+      return { x: lerp(at.x, (before.x + 2 * at.x + after.x) / 4, under),
+        y: lerp(at.y, (before.y + 2 * at.y + after.y) / 4, under) };
+    });
+  }
+  return outline;
 }
 
 /** One movement: the outline and how much of the two sheets covers the bubble, by the share of its time. */

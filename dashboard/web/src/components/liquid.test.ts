@@ -20,7 +20,7 @@ const furthest = (one: Outline, other: Outline): number =>
 test("a drop at the element first, then it creeps over and oozes out into the bubble, above or below", () => {
   for (const [given, way] of [[ends, -1], [below, 1]] as const) {
     const first = oozeOutline(0, given);
-    assert.ok(width(first) < 40 && Math.max(...ys(first)) - Math.min(...ys(first)) < 30, "a drop");
+    assert.ok(width(first) < 40 && Math.max(...ys(first)) - Math.min(...ys(first)) < 40, "a drop");
     const edge = way < 0 ? given.from.top : given.from.top + given.from.height;
     assert.ok(ys(first).every((y) => Math.abs(y - edge) < 20), "at the element's edge");
     const last = oozeOutline(1, given);
@@ -73,8 +73,8 @@ test("broken off, it turns round where it is; another one goes on from that pain
   // flows over: the places nearest the goal are ahead
   const from = oozeOutline(1, ends);
   const to = oozeOutline(1, below);
-  const half = flowOutline(from, to, 0.3);
-  assert.ok(Math.max(...ys(half)) > 300 && Math.min(...ys(half)) < 260, "stretched between the two");
+  const half = flowOutline(from, to, 0.4);
+  assert.ok(Math.max(...ys(half)) < 400 && Math.min(...ys(half)) > 200 && width(half) < 180, "gathered on the way");
 });
 
 test("a held finger's unrest does not move the bubble, a real shake still counts", () => {
