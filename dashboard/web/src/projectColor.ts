@@ -35,11 +35,16 @@ function readable(shade: string, mode: Mode): string {
   return candidate;
 }
 
+/** `projectVars` of the colours seen: every render of the page asks for every project's. */
+const varsOf = new Map<string, Readonly<Record<`--${string}`, string>>>();
+
 /** The custom properties that make an element the project's, per look: the shade for fills and large areas
  * with black or white to write on it, the one for lines and edges, and the text one. styles.css `.themed` picks
  * the look's. Set through Preact's `style` object, which goes through the CSSOM: the CSP's style-src 'self'
  * refuses a `style` attribute in the markup, not this. */
 export function projectVars(color: string): Readonly<Record<`--${string}`, string>> {
+  const known = varsOf.get(color);
+  if (known !== undefined) return known;
   const of = (mode: Mode): Record<`--${string}`, string> => {
     const { fill, line } = shown(color, mode);
     return {
@@ -49,7 +54,11 @@ export function projectVars(color: string): Readonly<Record<`--${string}`, strin
       [`--p-ink-${mode}`]: readable(line, mode),
     };
   };
-  return { ...of("dark"), ...of("light") };
+  const vars = { ...of("dark"), ...of("light") };
+  // the colours of a drag in the picker are all different: not kept for ever
+  if (varsOf.size > 200) varsOf.clear();
+  varsOf.set(color, vars);
+  return vars;
 }
 
 /** A word for any colour, for the tooltips: the picker allows any. */
