@@ -58,11 +58,13 @@ interface Ctx {
   readonly ask: (change: Change | null) => void;
 }
 
+/** `open`: for a button that opens a question below, whether it is open; it then stays filled. */
 function Press(props: { readonly label: string; readonly tip: Text; readonly quiet?: boolean; readonly busy?: boolean;
-  readonly onPress: () => void }) {
+  readonly open?: boolean; readonly onPress: () => void }) {
   return h(Tooltip, { control: true, text: props.tip, children: h("button", { type: "button",
     className: props.quiet === false ? "button" : "button button--quiet",
     "aria-disabled": props.busy === true ? "true" : undefined,
+    ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     onClick: () => { if (props.busy !== true) props.onPress(); } }, props.label) });
 }
 
@@ -175,6 +177,12 @@ function toggle(ctx: Ctx, id: string, spot: string): void {
   ctx.show(shown ? null : { id, spot });
 }
 
+/** A button that asks before a change: `open` while its question stands; a second press takes it back. */
+function asker(ctx: Ctx, change: Change): { readonly open: boolean; readonly onPress: () => void } {
+  const open = ctx.asking !== null && ctx.asking.kind === change.kind && subject(ctx.asking) === subject(change);
+  return { open, onPress: () => ctx.ask(open ? null : change) };
+}
+
 /** Said before somebody gets a way into the server through a project's chats (D-455). */
 const IntoServer = (props: { readonly who: readonly string[]; readonly projects: string }) =>
   note("p", PLACE_MEANS.server, { className: "pl-warn pl-into", role: "alert" },
@@ -271,7 +279,7 @@ function OwnerPart(props: { readonly ctx: Ctx; readonly member: Member }) {
     busy: ctx.data.job?.state === "running",
     tip: member.owner ? "Only the project roles count then. You read what happens first."
       : `${ROLE_MEANS.owner} You read what happens first.`,
-    onPress: () => ctx.ask({ kind: "owner", who: member.id, to: !member.owner }) }));
+    ...asker(ctx, { kind: "owner", who: member.id, to: !member.owner }) }));
 }
 
 function Rename(props: { readonly ctx: Ctx; readonly member: Member }) {
@@ -306,14 +314,14 @@ function Own(props: { readonly ctx: Ctx; readonly member: Member }) {
     h(OwnerPart, { ctx, member }),
     h("div", { className: "pl-buttons" }, computer ? [
       h(Press, { label: "New key", tip: "For a lost or copied key, or a cloned machine. You read what happens first.",
-        onPress: () => ctx.ask({ kind: "token", who: member.id }) }),
+        ...asker(ctx, { kind: "token", who: member.id }) }),
       h(Press, { label: "Revoke", tip: "Shuts this computer out. You read what happens first.",
-        onPress: () => ctx.ask({ kind: "revoke", who: member.id }) }),
+        ...asker(ctx, { kind: "revoke", who: member.id }) }),
     ] : [
       you ? null : h(Press, { label: "Reset sign-in", tip: "For someone locked out. Only a signed-in owner can, never a Claude chat.",
-        onPress: () => ctx.ask({ kind: "reset", who: member.id }) }),
+        ...asker(ctx, { kind: "reset", who: member.id }) }),
       removed !== null ? null : h(Press, { label: "Remove", tip: "Takes them off AFClaude. You read what happens first.",
-        onPress: () => ctx.ask({ kind: "remove", who: member.id }) }),
+        ...asker(ctx, { kind: "remove", who: member.id }) }),
     ]),
     computer || removed === null || (member.owner && removed === ownerBlock(data, member)) ? null
       : muted(removed, "So there is no button to remove them."),
@@ -379,7 +387,8 @@ function Row(props: { readonly ctx: Ctx; readonly member: Member }) {
       patches.push(h(Tooltip, { key: "+", control: true,
         text: "A project they have no part in yet. Press to add one.",
         children: h("button", { type: "button", className: "pl-patch pl-plus", "aria-label": `Add a project for ${member.name}`,
-          "aria-expanded": spot === "+" ? "true" : "false",
+          // with one project lacking it opens that one straight away
+          "aria-expanded": spot === "+" || (lacks.length === 1 && spot === lacks[0]!.id) ? "true" : "false",
           onClick: () => lacks.length === 1 ? toggle(ctx, member.id, lacks[0]!.id) : toggle(ctx, member.id, "+") },
         h("span", { className: "pl-area pl-area--plus" }, "+")) }));
       if (spot === "+") patches.push(h(Add, { key: "+-panel", ctx, member, projects: lacks }));
@@ -444,7 +453,7 @@ function InviteForm(props: { readonly ctx: Ctx }) {
       h(Tooltip, { control: true, text: "What you call them here, so you know whose link it is.",
         children: h("input", { type: "text", className: "pl-input", "aria-label": "Name", placeholder: "Their name",
           value: name, maxLength: 64, onInput: (event: Event) => setName((event.target as HTMLInputElement).value) }) }),
-      h("div", { className: "pl-choices", "data-one": "true", role: "group", "aria-label": "Owner" }, [
+      h("div", { className: "pl-choices pl-who-kind", "data-one": "true", role: "group", "aria-label": "Owner" }, [
         h(Choice, { label: "Projects", on: !owner, tip: "They get only what you choose per project.",
           onPress: () => setOwner(false) }),
         h(Choice, { label: "Owner", on: owner, tip: ROLE_MEANS.owner, onPress: () => setOwner(true) }),
@@ -478,7 +487,7 @@ function InviteRow(props: { readonly ctx: Ctx; readonly invite: Invite }) {
       h(Chip, { tone: "plain", tip: `The link works until ${formatFull(invite.until, ctx.clock.timeZone)}.`,
         children: "Invite open" }),
       h(Press, { label: "Take back", tip: "Makes the link stop working. You read what happens first.",
-        onPress: () => ctx.ask({ kind: "withdraw", invite: invite.id }) }),
+        ...asker(ctx, { kind: "withdraw", invite: invite.id }) }),
     ]),
     h("div", { className: "pl-patches" }, invite.owner
       ? note("span", ROLE_MEANS.owner, { className: "pl-everything" }, "Everything")
@@ -525,6 +534,7 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
     members.map((member) => h(Row, { key: member.id, ctx, member })));
   return page([
     head(owner ? { action: { label: "Invite", tip: "A one-time link lets a new person in. Press to open or close.",
+      open: inviting || invitation !== null,
       onPress: () => { if (invitation !== null) actions.dismiss(); setInviting(!inviting && invitation === null); } } }
       : { tip: "Who has a part in a project you manage. You can give and take Editor and Viewer there." }),
     data.job !== null && !placed(data, data.job.change) ? h(Outcome, { ctx, job: data.job }) : null,
@@ -541,7 +551,8 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
           "Computers")),
         h(Tooltip, { control: true, text: "Gives a one-time code and the command to run there. You read what happens first.",
           children: h("button", { type: "button", className: "head-button",
-            onClick: () => ask({ kind: "addComputer" }) }, "Add") }),
+            "aria-expanded": asking?.kind === "addComputer" ? "true" : "false",
+            onClick: () => ask(asking?.kind === "addComputer" ? null : { kind: "addComputer" }) }, "Add") }),
       ]),
       h(Below, { ctx, id: "computers", spot: "name" }),
       data.computers.length === 0 ? muted("None yet.", "A computer gets in with a one-time code.") : rows(data.computers),

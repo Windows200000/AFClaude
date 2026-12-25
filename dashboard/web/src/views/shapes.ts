@@ -180,6 +180,8 @@ export interface HeadAction {
   readonly tip: Text;
   readonly onPress?: (event: MouseEvent) => void;
   readonly link?: LinkTo;
+  /** Whether what it opens below is open; left out by a button that opens nothing there. */
+  readonly open?: boolean;
 }
 
 /** A page's heading, its New button beside it (D-507). Draw it on any page: it replaces the shell's plain one.
@@ -196,7 +198,8 @@ export function PageHead(props: { readonly title: string; readonly tip?: Text; r
     // a plain heading says itself (D-514): a tooltip only where there is something to tell
     h("h1", null, props.tip === undefined ? props.title : h(Tooltip, { text: props.tip, children: props.title })),
     action === undefined ? null : h(Tooltip, { text: action.tip, control: true, children: action.link === undefined
-      ? h("button", { type: "button", className: "head-button", onClick: action.onPress }, action.label)
+      ? h("button", { type: "button", className: "head-button", onClick: action.onPress,
+        ...(action.open === undefined ? {} : { "aria-expanded": action.open ? "true" : "false" }) }, action.label)
       : h("a", { className: "head-button", href: action.link.href, onClick: action.link.onClick,
         ...(action.link.external === true ? NEW_TAB : {}) }, action.label) }),
     props.children,
