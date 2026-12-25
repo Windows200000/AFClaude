@@ -3,6 +3,8 @@
 
 # runtime state and data (local only)
 data/
+# but the frontend's data adapters are source (docs/phase6c_plan.md §3.4)
+!dashboard/web/src/data/
 run/
 probe/
 keepalive_state.json

@@ -11,7 +11,7 @@ import { DEFAULT_PALETTE, projectsSeen, mayEditShared, rolesSeen, statusColors, 
   type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
 import { showSmear, showSplat } from "../motion.ts";
-import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
+import { href, resolve, watchedEnv, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { note } from "../views/explain.ts";
@@ -222,40 +222,6 @@ export interface PreviewAppProps {
   readonly scenario?: Scenario;
 }
 
-interface PreviewEnv extends NavigationEnv {
-  /** Goes to a page from outside the shell, which has its own router. */
-  go(path: string): void;
-}
-
-/** The env as the preview needs it: it hears every move, also the shell's own. */
-function watched(env: NavigationEnv, seen: (view: ViewName, path: string) => void): PreviewEnv {
-  const listeners = new Set<() => void>();
-  const moved = (): void => seen(resolve(env.pathname()), env.pathname());
-  return {
-    ...env,
-    pushState: (path) => {
-      env.pushState(path);
-      moved();
-    },
-    onPopState: (listener) => {
-      listeners.add(listener);
-      const stop = env.onPopState(() => {
-        moved();
-        listener();
-      });
-      return () => {
-        listeners.delete(listener);
-        stop();
-      };
-    },
-    go: (path) => {
-      env.pushState(path);
-      moved();
-      for (const listener of listeners) listener();
-    },
-  };
-}
-
 /** How long the preview takes to sort a message, so that the loading mark can be seen. */
 const SORT_MS = 1500;
 
@@ -268,7 +234,7 @@ const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZo
 export function PreviewApp(props: PreviewAppProps) {
   const [view, setView] = useState<ViewName>(() => resolve(props.env.pathname()));
   const [path, setPath] = useState(() => props.env.pathname());
-  const [env] = useState(() => watched(props.env, (next, at) => {
+  const [env] = useState(() => watchedEnv(props.env, (next, at) => {
     setView(next);
     setPath(at);
   }));

@@ -388,6 +388,10 @@ export interface PasswordChangeRequest {
   readonly new_password: string;
 }
 
+export interface PictureParams {
+  readonly id: number;
+}
+
 /**
  * A new set of recovery codes, only this once. The old ones work until this set is confirmed.
  */
@@ -556,6 +560,10 @@ export interface TimeZoneRequest {
 export interface TimeZoneResponse {
   readonly time_zone: string;
 }
+
+export const FILES = {
+  picture: { path: "/api/v1/pictures/{id}" },
+} as const;
 
 export const ENDPOINTS = {
   health: { method: "GET", path: "/api/v1/health", access: "public", role: null, idempotent: false },

@@ -250,6 +250,7 @@ if not SKIP:
     from dashboard.api_types import Model  # noqa: E402
     from dashboard.app import create_app  # noqa: E402
     from dashboard.auth import factors  # noqa: E402
+    from dashboard.pages.table import ENDPOINTS as PAGE_ENDPOINTS  # noqa: E402
     from dashboard.routes import ENDPOINTS, Endpoint, Principal, Reply, Session  # noqa: E402
     from dashboard.api_types import Params  # noqa: E402
 
@@ -558,12 +559,15 @@ class RoleMatrix(unittest.TestCase):
         return 200 if p.kind == "person" and routes.role_allows(p.role, ep.role) else 403
 
     def test_matrix(self):
-        self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session"},
+        # the pages' endpoints declare their roles in their own test_dashboard_page_* (§3.4), the others here
+        self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session" and e not in PAGE_ENDPOINTS},
                          {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in",
                           **dict.fromkeys(OWN_SIGN_IN, "signed_in"),
                           "auth_oidc_settings": "owner", "auth_oidc_settings_save": "owner"})
         for ep in ENDPOINTS + EXTRA:
             if ep.name in BODY_WRITES:          # writes with a body: the login, setup and machine registration tests
+                continue
+            if "{" in ep.path:                  # an item's id in the path: the page's test_dashboard_page_*
                 continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
@@ -644,6 +648,8 @@ class RealRows(DbCase):
 
     def test_route_by_role_matrix(self):
         for ep in self.ENDPOINTS_UNDER_TEST:
+            if "{" in ep.path:                                          # an item's id in the path, and its
+                continue                                                # project: the page's test_dashboard_page_*
             if ep.name.startswith("auth_") or ep.name in BODY_WRITES:   # a body, and sign-out ends the session:
                 continue                                                # the login, setup and machine registration tests
             for who in (*self.users, "nobody"):

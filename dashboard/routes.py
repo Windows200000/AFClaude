@@ -48,7 +48,7 @@ import actions
 import store
 from dashboard import account, login, machines, oidc_login, registration, setup, stepup, webauthn
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
-                                 AppConfirmRequest, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
+                                 AppConfirmRequest, BytesReply, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
                                  MeUser, Model, OidcBeginRequest, OidcBeginResponse, OidcInfoResponse,
                                  OidcSettingsRequest, OidcSettingsResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
@@ -62,7 +62,7 @@ from dashboard.api_types import (CreationOptions, PasskeyRegisteredResponse, Pas
                                  PasskeysResponse, RequestOptions,
                                  SetupPasskeyBeginRequest, SetupPasskeyBeginResponse, SetupPasskeyResponse)
 from dashboard.errors import ApiError, error_response, internal
-from dashboard.security import WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
+from dashboard.security import CACHE_PRIVATE, WRITE_METHODS, PublicUrl, csrf_guard, pre_session_ok, read_body, write_guard
 
 if TYPE_CHECKING:
     from dashboard.credentials import PasswordRef
@@ -347,6 +347,10 @@ class Endpoint:
             raise ValueError(f"{self.name}: a {self.method} takes no body and no idempotency key")
         if not self.statuses or any(not 200 <= s <= 299 and s != 503 for s in self.statuses):
             raise ValueError(f"{self.name}: statuses must be 2xx (or 503 for health-like reads)")
+        if issubclass(self.response, BytesReply) and not (self.method == "GET" and self.access == "session"
+                                                          and self.response.media_types
+                                                          and self.response.max_bytes > 0):
+            raise ValueError(f"{self.name}: bytes are answered by a session GET only, with its media types and cap")
         fields = self.params.model_fields if self.params is not None else {}
         for name in PATH_PARAM_RE.findall(self.path):
             if not PARAM_NAME_RE.fullmatch(name):
@@ -523,6 +527,8 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     if type(reply.model) is not ep.response or reply.status not in ep.statuses:
         raise RuntimeError(f"{ep.name} returned a {type(reply.model).__name__} with status {reply.status}, "
                            f"declared {ep.response.__name__} with {ep.statuses}")
+    if isinstance(reply.model, BytesReply):
+        return _bytes_response(ep, reply, reply.model)
     out = reply.model.model_dump_json().encode("utf-8")
     if len(out) > RESPONSE_MAX:
         raise RuntimeError(f"{ep.name} answered {len(out)} bytes, over RESPONSE_MAX: it must page")
@@ -530,6 +536,16 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     for cookie in reply.cookies:
         response.headers.append("Set-Cookie", cookie)
     return response
+
+
+def _bytes_response(ep: Endpoint, reply: Reply, body: BytesReply) -> Response:
+    """Not JSON: the type the handler names (one of the model's; nosniff is on every response), kept by the
+    reader's browser only, and only for the session that fetched it."""
+    if body.mime not in body.media_types or len(body.data) > body.max_bytes or reply.cookies:
+        raise RuntimeError(f"{ep.name} answered {len(body.data)} bytes of {body.mime!r}: not a type or size "
+                           f"of {type(body).__name__}, or with a cookie")
+    return Response(body.data, status_code=reply.status, media_type=body.mime,
+                    headers={"cache-control": CACHE_PRIVATE.decode(), "vary": "Cookie"})
 
 
 def _report_db_error(name: str, ctx: AppContext, e: store.DBError) -> None:
@@ -549,7 +565,8 @@ def _report_db_error(name: str, ctx: AppContext, e: store.DBError) -> None:
 
 
 def endpoint_app(ep: Endpoint, ctx: AppContext) -> Callable[[Request], Awaitable[Response]]:
-    """The Starlette endpoint of `ep`: every outcome is a JSON response (§8's error shape for errors)."""
+    """The Starlette endpoint of `ep`: every outcome is a JSON response (§8's error shape for errors), but a
+    BytesReply's bytes."""
     async def run(request: Request) -> Response:
         try:
             return await _dispatch(ep, ctx, request)
@@ -1210,3 +1227,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("account_devices_forget_all", "POST", "/api/v1/account/devices/forget-all", "session", None,
              RemovedResponse, account_devices_forget_all, "Forget all your remembered devices.", role="signed_in"),
 )
+
+# last: the pages (docs/phase6c_plan.md §3.4) use the names above
+from dashboard.pages.table import ENDPOINTS as _PAGE_ENDPOINTS  # noqa: E402
+
+ENDPOINTS += _PAGE_ENDPOINTS

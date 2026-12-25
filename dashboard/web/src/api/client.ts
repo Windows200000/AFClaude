@@ -165,9 +165,29 @@ export class RequestCore {
   }
 }
 
+/** The path and query parameters of an endpoint that takes some (docs/phase6c_plan.md §3.2), after its body. */
+type ParamsOf<N extends EndpointName> = EndpointTypes[N]["params"] extends null ? []
+  : [params: EndpointTypes[N]["params"]];
+
 export type ApiClient = {
-  readonly [N in EndpointName]: (request: EndpointTypes[N]["request"]) => Promise<ApiResult<EndpointTypes[N]["response"]>>;
+  readonly [N in EndpointName]: (request: EndpointTypes[N]["request"], ...params: ParamsOf<N>) =>
+    Promise<ApiResult<EndpointTypes[N]["response"]>>;
 };
+
+/** `path` with its placeholders filled from `params` and the other ones as its query; left out or null:
+ * not sent. A placeholder without a value is a bug. */
+export function address(path: string, params: object): string {
+  const query = new URLSearchParams();
+  let out = path;
+  for (const [name, value] of Object.entries(params)) {
+    if (value === null || value === undefined) continue;
+    if (out.includes(`{${name}}`)) out = out.replace(`{${name}}`, encodeURIComponent(String(value)));
+    else query.set(name, String(value));
+  }
+  if (out.includes("{")) throw new Error(`no value for a part of ${path}`);
+  const asked = query.toString();
+  return asked === "" ? out : `${out}?${asked}`;
+}
 
 export interface Client {
   readonly api: ApiClient;
@@ -187,8 +207,9 @@ export interface Client {
 export function clientFromCore(core: RequestCore): ApiClient {
   const entries = (Object.keys(ENDPOINTS) as EndpointName[]).map((name) => {
     const endpoint = ENDPOINTS[name];
-    const call = (request: EndpointTypes[typeof name]["request"]): Promise<ApiResult<EndpointTypes[typeof name]["response"]>> =>
-      core.send(endpoint.method, endpoint.path, request as JsonValue | null,
+    const call = (request: EndpointTypes[typeof name]["request"], params: object = {}):
+        Promise<ApiResult<EndpointTypes[typeof name]["response"]>> =>
+      core.send(endpoint.method, address(endpoint.path, params), request as JsonValue | null,
         { idempotent: endpoint.idempotent, alone: ALONE.has(name) });
     return [name, call] as const;
   });

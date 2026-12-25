@@ -1508,7 +1508,11 @@ COLUMNS = {
     # phase 6b P2: the random WebAuthn user handle (PASSKEY_SCHEMA); init() fills the rows that lack one
     "users": [("webauthn_handle", "BLOB")],
     "projects": [("manager_session", "TEXT"), VERSION_COL,
-                 ("manager_model", "TEXT"), ("manager_effort", "TEXT")],   # D-260: manager_launch.py
+                 ("manager_model", "TEXT"), ("manager_effort", "TEXT"),   # D-260: manager_launch.py
+                 # D-457: the project's own colour as "#rrggbb"; NULL until one is chosen (the page then shows a
+                 # fixed palette by project id). The column checks it for every writer
+                 ("color", "TEXT CHECK (color IS NULL OR color GLOB "
+                           "'#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')")],
     "sessions": [],
     "limit_hits": [],
     # D-213: stage_eta.py. Phase 4b Q3: a question's answer choices (options: a JSON list of short strings,

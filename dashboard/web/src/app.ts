@@ -6,7 +6,10 @@ import { AccountPage, type ConfirmStepUp } from "./accountPage.ts";
 import type { Client } from "./api/client.ts";
 import { announceStepUp, browserStepUpEnv, StepUp, type StepUpEnv } from "./auth/stepup.ts";
 import { browserCredentials, type CredentialSource } from "./auth/webauthn.ts";
-import { href, resolve, STEP_UP_DONE_PATH, type NavigationEnv } from "./router.ts";
+import { SCREENS, shellViews, type Screens } from "./data/index.ts";
+import { browserLive, type LiveEnv } from "./data/load.ts";
+import type { ScreenContext } from "./data/screen.ts";
+import { href, resolve, STEP_UP_DONE_PATH, watchedEnv, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
@@ -173,13 +176,15 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
   readonly role: Role; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
-  readonly state: Extract<SessionState, { readonly step: "signed_in" }> }) {
+  readonly state: Extract<SessionState, { readonly step: "signed_in" }>; readonly screens: Screens;
+  readonly live: LiveEnv }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   // closed while it can't be saved: asked again the next time the page is opened
   const [dismissed, setDismissed] = useState(false);
   const save = (zone: string): void => void props.session.saveTimeZone(zone);
-  const [env] = useState(() => signedInEnv(props.env));
+  const [path, setPath] = useState(() => signedInEnv(props.env).pathname());
+  const [env] = useState(() => watchedEnv(signedInEnv(props.env), (_view, at) => setPath(at)));
   // one for every page: two changes that need it share its dialog
   const [stepUp] = useState(() => new StepUp(props.client, user.id, props.credentials, props.stepUpEnv,
     () => void props.session.load(), (me) => props.session.read(me)));
@@ -189,8 +194,25 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   useEffect(() => {
     if (props.env.pathname() === href("login")) props.env.replaceState(href("inbox"));
   }, []);
+  const ctx: ScreenContext = {
+    client: props.client, user, role: props.role, timeZone: time_zone, live: props.live, path,
+    link: (to) => ({
+      href: env.href === undefined ? to : env.href(to),
+      onClick: (event: MouseEvent) => {
+        // a modified or middle click opens the link the browser's way (new tab)
+        if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        env.go(to);
+      },
+    }),
+    go: env.go,
+    onSignedOut: () => void props.session.load(),
+  };
+  // the same hook on every render: which one is fixed with the screens
+  const useShell = props.screens.shell ?? (() => ({ ...PLACEHOLDER_STATE, role: props.role }));
+  const shell = useShell(ctx);
   return h(Fragment, null, [
-    h(Shell, { env, state: { ...PLACEHOLDER_STATE, role: props.role },
+    h(Shell, { env, state: shell, ...shellViews(props.screens, ctx),
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
         credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
@@ -237,7 +259,9 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   /** A test's authenticator; absent: the browser's, where it has one. */
   readonly credentials?: CredentialSource | null;
   /** A test's window and channel; absent: the browser's. */
-  readonly stepUpEnv?: StepUpEnv }) {
+  readonly stepUpEnv?: StepUpEnv;
+  /** A test's pages and tab; absent: the app's own (data/index.ts) and the browser's. */
+  readonly screens?: Screens; readonly live?: LiveEnv }) {
   const [credentials] = useState(() => props.credentials === undefined ? browserCredentials() : props.credentials);
   const [stepUpEnv] = useState(() => props.stepUpEnv ?? browserStepUpEnv());
   // read before the sign-in takes the address's error for itself
@@ -283,7 +307,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     }
     // another person in this browser starts with a fresh app: nothing of the one before stays
     return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
-      role: state.user.role, state });
+      role: state.user.role, state, screens: props.screens ?? SCREENS, live: props.live ?? browserLive });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,
     leave: props.env.leave }));

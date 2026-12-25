@@ -43,6 +43,15 @@ class Model(BaseModel):
                               json_schema_serialization_defaults_required=True)
 
 
+class BytesReply(Model):
+    """The answer of an endpoint that sends bytes instead of JSON (docs/phase6c_plan.md §3.2): `mime` is the content
+    type, one of the class's `media_types`, and at most `max_bytes` leave. It is not part of the JSON schema."""
+    media_types: ClassVar[tuple[str, ...]] = ()
+    max_bytes: ClassVar[int] = 0
+    mime: str
+    data: bytes
+
+
 class ErrorBody(Model):
     code: ErrorCode
     message: str
