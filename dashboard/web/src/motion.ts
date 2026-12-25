@@ -254,12 +254,11 @@ const nearest = (value: number, least: number, most: number): number => Math.max
 
 /** The bubble comes out of the coloured part of what it explains, or over from the one before: as liquid
  * (liquid.ts). Under "minimal" it only fades in. */
-export function tipFlowOut(bubble: HTMLElement, box: Pour["from"], color: string,
-  last: Pour["last"], glass: Pour["glass"]): void {
+export function tipFlowOut(bubble: HTMLElement, from: Pour["from"], last: Pour["last"], ms?: number): void {
   const level = motionLevel();
   if (level === "off" || typeof bubble.animate !== "function") return;
-  if (level === "minimal") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
-  else pour({ bubble, glass, from: box, color, last });
+  if (level === "minimal") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.quick, fill: "none" });
+  else pour({ bubble, from, last, ...(ms === undefined ? {} : { ms }) });
 }
 
 /** The bubble takes its new colour on the way from the last one (its movement is the drop's, lens.ts). */
