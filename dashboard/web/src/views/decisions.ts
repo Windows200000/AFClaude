@@ -83,7 +83,7 @@ function Editor(props: { readonly data: DecisionsData; readonly start: Draft; re
     h(Tooltip, { text: "Why, so that it can be judged later when things have changed.", control: true,
       className: "dec-input", children: h("input", { type: "text", value: draft.reason,
         placeholder: "Why (optional)", "aria-label": "Reason", onInput: typed("reason") }) }),
-    h("div", { className: "chips", role: "group", "aria-label": "For which project" }, [
+    h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "For which project" }, [
       data.role === "owner" ? h(Choice, { key: "all", label: "All projects", on: draft.project === null,
         tip: "It holds everywhere, for every project.", onToggle: () => set({ project: null }) }) : null,
       ...projects.map((project) => h(Choice, { key: project.id, label: project.name, color: project.color,

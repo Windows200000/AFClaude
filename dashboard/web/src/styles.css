@@ -3836,8 +3836,7 @@ summary::before,
   white-space: pre-wrap;
 }
 
-/* ---- sliding switches (components/slideSwitch.ts): On / Paused and dark mode. The track is the state's colour;
-   data-from is the one it had, under the new one while that floods over it. */
+/* ---- the state mark, On / Paused (components/stateButton.ts), and the dark mode switch (slideSwitch.ts) */
 
 .pill {
   display: inline-flex;
@@ -3846,16 +3845,57 @@ summary::before,
   font-size: 13px;
 }
 
+/* 44px for a finger, of which the filled part is 32px: the see-through borders are pressed, not painted */
 button.pill {
-  min-height: 44px;
+  --tone: var(--status-ok);
+  --tone-ink: #0c140e;
+  --flow-fill: var(--tone);
+  justify-content: center;
+  gap: 0.4rem;
+  width: 100px;
+  height: 44px;
   padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
+  border: 0 solid transparent;
+  border-block-width: 6px;
+  border-radius: 16px / 22px;
+  background: var(--tone) padding-box;
+  color: var(--tone-ink);
+  line-height: 1;
+}
+
+:root[data-theme="light"] button.pill { --tone-ink: #fff; }
+button.pill[data-tone="warn"] { --tone: var(--status-warn); }
+button.pill[data-tone="error"] { --tone: var(--status-error); }
+
+/* the colours are flow.ts's to change, and it reads the other state's: nothing eases beside it */
+:root:not([data-motion="off"]) button.pill.toned {
+  transition: none;
 }
 
 button.pill::before {
-  content: none;
+  border-radius: 999px;
+}
+
+button.pill .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.toned-words {
+  display: grid;
+}
+
+.toned-word {
+  grid-area: 1 / 1;
+}
+
+/* the other words keep the room */
+.toned-word--room {
+  visibility: hidden;
+}
+
+.toned-word--room::after {
+  content: attr(data-word);
 }
 
 /* not to be pressed: an outline in the state's colour, no knob */
@@ -3889,20 +3929,11 @@ button.pill::before {
 
 /* the track and each of its faces take their colour from their own data-level */
 .sw-track, .sw-old, .sw-liquid {
-  --sw: var(--status-ok);
-  --sw-ink: #0c140e;
+  --sw: var(--accent);
   background: var(--sw);
-  color: var(--sw-ink);
 }
 
-:root[data-theme="light"] :is(.sw-track, .sw-old, .sw-liquid) {
-  --sw-ink: #fff;
-}
-
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="warn"] { --sw: var(--status-warn); }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="error"] { --sw: var(--status-error); }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
-:is(.sw-track, .sw-old, .sw-liquid)[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
+:is(.sw-track, .sw-old, .sw-liquid)[data-level="light"] { --sw: var(--neutral); }
 
 /* from the bottom: the empty glass, the colour draining, the one that is there. The first two only show while
    slide.ts moves them. */
@@ -3927,22 +3958,6 @@ button.pill::before {
   z-index: -1;
 }
 
-.sw-word {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 32px;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  line-height: 1;
-}
-
-:is(.sw-old, .sw-liquid)[data-side="right"] .sw-word {
-  left: 6px;
-  right: 32px;
-}
-
 .sw-knob {
   position: absolute;
   top: 3px;
@@ -3959,11 +3974,6 @@ button.pill::before {
 
 .sw-track[data-side="right"] .sw-knob {
   translate: var(--sw-go) 0;
-}
-
-.sw-knob .icon {
-  width: 14px;
-  height: 14px;
 }
 
 /* the small one, in the menu */

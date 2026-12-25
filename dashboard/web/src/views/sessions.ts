@@ -139,7 +139,7 @@ export function SessionsPage(props: { readonly data: SessionsData; readonly acti
   const project = projects.find((item) => item.id === chosen) ?? null;
   const { open, done } = split(sessions, project?.id ?? null);
   return h("div", { className: "sessions" }, [
-    projects.length < 2 ? null : h("div", { className: "chips", role: "group", "aria-label": "Which project" },
+    projects.length < 2 ? null : h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Which project" },
       [null, ...projects].map((item) => h(Tooltip, { key: item?.id ?? "", control: true,
         text: item === null ? "Shows the chats of every project, and those of none."
           : `Shows only the chats of ${item.name}.`,

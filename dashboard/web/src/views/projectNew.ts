@@ -41,7 +41,7 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
         className: "pj-input", children: h("textarea", { rows: 3, value: about,
           onInput: (event: Event) => setAbout((event.target as HTMLTextAreaElement).value) }) }),
     ]),
-    h("div", { className: "pj-kinds", role: "group", "aria-label": "Kind of project" }, KINDS.map((kind) =>
+    h("div", { className: "pj-kinds", role: "group", "data-one": true, "aria-label": "Kind of project" }, KINDS.map((kind) =>
       h(Tooltip, { key: kind.label, text: kind.tip, control: true, className: "pj-kind-wrap",
         children: h("button", { type: "button", className: "pj-kind flow",
           "aria-pressed": background === kind.background ? "true" : "false",

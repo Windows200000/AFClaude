@@ -8,6 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
 import { SlideTrack } from "./components/slideSwitch.ts";
+import { StateButton } from "./components/stateButton.ts";
 import { kw, say, type Text } from "./glossary.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
@@ -141,23 +142,19 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
   // without data whether it is paused isn't known, so there is nothing to press
   const canPause = state.ready && state.canPause;
   const look = problem
-    ? { level: "error" as const, word: "Problem", pill: "pill pill--problem" }
+    ? { level: "error" as const, word: "Problem" as const, pill: "pill pill--problem" }
     : state.paused
-      ? { level: "warn" as const, word: "Paused", pill: "pill pill--paused" }
-      : { level: "ok" as const, word: "On", pill: "pill" };
+      ? { level: "warn" as const, word: "Paused" as const, pill: "pill pill--paused" }
+      : { level: "ok" as const, word: "On" as const, pill: "pill" };
   return h(Tooltip, {
     text: say`Your switch for AFClaude: on, it starts a ${kw("run", "run")} inside its hours when usage allows; paused, nothing new starts. ${
       automationNow(state, canPause)}`,
     control: canPause,
     className: "automation",
     children: canPause
-      ? h("button", {
-        type: "button",
-        className: `${look.pill} sw`,
-        "aria-label": `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
-        onClick: () => props.onTogglePause?.(),
-      }, h(SlideTrack, { level: look.level, knob: state.paused ? "left" : "right", word: look.word,
-        icon: state.paused ? "play" : "pause" }))
+      ? h(StateButton, { tone: look.level, word: look.word, paused: state.paused, className: look.pill,
+        label: `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
+        onClick: () => props.onTogglePause?.() })
       : h("span", { className: `${look.pill} pill--static` }, h("span", { className: "automation-label" }, look.word)),
   });
 }

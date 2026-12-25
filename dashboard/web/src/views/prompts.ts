@@ -195,7 +195,7 @@ function AsSent(props: { readonly prompt: Prompt; readonly data: Loaded }) {
   return h("details", { className: "pr-fold pr-sent" }, [
     h("summary", null, h(Tooltip, { text: "Shows the text with everything filled in, for one project. Press to open.",
       children: h("span", null, "As Claude gets it") })),
-    h("div", { className: "chips", role: "group", "aria-label": "Which project's values" },
+    h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Which project's values" },
       data.projects.map((item) => h(Tooltip, { key: item.id, control: true,
         text: `Fills the text with what ${item.name} has set.`,
         children: h("button", { type: "button", "aria-pressed": item.id === project.id,
