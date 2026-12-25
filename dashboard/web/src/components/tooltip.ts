@@ -210,7 +210,12 @@ function controllerOf(page: Document): TipController {
   listen<PointerEvent>("pointerout", (event) => {
     if (event.pointerType === "mouse" && event.relatedTarget === null) controller.pointerLeft();
   });
-  listen<PointerEvent>("pointermove", (event) => controller.pointerMove(event));
+  listen<PointerEvent>("pointermove", (event) => controller.pointerMove({
+    target: event.target, pointerType: event.pointerType, clientX: event.clientX, clientY: event.clientY,
+    // the places in between, on the clock the controller reads
+    passed: event.getCoalescedEvents?.().map((one) => ({ x: one.clientX, y: one.clientY,
+      time: Date.now() + one.timeStamp - event.timeStamp })),
+  }));
   listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
