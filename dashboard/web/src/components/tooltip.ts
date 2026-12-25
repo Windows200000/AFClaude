@@ -1,7 +1,7 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
-import { cloneElement, h, isValidElement, type ComponentChildren } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { tipFlowOut, tipFlowOver, tipPop, tipRipple, tipRippleStop } from "../motion.ts";
 import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
@@ -124,7 +124,10 @@ function controllerOf(page: Document): TipController {
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
   listen("focusout", (event) => controller.focusOut(event.target));
-  listen<KeyboardEvent>("keydown", (event) => controller.key(event.key));
+  listen<KeyboardEvent>("keydown", (event) => {
+    controller.key(event.key);
+    walk(page, event);
+  }, false);
   listen("input", (event) => controller.input(event.target));
   // scrolling under a resting mouse; a finger's scroll starts with a press, which closes by itself
   listen("wheel", () => controller.close());
@@ -159,6 +162,61 @@ function dodge(anchor: HTMLElement, bubble: HTMLElement): void {
   if (bubble.matches(":popover-open") === false) bubble.showPopover?.();
   bubble.style.setProperty("top", `${Math.round(top)}px`);
   bubble.style.setProperty("left", `${Math.round(box.left)}px`);
+}
+
+/** Whether this is inside something that explains itself. */
+const Explained = createContext(false);
+
+// ---- one tab stop per section (roving) ----------------------------------------
+
+/** What holds a set of explanations that the keyboard walks with the arrow keys. */
+const GROUPS = "article, .item, .thread, .project, .tiles, .phases, .lineup, .notices, .inbox, .past, .topbar, "
+  + ".nav, dialog, section, main";
+
+/** Of each group's stops the one that takes Tab: the one last stood on, else the first. */
+export function tabStops<T>(stops: readonly T[], groupOf: (stop: T) => unknown, kept: (stop: T) => boolean):
+  Set<T> {
+  const chosen = new Map<unknown, T>();
+  for (const stop of stops) {
+    const group = groupOf(stop);
+    if (!chosen.has(group) || kept(stop)) chosen.set(group, stop);
+  }
+  return new Set(chosen.values());
+}
+
+const groupOf = (stop: Element): Element | null => stop.closest(GROUPS);
+let roving = false;
+
+/** Once after a redraw, however many tooltips it held. */
+function rove(page: Document): void {
+  if (roving || typeof page.querySelectorAll !== "function") return;
+  roving = true;
+  queueMicrotask(() => {
+    roving = false;
+    const stops = [...page.querySelectorAll<HTMLElement>("[data-stop]")];
+    if (stops.length === 0 || typeof stops[0]?.closest !== "function") return;
+    const chosen = tabStops(stops, groupOf, (stop) => stop.hasAttribute("data-kept"));
+    for (const stop of stops) stop.tabIndex = chosen.has(stop) ? 0 : -1;
+  });
+}
+
+const STEPS: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+
+/** The arrow keys on a stop go to its neighbour in the group, which takes Tab from then on. */
+function walk(page: Document, event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  const step = STEPS[event.key];
+  if (step === undefined || target?.hasAttribute?.("data-stop") !== true) return;
+  const group = groupOf(target);
+  const stops = [...page.querySelectorAll<HTMLElement>("[data-stop]")].filter((stop) => groupOf(stop) === group);
+  const next = stops[(stops.indexOf(target) + step + stops.length) % stops.length];
+  if (next === undefined || next === target) return;
+  event.preventDefault();
+  for (const stop of stops) {
+    stop.toggleAttribute("data-kept", stop === next);
+    stop.tabIndex = stop === next ? 0 : -1;
+  }
+  next.focus();
 }
 
 /** Where the last one stood, so that the next can flow over from there. */
@@ -332,6 +390,11 @@ export function Tooltip(props: TooltipProps) {
   const control = props.control === true;
   const content = props.content === true;
   const id = useId();
+  const within = useContext(Explained);
+  /** Takes the keyboard's focus itself, not only through a control inside it. */
+  const stop = content ? props.focusable === true : !control;
+  // plain text inside something explained is read as it is: a description on each would only be noise
+  const described = !control && !(content && !stop && within);
   /** How it was opened, and where the pointer was. */
   const opened = useRef<{ by: OpenedBy; at: Point | null }>({ by: "mouse", at: null });
   const traits = useRef({ control, content, focusable: props.focusable === true });
@@ -379,7 +442,9 @@ export function Tooltip(props: TooltipProps) {
       },
     };
     handles.set(anchor, handle);
+    if (stop) rove(document);
     return () => {
+      if (stop) rove(document);
       handles.delete(anchor);
       controller.forget(handle);
     };
@@ -416,9 +481,11 @@ export function Tooltip(props: TooltipProps) {
       className: [content ? "tooltip--content" : "tooltip", props.className ?? ""]
         .filter((name) => name !== "").join(" "),
       "data-tooltip-open": open ? "true" : undefined,
-      tabIndex: content ? (props.focusable === true ? 0 : undefined) : control ? undefined : 0,
-      "aria-describedby": control ? undefined : id,
+      tabIndex: stop ? 0 : undefined,
+      "data-stop": stop ? true : undefined,
+      "aria-describedby": described ? id : undefined,
     },
-    [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)],
+    h(Explained.Provider, { value: true },
+      [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)]),
   );
 }
