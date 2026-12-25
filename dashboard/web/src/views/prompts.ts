@@ -4,7 +4,7 @@ import { Fragment, h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatFull } from "../format.ts";
-import { kw, say, type Text } from "../glossary.ts";
+import { GLOSSARY, join, kw, say, type KeywordId, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
 import { changed, check, filled, grouped, lineDiff, MOMENTS, parts, sent, type Check, type Prompt,
@@ -26,6 +26,20 @@ export interface PromptsActions {
   undo(): void;
   dismiss(): void;
   reload(): void;
+}
+
+const MARKED: readonly KeywordId[] = ["run", "session", "reset"];
+
+/** A sentence that comes with the data, its words that have an explanation of their own marked (D-465). */
+function marked(text: string, ids: readonly KeywordId[] = MARKED): Text {
+  const [id, ...rest] = ids;
+  if (id === undefined) return text;
+  // the longer forms first, so that "next run" is marked whole
+  const forms = [...GLOSSARY[id].forms].sort((a, b) => b.length - a.length).join("|");
+  const found = new RegExp(`(?<![\\w{-])(${forms})(?![\\w}-])`, "i").exec(text);
+  if (found === null) return marked(text, rest);
+  return join([marked(text.slice(0, found.index), rest), [kw(id, found[0])],
+    marked(text.slice(found.index + found[0].length), rest)], "");
 }
 
 type Loaded = Extract<PromptsData, { load: "ok" }>;
@@ -53,7 +67,7 @@ function Mark(props: { readonly name: string; readonly prompt: Prompt;
   const tip = variable === undefined ? "A placeholder AFClaude does not know."
     : `${variable.what}. ${own ? "Each project's settings say what goes here."
       : "AFClaude fills it in when it sends the text."}${variable.sample === "" ? "" : ` For example: ${variable.sample}`}`;
-  return note("span", tip, { className: "pr-var" }, `{${name}}`, true);
+  return note("span", marked(tip), { className: "pr-var" }, `{${name}}`, true);
 }
 
 function Template(props: { readonly body: string; readonly prompt: Prompt;
@@ -188,7 +202,7 @@ function AsSent(props: { readonly prompt: Prompt; readonly data: Loaded }) {
           ...themed("chip flow", item), onClick: () => setId(item.id) }, item.name) }))),
     note("div", "What would be sent. The underlined parts are filled in; those of the moment are examples.",
       themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
-        "name" in part ? note("span", `Filled in for {${part.name}}.`, { key: at, className: "pr-value" },
+        "name" in part ? note("span", marked(`Filled in here: ${data.variables[part.name]?.what ?? part.name}.`), { key: at, className: "pr-value" },
           part.value, true) : part.text)),
   ]);
 }
@@ -206,7 +220,7 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
         props.onBack();
       } }),
     h("header", null, [
-      h("h2", null, note("span", moment.tip, {}, prompt.name)),
+      h("h2", null, note("span", marked(moment.tip), {}, prompt.name)),
       note("p", "What this text is for.", { className: "pr-muted" }, prompt.what),
       override === null ? note("p", "You have not changed it, so it follows AFClaude's updates.",
         { className: "pr-muted" }, "As AFClaude comes with it")
@@ -266,10 +280,10 @@ function List(props: { readonly data: Loaded; readonly search: string; readonly 
     groups.length > 0 ? null : note("p", "No name and no text has these words.", { className: "pr-muted", role: "status" },
       "Nothing found"),
     ...groups.map((group) => h("section", { key: group.id, className: "pr-group" }, [
-      h("h2", null, note("span", group.tip, {}, group.name)),
+      h("h2", null, note("span", marked(group.tip), {}, group.name)),
       h("ul", { className: "pr-list" }, group.prompts.map((prompt) => h("li", { key: prompt.key,
         className: `pr-item${changed(prompt) ? " pr-item--changed" : ""}` },
-        h(Tooltip, { control: true, text: `${prompt.what} Press to read or change it.`,
+        h(Tooltip, { control: true, text: marked(`${prompt.what} Press to read or change it.`),
           children: h("button", { type: "button", className: "pr-open", onClick: () => props.onOpen(prompt.key) }, [
             h("span", { className: "pr-name" }, prompt.name),
             !changed(prompt) ? null : h("span", { className: "pr-mark" },
