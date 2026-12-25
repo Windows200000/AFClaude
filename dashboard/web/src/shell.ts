@@ -49,6 +49,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   inbox: "Home",
   stalled: "Stopped",
   queue: "Projects",
+  priority: "Priority",
   window: "Hours",
   status: "Health",
   driven: "Sessions",
@@ -67,6 +68,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   inbox: "Your start page: what needs you first, then usage, plans and a message box per project.",
   stalled: say`So your own chats don't sit idle: each ${kw("stalled", "stalled chat")} that waits for usage.`,
   queue: say`Shows what comes when: your ${kw("project", "projects")} ranked by you, worked from the top.`,
+  priority: "So the right thing comes first: the order your projects are worked in, and what to do now.",
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
   status: "So you can rely on it: whether AFClaude itself is all right, and what to do if not.",
   driven: "So nothing happens unseen: every Claude chat AFClaude started, and what for.",
@@ -243,7 +245,8 @@ function Nav(props: { readonly nav: LinkContext }) {
     children: h("a", {
       className: "nav-link",
       // Settings stays marked while one of its pages is open
-      "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
+      "aria-current": nav.view === name ? "page"
+        : (name === "settings" && inSettings) || (name === "queue" && nav.view === "priority") ? "true" : undefined,
       ...nav.link(name === "settings" ? settings : name),
     }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
   })), h(ThemeSwitch, { key: "theme" })]);
@@ -267,7 +270,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
   readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
   readonly prompts: ComponentChildren; readonly driven: ComponentChildren;
-  readonly audit: ComponentChildren; readonly server: ComponentChildren }) {
+  readonly audit: ComponentChildren; readonly server: ComponentChildren; readonly priority: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
@@ -292,6 +295,9 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
       around(PAGE_HEAD, h("h1", null, VIEW_LABELS[view as KnownView])),
       records,
     ]);
+  }
+  if (view === "priority" && props.priority !== undefined) {
+    return h("main", { className: "view", "data-view": view }, props.priority);
   }
   // Projects draws its own headings: each project's page is named after it
   if (view === "queue" && props.projects !== undefined) {
@@ -322,6 +328,8 @@ export interface ShellProps {
   readonly account?: ComponentChildren;
   /** Projects: the list and each project's page. */
   readonly projects?: ComponentChildren;
+  /** The order of the projects; it draws its own heading. */
+  readonly priority?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
   readonly decisions?: ComponentChildren;
@@ -381,7 +389,7 @@ export function Shell(props: ShellProps) {
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
       h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
-        decisions: props.decisions, notes: props.notes, projects: props.projects,
+        decisions: props.decisions, notes: props.notes, priority: props.priority, projects: props.projects,
         hours: props.hours, stalled: props.stalled, health: props.health,
         prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server })]),
   ]);

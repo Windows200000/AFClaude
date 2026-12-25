@@ -22,6 +22,7 @@ import { NewProjectColor } from "../views/newProjectColor.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
 import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
+import { PRIORITY_STATES, PriorityDemo, type PriorityState } from "./priorityDemo.ts";
 import { useProjectsPreview } from "./projectPreview.ts";
 import { EMPTY_ID, isProjectsState, PROJECT_STATES } from "./projectSamples.ts";
 import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
@@ -47,6 +48,7 @@ import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 const SCREENS = [
   { name: "inbox", label: "Home" },
   { name: "queue", label: "Projects" },
+  { name: "priority", label: "Priority" },
   { name: "decisions", label: "Decisions" },
   { name: "stalled", label: "Stopped" },
   { name: "docs", label: "Notes" },
@@ -258,6 +260,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [sessionState, setSessionState] = useState<SessionDemoState>("normal");
   const [historyState, setHistoryState] = useState<HistoryDemoState>("normal");
   const [serverState, setServerState] = useState<ServerDemoState>("normal");
+  const [priorityState, setPriorityState] = useState<PriorityState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -353,6 +356,8 @@ export function PreviewApp(props: PreviewAppProps) {
         // the empty state shows that project's page, the others the list
         env.go(next === "empty" ? `${href("queue")}/${EMPTY_ID}` : href("queue"));
       } }
+    : view === "priority" ? { value: priorityState, options: PRIORITY_STATES,
+      onChange: (next) => setPriorityState(PRIORITY_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "settings" ? { value: generalState, options: GENERAL_STATES,
       onChange: (next) => {
         const state = GENERAL_STATES.find((item) => item.id === next)?.id ?? "normal";
@@ -431,6 +436,9 @@ export function PreviewApp(props: PreviewAppProps) {
         },
         actions: projects.actions,
       }),
+      priority: h(PriorityDemo, { key: priorityState, state: priorityState,
+        colors: (list) => projectsSeen(colors, list) as typeof list,
+        link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
       settings: h(Fragment, null, [
         h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
           paused: data.paused !== null, hours: linkTo(href("window")) }),
