@@ -40,13 +40,13 @@ const ROWS: readonly Row[] = [
   [2, YOU, "garden", ["data", "look"], "Centimetres everywhere", "Use centimetres everywhere, also for the old beds we measured in inches.", "One unit, so beds can be compared.", "Bed sizes may be typed in inches or centimetres.", [1]],
   [3, SAM, "recipes", ["look"], "Big text while cooking", "When a recipe is open the steps have to be readable from across the kitchen, even with flour on my glasses.", null, null, [6]],
   [4, CLAUDE, "recipes", ["data"], "Photos are stored twice", "Keep a small copy of every recipe photo for lists and the original for the recipe page.", "Lists loaded in 9 seconds with the originals.", null, [4]],
-  [6, YOU, "recipes", ["data", "safety"], "Deleted recipes stay 30 days", "Never really delete a recipe straight away. Keep it for a month in case somebody did it by mistake.", "A recipe was lost once before there was a copy.", null, [19]],
+  [6, YOU, "recipes", ["data", "safety"], "Deleted recipes stay 30 days", "Never realy delete a recipe straight away. Keep it for a month in case somebody did it by mistkae.", "A recipe was lost once before there was a copy.", null, [19]],
   [8, YOU, null, ["safety", "money"], "Nothing that costs money", "Do not sign up for anything that costs money without asking me, not even a free trial that needs a card.", null, null, []],
   [9, YOU, "bikes", ["data"], "Miles for distances", "Show distances in miles. I think in miles when I ride.", null, null, [14]],
   [11, SAM, "trips", ["privacy"], "No live location", "The trip planner must not read where my phone is. I will type the town.", "Nobody should be able to follow where we are.", null, [10]],
   [13, CLAUDE, "trips", ["privacy"], "Share links expire", "A shared trip link stops working 14 days after the trip ends.", "Follows from not wanting to be followed.", null, [9]],
-  [15, YOU, null, ["working hours"], "Nothing loud before nine", "No notices before nine in the morning. Whatever happened at night can wait.", null, null, [2]],
-  [18, YOU, "garden", ["messages"], "Frost warnings by evening", "Tell me about frost the evening before, not on the morning when it is already too late.", null, null, [3]],
+  [15, YOU, null, ["working hours"], "Nothing loud before nine", "No notices befor nine in the morning. Whatever happend at night can wait.", null, null, [2]],
+  [18, YOU, "garden", ["messages"], "Frost warnings by evening", "Tell me abotu frost the evning before, not on teh morning when its too late.", null, null, [3]],
   [20, SAM, "recipes", ["data"], "Amounts per person", "Store amounts per person, then we can scale a recipe when the neighbours come.", null, null, []],
   [24, YOU, "bikes", ["data"], "Old rides are kept as they are", "Import the old rides exactly as they are in the file, even the obviously wrong ones. I will fix them myself.", "Guessed corrections would hide real mistakes.", null, [8]],
   [28, YOU, null, ["look"], "Dark by default", "Start everything dark. Light only if I switch it.", null, null, []],
@@ -63,12 +63,25 @@ const ROWS: readonly Row[] = [
 
 function written(now: string): Decision[] {
   return ROWS.map(([days, by, project, topics, title, words, reason, replaces, links], index) => ({
-    id: ROWS.length - index, title, words, by, fixed: by.you, project, topics, reason, replaces,
+    id: ROWS.length - index, title, words, by, project, topics, reason, replaces,
     // the table counts from the top, the numbers from the oldest
     links: links.map((link) => ROWS.length + 1 - link),
     at: before(now, days * DAY),
     changed: replaces === null ? null : { at: before(now, days * DAY * 0.6), by: by.you ? "you" : by.name },
   }));
+}
+
+/** What the made-up typo check finds: the words as written, then fixed. */
+const TYPOS: readonly (readonly [string, string])[] = [
+  ["abotu", "about"], ["evning", "evening"], ["teh", "the"], ["its too late", "it's too late"], ["realy", "really"],
+  ["mistkae", "mistake"], ["befor ", "before "], ["happend", "happened"],
+];
+
+/** The fixed wording, undefined where nothing is mistyped, null where the check failed (the first time only). */
+export function typoFix(words: string, again: boolean): string | null | undefined {
+  const fixed = TYPOS.reduce((text, [wrong, right]) => text.replace(wrong, right), words);
+  if (fixed === words) return undefined;
+  return !again && words.includes("befor ") ? null : fixed;
 }
 
 const THINGS = ["the list", "the start page", "the export", "a reminder", "the search", "a new entry", "the settings",
@@ -96,7 +109,7 @@ function many(now: string, total: number): Decision[] {
     };
     return {
       id: total - first.length - index, title: fill(title), words: fill(words), topics,
-      by: [YOU, YOU, SAM, CLAUDE][index % 4]!, fixed: index % 4 < 2, project: projects[(index * 3) % projects.length]!,
+      by: [YOU, YOU, SAM, CLAUDE][index % 4]!, project: projects[(index * 3) % projects.length]!,
       reason: index % 3 === 0 ? "So that it stays easy to use." : null, replaces: null, links: [],
       at: before(now, (125 + index * 0.9) * DAY), changed: null,
     };
@@ -113,7 +126,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
   const shown = all.filter((decision) => visible.has(decision.project))
     // a guest wrote none of them
     .map((decision) => state === "guest" && decision.by.you
-      ? { ...decision, fixed: true, by: { name: "Alex", you: false } } : decision);
+      ? { ...decision, by: { name: "Alex", you: false } } : decision);
   const miles = shown.find((decision) => decision.title === "Miles for distances");
   const changes: Change[] = (state === "waiting" || state === "guest") && shown.length > 0 ? [{
     id: "c1",
@@ -125,7 +138,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
     at: before(base.now, 5 * HOUR),
   }] : [];
   return { now: base.now, timeZone: base.timeZone, role: base.role, projects: base.projects, decisions: shown,
-    changes, done: null };
+    changes, talks: {}, run: null, fixes: {}, done: null };
 }
 
 const PROGRESS: readonly (readonly [number, string, string])[] = [
