@@ -247,12 +247,13 @@ function Editor(props: { readonly data: HoursData; readonly day: Day; readonly s
     h("div", { className: "chips", role: "group", "aria-label": "Which days change" }, [
       h(Choice, { key: "day", on: scope === "day", label: `Only ${shortDay(day)}`,
         tip: `Changes ${DAY_NAMES[day]} alone. It then has hours of its own.`, onPress: () => props.onScope("day") }),
+      h(Choice, { key: "week", on: scope === "week",
+        label: "Every day", tip: "Gives all seven days the same hours.", onPress: () => props.onScope("week") }),
+      // last: it comes and goes with the day chosen, and nothing may move under a finger for it
       same.length > 1 && same.length < 7 ? h(Choice, { key: "same", on: scope === "same",
         label: `${same.map(shortDay).join(", ")} alike`,
         tip: "Changes all the days that have these same hours, together.", onPress: () => props.onScope("same") })
         : null,
-      h(Choice, { key: "week", on: scope === "week",
-        label: "Every day", tip: "Gives all seven days the same hours.", onPress: () => props.onScope("week") }),
     ]),
     h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Length" }, [
       h(Choice, { key: 0, on: hours === null, label: "Off",
