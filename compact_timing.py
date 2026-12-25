@@ -663,8 +663,9 @@ def _transcripts(projects_dir: str, main_session: Optional[str] = None) -> list[
 
 def all_requests(projects_dir: str, since: datetime) -> list[Request]:
     """Every request in every transcript under projects_dir (main sessions and subagents) at or
-    after `since` (files not modified since then are skipped)."""
-    out: list[Request] = []
+    after `since` (files not modified since then are skipped), each once: a transcript a restore copied
+    into a new working root is listed at both places."""
+    reqs: dict[str, Request] = {}
     cutoff = since.timestamp()
     bridge = txsource.bridge_on()
     for path, mtime in _transcripts(projects_dir):
@@ -675,7 +676,6 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
                 continue
         if mtime < cutoff:
             continue
-        reqs: dict[str, Request] = {}
         try:
             for e in _iter_entries(path):
                 if worker_carry.carried_line(path, e):     # a carried worker's copy: counted where written
@@ -690,9 +690,7 @@ def all_requests(projects_dir: str, since: datetime) -> list[Request]:
             if not bridge:
                 raise
             continue                  # deleted on the host since the listing (Claude Code's cleanup): as in mount mode
-        out.extend(reqs.values())
-    out.sort(key=lambda r: r.ts)
-    return out
+    return sorted(reqs.values(), key=lambda r: r.ts)
 
 
 def read_samples(since: datetime, conn: Optional[sqlite3.Connection] = None) -> list[dict[str, Any]]:
@@ -704,13 +702,14 @@ def read_samples(since: datetime, conn: Optional[sqlite3.Connection] = None) -> 
         rows = store.retrying(lambda: c.execute(
             "SELECT payload FROM usage_samples WHERE account_id=? AND stale=0 AND ts>=? ORDER BY ts, id",
             (store.DEFAULT_ACCOUNT, store.telemetry_ts(since.isoformat()))).fetchall(), c)
+        fixed = store.corrected_payloads(c, "usage_samples")
     finally:
         if own:
             c.close()
     out = []
     for (p,) in rows:
         try:
-            d = json.loads(p)
+            d = json.loads(fixed.get(p, p))
         except ValueError:
             continue
         if isinstance(d, dict):

@@ -659,6 +659,8 @@ MATRIX: dict[str, Perm] = {
     # --- the usage models (D-291: the usage review writes its numbers directly)
     "user_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
     "cost_model.set": Perm(runner=True, agent="direct_if", agent_if="review_writer", agent_miss="refuse"),
+    "usage.correct": Perm(task_manager="self_project",
+                          note="a recount of rows that counted transcripts twice: the owner and AFClaude's own task-manager"),
     # --- users, grants, machines (A1; managers grant editor and viewer, enforced in the action too)
     "grant.set": Perm(scope="grant", human="manager"),
     "grant.remove": Perm(scope="grant", human="manager"),

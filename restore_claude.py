@@ -445,6 +445,7 @@ class ClaudeRestore:
         out: list[Member] = []
         rewritten: dict[str, dict[str, str]] = {}
         names: dict[str, str] = {}
+        transcripts: dict[str, list[Any]] = {}        # the renamed ones: the sampler's offsets go with them
         os.makedirs(os.path.join(stage, MAPPED_DIR), mode=0o700, exist_ok=True)
         json_keys: dict[str, list[str]] = {}          # the key names .claude.json is written with: validation item 3 asks for them
         for m in write:
@@ -466,6 +467,8 @@ class ClaudeRestore:
             if name in names.values():
                 raise RestoreError(f"two members of the bundle land on {name}")
             names[m] = name
+            if m.startswith(PROJECTS) and m.endswith(".jsonl") and name != "config/projects/" + m[len(PROJECTS):]:
+                transcripts[m[len(PROJECTS):]] = [name[len("config/projects/"):], size]
             if sha != f["sha256"]:
                 rewritten[name] = {"member": m, "from": f["sha256"], "to": sha}
             out.append(Member(name, path, size, int(f["mtime"]), sha))
@@ -485,7 +488,8 @@ class ClaudeRestore:
         actions.perform(conn, "install.path_map", {"map": pm.to_json(), "old_root": c["old_root"], "new_root": self.root,
                                                    "new_config_dir": self.config_dir, "claude": record,
                                                    "same_host": self.same_host,
-                                                   "files": {m.name: m.sha256 for m in out}}, actor=actor, via=via)
+                                                   "files": {m.name: m.sha256 for m in out},
+                                                   "transcripts": transcripts}, actor=actor, via=via)
         self._out = out
         return record
 

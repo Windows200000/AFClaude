@@ -65,6 +65,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            (D-340, worker_hold.py): wait exits 0 = report now, 3 = still held, 4 = run from a worktree (use the main checkout)
     tasks.py worker carry ID... [--session S]  after a /clear: copy finished workers into this session so SendMessage
                                            can continue them (D-340, worker_carry.py); copies of the same project only
+    tasks.py usage-recount AT [--reason R] [--apply]   count a stored usage sample again that counted transcripts
+                                           twice after a move (dry run without --apply)
     tasks.py proposals [--project P] [--all | --status S] [--shadow] [--show ID]   agents' proposals for the
                                            task-manager (phase 5a A4, D-182): the open ones (proposed +
                                            postponed); --all: every one incl. the decided; --shadow: also the
@@ -1136,6 +1138,30 @@ def run(conn, args):
                                               f"{rec['source']}, set {rec['created_at']}, "
                                               f"{'consumed ' + rec['consumed_at'] if rec['consumed_at'] else 'superseded ' + rec['superseded_at'] if rec.get('superseded_at') else 'not consumed yet'}:"
                                               f"\n{rec['text']}")
+    elif c == "usage-recount":
+        import txsource
+        import usage_sampler
+        if actions.get_setting(conn, "claude_config_mode") == "separate" and not txsource.bridge_on():
+            raise ValueError("here only the owner's own Claude folder would be read, not AFClaude's: run it in the container "
+                             "(`afclaude tasks usage-recount ...`)")
+        rows = usage_sampler.recount(args.at)
+        for r in rows:
+            old = json.loads(r["old"])
+            print(f"{r['kind']} {old.get('at') or old.get('window_end')}")
+            for k, v in r["new"].items():
+                if k == "activity":
+                    old_v, v = ({who: {x: n for x, n in (a.get(who) or {}).items() if x != "tokens"} for who in ("own", "other")}
+                                for a in (old[k], v))
+                elif k == "split":
+                    old_v, v = ({x: s[x] for x in ("session_pct", "requests")} if s else s for s in (old[k], v))
+                else:
+                    old_v = old.get(k)
+                print(f"  {k}: {json.dumps(old_v)} -> {json.dumps(v)}")
+        if args.apply:
+            n = len(act(conn, "usage.correct", rows=rows, reason=args.reason)["corrected"])
+            print(f"corrected {n} rows (the stored ones stay, marked in meta.usage_corrections)")
+        else:
+            print("dry run: nothing was changed (--apply corrects these rows)")
     elif c == "whoami":
         w = who(conn)
         dump(w.as_dict()) if args.json else print(
@@ -1830,6 +1856,12 @@ def parser():
                                                      "(the rollback); no value = show")
     p.add_argument("value", nargs="?", choices=(store.WRITERS_CONTAINER, store.WRITERS_HOST),
                    help="container (run it inside the container: through the host wrapper) | host")
+    p = sub.add_parser("usage-recount", help="count a stored usage sample again that counted transcripts twice (a restore "
+                                             "into other folders before the offsets moved along): shows before and after; "
+                                             "--apply corrects it, its series line and its session window (audited)")
+    p.add_argument("at", help="the sample's time as stored (UTC ISO, or its start: 2026-12-24T18:34)")
+    p.add_argument("--reason", default="counted transcripts again that a move had copied", help="kept with the correction")
+    p.add_argument("--apply", action="store_true", help="store the correction (without it: a dry run)")
     p = sub.add_parser("start-insert", help="a one-time system line for a session's next run start (5e, the cut-over's "
                                             "new paths; marked as AFClaude's, not the owner's): add | show")
     sis = p.add_subparsers(dest="start_insert_cmd", required=True)

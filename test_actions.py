@@ -1322,6 +1322,7 @@ class EveryAction(Base):
                                                  "question.import", "decision.activate_own",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
+                                                 "usage.correct",           # excluded: needs a stored sample (test_usage_move)
                                                  "install.validation"})     # excluded: needs a restore record (test_validate_restore)
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):

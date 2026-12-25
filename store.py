@@ -4610,33 +4610,62 @@ def put_telemetry_record(conn: sqlite3.Connection, table: str, doc_key: str, pay
     return "updated"
 
 
+USAGE_CORRECTIONS_META = "usage_corrections"   # {table: {row_key: the corrected payload}} (actions.usage_correct)
+
+
+def usage_corrections(conn: sqlite3.Connection) -> dict[str, dict[str, str]]:
+    """The corrected payloads of append-only telemetry rows, {table: {row_key: payload}}: the stored row stays as it was
+    written (immutable by trigger), the readers get its correction. A damaged value is a ValueError (D-235)."""
+    raw = get_meta(conn, USAGE_CORRECTIONS_META)
+    if raw is None:
+        return {}
+    doc = json.loads(raw)
+    if not isinstance(doc, dict) or not all(isinstance(v, dict) for v in doc.values()):
+        raise ValueError(f"meta.{USAGE_CORRECTIONS_META} is not the record usage.correct writes")
+    return doc
+
+
+def corrected_payloads(conn: sqlite3.Connection, table: str, account_id: str = DEFAULT_ACCOUNT) -> dict[str, str]:
+    """{stored payload: corrected payload} of the table's corrected rows: every reader of the payloads applies it."""
+    t = _telemetry_table(table, TELEMETRY_APPEND + TELEMETRY_DOCS)
+    fixed = usage_corrections(conn).get(table)
+    if not fixed or account_id != DEFAULT_ACCOUNT:
+        return {}
+    rows = conn.execute(f"SELECT row_key, payload FROM {t} WHERE account_id=? AND row_key IN ({','.join('?' * len(fixed))})",
+                        (account_id, *fixed))
+    return {str(r[1]): fixed[str(r[0])] for r in rows}
+
+
 def telemetry_payloads(conn: sqlite3.Connection, table: str, account_id: str = DEFAULT_ACCOUNT,
                        max_bytes: int | None = None, since: str | None = None) -> list[str]:
     """The payloads of an append-only or record table, oldest first (ts, then insertion).
     max_bytes: only the newest rows whose payloads (one newline each, as in the file) end within
     the last max_bytes bytes and start after its first byte -- what reading the end of the file
-    (seek, drop the first, partial line) gives; since: rows with ts >= since."""
+    (seek, drop the first, partial line) gives; since: rows with ts >= since. A corrected row comes corrected
+    (corrected_payloads)."""
     t = _telemetry_table(table, TELEMETRY_APPEND + TELEMETRY_DOCS)
     order = "ts, id" if table in TELEMETRY_APPEND else "ts, doc_key"
     where, args = "account_id=?", [account_id]
     if since is not None:
         where += " AND ts >= ?"
         args.append(since)
+    fixed = corrected_payloads(conn, table, account_id)
     if max_bytes is None:
         rows = conn.execute(f"SELECT payload FROM {t} WHERE {where} ORDER BY {order}", args)
-        return [str(r[0]) for r in rows]
+        return [fixed.get(str(r[0]), str(r[0])) for r in rows]
     desc = ", ".join(f"{c.strip()} DESC" for c in order.split(","))
     rows = conn.execute(f"SELECT payload FROM (SELECT payload, {order}, SUM(length(CAST(payload AS BLOB)) + 1) "
                         f"OVER (ORDER BY {desc}) AS cum FROM {t} WHERE {where}) WHERE cum < ? "
                         f"ORDER BY {order}", args + [int(max_bytes)])
-    return [str(r[0]) for r in rows]
+    return [fixed.get(str(r[0]), str(r[0])) for r in rows]
 
 
 def telemetry_signature(conn: sqlite3.Connection, table: str, account_id: str = DEFAULT_ACCOUNT) -> tuple[Any, ...]:
-    """A cheap change marker of a table (rows, last row/update) for the readers' caches."""
+    """A cheap change marker of a table (rows, last row/update, corrected rows) for the readers' caches."""
     t = _telemetry_table(table, TELEMETRY_APPEND + TELEMETRY_DOCS)
     if table in TELEMETRY_APPEND:
         r = conn.execute(f"SELECT COUNT(*), MAX(id) FROM {t} WHERE account_id=?", (account_id,)).fetchone()
+        return (*r, len(usage_corrections(conn).get(table) or {}))
     else:
         r = conn.execute(f"SELECT COUNT(*), MAX(updated_at), SUM(version) FROM {t} WHERE account_id=?",
                          (account_id,)).fetchone()

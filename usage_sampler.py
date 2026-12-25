@@ -283,7 +283,7 @@ def apply_chat_starts(meta, starts, times, now):
             meta["driver"] = "auto"
 
 
-def track_driver(sid, meta, entries, typed, now, problems):
+def track_driver(sid, meta, entries, typed, now, problems, note=None):
     """Update the session's driver state from this chunk of its main transcript (docs/usage_split_plan.md
     §3.1): each real prompt matched against typed_messages (usage_split.classify; prompts from before the
     record started go through the prefix matcher, labelled source "prefix", never mixed silently with
@@ -332,7 +332,7 @@ def track_driver(sid, meta, entries, typed, now, problems):
                 meta.setdefault("owner_at", []).append(v.at.isoformat())   # for apply_chat_starts
             if v.missed:    # no error: owner-typed or pasted prefixes, a queued prompt landing late, the deploy changeover
                 meta["missed_sends"] = meta.get("missed_sends", 0) + 1
-                log(f"usage split: missed send, session {sid[:8]}, entry {v.uuid} at {v.at.isoformat()}: "
+                (note or log)(f"usage split: missed send, session {sid[:8]}, entry {v.uuid} at {v.at.isoformat()}: "
                     "AFClaude prefix without a typed_messages row (counted in the session's missed_sends)")
     except usage_split.SplitError as e:
         times = [t for t in (_ts(x.get("timestamp")) for x in entries if x.get("timestamp")) if t]
@@ -365,7 +365,16 @@ def driver_at(meta, ts):
     return driver, source
 
 
-def scan(st, baseline, problems=None, tally=None):
+def rebase_offsets(offsets):
+    """The offsets of a state restored from a host with another home (its paths lie under that home's
+    .claude/projects), under this host's PROJECTS: the same transcripts, not new ones."""
+    mark = os.sep + os.path.join(".claude", "projects") + os.sep
+    for path in [p for p in offsets if mark in p and not p.startswith(PROJECTS + os.sep)]:
+        off = offsets.pop(path)
+        offsets.setdefault(os.path.join(PROJECTS, path.partition(mark)[2]), off)
+
+
+def scan(st, baseline, problems=None, tally=None, only=None):
     """Read only bytes appended since the last run. Main transcripts first, so a session's driver
     (track_driver) is current before its subagents' requests are read. `problems`: where the driver
     tracking's errors go (the caller reports them after the row; None = a throwaway list). `tally`
@@ -373,7 +382,9 @@ def scan(st, baseline, problems=None, tally=None):
     time (usage split S3, §3.2; None = not tallied); it is priced later (usage_split.split_row), so a
     model without a price never aborts the scan. A streamed message repeats its id with a growing
     output: only the growth is added (st["recent_msgs"]: id -> the output already counted, the last
-    RECENT_MSGS, also across runs), like compact_timing.scan keeps the largest."""
+    RECENT_MSGS, also across runs), like compact_timing.scan keeps the largest. `only` (since, until; ISO
+    text, a recount with a state of its own, recount()): only what was written in that time is counted, from
+    the transcripts touched since, each entry once (a transcript a restore copied is there twice)."""
     problems = [] if problems is None else problems
     offsets = st.setdefault("offsets", {})
     sessions = st.setdefault("sessions", {})   # uuid -> {title, cwd, last_activity, own, driver...}
@@ -381,7 +392,7 @@ def scan(st, baseline, problems=None, tally=None):
     seen_ids = set()
     typed = _Typed()
     try:
-        out = _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally)
+        out = _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally, only)
         msgs = st.get("recent_msgs")
         while msgs and len(msgs) > RECENT_MSGS:
             del msgs[next(iter(msgs))]
@@ -390,10 +401,16 @@ def scan(st, baseline, problems=None, tally=None):
         typed.close()
 
 
-def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None):
+def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None, only=None):
     now = now_utc()
+    rebase_offsets(offsets)
     sizes = txsource.scan_listing(PROJECTS, False) if txsource.bridge_on() else None
     paths = list(sizes) if sizes is not None else glob.glob(os.path.join(PROJECTS, "**", "*.jsonl"), recursive=True)
+    if only:
+        times = {os.path.join(PROJECTS, *r.split("/")): m for r, (_s, m) in txsource.listing().items()} if sizes is not None \
+            else {p: os.path.getmtime(p) for p in paths}
+        now, cut = _ts(only[1]), _ts(only[0])
+        paths = [p for p in paths if times.get(p, 0) >= int(cut.timestamp())]
     for path in sorted(paths, key=lambda p: (session_of(p)[1], p)):
         try:
             size = sizes[path] if sizes is not None else os.path.getsize(path)
@@ -427,7 +444,8 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
                 continue
             if isinstance(e, dict) and not (is_sub and worker_carry.carried_line(path, e)):     # counted where written
                 entries.append(e)
-        typed_auto = set() if is_sub else track_driver(sid, meta, entries, typed, now, problems)
+        typed_auto = set() if is_sub else track_driver(sid, meta, entries, typed, now, problems,
+                                                              (lambda line: None) if only else None)
         for e in entries:
             e = owner_words.queued_prompt(e) or e       # typed while a turn was running
             t = e.get("type")
@@ -440,6 +458,10 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
             if e.get("cwd") and not is_sub:
                 meta["cwd"] = e["cwd"]
             ts = e.get("timestamp")
+            if only:
+                if not ts or not cut < _ts(ts) <= now or (e.get("uuid") and e["uuid"] in seen_ids):
+                    continue
+                seen_ids.add(e.get("uuid"))
             if ts and (not a["last_ts"] or ts > a["last_ts"]):
                 a["last_ts"] = ts
             m = e.get("message") or {}
@@ -934,6 +956,55 @@ def update_runs(t):
     import run_metrics
     rows = run_metrics.update(now=t, out_path=RUNS, samples_path=SAMPLES, watch_path=RUN_USAGE)
     return len(rows)
+
+
+# ------------------------------------------------------------------ recount (a row that counted transcripts twice)
+
+def recount(at):
+    """The stored sample row whose time starts with `at` (ISO, UTC) counted again from the transcripts: only what was
+    written since the sample before it. -> [{"kind", "old", "new"}] for actions.usage_correct: the row, its
+    weekly-series line and the session window it lies in (once that is recorded). The calls without a
+    transcript stay as they were counted. Read only; anything that can't be read or split raises (D-235)."""
+    samples = [(x, json.loads(x)) for x in telemetry.rows("usage.sample")]
+    found = [(x, r) for x, r in samples if at and str(r.get("at") or "").startswith(at)]
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} stored samples at {at!r}, expected one")
+    stored, row = found[0]
+    if row.get("corrected") or not row.get("activity") or not row.get("since"):
+        raise ValueError(f"the sample of {row['at']} is corrected already, or counted nothing")
+    st, problems, tally = {}, [], usage_split.SplitTally()
+    activity = summarize(scan(st, False, problems, tally, (row["since"], row["at"])), st["sessions"])
+    if problems:
+        raise ValueError("; ".join(f"{s}: {d}" for s, d in problems))
+    new = {"activity": activity, **token_totals(activity)}
+    old_split = row.get("split")
+    if old_split:
+        split = usage_split.split_row(tally, lambda sid: bool(st["sessions"].get(sid, {}).get("own")), compact_timing.load())
+        if split["problems"] or split["unpriced"]:
+            raise ValueError(f"the split can't be counted again: {split['problems'] or split['unpriced']}")
+        calls = old_split["calls"]
+        split["calls"] = calls
+        split["session_pct"]["run"] = round(split["session_pct"]["run"] + calls["session_pct"], usage_split.PCT_DIGITS)
+        new["split"] = split
+    fixed = {**row, **new}
+    out = [{"kind": "usage.sample", "old": stored, "new": new}]
+    for text in telemetry.rows("usage.series"):
+        if json.loads(text).get("at") == row["at"]:
+            line = series_line(fixed)
+            out.append({"kind": "usage.series", "old": text,
+                        "new": {k: line[k] for k in ("own_w_tokens", "other_w_tokens", "human_prompts")}})
+    near = [r for _x, r in samples if r.get("at") and abs(_ts(r["at"]) - _ts(row["at"])) < timedelta(hours=12)]
+    rows = [fixed if r["at"] == row["at"] else r for r in near]
+    again = {w["window_end"]: w for w in limit_ratio.build_windows(rows, now=now_utc())}
+    for text in telemetry.rows("usage.session_window"):
+        w = json.loads(text)
+        if _ts(w["window_start"]) < _ts(row["at"]) <= _ts(w["window_end"]):
+            n = again.get(w["window_end"])
+            if n is None:
+                raise ValueError(f"the session window ending {w['window_end']} can't be built again from the samples")
+            out.append({"kind": "usage.session_window", "old": text,
+                        "new": {k: n[k] for k in ("own_w_tokens", "other_w_tokens", "own_share", "other_share", "split")}})
+    return out
 
 
 # ------------------------------------------------------------------ main
