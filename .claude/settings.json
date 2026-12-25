@@ -51,22 +51,62 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 1 --of 4",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 1 --of 12",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 2 --of 4",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 2 --of 12",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 3 --of 4",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 3 --of 12",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 4 --of 4",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 4 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 5 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 6 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 7 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 8 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 9 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 10 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 11 --of 12",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/decisions.py\" hook --part 12 --of 12",
             "timeout": 30
           }
         ]

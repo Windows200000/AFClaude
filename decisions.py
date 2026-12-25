@@ -80,6 +80,9 @@ IMPORT_ACTOR = "runner:import"
 HOOK_SOURCES = ("startup", "compact", "clear")        # D-242: not resume (nor a run's continue)
 HOOK_CONTEXT_CAP = 10000                             # Claude Code's cap per hook's additionalContext
 HOOK_MARGIN = 200                                    # room for the part header's numbers
+# said once the second-last part is in use, while there is still a whole part of room (.claude/settings.json)
+NEARLY_FULL = ("TLDR NEARLY FULL: its last spare hook part is next. Add parts in .claude/settings.json now, before "
+               "titles get cut.")
 FIND_LIMIT = 10                                      # full entries a find prints by default
 
 ENTRY_RE = re.compile(r"^### ((?:D|M)-\d+)\b[ \t]*(.*?)\s*$")
@@ -824,7 +827,11 @@ def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optiona
     try:
         conn = store.connect(db_path)
         try:
-            chunk = split_parts(tldr_lines(conn), of, HOOK_CONTEXT_CAP)[part - 1]
+            split = split_parts(tldr_lines(conn), of, HOOK_CONTEXT_CAP)
+            chunk = split[part - 1]
+            if part == of and of > 1 and split[of - 2]:
+                if len(tldr_text(chunk + [NEARLY_FULL], part, of)) < HOOK_CONTEXT_CAP:
+                    chunk = chunk + [NEARLY_FULL]
         finally:
             conn.close()
         if not chunk:
