@@ -1,6 +1,7 @@
 // What the Projects pages show, as plain data: the list and each project's own page are functions of it. The
 // preview fills it with made-up data (preview/projectSamples.ts); 6c swaps that for the API's types. A project
 // is Home's `Project` (name, colour, conversations) with what only these pages need.
+import { DAY_NAMES, DAYS, type Day } from "./hoursModel.ts";
 import type { Phase, Project, Role } from "./types.ts";
 
 /** What a project is doing: a pause goes before the rest, and is told apart by `paused`. */
@@ -42,11 +43,26 @@ export interface Suggestion {
   readonly text: string;
 }
 
+/** The nights a repeating project starts by itself, every week or every second one. */
+export interface Schedule {
+  readonly days: readonly Day[];
+  readonly every: 1 | 2;
+}
+
+export function scheduleWords({ days, every }: Schedule): string {
+  const names = DAYS.filter((day) => days.includes(day)).map((day) => DAY_NAMES[day]);
+  const nights = names.length === DAYS.length ? "every night"
+    : names.length === 1 ? `${names[0]} night`
+      : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} nights`;
+  if (every === 2) return `Every second week, ${nights}`;
+  return names.length === 1 ? `Every ${nights}` : nights[0]!.toUpperCase() + nights.slice(1);
+}
+
 /** A project whose work repeats a fixed flow (D-485, D-486). */
 export interface Background {
   readonly steps: readonly string[];
-  /** "Every Monday night"; null: only when somebody presses the button (D-487). */
-  readonly schedule: string | null;
+  /** Null: only when somebody presses the button (D-487). */
+  readonly schedule: Schedule | null;
   readonly last: Run | null;
   readonly nextAt: string | null;
   /** It may wait for more important work, but no longer than this; null: no limit. */
@@ -88,6 +104,9 @@ export interface NewProject {
   readonly name: string;
   readonly about: string;
   readonly background: boolean;
+  /** A repeating one's steps and nights; left out for a normal one. */
+  readonly steps?: readonly string[];
+  readonly schedule?: Schedule | null;
 }
 
 export interface ProjectsActions {
@@ -99,6 +118,8 @@ export interface ProjectsActions {
   describe(projectId: string, about: string): void;
   setPaused(projectId: string, paused: boolean): void;
   runNow(projectId: string): void;
+  setSchedule(projectId: string, schedule: Schedule | null): void;
+  setSteps(projectId: string, steps: readonly string[]): void;
   decideSuggestion(projectId: string, suggestionId: string, take: boolean): void;
   /** Returns the new project's id. */
   create(project: NewProject): string;
