@@ -1752,3 +1752,4 @@ Then: merge host-reader-dir 9d1dde0 (all tests green), deploy, record tonight's 
 - 08:03 Web tests 52 s -> 21 s (box check in src/testing/css.ts, on 6b-review; same answers for 52345 elements, 431 tests pass).
 - 09:13 Health page started: Sonnet worker, branch 6b-health in AFClaude-wt-6b-colorspace, to finish by 10:10. Session 90%, usage check timer at about 09:38.
 - 09:25 Preview d283bc452855 (6b-review 0a5291f, 440 web tests): Health page in (6b-health 04462a4; owner-only per D-149, a part counts as a problem after 3 failures in a row). Prompts page started: Sonnet worker, branch 6b-prompts in AFClaude-wt-6b-colorspace, to finish by 10:10.
+- 09:28 Held for the /clear: the Prompts worker (6b-prompts) keeps working. Preview d283bc452855 is current. Session 93%, resets 10:30.
