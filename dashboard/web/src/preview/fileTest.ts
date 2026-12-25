@@ -1,5 +1,6 @@
 // The preview's "File test" screen (D-451): each button asks for files in another way, the tester notes
 // which system screen opened, and one line sums it up to paste back. Nothing is uploaded.
+import { VerboseToggle } from "../components/tooltip.ts";
 import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { formatSize, shortName } from "../components/attach.ts";
@@ -89,6 +90,7 @@ export function FileTest() {
   };
 
   return h("main", { className: "filetest" }, [
+    h("div", { className: "bare-help" }, h(VerboseToggle, {})),
     note("h1", tip("Which chooser does your phone open?", "Try each, close it again or pick a file."), {}, "File test"),
     note("p", tip("Read from your browser.", "Shown here only; nothing is sent."), {}, browser),
     ...VARIANTS.map((variant) => h(Item, {

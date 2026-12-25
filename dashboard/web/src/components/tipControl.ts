@@ -93,6 +93,9 @@ export interface TipHandle {
   readonly control: boolean;
   /** What is read and not pressed. */
   readonly content: boolean;
+  /** A part of the page rather than a thing on it (areas.ts): no tap opens it, and a resting mouse only
+   * while something is showing. */
+  readonly area?: boolean;
   /** Takes a tab stop. */
   readonly focusable: boolean;
   /** Whether the node is this one's element or inside it. */
@@ -231,7 +234,8 @@ export class TipController {
     return false;
   }
 
-  private point(handle: TipHandle | null, at: Point): void {
+  private point(found: TipHandle | null, at: Point): void {
+    const handle = found?.area === true && this.open === null ? null : found;
     if (this.quiet(handle)) {
       this.over = null;
       return;
@@ -250,7 +254,7 @@ export class TipController {
       }
     } else if (this.button) {
       return;
-    } else if (!handle.content) {
+    } else if (!handle.content && handle.area !== true) {
       this.show(handle, "mouse", at);
     } else if (this.open !== handle) {
       this.wait(handle, at);
@@ -405,7 +409,7 @@ export class TipController {
     }
     const handle = this.page.anchorOf(event.target);
     if (handle === null) return;
-    if (handle.content) {
+    if (handle.content || handle.area === true) {
       if (!hover) this.close();
     } else if (hover) {
       if (handle.control) this.close();
@@ -422,7 +426,7 @@ export class TipController {
 
   focusIn(target: unknown, visible: boolean, hover: boolean): void {
     const handle = this.page.anchorOf(target);
-    if (handle === null) return;
+    if (handle === null || handle.area === true) return;
     const tag = (target as { tagName?: string }).tagName ?? "";
     // a text takes the keyboard's explanation only where it has the tab stop, or for a field inside it
     if (handle.content && !handle.focusable && !["INPUT", "SELECT", "TEXTAREA"].includes(tag)) {

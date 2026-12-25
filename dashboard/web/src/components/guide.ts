@@ -193,7 +193,13 @@ function pick(): readonly [HTMLElement, HTMLElement] | null {
   const seen = all.filter(({ box }) => box.top >= ceiling + ROOM && box.bottom <= floor - 120);
   const low = all.filter(({ box }) => box.top + window.scrollY >= ceiling + ROOM);
   const [list, first] = seen.length >= 2 ? [seen, seen[0]] : [low, low[0]];
-  if (first === undefined || list.length < 2) return null;
+  // a page with little on it: its parts explain themselves too
+  if (first === undefined || list.length < 2) {
+    const parts = [...document.querySelectorAll<HTMLElement>(".topbar, main, .auth, form, section")];
+    const one = first?.element ?? parts[parts.length - 1];
+    const other = parts.find((part) => part !== one && !part.contains(one ?? null));
+    return one === undefined || other === undefined ? null : [one, other];
+  }
   const [x, y] = centre(first.box);
   const near = list.slice(1).map((other) => ({ other,
     far: Math.hypot(centre(other.box)[0] - x, centre(other.box)[1] - y) })).sort((a, b) => a.far - b.far);
