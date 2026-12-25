@@ -1559,12 +1559,9 @@ class KitAcceptsTheRunnerShapes(TempDir):
         import datetime
         import keepalive
         import usage_sampler
-        spec = importlib.util.spec_from_file_location("notify_unstubbed", os.path.join(HERE, "notify.py"))
-        notify = importlib.util.module_from_spec(spec)      # testenv stubs notify.push in the imported module
-        spec.loader.exec_module(notify)
         now = datetime.datetime.now(datetime.timezone.utc)
         st = {"sessions": {SID: {"last_activity": now.isoformat(), "prompts": [{"text": "hi"}], "title": "t"}}}
-        shapes = [keepalive.POKE_ARGV, self.captured(lambda: notify.push("x")),
+        shapes = [keepalive.POKE_ARGV,
                   self.captured(lambda: usage_sampler.haiku_judgement(st, now))]
         for argv in shapes:
             r = run_exec(shlex.join(host.bridge_argv(argv)), self.hj)
@@ -1588,6 +1585,18 @@ class KitAcceptsTheRunnerShapes(TempDir):
         remote = host.bridge_argv(["ka_resume.sh", *ka])
         self.assertEqual(remote[0], "ka_resume.sh")
         self.assertEqual(he.check_ka_resume(remote[1:])[-2:], ["--cwd", self.root])
+
+    def test_the_phone_push_shape(self):
+        import phone_push
+        import workroot
+        he, seen = load_he(self.hj), []
+        place = workroot.LaunchPlan(self.root, workroot.DEFAULT_DIR, self.root)
+        with mock.patch.object(phone_push, "_place", return_value=place), mock.patch.object(phone_push, "_wait", return_value=phone_push.SENT), \
+                mock.patch.object(host, "run_on_host", lambda argv, **kw: seen.append(argv) or subprocess.CompletedProcess(argv, 0, "", "")):
+            self.assertEqual(phone_push.send("Hello"), phone_push.SENT)
+        start, kill = (host.bridge_argv(a) for a in seen)
+        he.check_ka_resume(start[1:])
+        self.assertEqual(kill[0], "tmux-kill")
 
 
 class RunOnHost(unittest.TestCase):

@@ -5,7 +5,7 @@ import render from "preact-render-to-string";
 import { ROUTES, type NavigationEnv } from "./router.ts";
 import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LABELS } from "./shell.ts";
 import type { Role } from "./views/types.ts";
-import { isVerboseTooltips, LONG_PRESS_MS, LongPress, setVerboseTooltips, tabStops, Tooltip } from "./components/tooltip.ts";
+import { LONG_PRESS_MS, LongPress, tabStops, Tooltip } from "./components/tooltip.ts";
 
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
@@ -117,25 +117,13 @@ test("a known path renders its view placeholder", () => {
 });
 
 test("a tooltip's text belongs to what takes the focus: the button itself, or the wrapper", () => {
-  const button = render(h(Tooltip, { short: "Explains it.", verbose: "At length.", control: true, children: h("button", null, "Go") }));
+  const button = render(h(Tooltip, { text: "Explains it. At length.", control: true, children: h("button", null, "Go") }));
   const id = /<span id="([^"]+)" class="tooltip-bubble"/.exec(button)?.[1];
   assert.ok(id !== undefined && button.includes(`<button aria-describedby="${id}">`), button);
   assert.equal(button.match(/aria-describedby/g)?.length, 1);
-  const text = render(h(Tooltip, { short: "Explains it.", verbose: "At length.", children: "x" }));
+  const text = render(h(Tooltip, { text: "Explains it. At length.", children: "x" }));
   const own = /<span id="([^"]+)" class="tooltip-bubble"/.exec(text)?.[1];
   assert.ok(own !== undefined && /^<span[^>]*aria-describedby="([^"]+)"/.exec(text)?.[1] === own, text);
-});
-
-test("a tooltip always shows the full explanation, whatever the ? did (the owner, 25.12.)", () => {
-  for (const on of [false, true]) {
-    setVerboseTooltips(on);
-    const both = render(h(Tooltip, { short: "What it is.", verbose: "How it works.", children: "x" }));
-    assert.ok(both.includes("What it is. How it works."), both);
-    const once = render(h(Tooltip, { short: "What it is.", verbose: "What it is. And how.", children: "x" }));
-    assert.equal(once.match(/What it is\./g)?.length, 1, once);
-  }
-  assert.equal(isVerboseTooltips(), true);
-  setVerboseTooltips(false);   // leave global state as found for later tests in this process
 });
 
 test("a finger held still opens a tooltip and takes its click; a moved one and a mouse don't (D-458)", (t) => {
@@ -168,7 +156,7 @@ test("Tab stops once per section, on the one last stood on; plain text inside an
   () => {
     const stops = ["a1", "a2", "b1", "b2"];
     assert.deepEqual([...tabStops(stops, (stop) => stop[0], (stop) => stop === "b2")], ["a1", "b2"]);
-    const html = render(h(Tooltip, { short: "Section.", verbose: "At length.", as: "div", content: true,
-      children: h(Tooltip, { short: "Text.", verbose: "At length.", as: "p", content: true, children: "words" }) }));
+    const html = render(h(Tooltip, { text: "Section. At length.", as: "div", content: true,
+      children: h(Tooltip, { text: "Text. At length.", as: "p", content: true, children: "words" }) }));
     assert.equal((html.match(/aria-describedby/g) ?? []).length, 1);
   });

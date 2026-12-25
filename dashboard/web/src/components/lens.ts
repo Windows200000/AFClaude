@@ -133,8 +133,10 @@ interface Drop {
   to: Point;
   readonly size: { readonly width: number; readonly height: number };
   side: "above" | "below" | null;
-  /** Held still, with the glass put away: the finger is on the bubble itself. */
+  /** Held still: its marked words are to be reached. */
   stays: boolean;
+  /** The finger is on the bubble itself: the glass is put away. */
+  covered: boolean;
   energy: number;
   since: number;
   axis: readonly [number, number];
@@ -162,19 +164,18 @@ function draw(state: Drop, time: number): boolean {
   dropStep(state.body, goal.x, goal.y, seconds);
   const shape = shapeOf(state.body, energy, state.axis, time, 0.1);
   const { bubble } = state;
-  if (state.stays) {
-    if (state.lens !== null) state.lens.glass.style.visibility = "hidden";
-    return false;
-  }
+  if (state.stays && !state.touch) return false;
   if (state.touch) {
     const stack = stackAt(state.body, state.size, screenOf(), state.side);
     state.side = stack.side;
-    bubble.setAttribute("data-hint", stack.side);
-    bubble.style.translate = `${stack.bubble.left.toFixed(1)}px ${stack.bubble.top.toFixed(1)}px`;
-    bubble.style.transform = shape;
+    if (!state.stays) {
+      bubble.setAttribute("data-hint", stack.side);
+      bubble.style.translate = `${stack.bubble.left.toFixed(1)}px ${stack.bubble.top.toFixed(1)}px`;
+      bubble.style.transform = shape;
+    }
     if (state.lens !== null) {
       const { glass, shown: { world, left, top } } = state.lens;
-      glass.style.visibility = "";
+      glass.style.visibility = state.covered ? "hidden" : "";
       const { width } = stack.lens;
       glass.style.width = `${width}px`;
       // whole pixels, so that the words in it are as sharp as on the page
@@ -234,7 +235,7 @@ export function holdDrop(bubble: HTMLElement, finger: Point, glass: boolean): vo
   bubble.showPopover?.();
   drop = { bubble, touch: true, lens, body: known?.body ?? still(finger), to: finger,
     size: { width: bubble.offsetWidth, height: bubble.offsetHeight }, side: known?.side ?? null,
-    stays: false, energy: known?.energy ?? 0, since: performance.now(), axis: known?.axis ?? [1, 0], frame: 0, last: 0 };
+    stays: false, covered: false, energy: known?.energy ?? 0, since: performance.now(), axis: known?.axis ?? [1, 0], frame: 0, last: 0 };
   draw(drop, performance.now());
   wake();
 }
@@ -243,7 +244,7 @@ export function holdDrop(bubble: HTMLElement, finger: Point, glass: boolean): vo
 export function swingDrop(bubble: HTMLElement, from: Point = { x: 0, y: 0 }): void {
   endDrop();
   drop = { bubble, touch: false, lens: null, body: still(from), to: from, size: { width: 0, height: 0 }, side: null,
-    stays: false, energy: 0, since: 0, axis: [1, 0], frame: 0, last: 0 };
+    stays: false, covered: false, energy: 0, since: 0, axis: [1, 0], frame: 0, last: 0 };
   wake();
 }
 
@@ -257,8 +258,19 @@ export function stirDrop(at: Point, energy: number, axis: readonly [number, numb
   wake();
 }
 
-export function stayDrop(on: boolean): void {
-  if (drop !== null) drop.stays = on;
+export function stayDrop(on: boolean, covered = on): void {
+  if (drop === null) return;
+  drop.stays = on;
+  drop.covered = covered;
+}
+
+/** The finger left a bubble that stays up: the glass goes, the bubble rests where it is. */
+export function restDrop(): void {
+  if (drop === null) return;
+  cancelAnimationFrame(drop.frame);
+  drop.lens?.watch?.disconnect();
+  drop.lens?.glass.remove();
+  drop = null;
 }
 
 /** The magnifier itself, while it is there. */

@@ -1,6 +1,7 @@
 // The screens before the app (docs/phase6a_plan.md §3.4, §3.5): sign-in, second step, the setup
 // link's page, the recovery codes, "no access yet" and the time-zone popup. Functions of their
 // props; app.ts connects the sign-in to the server (session.ts).
+import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { motionLevel } from "../motion.ts";
 import { projectVars } from "../projectColor.ts";
@@ -13,7 +14,7 @@ import { Button, Check, CodeInput, ErrorText, failureText, Form, Input, MAX_NAME
   RecoveryInput, Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { KindNote, SyncedWarning } from "./passkeys.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { around, note, tip } from "./explain.ts";
+import { around, note } from "./explain.ts";
 
 /** One centred column under the name, in front of the paint (D-475). Each new step takes the keyboard and
  * the screen reader along: to its first field (`toField`), else to its heading, so nothing is scrolled past.
@@ -47,11 +48,11 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
   }, [problem]);
   return h("div", { ref, onSubmit: sendingNow,
     ...(color === null ? { className: "auth" } : { className: "auth themed", style: projectVars(color) }) }, [
-    note("p", tip("AFClaude: Claude works on your projects while you are away.", "This is its dashboard."),
+    note("p", say`Uses the usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. This is its dashboard.`,
       { className: "auth-brand" }, [h("span", { className: "brand-mark", "aria-hidden": "true" }), "AFClaude"]),
-    stage === undefined ? null : note("p", tip("How far you are.", "Setting up has three steps."),
+    stage === undefined ? null : note("p", "How far you are: setting up has three steps.",
       { className: "auth-step" }, [`Step ${stage + 1} of 3`, h(Trail, { stage })]),
-    around(tip("What this screen is for.", "Fill in what it asks for to go on."), h("h1", { tabIndex: -1 }, props.title)),
+    around("What this screen is for. Fill in what it asks to go on.", h("h1", { tabIndex: -1 }, props.title)),
     props.children,
   ]);
 }
@@ -90,10 +91,10 @@ export function Checking(props: { readonly error?: Failure | null; readonly busy
   readonly onRetry: () => void }) {
   const error = props.error ?? null;
   return h(AuthCard, { title: "Sign in", busy: props.busy, problem: error, children: error === null
-    ? note("p", tip("Finding out who is signed in.", "This takes a moment."), { className: "empty", role: "status" }, "Loading…")
+    ? note("p", "Finding out who is signed in; this takes a moment.", { className: "empty", role: "status" }, "Loading…")
     : h("div", { className: "form" }, [
       h(ErrorText, { of: error, text: failureText(error, "Something went wrong. Try again.") }),
-      h(Button, { text: "Try again", tip: tip("Ask the server once more.", "Nothing else changes."), quiet: false, busy: props.busy, onClick: props.onRetry }),
+      h(Button, { text: "Try again", tip: "Asks the server once more. Nothing else changes.", quiet: false, busy: props.busy, onClick: props.onRetry }),
     ]) });
 }
 
@@ -124,22 +125,21 @@ export function SignIn(props: SignInProps) {
         busy: props.busy,
         onSend: (value) => props.onSignIn(value("username"), value("password")),
         children: [
-          h(Input, { label: "Name", tip: tip("The name of your sign-in.", "The one chosen when it was set up."), name: "username", autocomplete: "username", maxlength: MAX_NAME }),
-          h(Input, { label: "Password", tip: tip("The password of your sign-in.", "A code is asked for next, if you have one."), name: "password", type: "password", autocomplete: "current-password",
+          h(Input, { label: "Name", tip: "The name of your sign-in, chosen when it was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+          h(Input, { label: "Password", tip: "The password of your sign-in. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
             maxlength: MAX_PASSWORD_INPUT }),
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
-          h(Submit, { text: "Sign in", tip: tip("Send name and password.", "Enter does the same."), busy: props.busy }),
+          h(Submit, { text: "Sign in", tip: "Sends name and password; Enter does the same.", busy: props.busy }),
         ],
       }),
       onPasskey === undefined && provider === undefined ? null : h("div", { className: "auth-other" }, [
         onPasskey === undefined ? null
-          : h(Button, { text: "Sign in with a passkey", tip: tip("No name or password needed.", "Your browser asks for the passkey."), busy: waiting, onClick: () => {
+          : h(Button, { text: "Sign in with a passkey", tip: say`No name or password to type: your browser asks for the ${kw("passkey", "passkey")}.`, busy: waiting, onClick: () => {
             sendingNow();
             onPasskey();
           } }),
         provider === undefined ? null
-          : h(Button, { text: `Sign in with ${provider.label}`, tip: tip("Sign in through that service.",
-            "You are sent there and back."), busy: props.busy, onClick: provider.onClick }),
+          : h(Button, { text: `Sign in with ${provider.label}`, tip: "Signs you in through that service: you are sent there and back.", busy: props.busy, onClick: provider.onClick }),
       ]),
     ],
   });
@@ -187,22 +187,22 @@ export function SecondStep(props: SecondStepProps) {
         children: [
           recovery ? h(RecoveryInput, {}) : h(CodeInput, {}),
           props.remember_days > 0
-            ? h(Check, { name: "remember", tip: tip("Do not ask this device for a code for a while.", "Only tick it on a device that is yours."), label: rememberLabel, onChange: setRemember })
+            ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Tick it only on a device that is yours.", label: rememberLabel, onChange: setRemember })
             : null,
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
-          h(Submit, { text: "Continue", tip: tip("Send the code.", "Enter does the same."), busy: props.busy }),
+          h(Submit, { text: "Continue", tip: "Sends the code; Enter does the same.", busy: props.busy }),
         ],
       }) : h("div", { className: "form" }, [
-        onPasskey === undefined ? note("p", tip("Why you can't go on here.", "Use a browser that knows passkeys."), {},
+        onPasskey === undefined ? note("p", say`This account signs in with a ${kw("passkey", "passkey")}, so use a browser that knows them.`, {},
           UNSUPPORTED) : null,
         onPasskey !== undefined && props.remember_days > 0
-          ? h(Check, { name: "remember", tip: tip("Do not ask this device again for a while.", "Only tick it on a device that is yours."), label: `Skip this step here for ${props.remember_days} days`,
+          ? h(Check, { name: "remember", tip: "Saves typing codes for a while. Tick it only on a device that is yours.", label: `Skip this step here for ${props.remember_days} days`,
             onChange: setRemember })
           : null,
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
       ]),
       onPasskey === undefined ? null : h("div", { className: codes ? "auth-other" : "form" }, [
-        h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", tip: tip("Confirm with a passkey.", "Your browser asks for it."), quiet: codes,
+        h(Button, { text: codes ? "Use a passkey instead" : "Use a passkey", tip: say`Confirms it is you with a ${kw("passkey", "passkey")}; your browser asks for it.`, quiet: codes,
           busy: props.busy === true || props.asking === true,
           onClick: () => {
             sendingNow();
@@ -211,13 +211,13 @@ export function SecondStep(props: SecondStepProps) {
       ]),
       h("p", { className: "auth-links" }, [
         props.second_factors.length < 2 ? null
-          : h(Tooltip, { ...tip("Type the other kind of code.", "Either one is enough."), control: true,
+          : h(Tooltip, { text: "Lets you type the other kind of code; either one is enough.", control: true,
             children: h("button", { type: "button", className: "link-button", onClick: () => {
               setBefore(props.error ?? null);
               setRemember(false);
               setChosen(recovery ? "totp" : "recovery_code");
             } }, recovery ? "Use the authenticator app" : "Use a recovery code") }),
-        h(Tooltip, { ...tip("Back to the first step.", "What you typed is not kept."), control: true,
+        h(Tooltip, { text: "Back to the first step. What you typed is not kept.", control: true,
           children: h("button", { type: "button", className: "link-button", onClick: props.onStartOver },
             "Start over") }),
       ]),
@@ -239,14 +239,14 @@ export function AppStep(props: { readonly app: AppSecret; readonly button: strin
   readonly onCode: (code: string) => void }) {
   const error = props.error ?? null;
   return h("div", { className: "app-step" }, [
-    note("p", tip("How to add the app.", "Scan the picture, or type the key below it."), {},
+    note("p", "So your codes come from your phone: scan the picture, or type the key below it.", {},
       "Scan this with your authenticator app, or type the key."),
     props.app.qr === null
-      ? note("div", tip("A picture your app can scan.", "It holds the same key as the text below."),
+      ? note("div", "Your app can scan this picture; it holds the same key as the text below.",
         { className: "qr", role: "img", "aria-label": "QR code" }, "QR code")
-      : h(Tooltip, { ...tip("A picture your app can scan.", "It holds the same key as the text below."),
+      : h(Tooltip, { text: "Your app can scan this picture; it holds the same key as the text below.",
           children: h("img", { className: "qr", src: props.app.qr, alt: "QR code" }) }),
-    note("p", tip("The key to type into your app.", "Use it if you can't scan the picture."), { className: "secret" },
+    note("p", "For when you can't scan the picture: type this key into your app.", { className: "secret" },
       h("code", null, props.app.secret.replace(/(.{4})(?=.)/g, "$1 "))),
     h(Form, {
       answer: error,
@@ -255,10 +255,10 @@ export function AppStep(props: { readonly app: AppSecret; readonly button: strin
       children: [
         h(CodeInput, {}),
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That code is wrong.") }),
-        h(Submit, { text: props.button, tip: tip("Check the code.", "The app is used once a code from it is right."), busy: props.busy }),
+        h(Submit, { text: props.button, tip: "Proves the app works before you rely on it: it counts once a code from it is right.", busy: props.busy }),
       ],
     }),
-    h("p", { className: "auth-links" }, h(Tooltip, { ...tip("Leave this step.", "Nothing changes."), control: true,
+    h("p", { className: "auth-links" }, h(Tooltip, { text: "Leaves this step; nothing changes.", control: true,
       children: h("button", { type: "button", className: "link-button", onClick: props.back.onClick },
         props.back.text) })),
   ]);
@@ -271,23 +271,23 @@ export function RecoveryCodes(props: { readonly codes: readonly string[]; readon
   const error = props.error ?? null;
   const [saved, setSaved] = useState(false);
   return h("div", { className: "codes" }, [
-    note("p", tip("What these codes are for.", "Keep them somewhere safe, apart from your phone."), {},
+    note("p", say`So you are never locked out. Keep these apart from your phone: each is a ${kw("recoveryCode", "recovery code")}.`, {},
       "Each works once if you lose your app. They are shown only now."),
-    props.note === undefined ? null : note("p", tip("About your old codes.", "They stay until you finish."), {},
+    props.note === undefined ? null : note("p", "Your old codes stay until you finish here.", {},
       props.note),
     h("ul", { className: "code-list", "aria-label": "Recovery codes" },
-      props.codes.map((code) => note("li", tip("One recovery code.", "Press it to select it, then copy."),
+      props.codes.map((code) => note("li", "One code. Press it to select it, then copy.",
         { key: code }, h("code", null, code)))),
-    h(Check, { name: "saved", label: "I saved them", tip: tip("Tick it once the codes are stored.", "Done works only then."), onChange: setSaved }),
+    h(Check, { name: "saved", label: "I saved them", tip: "Tick it once the codes are stored; Done works only then.", onChange: setSaved }),
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
-    h(Tooltip, { ...tip("Go on, with the codes saved.", "Greyed out until the box above is ticked."), control: true,
+    h(Tooltip, { text: "Goes on with the codes saved. Greyed out until the box above is ticked.", control: true,
       className: "tip-button", children: h("button", { type: "button", className: "button", disabled: !saved,
         "aria-disabled": props.busy === true ? "true" : undefined,
         onClick: () => {
           if (props.busy !== true) props.onDone();
         } }, "Done") }),
     props.onCancel === undefined ? null : h("p", { className: "auth-links" },
-      h(Tooltip, { ...tip("Keep your old codes.", "These new ones are thrown away."), control: true,
+      h(Tooltip, { text: "Keeps your old codes and throws these new ones away.", control: true,
         children: h("button", { type: "button", className: "link-button", onClick: props.onCancel }, "Cancel") })),
   ]);
 }
@@ -336,9 +336,9 @@ export interface SetupProps {
   readonly onDone: () => void;
 }
 
-const WHY_DEAD = tip("Why this link can't be used.", "A new one has to be made on the server.");
-const WHAT_NOW = tip("Where you stand, and what to do next.", "Nothing changes until you do it.");
-const TO_SIGN_IN = tip("Go to the sign-in.", "Use what you have just set up.");
+const WHY_DEAD = "Why this link can't be used: a new one has to be made on the server.";
+const WHAT_NOW = "Where you stand and what to do next. Nothing changes until you do it.";
+const TO_SIGN_IN = "Goes to the sign-in, to use what you just set up.";
 
 export function Setup(props: SetupProps) {
   const state = props.state;
@@ -351,11 +351,11 @@ export function Setup(props: SetupProps) {
     case "checking": {
       const error = state.error ?? null;
       return h(AuthCard, { title: "Set up AFClaude", busy: props.busy, problem: error, children: error === null
-        ? note("p", tip("The setup link is being checked.", "This takes a moment."), { className: "empty", role: "status" },
+        ? note("p", "The setup link is being checked; this takes a moment.", { className: "empty", role: "status" },
           "Checking the link…")
         : h("div", { className: "form" }, [
           h(ErrorText, { of: error, text: failureText(error, "The link was refused.") }),
-          h(Button, { text: "Try again", tip: tip("Check the link again.", "Nothing is used up by this."), quiet: false, busy: props.busy, onClick: props.onRetry }),
+          h(Button, { text: "Try again", tip: "Checks the link again; nothing is used up.", quiet: false, busy: props.busy, onClick: props.onRetry }),
         ]) });
     }
     case "dead":
@@ -379,7 +379,7 @@ export function Setup(props: SetupProps) {
       return h(AuthCard, { title: "Sign out first", busy: props.busy, problem: error, children: [
         note("p", WHAT_NOW, {}, "You're signed in. This link sets up a sign-in."),
         h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
-        h(Button, { text: "Sign out", tip: tip("Sign out here first.", "Then the link can be used."), busy: props.busy, onClick: props.onSignOut }),
+        h(Button, { text: "Sign out", tip: "Sign out here first, then the link can be used.", busy: props.busy, onClick: props.onSignOut }),
       ] });
     }
     case "offer": {
@@ -396,16 +396,16 @@ export function Setup(props: SetupProps) {
             busy: waiting,
             onSend: (value) => props.onPasskey(value("username")),
             children: [
-              h(Input, { label: "Name", tip: tip("The name you sign in with.", "Pick one you will remember."), name: "username",
+              h(Input, { label: "Name", tip: "The name you sign in with; pick one you will remember.", name: "username",
                 autocomplete: "username", maxlength: MAX_NAME,
                 ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
               h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That name was refused.") }),
-              h(Submit, { text: "Save a passkey", tip: tip("Make a passkey for this name.", "Your browser asks where to keep it."), busy: waiting }),
+              h(Submit, { text: "Save a passkey", tip: say`Makes a ${kw("passkey", "passkey")} for this name, so you never type a password. Your browser asks where to keep it.`, busy: waiting }),
             ],
           }),
           h(KindNote, {}),
           h("p", { className: "auth-links" },
-            h(Tooltip, { ...tip("Set up the other way.", "Either one gets you a sign-in."), control: true,
+            h(Tooltip, { text: "Sets up the other way instead; either one gets you a sign-in.", control: true,
             children: h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(false) },
               "Use a password instead") })),
         ],
@@ -425,17 +425,17 @@ export function Setup(props: SetupProps) {
             busy: props.busy,
             onSend: (value) => props.onAccount(value("username"), value("password")),
             children: [
-              h(Input, { label: "Name", tip: tip("The name you sign in with.", "Pick one you will remember."), name: "username", autocomplete: "username",
+              h(Input, { label: "Name", tip: "The name you sign in with; pick one you will remember.", name: "username", autocomplete: "username",
                 maxlength: MAX_NAME,
                 ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
               h(NewPassword, { label: state.reset ? "New password" : "Password" }),
               h(ErrorText, { of: error,
                 text: error === null ? null : failureText(error, "Name or password was refused.") }),
-              h(Submit, { text: "Next", tip: tip("Keep these and go on.", "Next comes the authenticator app."), busy: props.busy }),
+              h(Submit, { text: "Next", tip: "Keeps these codes and goes on to the authenticator app.", busy: props.busy }),
             ],
           }),
           state.passkey === true ? h("p", { className: "auth-links" },
-            h(Tooltip, { ...tip("Set up the other way.", "Either one gets you a sign-in."), control: true,
+            h(Tooltip, { text: "Sets up the other way instead; either one gets you a sign-in.", control: true,
             children: h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(true) },
               "Use a passkey instead") })) : null,
         ],
@@ -476,7 +476,7 @@ export function NoAccess(props: { readonly error?: Failure | null; readonly busy
   return h(AuthCard, { title: "No access yet", children: [
     note("p", WHAT_NOW, {}, "You're signed in. An owner has to give you access."),
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
-    h(Button, { text: "Sign out", tip: tip("End your sign-in in this browser.", "Then someone else can sign in."), busy: props.busy, onClick: props.onSignOut }),
+    h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so someone else can sign in.", busy: props.busy, onClick: props.onSignOut }),
   ] });
 }
 
@@ -492,7 +492,7 @@ export function ZoneSelect(props: { readonly value: string; readonly label: stri
   useLayoutEffect(() => {
     if (ref.current !== null) ref.current.value = props.value;
   });
-  return note("label", tip("Which time zone to use.", "Times on the dashboard are shown in it."),
+  return note("label", "So times read right: the dashboard shows them in this zone.",
     { className: "entry" }, [
     props.label,
     h("select", {
@@ -523,13 +523,13 @@ export function TimeZonePopup(props: TimeZonePopupProps) {
   const [zone, setZone] = useState(props.browser);
   return h(Dialog, { title: "Your time zone", onClose: props.onKeep, children: [
     h(ZoneSelect, { label: "Show times in", value: zone, extra: [props.current], onChange: setZone }),
-    props.movesRunHours ? note("p", tip("What else this choice moves.", "The hours AFClaude may work are read in this zone."),
+    props.movesRunHours ? note("p", say`This also moves when AFClaude may work: your hours are read in this zone.`,
       { className: "entry-hint" }, "The run hours use it too.") : null,
     h(ErrorText, { of: props.error ?? null,
       text: props.error === undefined || props.error === null ? null : failureText(props.error, "That didn't work.") }),
     h("div", { className: "actions" }, [
-      h(Button, { text: "Save", tip: tip("Use the chosen zone.", "It can be changed later under Account."), quiet: false, busy: props.busy, onClick: () => props.onSave(zone) }),
-      zone === props.current ? null : h(Tooltip, { ...tip("Leave the zone as it is.", "Nothing is changed."),
+      h(Button, { text: "Save", tip: "Uses the chosen zone. You can change it later under Account.", quiet: false, busy: props.busy, onClick: () => props.onSave(zone) }),
+      zone === props.current ? null : h(Tooltip, { text: "Leaves the zone as it is.",
         control: true, children: h("button", { type: "button", className: "button button--quiet",
           onClick: props.onKeep }, `Keep ${props.current}`) }),
     ]),

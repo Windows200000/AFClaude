@@ -2,33 +2,26 @@
 // texts of the explanations, and `note` for something that is only read.
 import { h, type ComponentChildren } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
+import { kw, say, type Text } from "../glossary.ts";
 import { formatWhen } from "../format.ts";
 import type { Message, Thread } from "./types.ts";
-
-export interface Tip {
-  readonly short: string;
-  readonly verbose: string;
-}
 
 interface Clock {
   readonly now: string;
   readonly timeZone: string;
 }
 
-/** The short text, and what the "?" switch adds to it. */
-export const tip = (short: string, more: string): Tip => ({ short, verbose: `${short} ${more}` });
-
 /** An element that is read, with its explanation. */
-export function note(as: string, text: Tip, attrs: Readonly<Record<string, unknown>>,
+export function note(as: string, text: Text, attrs: Readonly<Record<string, unknown>>,
   children: ComponentChildren, focusable = false) {
   const { className, key, ...rest } = attrs;
-  return h(Tooltip, { ...(key === undefined ? {} : { key: key as string }), ...text, as, content: true, focusable,
+  return h(Tooltip, { ...(key === undefined ? {} : { key: key as string }), text, as, content: true, focusable,
     attrs: rest, ...(typeof className === "string" ? { className } : {}), children });
 }
 
 /** The same around an element that is announced by itself (a status, an alert): the explanation stays out of
  * what is announced. */
-export const around = (text: Tip, element: ComponentChildren, key?: number) =>
+export const around = (text: Text, element: ComponentChildren, key?: number) =>
   note("div", text, { ...(key === undefined ? {} : { key }), className: "explained" }, element);
 
 /** "just now", "5 minutes ago", "2 days ago". */
@@ -46,39 +39,34 @@ function at(instant: string, clock: Clock): string {
 }
 
 /** One message of a conversation. `canWrite`: the reader may go on with it. */
-export function messageTip(messages: readonly Message[], index: number, clock: Clock, canWrite: boolean): Tip {
+export function messageTip(messages: readonly Message[], index: number, clock: Clock, canWrite: boolean): Text {
   const message = messages[index];
-  if (message === undefined) return tip("A message.", "");
+  if (message === undefined) return "A message.";
   if (message.from === "assistant") {
-    const short = `AFClaude's reply, ${ago(message.at, clock.now)}.`;
-    return canWrite ? tip(`${short} Write below to go on with this topic.`, "Something new goes into the project's own box.")
-      : tip(short, "You can read it; writing here is for those who run the project.");
+    const said = `AFClaude's reply, ${ago(message.at, clock.now)}.`;
+    return canWrite ? `${said} Write below to go on with this topic; something new belongs in the project's own box.`
+      : `${said} Writing here is for those who run the project.`;
   }
   const mine = `Your message, sent ${ago(message.at, clock.now)}.`;
   const reply = messages.slice(index + 1).find((other) => other.from === "assistant");
   if (reply !== undefined) {
-    const short = `Your message. AFClaude answered it ${ago(reply.at, clock.now)}`;
-    return tip(canWrite ? `${short}; write below to go on with this topic.` : `${short}.`,
-      `You sent it ${ago(message.at, clock.now)}. Something new goes into the project's own box.`);
+    const said = `${mine} AFClaude answered it ${ago(reply.at, clock.now)}`;
+    return canWrite ? `${said}; write below to go on with it.` : `${said}.`;
   }
-  if (message.failed === true) {
-    return tip("Your message. It did not arrive.", "It is still here: press Try again to send it once more.");
-  }
+  if (message.failed === true) return `${mine} It did not arrive and is still here: press Try again.`;
   if (message.sorting === true) {
-    return tip("Your message, on its way.", "AFClaude is deciding whether to answer now or keep it for the next run.");
+    return say`Your message, on its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`;
   }
   if (message.heldUntil !== undefined) {
-    return tip(`Your message, held until ${at(message.heldUntil, clock)}.`,
-      "Claude can't take it sooner, so it is handed over then.");
+    return `${mine} Claude can't take it yet, so it is handed over ${at(message.heldUntil, clock)}.`;
   }
   if (message.noted === true) {
-    return tip("Your message, kept for the next run. It is handed over when work on this project next starts.",
-      `Sent ${ago(message.at, clock.now)}. Until then you can add to it.`);
+    return say`${mine} It is read with the ${kw("run", "next run")} on this project; until then you can add to it.`;
   }
-  return tip(`${mine} No reply yet.`, "It turns from yellow to plain once AFClaude has answered.");
+  return `${mine} It stays marked until AFClaude has answered.`;
 }
 
-export function threadTip(thread: Thread, clock: Clock): Tip {
+export function threadTip(thread: Thread, clock: Clock): Text {
   const last = thread.messages[thread.messages.length - 1];
   const count = thread.messages.length;
   let state = "Answered.";
@@ -87,8 +75,7 @@ export function threadTip(thread: Thread, clock: Clock): Tip {
   else if (last?.from === "you") state = "Waiting for AFClaude.";
   // the button is only there once there is a reply
   const answered = thread.messages.some((message) => message.from === "assistant");
-  return tip(`One conversation: ${count} message${count === 1 ? "" : "s"}, the last ${
-    last === undefined ? "just now" : ago(last.at, clock.now)}. ${state}`,
-    `It stays on one topic. Something new goes into the project's own box${
-      answered ? "; Dismiss moves this to Past" : ""}.`);
+  return `One topic, kept together: ${count} message${count === 1 ? "" : "s"}, the last ${
+    last === undefined ? "just now" : ago(last.at, clock.now)}. ${state}${
+    answered ? " Dismiss moves it to Past." : ""}`;
 }

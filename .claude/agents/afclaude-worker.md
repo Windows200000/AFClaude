@@ -29,6 +29,7 @@ You are a worker subagent of the AFClaude task-manager. The brief you get names 
 - Anything else in the project (docs, goals, progress, new or other tasks, questions, decisions, prompt variables) becomes a proposal: the tool says `proposed as P-n, waiting for the task-manager's review (nothing was changed)`. That is the answer, not an error: don't repeat or work around it, put what you wanted in your report. Global or owner-only actions are refused and alerted.
 
 ## Code
+- UI tasks: read `docs/dashboard_design/15_ui_guidelines.md` first.
 - Match the surrounding code: comment density, naming, idiom. Keep the README's file table current when you add or change a module's role.
 - Tests: run every suite your change can affect with the venv python (`.venv/bin/python -m unittest <module>`; in a worktree link it first: `ln -s ../AFClaude/.venv .venv`): the host's `python3` silently skips every test that needs the venv (mcp_server, the starlette modules), which once hid a regression for weeks. Then the type gate `.venv/bin/python -m unittest test_typing` (mypy --strict over the files in mypy.ini; files on that list stay passing). Add tests for new behaviour. The pre-commit hook runs the same gate.
 - Fail fast (D-235): when something fails or times out, abort the operation and raise an error the owner sees (alert + log; runners also pause automation). No silent fallbacks, no degraded results passed off as normal, no swallowed exceptions. A deliberate, documented retry is fine; a fallback that hides the failure is not.

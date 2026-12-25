@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { h, render as preactRender } from "preact";
 import render from "preact-render-to-string";
-import { pickSide, setVerboseTooltips, Tooltip } from "../components/tooltip.ts";
+import { pickSide, Tooltip } from "../components/tooltip.ts";
 import { STAY_MS } from "../components/tipControl.ts";
 import { applyAction } from "../preview/previewActions.ts";
 import { PreviewApp, shellState } from "../preview/previewApp.ts";
@@ -73,6 +73,9 @@ function parse(html: string): Element {
   return root;
 }
 
+/** Without the marks around words explained further. */
+const unmarked = (html: string): string => html.replace(/<span class="kw [^>]*>([^<]*)<\/span>/g, "$1");
+
 function all(element: Element): Element[] {
   return element.children.flatMap((child) => (typeof child === "string" ? [] : [child, ...all(child)]));
 }
@@ -105,7 +108,7 @@ function shownWords(html: string): string {
 const NOT_A_BOX = ["brand-mark", "pill", "badge", "dot", "sw-track", "sw-liquid", "sw-knob", "ms", "ms-knob", "count", "tag", "bar", "spin", "tooltip-bubble",
   "topbar", "nav", "banner", "preview-banner",
   // the colour picker's example draws a line, a button and a phase tile on each look's background
-  "cp-line", "cp-button", "cp-phase"];
+  "cp-line", "cp-button", "cp-phase", "kw"];
 const CONTROLS = ["html", "body", "root", "button", "input", "textarea", "select", "a"];
 const MEDIA = [[], ["@media (max-width: 760px)", "@media (pointer: coarse)", "@media (hover: none)"],
   ["@media (min-width: 1080px)"]];
@@ -253,8 +256,8 @@ test("a message kept for the next run is still waiting, so it is yellow like the
 
 test("the cost beside \"Send\" says it is only if answered now, and the box explains itself (D-237, D-230)", () => {
   const cold = { ...sample("typical"), now: "2027-03-17T23:00:00+01:00" };
-  const html = render(h(Home, { data: cold, actions: NO_ACTIONS }));
-  assert.ok(html.includes("If this needs an answer now, it costs about 2.1% of a session extra"));
+  const html = unmarked(render(h(Home, { data: cold, actions: NO_ACTIONS })));
+  assert.ok(html.includes("an answer now costs about 2.1% of a session extra"));
   assert.ok(html.includes("+2.1% if now"));
   assert.ok(!html.includes("sending now costs"));
   const boxes = all(parse(html)).filter((element) => classes(element).includes("field-box")
@@ -262,7 +265,7 @@ test("the cost beside \"Send\" says it is only if answered now, and the box expl
   assert.equal(boxes.length, cold.projects.length);
   for (const box of boxes) {
     assert.ok(all(box).some((element) => element.tag === "textarea" && element.attributes["aria-describedby"] !== undefined));
-    assert.ok(textOf(box).includes("Answered now or kept for the next run: AFClaude decides."));
+    assert.ok(textOf(box).includes("Just write. AFClaude decides"));
   }
 });
 
@@ -380,7 +383,7 @@ test("a guest is not told that a question or a change waits for them", () => {
   const data = sample("typical");
   const html = render(h(Home, { data: { ...data, role: "viewer",
     projects: data.projects.map((project) => ({ ...project, canWrite: false })) }, actions: NO_ACTIONS }));
-  assert.ok(html.includes("A question to those who run the project"));
+  assert.ok(unmarked(html).includes("A question to those who run the project"));
   assert.ok(!html.includes("A question for you") && !html.includes("one of your decisions")
     && !html.includes("Until you press") && !html.includes("you decided"), "nothing about the guest's own decisions");
 });
@@ -642,7 +645,7 @@ test("no explanation sits inside another one, and every one has a longer text (D
 
 test("tap, then hold on a button explains it and does not press it (D-458)", async (t) => {
   const { document, root, container } = fakeDom();
-  preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
+  preactRender(h(Tooltip, { text: "Explains. At length.", control: true,
     children: h("button", null, "Go") }), container);
   const wrapper = root.all()[0] as FakeElement;
   const target = wrapper.all().find((element) => element.localName === "button");
@@ -744,21 +747,14 @@ const INTERNAL = [
   /\b[a-z]+_[a-z_]+\b/, /\bundefined\b|\bnull\b|\bNaN\b|\[object/,
 ];
 
-test("no internal word is shown anywhere, short or longer tooltips", () => {
-  try {
-    for (const verbose of [false, true]) {
-      setVerboseTooltips(verbose);
-      for (const scenario of SCENARIO_NAMES) {
-        for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
-          const words = shownWords(page(scenario, path));
-          for (const pattern of INTERNAL) {
-            assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
-          }
-        }
+test("no internal word is shown anywhere, tooltips included", () => {
+  for (const scenario of SCENARIO_NAMES) {
+    for (const path of scenario === "typical" ? ["/", "/nope", ...ROUTES.map((route) => route.path)] : ["/"]) {
+      const words = shownWords(page(scenario, path));
+      for (const pattern of INTERNAL) {
+        assert.equal(pattern.exec(words)?.[0], undefined, `${scenario} ${path} shows an internal word`);
       }
     }
-  } finally {
-    setVerboseTooltips(false);
   }
 });
 

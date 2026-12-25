@@ -17,6 +17,10 @@ cost-state / atis-latch lines don't count) without transcript-only entries
 (queueTranscriptOnly, keepalive.last_turn_message(): they start no turn). A later
 user/assistant entry un-stalls the session.
 
+One transcript per session: of several copies (AFClaude's own sessions after a move to another
+folder) only the one in the session's Claude config dir, else the one written last, is read
+(txsource.deciding_mains).
+
 Incremental: per file it remembers the byte offset of the last complete line
 and only reads what was appended since; a file that shrank is rescanned from 0.
 Only lines that can matter are JSON-decoded: lines mentioning <synthetic> or a
@@ -40,7 +44,6 @@ Everything under ~/.claude/projects is only read, never written.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sqlite3
@@ -94,11 +97,6 @@ def _loads(line):
             return None
     except ValueError:
         return None
-
-
-def transcripts(projects_dir):
-    """Top-level session transcripts only: <projects>/<proj>/<uuid>.jsonl."""
-    return sorted(glob.glob(os.path.join(projects_dir, "*", "*.jsonl")))
 
 
 def is_own(sid, cwd, title, own_extra):
@@ -214,6 +212,7 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
     own_conn = conn is None
     conn = conn or store.connect()
     bridge = txsource.use_bridge(projects_dir, ka.PROJECTS_DIR)      # an explicit other projects dir raises in bridge mode (L7)
+    chosen = bool(projects_dir) and os.path.normpath(projects_dir or "") != os.path.normpath(ka.PROJECTS_DIR)
     projects_dir = projects_dir or ka.PROJECTS_DIR
     own_list = own_list or OWN_LIST
     st = {"files": 0, "changed": 0, "rescanned": 0, "bytes": 0, "new_hits": 0, "new_sessions": 0}
@@ -222,11 +221,12 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
     pending = []
     flushed_at = time.monotonic()
     sizes = txsource.scan_listing(projects_dir, True) if bridge else None
-    for path in (sorted(sizes) if sizes is not None else transcripts(projects_dir)):
+    local = {} if bridge else txsource.local_scan(projects_dir, True, other_dirs=not chosen)    # a chosen dir: only that one
+    for path in sorted(local if sizes is None else sizes):
         st["files"] += 1
         sid = os.path.basename(path)[:-len(".jsonl")]
         try:
-            size = sizes[path] if sizes is not None else os.path.getsize(path)
+            size = sizes[path] if sizes is not None else os.path.getsize(local[path])
         except OSError:
             continue
         row = known.get(sid)
@@ -246,7 +246,7 @@ def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None
         if sizes is not None:
             chunk = txsource.read_scan_chunk(projects_dir, path, off, size)
         else:
-            with open(path, "rb") as fh:
+            with open(local[path], "rb") as fh:
                 fh.seek(off)
                 chunk = fh.read(size - off)
         last_nl = chunk.rfind(b"\n")

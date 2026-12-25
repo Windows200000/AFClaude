@@ -10,6 +10,9 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
+import { bare, GLOSSARY, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
+  type KeywordId, type Text } from "../glossary.ts";
+import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
 import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
 import { messageTip, threadTip } from "./explain.ts";
@@ -75,10 +78,28 @@ function unexplained(node: Node, inside: Node | null = null): string[] {
   return found;
 }
 
+/** Every explanation the pages below showed: its words and the marked ones among them. */
+const bubbles: { readonly where: string; readonly words: string; readonly outside: string;
+  readonly marks: KeywordId[] }[] = [];
+const wordsOf = (node: Node, marked = true): string => node.children.map((child) => typeof child === "string" ? child
+  : marked || child.attributes["data-kw"] === undefined ? wordsOf(child, marked) : " ").join("");
+const unescaped = (words: string): string => words.replace(/&quot;/g, "\"").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
+const collect = (where: string, root: Node): void => {
+  for (const node of all(root).filter((found) => found.attributes["role"] === "tooltip")) {
+    const words = unescaped(wordsOf(node));
+    const outside = unescaped(wordsOf(node, false));
+    const marks = all(node).flatMap((found) => found.attributes["data-kw"] === undefined ? []
+      : [found.attributes["data-kw"] as KeywordId]);
+    bubbles.push({ where, words, outside, marks });
+  }
+};
+
 const nothing = (): void => {};
 const actions = <T>(): T => new Proxy({}, { get: () => nothing }) as T;
 const check = (name: string, node: unknown): void => {
-  assert.deepEqual(unexplained(parse(render(node as VNode))), [], name);
+  const root = parse(render(node as VNode));
+  collect(name, root);
+  assert.deepEqual(unexplained(root), [], name);
 };
 
 test("the check sees what has no explanation", () => {
@@ -151,6 +172,7 @@ test("the opened waiting list and the file menu explain everything", async () =>
       : child.textContent),
   });
   assert.ok(view.text().includes("Record sound"));
+  collect("waiting list and file menu", drawn(view.root));
   assert.deepEqual(unexplained(drawn(view.root)), []);
 });
 
@@ -158,25 +180,51 @@ test("a message's explanation says whose it is and where it stands", () => {
   const clock = { now: "2027-03-17T12:00:00+01:00", timeZone: "Europe/Berlin" };
   const at = "2027-03-17T11:12:00+01:00";
   const you: Message = { from: "you", text: "x", at };
-  const says = (messages: readonly Message[], index = 0) => messageTip(messages, index, clock, true).short;
+  const says = (messages: readonly Message[], index = 0) => plain(messageTip(messages, index, clock, true));
+  const mine = "Your message, sent 48 minutes ago.";
   assert.equal(says([you, { from: "assistant", text: "y", at }]),
-    "Your message. AFClaude answered it 48 minutes ago; write below to go on with this topic.");
-  assert.equal(says([you, { from: "assistant", text: "y", at }], 1), "AFClaude's reply, 48 minutes ago. Write below to go on with this topic.");
-  assert.equal(says([{ ...you, noted: true }]), 
-    "Your message, kept for the next run. It is handed over when work on this project next starts.");
-  assert.equal(says([{ ...you, failed: true }]), "Your message. It did not arrive.");
-  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way.");
-  assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]), "Your message, held until today at 23:00.");
-  assert.equal(says([you]), "Your message, sent 48 minutes ago. No reply yet.");
-  assert.ok(threadTip({ id: "t", needsYou: false, quiet: false, messages: [you] }, clock).short
-    .includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
-  const thread = (...messages: Message[]) => threadTip({ id: "t", needsYou: false, quiet: false, messages }, clock);
-  assert.ok(thread({ ...you, failed: true }).short.endsWith("The last message did not arrive."));
-  assert.ok(!thread(you).verbose.includes("Dismiss"), "no such button before there is a reply");
-  assert.ok(thread(you, { from: "assistant", text: "y", at }).verbose.includes("Dismiss moves this to Past."));
+    `${mine} AFClaude answered it 48 minutes ago; write below to go on with it.`);
+  assert.match(says([you, { from: "assistant", text: "y", at }], 1), /^AFClaude's reply, 48 minutes ago\. Write below/);
+  assert.equal(says([{ ...you, noted: true }]),
+    `${mine} It is read with the next run on this project; until then you can add to it.`);
+  assert.equal(says([{ ...you, failed: true }]), `${mine} It did not arrive and is still here: press Try again.`);
+  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way. AFClaude is deciding: now or next run.");
+  assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]),
+    `${mine} Claude can't take it yet, so it is handed over today at 23:00.`);
+  assert.equal(says([you]), `${mine} It stays marked until AFClaude has answered.`);
+  const thread = (...messages: Message[]) => plain(threadTip({ id: "t", needsYou: false, quiet: false, messages }, clock));
+  assert.ok(thread(you).includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
+  assert.ok(thread({ ...you, failed: true }).endsWith("The last message did not arrive."));
+  assert.ok(!thread(you).includes("Dismiss"), "no such button before there is a reply");
+  assert.ok(thread(you, { from: "assistant", text: "y", at }).includes("Dismiss moves it to Past."));
 });
 
 test("the preview's file test page", () => {
   const env = { pathname: () => "/filetest", pushState: nothing, replaceState: nothing, onPopState: () => nothing };
   check("file test", h(PreviewApp, { env }));
+});
+
+test("every explanation shown is short, marks its technical words and shows few of them at once", () => {
+  assert.ok(bubbles.length > 200, `the pages above gave ${bubbles.length} explanations`);
+  const shown = [...bubbles, ...AREAS.map(([where, text]: readonly [string, Text]) =>
+    ({ where, words: plain(text), outside: bare(text), marks: [...refsOf(text)] }))];
+  const wrong = new Map<string, string>();
+  for (const { where, words, outside, marks } of shown) {
+    // what the server reports of itself is as long as it is
+    const mine = (all: string): string => all.split("\n").filter((line) => !/^(Failing|Warning): /.test(line)).join("\n");
+    const own = mine(words);
+    if (own.length > MAX_TEXT) wrong.set(`${words} length`, `${where}: ${own.length} characters, at most ${MAX_TEXT}: ${words}`);
+    const most = mostShown(marks);
+    if (most.count > MAX_KEYWORDS_SHOWN) wrong.set(`${words} count`, `${where}: ${most.count} marked words along ${most.path}: ${words}`);
+    const missed = unmarked(mine(outside), marks);
+    if (missed.length > 0) wrong.set(`${words} bare`, `${where}: mark ${missed.join()} with kw(), or say it otherwise: ${words}`);
+  }
+  const used = new Set(shown.flatMap(({ marks }) => marks));
+  for (const id of used) {
+    for (const next of [...refsOf(GLOSSARY[id].purpose), ...refsOf(GLOSSARY[id].how)]) used.add(next);
+  }
+  for (const id of Object.keys(GLOSSARY) as KeywordId[]) {
+    if (!used.has(id)) wrong.set(id, `${id}: no text marks this word: mark it or drop the entry`);
+  }
+  assert.deepEqual([...wrong.values()], []);
 });

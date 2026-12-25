@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import {
-  CHECKS, DEFAULT_CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, BACKGROUNDS, type CheckId,
+  CHECKS, DEFAULT_CHECKS, rgbToLab, shown, simulate, type Rgb, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, BACKGROUNDS, type CheckId,
 } from "./colorMath.ts";
 import {
   AREA_HEIGHT, AREA_WIDTH, areaPoint, areaSpot, BEST_SHARE, borders, brushes, cellColor,
   COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, FREE_BELOW, hatchLevel, keyStep, markStrengths,
-  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite,
+  MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite, blocks, CHECK_BLOCKS,
 } from "./colorPicker.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { sample } from "./preview/samples.ts";
@@ -319,6 +319,28 @@ test("checks are buttons: all on by default, filled or not, one switched, all on
   await view.press(box("all"));
   assert.deepEqual(switched.at(-1), []);
   assert.match(view.text(), /No clashes/);
+});
+
+test("the check buttons are flat blocks: really the asked-for contrast, no colour for no colour vision", () => {
+  const [ground, text] = CHECK_BLOCKS.contrast;
+  assert.ok(contrast(ground, text) >= 4.5 && contrast(ground, text) < 5);
+  assert.ok(contrast(...CHECK_BLOCKS.high) >= 7);
+  for (const color of CHECK_BLOCKS.mono) assert.match(color, /^#(..)\1\1$/);
+  assert.equal(blocks(["#000000", "#ffffff"]), "linear-gradient(105deg, #000000 0% 50%, #ffffff 50% 100%)");
+  // the pairs do get confused: nearer as seen with the condition than without it
+  for (const id of ["deutan", "protan", "tritan"] as const) {
+    const [a, b] = CHECK_BLOCKS[id];
+    const apart = (one: Rgb, two: Rgb) => Math.hypot(...rgbToLab(one).map((value, at) => value - rgbToLab(two)[at]!));
+    const seen = apart(simulate(hexToRgb(a), id), simulate(hexToRgb(b), id));
+    assert.ok(seen < apart(hexToRgb(a), hexToRgb(b)) * 0.5, `${id} ${seen} ${apart(hexToRgb(a), hexToRgb(b))}`);
+  }
+});
+
+test("status colours and other projects show the very colours the dashboard draws", () => {
+  const { one } = picker();
+  const fill = (name: string) => one((node) => node.name === name).getAttribute("data-fill");
+  assert.equal(fill("status"), blocks(STATUS_COLORS.map((spot) => spot.dark)));
+  assert.equal(fill("others"), blocks(OTHERS.map((other) => shown(other.color, "dark").fill)));
 });
 
 test("remembered checks come from the caller", () => {

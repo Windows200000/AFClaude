@@ -1,10 +1,11 @@
 // Messages to a project's task-manager (design F14, D-178, D-324): bubbles, one per message
 // (D-387), the thread card with its reply field, and the list and the send state at the message box. A
 // message still waiting shows yellow, also one kept for the next run (D-378).
+import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { messageTip, note, threadTip, tip } from "./explain.ts";
+import { messageTip, note, threadTip } from "./explain.ts";
 import { formatAge } from "../format.ts";
 import { Age, Field, themed, ProjectTag, WhenText, type Clock } from "./parts.ts";
 import { saying, type Message, type Project, type Thread } from "./types.ts";
@@ -20,35 +21,30 @@ function MessageState(props: { readonly message: Message; readonly clock: Clock 
   const { message, clock } = props;
   if (message.failed === true) {
     return h(Tooltip, {
-      short: "It did not arrive.",
-      verbose: "The message is still here. Press Try again to send it once more.",
+      text: "It did not arrive. The message is still here: press Try again.",
       children: h("span", null, "Not sent"),
     });
   }
   if (message.sorting === true) {
     return h(Tooltip, {
-      short: "On its way.",
-      verbose: "It is being looked at: answered right away, or kept for the next run.",
+      text: say`On its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`,
       children: h("span", null, [h(Spinner, null), "Sending…"]),
     });
   }
   if (message.heldUntil !== undefined) {
     return h(Tooltip, {
-      short: "It goes out then.",
-      verbose: "Claude can't take it right now, so it is kept and handed over at that time.",
+      text: "Nothing is lost: Claude can't take it right now, so it is handed over at that time.",
       children: h("span", null, ["Held until ", h(WhenText, { at: message.heldUntil, clock })]),
     });
   }
   if (message.noted === true) {
     return h(Tooltip, {
-      short: "Kept for later; no reply yet.",
-      verbose: "No quick reply needed: it is picked up with the next piece of work. Yellow until the reply is here.",
+      text: say`Saves usage: no quick reply needed, so it is read with the ${kw("run", "next run")}.`,
       children: "✓ Noted",
     });
   }
   return h(Tooltip, {
-    short: "No reply yet.",
-    verbose: "Yellow means your message is on its way or being worked on. It turns plain when the reply is here.",
+    text: "No reply yet: your message is on its way or being worked on. The mark goes once the reply is here.",
     children: "Waiting for a reply",
   });
 }
@@ -71,8 +67,7 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
         open ? h(MessageState, { message, clock: props.clock }) : null,
         open && message.failed === true && props.onRetry !== undefined
           ? h(Tooltip, {
-            short: "Send it again.",
-            verbose: "Sends the same message once more.",
+            text: "Sends the same message once more.",
             control: true,
             children: h("button", { type: "button", className: "link-button", onClick: props.onRetry }, "Try again"),
           })
@@ -135,8 +130,7 @@ function FollowUp(props: { readonly about: string; readonly draft: Draft;
   }, "Follow up");
   return h("div", { ref: root, className: "follow-up" }, [
     h(Tooltip, {
-      short: "Add to this message.",
-      verbose: "Opens a box to add something before the reply is here.",
+      text: "Thought of something? Opens a box to add to this message before the reply is here.",
       control: true,
       children: button,
     }),
@@ -144,7 +138,7 @@ function FollowUp(props: { readonly about: string; readonly draft: Draft;
       ? h(Field, {
         placeholder: "Follow up",
         label: `Follow up on: ${props.about}`,
-        tip: tip("Something to add to this message.", "It goes along with it to AFClaude."),
+        tip: "Something to add. It goes to AFClaude along with the message.",
         button: "Send",
         ...drafted(props.draft, props.onChange),
         onSend: props.onSend,
@@ -207,8 +201,7 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
     },
   }, [
     h(Tooltip, {
-      short: "Kept for later; no reply yet.",
-      verbose: "They are picked up with the next piece of work on this project.",
+      text: say`Messages that wait, to save usage: they are read with the ${kw("run", "next run")} on this project. Press to see them.`,
       control: true,
       children: h("button", {
         type: "button",
@@ -223,8 +216,8 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
       ? h("ul", { id, className: "queued-list", tabIndex: 0, "aria-label": "Waiting for the next run" },
         props.threads.map((thread) => {
           const draft = drafts[thread.id] ?? NO_DRAFT;
-          return note("li", tip("A conversation that waits for the next run.",
-            "It is picked up when work on this project next starts. You can still add to it."), { key: thread.id }, [
+          return note("li", say`Waits for the ${kw("run", "next run")}. Until then you can still add to it.`,
+            { key: thread.id }, [
             ...thread.messages.map((message, index) => note("div", messageTip(thread.messages, index, props.clock, true),
               { key: index, className: "queued-line" }, [
               h("span", { className: "queued-text" }, saying(message)),
@@ -277,9 +270,8 @@ export function SendState(props: { readonly threads: readonly Thread[] }) {
   if (sorting.length > 0) shown = [h(Spinner, null), "Sending…"];
   else if (noted > 0) shown = [h("span", { "aria-hidden": "true" }, "✓ "), "Noted"];
   return h("p", { className: "send-state", role: "status" }, shown === null ? null : h(Tooltip, {
-    short: sorting.length > 0 ? "On its way." : "Kept for the next run.",
-    verbose: sorting.length > 0 ? "Your message is being looked at: answered now or kept for later."
-      : "No quick reply needed: it is picked up with the next piece of work on this project.",
+    text: sorting.length > 0 ? say`Your message is on its way. AFClaude is deciding: ${kw("sorting", "now or next run")}.`
+      : say`Kept, to save usage: it is read with the ${kw("run", "next run")} on this project.`,
     children: shown,
   }));
 }
@@ -307,8 +299,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   // that something is being written in
   if (thread.quiet && !waiting && !open && draft.text === "" && draft.files.length === 0) {
     return h(Tooltip, {
-      short: "An older conversation. Press to open it.",
-      verbose: "Folded because nobody wrote in it for a while. Nothing in it is waiting.",
+      text: "An older conversation, folded to keep the page short. Nothing in it is waiting. Press to open it.",
       control: true,
       className: "block",
       children: h("button", { type: "button", className: "item thread thread--folded", onClick: () => setOpen(true) }, [
@@ -326,8 +317,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
         h("span", { className: "spacer" }),
         answered
           ? h(Tooltip, {
-            short: "Put this conversation away.",
-            verbose: "It moves to Past, at the bottom of the page. Nothing is deleted.",
+            text: "Puts this conversation away, into Past at the bottom of the page. Nothing is deleted.",
             control: true,
             children: h("button", {
               type: "button",
@@ -344,7 +334,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     project.canWrite && answered
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
-        tip: tip("Write on in this conversation.", "For something new use the project's own box above."),
+        tip: "Write on in this conversation. For something new use the project's own box above.",
         button: "Send",
         // the same draft as below: a reply that arrives while a follow-up is typed takes nothing away
         ...drafted(draft, redraft),

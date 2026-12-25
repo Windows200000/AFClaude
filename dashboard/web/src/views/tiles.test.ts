@@ -8,8 +8,10 @@ import { sample, type Scenario } from "../preview/samples.ts";
 import { cacheMinutes, contextLevel, rereadLevel, UsageTiles } from "./tiles.ts";
 import type { HomeData } from "./types.ts";
 
+/** Without the marks around words explained further. */
 const tiles = (data: HomeData): string =>
-  render(h(UsageTiles, { data, clock: { now: data.now, timeZone: data.timeZone } }));
+  render(h(UsageTiles, { data, clock: { now: data.now, timeZone: data.timeZone } }))
+    .replace(/<span class="kw [^>]*>([^<]*)<\/span>/g, "$1");
 const of = (scenario: Scenario): string => tiles(sample(scenario));
 const captions = (html: string): string[] =>
   [...html.matchAll(/class="tile-caption">([^<]*)</g)].map((match) => match[1] ?? "");
@@ -71,7 +73,7 @@ test("the split is a ring, its figures only in the tooltip and the label (D-297'
   assert.ok(split.includes('aria-label="AFClaude 38%, you 62%"'));
   assert.ok(split.includes('class="donut-afclaude"') && split.includes('class="donut-you"'));
   assert.ok(split.includes('stroke-dasharray="36 64"') && split.includes('stroke-dasharray="60 40"'));
-  assert.ok(split.includes("AFClaude (purple) 38%, you (grey) 62%."));
+  assert.ok(split.includes("AFClaude 38%, you 62% so far."));
   const inner = split.slice(split.indexOf(">") + 1).split(/<span [^>]*class="tooltip-bubble"/)[0] ?? "";
   const shown = inner.replace(/<[^>]*>/g, "");
   assert.ok(!/\d/.test(shown), `no figure on the tile itself: ${shown}`);
