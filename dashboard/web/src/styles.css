@@ -1576,15 +1576,6 @@ h3 {
   transform-origin: 7px 7px;
 }
 
-.motion-wave {
-  position: absolute;
-  width: 200px;
-  height: 200px;
-  margin: -100px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, transparent 55%, var(--wave) 88%, transparent);
-}
-
 .motion-drop {
   position: absolute;
   width: 14px;
@@ -2322,48 +2313,59 @@ select {
   -webkit-touch-callout: none;
 }
 
-/* what shows through where no screen colour exists: dark in both looks, and flat, so that stripes only ever
-   mean a clash */
 .cp-canvas {
   display: block;
   width: 100%;
   aspect-ratio: 15 / 11;
-  background: #17171f;
 }
 
-.cp-label {
+/* another colour of about the slice's hue: a dot at its own place, fading there, never travelling */
+.cp-mark {
   position: absolute;
   top: var(--y);
   left: var(--x);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  max-width: 45%;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: rgba(13, 13, 18, 0.78);
-  color: #ececf4;
-  font-size: 11px;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
+  opacity: var(--o);
   pointer-events: none;
 }
 
-/* a name that has to move while the hue slides goes there steadily */
-@media (prefers-reduced-motion: no-preference) {
-  .cp-label {
-    transition: top 160ms linear, left 160ms linear;
-  }
-}
-
-.cp-label::before {
+.cp-mark::before {
   content: "";
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border: 1px solid #ececf4;
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
   border-radius: 50%;
   background: var(--dot);
+  box-shadow: 0 0 0 1.5px #000000;
+}
+
+.cp-mark-name {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  max-width: 9rem;
+  overflow: hidden;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(13, 13, 18, 0.72);
+  color: #ececf4;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+.cp-mark--left .cp-mark-name {
+  right: 12px;
+  left: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .cp-mark {
+    transition: opacity 220ms ease;
+  }
 }
 
 /* a finger on the slider or just beside it slides, and never moves the page */

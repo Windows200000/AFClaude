@@ -222,51 +222,6 @@ export function smear(x: number, y: number, length: number, color: string): void
 }
 
 /** The page takes a new project colour as a ring spreading from where it was picked. */
-export function wave(x: number, y: number, color: string): void {
-  if (motionLevel() === "off") return;
-  recolor(MS.wave);
-  const ring = document.createElement("div");
-  ring.className = "motion-wave";
-  ring.style.left = `${x}px`;
-  ring.style.top = `${y}px`;
-  ring.style.setProperty("--wave", color);
-  layer("paint", MS.wave).append(ring);
-  const reach = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y)) / 100;
-  run(ring, [{ transform: "scale(0.2)", opacity: 0.55 }, { transform: `scale(${reach.toFixed(2)})`, opacity: 0 }],
-    { duration: MS.wave, fill: "forwards" });
-}
-
-/** Where the pointer last was pressed or let go, and whether it is still down (a drag). */
-const pointer = { x: 0, y: 0, down: false };
-let waiting: string | null = null;
-let waveTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** A project's colour changed: the wave starts once it has settled, so a drag makes one and not many. */
-export function recolored(color: string): void {
-  if (motionLevel() === "off" || typeof document === "undefined") return;
-  waiting = color;
-  clearTimeout(waveTimer);
-  if (!pointer.down) waveTimer = setTimeout(settledColor, 120);
-}
-
-function settledColor(): void {
-  const color = waiting;
-  waiting = null;
-  if (color === null || pointer.down) return;
-  if (pointer.x === 0 && pointer.y === 0) wave(window.innerWidth / 2, window.innerHeight / 3, color);
-  else wave(pointer.x, pointer.y, color);
-}
-
-function onPointer(event: PointerEvent): void {
-  pointer.x = event.clientX;
-  pointer.y = event.clientY;
-  pointer.down = event.type === "pointerdown";
-  if (!pointer.down && waiting !== null) {
-    clearTimeout(waveTimer);
-    waveTimer = setTimeout(settledColor, 40);
-  }
-}
-
 let recoloring: ReturnType<typeof setTimeout> | undefined;
 
 /** For a moment colours fade into their new values instead of jumping (a new look, a new project colour). */
@@ -704,9 +659,6 @@ export function showSmear(): void {
 export function installMotion(): void {
   setMotion(setting);
   options.debounceRendering = (flush) => queueMicrotask(() => animatedFlush(flush, snapshot, play));
-  for (const type of ["pointerdown", "pointerup", "pointercancel"] as const) {
-    document.addEventListener(type, onPointer, true);
-  }
   document.addEventListener("click", onProject, true);
   document.addEventListener("focusin", onProject, true);
 }
