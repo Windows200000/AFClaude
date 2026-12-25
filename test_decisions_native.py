@@ -594,7 +594,7 @@ class Edit(Env):
     def test_the_owners_entries_stay_with_the_owner(self):
         self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):                              # D-104
-            self.do("decision.edit", decision="D-001", title="x", actor="task-manager:abc", via="mcp", autonomous=True)
+            self.do("decision.edit", decision="D-001", scope="x", actor="task-manager:abc", via="mcp", autonomous=True)
         own = self.do("decision.add", title="Own", topics=["t"], author="task-manager")
         r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(r["title"], "Reworded")

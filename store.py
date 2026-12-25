@@ -1426,7 +1426,7 @@ COLUMNS = {
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
     "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT"),
-                  # D-593: 'maybe' (NULL: firm)
+                  # was D-593's 'maybe' mark; D-661 removed marks: neither written nor read (additive schema, kept)
                   ("firmness", "TEXT")],
 }
 # DDL that needs a COLUMNS column, run right after them (an older database lacks the column until then)
@@ -6053,19 +6053,14 @@ def decision_open_conflicts(d: Mapping[str, Any]) -> list[str]:
 
 
 def decision_tags(d: Mapping[str, Any]) -> str:
-    """The short marks every place that shows a title shows with it: ' [maybe]', an open conflict."""
-    out = " [maybe]" if d.get("firmness") == "maybe" else ""
+    """The short mark every place that shows a title shows with it: an open conflict."""
     others = decision_open_conflicts(d)
-    if others:
-        out += f" [OPEN CONFLICT with {', '.join(others)}]"
-    return out
+    return f" [OPEN CONFLICT with {', '.join(others)}]" if others else ""
 
 
 def decision_marks(d: Mapping[str, Any]) -> list[str]:
     """The same in full sentences, for a full entry: what a reader must know before following it."""
     out: list[str] = []
-    if d.get("firmness") == "maybe":
-        out.append("maybe: the owner was not sure. Going against it is a conflict all the same")
     for c in d.get("conflicts") or []:
         other = c["older"] if c["newer"] == d["id"] else c["newer"]
         if c["resolved_at"]:
@@ -6217,10 +6212,9 @@ def decision_titles(conn: sqlite3.Connection, states: Iterable[str]) -> list[Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
     order = "(origin = 'db'), ord, id" if "origin" in cols else "ord, id"
     want = set(states)
-    more = ", firmness" if "firmness" in cols else ""
     conflicts = decision_conflicts(conn)
     return [dict(r, conflicts=[c for c in conflicts if r["id"] in (c["newer"], c["older"])])
-            for r in conn.execute(f"SELECT id, title, state{more} FROM decisions ORDER BY {order}")
+            for r in conn.execute(f"SELECT id, title, state FROM decisions ORDER BY {order}")
             if r["state"] in want]
 
 
@@ -6372,12 +6366,12 @@ def add_decision_entry(conn: sqlite3.Connection, e: Mapping[str, Any], by: str) 
     top = conn.execute("SELECT COALESCE(MAX(ord), -1) FROM decisions").fetchone()[0]
     conn.execute("INSERT INTO decisions(id, title, type, date, status, state, supersedes, keywords, summary, words, "
                  "source, scope, interpretation, section, body, body_sha256, ord, imported_at, updated_at, "
-                 "updated_by, slug, project_id, author, origin, firmness) "
-                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'db', ?)",
+                 "updated_by, slug, project_id, author, origin) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'db')",
                  (did, e["title"], e.get("type"), e.get("date"), e.get("status"), e["state"], e.get("supersedes"),
                   json.dumps(list(e.get("keywords") or []), ensure_ascii=False), e.get("summary"), e.get("words"),
                   e.get("source"), e.get("scope"), e.get("interpretation"), e["body"], sha256_text(e["body"]),
-                  top + 1, now, now, by, e.get("slug"), e.get("project_id"), e["author"], e.get("firmness")))
+                  top + 1, now, now, by, e.get("slug"), e.get("project_id"), e["author"]))
     for t in e.get("topics") or []:
         conn.execute("INSERT OR IGNORE INTO decision_topics(decision_id, topic) VALUES (?, ?)", (did, t))
     if did.startswith("D-"):
@@ -6394,7 +6388,7 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     cur = get_decision_entry(conn, decision)
     if cur is None:
         raise NotFound(f"no decision {decision}")
-    cols = [k for k in fields if k in DECISION_FIELDS or k in ("slug", "firmness")]
+    cols = [k for k in fields if k in DECISION_FIELDS or k == "slug"]
     sets = ", ".join(f"{k} = ?" for k in cols)
     extra = ", body_sha256 = ?" if "body" in cols else ""
     args: list[Any] = [fields[k] for k in cols]

@@ -926,7 +926,7 @@ EXPAND_NOTICE = ("(The full entry above is what to act on: a title, a list line 
 
 def decision_out(d):
     """A decision's full entry, plus what the DB adds: state, topics, links, changed keywords, and first what a
-    reader must know before following it (maybe, conflict)."""
+    reader must know before following it (conflict)."""
     print(d["body"])
     for m in store.decision_marks(d):
         print(f"- ({m})")
@@ -1031,8 +1031,7 @@ def decisions_berlin():
 def repeat_add(argv, e):
     """The refused `decision add` again, with a placeholder for everything still missing (nothing typed is lost)."""
     extra = [a for i in e.missing for a in ("--judge", f"{i}=VERDICT")]
-    extra += ["MAYBE_OR_FIRM"] if e.need_maybe else []
-    return shlex.join(["python3", "tasks.py", *argv, *extra]).replace("MAYBE_OR_FIRM", "--maybe|--firm")
+    return shlex.join(["python3", "tasks.py", *argv, *extra])
 
 
 def repeat_title(argv):
@@ -1054,7 +1053,7 @@ def decision_write(conn, args):
                 summary=args.summary, scope=args.scope, source=args.source, interpretation=args.interpretation,
                 date=args.date, status=args.status, keywords=args.keyword, project=args.project, slug=args.slug,
                 supersedes=args.supersedes, ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"),
-                judged=args.judge, none_touch=args.none_touch, shown=args.shown, maybe=args.maybe)
+                judged=args.judge, none_touch=args.none_touch, shown=args.shown)
     elif dc == "resolve":
         r = act(conn, "decision.resolve", decision=args.id, other=args.other, keep=args.keep, words=args.words,
                 ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
@@ -1075,7 +1074,7 @@ def decision_write(conn, args):
     elif dc == "edit":
         fields = {k: getattr(args, k) for k in ("title", "date", "status", "summary", "words", "source", "scope",
                                                 "interpretation", "slug") if getattr(args, k) is not None}
-        r = act(conn, "decision.edit", decision=args.id, version=args.version, maybe=args.maybe, **fields)
+        r = act(conn, "decision.edit", decision=args.id, version=args.version, **fields)
     elif dc == "expire":
         r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version)
     elif dc == "delete":
@@ -1850,6 +1849,17 @@ def run_notice(conn, args):
     return dump(n) if args.json else print(f"notice #{n['id']}: {'dismissed' if n['dismissed_at'] else 'posted'}")
 
 
+class _RemovedFlag(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error(f"{option_string} was removed (D-661): there are no 'maybe' marks. Save the owner's words exactly "
+                     "as said, leave the flag out")
+
+
+def _removed_maybe_flags(q):
+    """--maybe / --firm: refused with the reason, not silently taken."""
+    q.add_argument("--maybe", "--firm", nargs=0, action=_RemovedFlag, help=argparse.SUPPRESS)
+
+
 def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip(),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2148,9 +2158,7 @@ def parser():
     q.add_argument("--none-touch", metavar="WHY", help="none of the listed ones touches this, and why (kept); "
                    "needs --shown")
     q.add_argument("--shown", type=lambda s: s.split(","), metavar="ID,ID", help="the ids --none-touch covers")
-    g = q.add_mutually_exclusive_group()
-    g.add_argument("--maybe", dest="maybe", action="store_const", const=True, help="the owner was not sure")
-    g.add_argument("--firm", dest="maybe", action="store_const", const=False, help="settled, though it reads hedged")
+    _removed_maybe_flags(q)
     q = dcs.add_parser("judge", parents=[js], help="judge two saved entries against each other (audited)")
     q.add_argument("id", metavar="NEW")
     q.add_argument("other", metavar="OLD")
@@ -2195,9 +2203,7 @@ def parser():
     for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--version", type=int, help="the version you read (refuse if it changed)")
-    g = q.add_mutually_exclusive_group()
-    g.add_argument("--maybe", dest="maybe", action="store_const", const=True, help="the owner was not sure")
-    g.add_argument("--firm", dest="maybe", action="store_const", const=False, help="settled")
+    _removed_maybe_flags(q)
     q = dcs.add_parser("expire", parents=[js], help="an expired one-off leaves the list for the change history")
     q.add_argument("id")
     q.add_argument("--reason", help="added to 'expired' in the audit row")

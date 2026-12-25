@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the judging of a new decision (D-588, D-593): the closest entries (decision_near), the refusal until
-each is judged, open conflicts and how they are settled, "maybe", through the actions, the CLI and MCP. Synthetic data.
+each is judged, open conflicts and how they are settled, title edits, through the actions, the CLI and MCP. Synthetic data.
 
     python3 -m unittest test_decisions_conflicts
 """
@@ -72,10 +72,6 @@ class Near(unittest.TestCase):
         self.assertEqual([e["id"] for e in got], ["D-002", "D-003"])
         self.assertEqual(decision_near.nearest({"title": "xylophone", "topics": []}, entries), [])
 
-    def test_hedging_words(self):
-        self.assertEqual(decision_near.reads_as_maybe("Maybe make it red"), "Maybe")
-        self.assertIsNone(decision_near.reads_as_maybe("Make it red"))
-
 
 class Judge(Env):
     def test_nothing_is_saved_until_every_close_entry_is_judged(self):
@@ -85,7 +81,7 @@ class Judge(Env):
         text = str(cm.exception)
         self.assertEqual(cm.exception.missing, ["D-001"])
         self.assertIn(OLD, text)                                   # the full words
-        self.assertIn("(state: active; firm)", text)
+        self.assertIn("(state: active)", text)
         self.assertIsNone(self.get("D-002"))
         r = self.add("Export button red", NEW, judged={"D-001": "refines"})
         self.assertEqual((r["id"], r["judged"]), ("D-002", {"D-001": "refines"}))
@@ -302,29 +298,103 @@ class JudgeSaved(Env):
             self.judge("conflicts")
 
 
-class Maybe(Env):
-    def test_an_existing_entry_is_marked_and_unmarked_and_the_words_stay(self):
-        self.add()
-        self.do("decision.edit", decision="D-001", maybe=True)
-        d = self.get("D-001")
-        self.assertEqual((d["firmness"], d["words"]), ("maybe", OLD))
-        self.assertIn("[maybe]", "\n".join(dec.tldr_lines(self.conn)))
-        self.assertIn("maybe", [(a["after"] or {}).get("firmness") for a in store.audit_log(self.conn, 10)])
-        with self.assertRaises(actions.Forbidden):
-            self.do("decision.edit", decision="D-001", maybe=False, **MCP)     # an owner's entry (D-104)
-        self.do("decision.edit", decision="D-001", maybe=False)
-        self.assertIsNone(self.get("D-001")["firmness"])
+class NoMaybeMarks(Env):
+    """D-661: a 'maybe' of the owner is saved as said and nothing marks it."""
 
-    def test_a_hedged_quote_asks_and_the_maybe_is_shown(self):
-        with self.assertRaises(dec.Unjudged) as cm:
-            self.add(words="maybe make the export button green")
-        self.assertTrue(cm.exception.need_maybe)
-        self.add(words="maybe make the export button green", maybe=True)
-        self.assertEqual(self.get("D-001")["firmness"], "maybe")
-        self.assertIn("D-001 Export button colour [maybe]", "\n".join(dec.tldr_lines(self.conn)))
+    def test_a_hedged_quote_is_saved_as_said_and_nothing_marks_it(self):
+        self.add(words="maybe make the export button green")
+        d = self.get("D-001")
+        self.assertEqual((d["words"], d["firmness"]), ("maybe make the export button green", None))
         with self.assertRaises(dec.Unjudged) as cm:
             self.add("Export button red", NEW)
-        self.assertIn("MAYBE", str(cm.exception))
+        shown = "\n".join([str(cm.exception), "\n".join(dec.tldr_lines(self.conn)),
+                           dec.area_text(store.list_decision_entries(self.conn), ["buttons"])])
+        self.assertNotIn("[maybe]", shown)
+        self.assertNotIn("MAYBE", shown)
+
+    def test_an_old_mark_in_the_column_is_not_read(self):
+        self.add()
+        self.conn.execute("UPDATE decisions SET firmness = 'maybe'")
+        self.conn.commit()
+        d = self.get("D-001")
+        self.assertEqual((store.decision_tags(d), store.decision_marks(d)), ("", []))
+        self.assertNotIn("maybe", "\n".join(dec.tldr_lines(self.conn)))
+
+    def test_the_old_parameter_is_refused(self):
+        self.add()
+        for name, params in (("decision.edit", {"decision": "D-001", "maybe": True}),
+                             ("decision.add", {"title": "T", "topics": ["x"], "author": "task-manager", "maybe": True})):
+            with self.assertRaisesRegex(ValueError, "maybe"):
+                self.do(name, **params)
+
+    def test_the_rule_is_in_the_writing_texts(self):
+        for text in (dec.HOW_FULL, dec.HOW_CORE):
+            self.assertIn("a wish to carry out", text)
+        self.assertIn("something else might be better", dec.HOW_FULL)
+
+
+class TitleEdit(Env):
+    """D-661: the task-manager changes the title of an owner's entry, and nothing else of it."""
+    OTHER = "12345678-0000-0000-0000-00000000000f"
+    TM = dict(actor=f"task-manager:{SID}", via="cli", autonomous=True, session=SID)
+
+    def setUp(self):
+        super().setUp()
+        other = store.add_project(self.conn, "Other", None, os.path.join(self.tmp, "other"))
+        store.update_project(self.conn, other["id"], manager_session=self.OTHER)
+        self.conn.commit()
+        self.add(project="AFClaude")                                        # D-001
+        self.add("Night runs", "runs fill the night", topics=["runs"], judged={"D-001": "fits"})   # D-002: for all projects
+        self.add("Other colour", "the other page is blue", project="Other", judged={"D-001": "fits", "D-002": "fits"})
+
+    def test_the_task_manager_of_the_project_changes_the_title_with_audit(self):
+        for did, who in (("D-001", self.TM), ("D-002", MCP),
+                         ("D-003", dict(self.TM, actor=f"task-manager:{self.OTHER}", session=self.OTHER))):
+            old = self.get(did)
+            self.do("decision.edit", decision=did, title=f"Shorter {did}", **who)
+            new = self.get(did)
+            self.assertEqual((new["title"], new["words"], new["state"]), (f"Shorter {did}", old["words"], old["state"]))
+            row = store.audit_log(self.conn, 1)[0]
+            self.assertEqual((row["before"]["title"], row["after"]["title"]), (old["title"], f"Shorter {did}"))
+
+    def test_another_projects_task_manager_is_refused(self):
+        other = dict(self.TM, actor=f"task-manager:{self.OTHER}", session=self.OTHER)
+        for did in ("D-001", "D-002"):
+            with self.assertRaises(actions.Forbidden):
+                self.do("decision.edit", decision=did, title="Changed", **other)
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.edit", decision="D-003", title="Changed", **self.TM)
+
+    def test_a_mixed_or_other_edit_is_refused_as_a_whole(self):
+        before = dict(self.get("D-001"))
+        for extra in ({"scope": "x"}, {"status": "x"}, {"interpretation": "x"}, {"slug": "x"}, {"words": "x"},
+                      {"summary": "x"}, {"date": "2026-01-01"}, {"source": "x"}):
+            with self.assertRaisesRegex(actions.Forbidden, "title only.*nothing was changed", msg=extra):
+                self.do("decision.edit", decision="D-001", title="Changed", **extra, **self.TM)
+            with self.assertRaises(actions.Forbidden, msg=extra):
+                self.do("decision.edit", decision="D-001", **extra, **self.TM)
+        self.assertEqual(dict(self.get("D-001")), before)
+
+    def test_the_length_rule_holds(self):
+        with self.assertRaises(dec.TitleTooLong):
+            self.do("decision.edit", decision="D-001", title=Writing.LONG, **self.TM)
+
+    def test_nobody_else_autonomous_and_no_confirmed_entry(self):
+        for actor in ("cli", f"mcp:{SID}"):
+            with self.assertRaises(actions.Forbidden, msg=actor):
+                self.do("decision.edit", decision="D-001", title="Changed", actor=actor, autonomous=True)
+        with self.assertRaises(actions.Proposed):
+            self.do("decision.edit", decision="D-001", title="Changed", actor=f"agent:{SID}:w1", autonomous=True,
+                    session=SID)
+        self.assertEqual(self.get("D-001")["title"], "Export button colour")
+        self.conn.execute("UPDATE decisions SET author = 'task-manager', confirmed_at = 'x' WHERE id = 'D-001'")
+        self.conn.commit()
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.edit", decision="D-001", title="Changed", **self.TM)
+
+    def test_the_owner_changes_it_as_before(self):
+        self.do("decision.edit", decision="D-001", title="Changed", scope="x")
+        self.assertEqual(self.get("D-001")["title"], "Changed")
 
 
 class Writing(Env):
@@ -339,12 +409,12 @@ class Writing(Env):
             self.do("decision.edit", decision="D-001", title=self.LONG)
 
     def test_an_area_is_printed_whole_with_keywords_and_marks(self):
-        self.add(maybe=True)
+        self.add()
         self.add("Night runs", "runs fill the night", topics=["runs"], keywords=["night"])
         text = dec.area_text(store.list_decision_entries(self.conn), ["buttons"])
         first = text.splitlines()[0]
         self.assertRegex(first, r"Area buttons: 1 current decisions, \d+ characters")
-        for part in (OLD, "keywords: export", "maybe:"):
+        for part in (OLD, "keywords: export"):
             self.assertIn(part, text)
         self.assertNotIn("Night runs", text)
 
@@ -436,8 +506,11 @@ class Cli(CliEnv):
         code, out, _ = self.cli("ask", "D-001", "D-002", "--note", "the list button")
         self.assertEqual(code, 0)
         self.assertIn("asked again", out)
-        self.assertEqual(self.cli("edit", "D-001", "--maybe")[0], 0)
-        self.assertIn("[maybe]", self.cli("tldr")[1])
+        for argv in (["edit", "D-001", "--maybe"], ["edit", "D-001", "--firm"],
+                     ["add", "--topic", "x", "--author", "owner", "--title", "T", "--words", OLD, "--maybe"]):
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                tasks.main(["--db", self.db, "decision", *argv])
+            self.assertIn("was removed (D-661)", err.getvalue())
         code, out, _ = self.cli("resolve", "D-001", "D-002", "--keep", "D-002")
         self.assertEqual((code, self.get("D-001")), (0, None))
 
@@ -529,7 +602,9 @@ class Mcp(Env):
         import asyncio
         import mcp_server as ms
         from mcp.server.mcpserver.exceptions import ToolError
-        self.add(maybe=True)
+        self.add()
+        with self.assertRaisesRegex(ToolError, r"removed \(D-661\)"):
+            asyncio.run(ms.server.call_tool("afclaude_decisions", {"action": "find", "maybe": True}))
         with mock.patch.object(ms, "db", lambda: store.connect(self.db)):
             def call(*a, **kw):
                 return json.loads(asyncio.run(ms.afclaude_decisions(*a, **kw)))
@@ -546,8 +621,8 @@ class Mcp(Env):
             with self.assertRaisesRegex(ToolError, "at most 80"):
                 call("propose", **dict(kw, title=Writing.LONG))
             shown = call("show", id="D-001")
-            self.assertIn("[maybe] [OPEN CONFLICT with D-002]", shown["title"])
-            self.assertEqual(len(shown["marks"]), 2)
+            self.assertIn("[OPEN CONFLICT with D-002]", shown["title"])
+            self.assertEqual(len(shown["marks"]), 1)
             new = self.add("Export icon", "a small arrow on it",
                            judged={"D-001": "fits", "D-002": "fits"})["id"]
             self.assertEqual(call("judge", id=new, judged={"D-001": "refines"})["verdict"], "refines")

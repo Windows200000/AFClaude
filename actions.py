@@ -433,7 +433,7 @@ def proposal_review(conn: sqlite3.Connection, ctx: Ctx, proposal_id: Any, decisi
         applied = _apply_proposed(conn, ctx, row, params)
     except decisions.Unjudged as e:
         raise ValueError(f"P-{proposal_id} was not applied. Give what is asked for with `edit` and a payload "
-                         f"(judged, none_touch + shown, maybe).\n{e}") from e
+                         f"(judged, none_touch + shown).\n{e}") from e
     new = store.decide_proposal(conn, proposal_id, "edited" if decision == "edit" else "approved", ctx.actor, note,
                                 params if decision == "edit" else None)
     return Result({"proposal_id": proposal_id, "status": new["status"], "applied": applied}, proposal_id, before,
@@ -4512,7 +4512,7 @@ def _decision_view(d: Mapping[str, Any]) -> dict[str, Any]:
             "keywords": d["effective_keywords"],
             "topics": d["topics"], "links": [store.link_text(x) for x in d["links"]], "body": d["body"],
             "confirmed_at": d.get("confirmed_at"), "confirmed_by": d.get("confirmed_by"),
-            "firmness": d.get("firmness"), "version": d["version"]}
+            "version": d["version"]}
 
 
 def _decision_row(conn: sqlite3.Connection, decision: Any) -> store.Row:
@@ -4532,6 +4532,20 @@ def _decision_owner_guard(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, 
         whose = "an owner's" if cur["author"] == "owner" else "an owner-confirmed"
         raise Forbidden(f"decision.{what} of {whose} decision {cur['id']} is not allowed for an autonomous AFClaude "
                         "session (only the owner changes one, D-104): propose a replacement instead")
+
+
+def _decision_edit_guard(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any],
+                         fields: Mapping[str, Any]) -> None:
+    """decision.edit's guard: the owner guard, less the one thing D-661 lets the task-manager do itself: a new title for
+    an owner's entry. Which project's task-manager is the matrix's check (an entry for all projects: AFClaude's own);
+    an agent's write never gets here (it is a proposal)."""
+    if cur["author"] == "owner" and ctx.actor.startswith("task-manager:") and "title" in fields:
+        other = sorted(set(fields) - {"title"})
+        if other and decision_autonomous(conn, ctx):
+            raise Forbidden(f"NOT SAVED: of an owner's decision ({cur['id']}) a task-manager changes the title only "
+                            f"(D-661), not {', '.join(other)}: nothing was changed, the title included")
+        return
+    _decision_owner_guard(conn, ctx, cur, "edit")
 
 
 # ---- the decision questions (phase 4b Q3, §3.4): every open proposal (a task-manager entry that
@@ -4705,9 +4719,8 @@ def _judgements(judged: Any) -> dict[str, tuple[str, str]]:
 
 
 def _judge_gate(conn: sqlite3.Connection, ctx: Ctx, new: dict[str, Any], verdicts: dict[str, tuple[str, str]],
-                why_none: str | None, shown: list[str], sup: list[str], hedge: str | None) -> list[store.Row]:
-    """Refuse (decisions.Unjudged, nothing written) a new entry with a hedging quote nobody
-    decided on, or with a close current entry nobody judged. Computed inside the write's transaction, so an
+                why_none: str | None, shown: list[str], sup: list[str]) -> list[store.Row]:
+    """Refuse (decisions.Unjudged, nothing written) a new entry with a close current entry nobody judged. Computed inside the write's transaction, so an
     entry another session added meanwhile is in the list. Only entries the caller may see are ever shown.
     -> the close entries."""
     seen = read_filter(conn, ctx.actor, ctx.actor_session, "decisions",
@@ -4729,12 +4742,8 @@ def _judge_gate(conn: sqlite3.Connection, ctx: Ctx, new: dict[str, Any], verdict
     if why_none is not None and missing:
         problems.append("--none-touch covers only what --shown names; not named (new since the list, or left out): "
                         f"{', '.join(d['id'] for d in missing)}.")
-    if hedge:
-        problems.append(f"The quote says {hedge!r}: is this a maybe? --maybe (MCP maybe=true) if the owner was not "
-                        "sure, --firm (maybe=false) if it is settled.")
     if problems or missing:
-        raise decisions.Unjudged(decisions.unjudged_text(missing, ids, problems), [d["id"] for d in missing], ids,
-                                 bool(hedge))
+        raise decisions.Unjudged(decisions.unjudged_text(missing, ids, problems), [d["id"] for d in missing], ids)
     return near
 
 
@@ -5024,8 +5033,7 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,
                  interpretation: Any = None, date: Any = None, status: Any = None, keywords: Any = None,
                  project: Any = None, slug: Any = None, supersedes: Any = None, ref: Any = None,
-                 session: Any = None, judged: Any = None, none_touch: Any = None, shown: Any = None,
-                 maybe: Any = None) -> Result:
+                 session: Any = None, judged: Any = None, none_touch: Any = None, shown: Any = None) -> Result:
     """A new decision. author owner: what the owner said, recorded active at once with their exact `words`
     (required, a string or a list of quotes) and the date (D-285). From an autonomous AFClaude session (MCP
     or the CLI inside a launched session) every quote must occur in one stored owner message of its own
@@ -5066,8 +5074,6 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     sup = [_decision_row(conn, i)["id"] for i in _ids(supersedes)]
     verdicts = _judgements(judged)
     why_none = store._text(none_touch, "none_touch")
-    if maybe not in (None, True, False):
-        raise ValueError("maybe must be true or false")
     if sup and author != "task-manager":
         raise ValueError("supersedes belongs to a task-manager proposal (confirming it replaces the originals); "
                          "an owner's entry that replaces another is the owner's to delete it")
@@ -5076,9 +5082,8 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
     pid = permissions.decision_home(conn, project, sup)
-    hedge = decision_near.reads_as_maybe(f["words"] or "") if maybe is None else None
     near = _judge_gate(conn, ctx, {"title": t, "words": f["words"], "summary": f["summary"], "keywords": kws,
-                                   "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup, hedge)
+                                   "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup)
     replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup)
     if ev is not None:                                # "replaces" is by the owner's *newer* words only
         said = ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d")
@@ -5103,7 +5108,7 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         "id": did, "title": t, "type": author, "date": day, "status": stat, "state": state, "author": author,
         "summary": f["summary"], "words": f["words"], "source": src, "scope": f["scope"],
         "interpretation": f["interpretation"], "body": body, "slug": sl, "project_id": pid, "keywords": kws,
-        "topics": tops, "supersedes": sup_text, "firmness": "maybe" if maybe else None}, ctx.actor)
+        "topics": tops, "supersedes": sup_text}, ctx.actor)
     extra = _apply_verdicts(conn, ctx, row, verdicts, replaced, conflicting)
     if near:
         extra["judged"] = {d["id"]: (verdicts.get(d["id"]) or ("fits", ""))[0] for d in near}
@@ -5188,19 +5193,17 @@ def _decision_rerender(cur: Mapping[str, Any], **changes: Any) -> dict[str, Any]
 
 
 @action("decision.edit", "decision", extra=DECISION_EDIT_FIELDS + ("slug",))
-def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, maybe: Any = None,
-                  **fields: Any) -> Result:
+def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, **fields: Any) -> Result:
     """Overwrite fields of a native decision (D-158: the old text is in the audit row): title, date, status,
     summary, words, source, scope, interpretation, slug (None clears an optional field; title can't be
-    empty); maybe: mark it a maybe (True) or firm (False), never touching the words. An owner's decision can't be edited by an autonomous session (D-104), and nobody edits its
+    empty). An owner's decision can't be edited by an autonomous session (D-104), except that the
+    task-manager changes its title, and only that (D-661; the matrix holds it to its own project). Nobody edits its
     words or summary (a rewording is a proposal, D-285); the state changes through decision.confirm /
     expire / delete."""
     cur = _decision_row(conn, decision)
     _check_version(cur, version, f"decision {cur['id']}")
-    _decision_owner_guard(conn, ctx, cur, "edit")
-    if maybe not in (None, True, False):
-        raise ValueError("maybe must be true or false")
-    if not fields and maybe is None:
+    _decision_edit_guard(conn, ctx, cur, fields)
+    if not fields:
         raise ValueError("decision.edit: nothing to change")
     changes: dict[str, Any] = {}
     for k, v in fields.items():
@@ -5217,8 +5220,6 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
                          "delete + add")
     new = _decision_rerender(cur, **{k: v for k, v in changes.items() if k in DECISION_EDIT_FIELDS})
     new.update({k: v for k, v in changes.items() if k == "slug"})
-    if maybe is not None:
-        changes["firmness"] = new["firmness"] = "maybe" if maybe else None
     if all(cur.get(k) == new[k] for k in changes):
         return Result(_decision_view(cur), cur["id"], None, None, changed=False)
     after = store.update_decision_entry(conn, cur["id"], new, ctx.actor)

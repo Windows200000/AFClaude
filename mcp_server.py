@@ -106,6 +106,9 @@ class AFClaudeServer(MCPServer[Any]):
             if remote is None and mcp_http.REQUIRE_REMOTE:
                 raise PermissionError("a tool call without an authenticated machine token in the HTTP server")
             tokens.append((REMOTE, REMOTE.set(remote)))
+            if name == "afclaude_decisions" and "maybe" in arguments:    # the SDK would drop it silently
+                raise ToolError("maybe was removed (D-661): there are no 'maybe' marks. Save the owner's words "
+                                "exactly as said, leave the parameter out")
             return await super().call_tool(name, arguments, context)
         finally:
             for var, tok in reversed(tokens):
@@ -733,7 +736,7 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
       "supersedes names theirs). record (title, topics, words = the owner's quote(s) from one message of this "
       "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
       "owner's. Close entries not judged are listed: repeat with judged={id: verdict}, or none_touch=why plus "
-      "shown=[ids]; maybe=true/false for hedged words. resolve (id, other, keep = id|both, words = the owner's), "
+      "shown=[ids]. resolve (id, other, keep = id|both, words = the owner's), "
       "ask (id, other, note): a conflict still open. judge (id newer, judged={older: verdict}): two saved. " + decisions.HOW_FULL)
 async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "judge", "ask", "area"],
                              keywords: Optional[list[str]] = None,
@@ -743,12 +746,12 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
                              interpretation: Optional[str] = None, project: Optional[str] = None,
                              supersedes: Optional[list[str]] = None, ref: Optional[str] = None,
                              judged: Optional[dict[str, str]] = None, none_touch: Optional[str] = None,
-                             shown: Optional[list[str]] = None, maybe: Optional[bool] = None,
+                             shown: Optional[list[str]] = None,
                              other: Optional[str] = None, keep: Optional[str] = None,
                              note: Optional[str] = None) -> str:
     conn = db()
     try:
-        judging: dict[str, Any] = {"judged": judged, "none_touch": none_touch, "shown": shown, "maybe": maybe}
+        judging: dict[str, Any] = {"judged": judged, "none_touch": none_touch, "shown": shown}
         if action == "resolve":
             if not id or not other or not keep:
                 raise ValueError("resolve needs id, other and keep")
