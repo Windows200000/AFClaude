@@ -63,7 +63,7 @@ const ROWS: readonly Row[] = [
 
 function written(now: string): Decision[] {
   return ROWS.map(([days, by, project, topics, title, words, reason, replaces, links], index) => ({
-    id: ROWS.length - index, title, words, by, project, topics, reason, replaces,
+    id: ROWS.length - index, title, words, by, fixed: by.you, project, topics, reason, replaces,
     // the table counts from the top, the numbers from the oldest
     links: links.map((link) => ROWS.length + 1 - link),
     at: before(now, days * DAY),
@@ -96,7 +96,7 @@ function many(now: string, total: number): Decision[] {
     };
     return {
       id: total - first.length - index, title: fill(title), words: fill(words), topics,
-      by: [YOU, YOU, SAM, CLAUDE][index % 4]!, project: projects[(index * 3) % projects.length]!,
+      by: [YOU, YOU, SAM, CLAUDE][index % 4]!, fixed: index % 4 < 2, project: projects[(index * 3) % projects.length]!,
       reason: index % 3 === 0 ? "So that it stays easy to use." : null, replaces: null, links: [],
       at: before(now, (125 + index * 0.9) * DAY), changed: null,
     };
@@ -113,7 +113,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
   const shown = all.filter((decision) => visible.has(decision.project))
     // a guest wrote none of them
     .map((decision) => state === "guest" && decision.by.you
-      ? { ...decision, by: { name: "Alex", you: false } } : decision);
+      ? { ...decision, fixed: true, by: { name: "Alex", you: false } } : decision);
   const miles = shown.find((decision) => decision.title === "Miles for distances");
   const changes: Change[] = (state === "waiting" || state === "guest") && shown.length > 0 ? [{
     id: "c1",

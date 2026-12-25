@@ -37,8 +37,9 @@ test("newest first, AFClaude's own left out until asked for", () => {
 test("every state says where each chat stands", () => {
   for (const { id } of STALLED_STATES) assert.ok(page(sample(id)).includes("hit a limit"), id);
   const normal = page(sample("normal"));
-  for (const words of ["Waits for your answer.", "Continues today", "Your rule for ~/scratch.",
+  for (const words of ["· reset today", "· continues today", "Your rule for ~/scratch.",
     "continue it from the Claude app"]) assert.ok(normal.includes(words), words);
+  assert.ok(!normal.includes("Waits for your answer"), "the heading says that");
   assert.ok(page(sample("empty")).includes("Nothing has stopped"));
   assert.ok(page(sample("normal", true)).includes("Paused: nothing is continued"));
   const many = page(sample("many"));

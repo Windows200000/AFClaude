@@ -52,17 +52,25 @@ function Press(props: { readonly label: string; readonly tip: Text; readonly on?
   });
 }
 
-/** What will happen to a chat, in words: the state is never only a colour. */
+/** What will happen to a chat, in the line under its name: the state is never only a colour. Unanswered,
+ * it says when the limit starts again. */
 export function fate(chat: Stopped, held: Effective, data: StalledData): string {
-  if (chat.own) return "AFClaude's own chat: it continues it by itself.";
-  if (chat.remote) return "Open in Remote Control: continue it from the Claude app.";
-  if (held.verdict === null) return "Waits for your answer.";
-  const why = held.rule === null ? "" : held.rule.scope === "project" ? ` Your rule for ${held.rule.match}.`
-    : " Your rule for this chat.";
-  if (held.verdict === "ignore") return `Left as it is.${why}`;
-  if (data.paused) return `Continues once AFClaude is switched on.${why}`;
-  return Date.parse(chat.resetAt) <= Date.parse(data.now) ? `Continues in the next few minutes.${why}`
-    : `Continues ${when(chat.resetAt, data)}.${why}`;
+  const past = Date.parse(chat.resetAt) <= Date.parse(data.now);
+  if (chat.own) return "AFClaude continues it by itself";
+  if (chat.remote) return `reset ${when(chat.resetAt, data)}`;
+  if (held.verdict === "ignore") return "left as it is";
+  if (held.verdict === "continue") {
+    if (data.paused) return "continues once AFClaude is on";
+    return past ? "continues in a few minutes" : `continues ${when(chat.resetAt, data)}`;
+  }
+  return `reset ${when(chat.resetAt, data)}`;
+}
+
+/** What the heading and the line above don't say: why there is nothing to press, or which rule answered. */
+export function reason(chat: Stopped, held: Effective): string | null {
+  if (chat.remote && !chat.own) return "Open in Remote Control: continue it from the Claude app.";
+  if (chat.own || held.rule === null) return null;
+  return held.rule.scope === "project" ? `Your rule for ${held.rule.match}.` : "Your rule for this chat.";
 }
 
 /** "Always in this folder": first which answer, then it holds for this and every later stop there. */
@@ -90,15 +98,16 @@ function Always(props: { readonly folder: string; readonly actions: StalledActio
 function Chat(props: { readonly chat: Stopped; readonly data: StalledData; readonly actions: StalledActions }) {
   const { chat, data, actions } = props;
   const held = effective(chat, data.rules);
+  const why = reason(chat, held);
   const state = chat.own || chat.remote ? "own" : held.verdict ?? "open";
   const answer = (verdict: Verdict): void =>
     actions.decide(chat.id, chat.decision === verdict ? null : verdict);
   return h("li", { className: `st-chat st-chat--${state}`, "data-chat": chat.id }, [
     note("h3", "The chat's title, or the first thing you asked in it.", { className: "st-name" }, chat.title),
-    note("p", "Where it ran, how long ago it stopped, and when its limit starts again.", { className: "st-meta" },
-      `${chat.folder} · stopped ${formatAge(chat.stoppedAt, data.now)} ago · reset ${when(chat.resetAt, data)}`),
-    note("p", say`What happens to it. It is continued right at the ${kw("reset", "reset")}, also outside your hours.`,
-      { className: "st-fate" }, fate(chat, held, data)),
+    note("p", say`Where it ran, how long ago it stopped, and what happens. It is continued right at the ${kw("reset", "reset")}, also outside your hours.`,
+      { className: "st-meta" }, `${chat.folder} · stopped ${formatAge(chat.stoppedAt, data.now)} ago · ${
+        fate(chat, held, data)}`),
+    why === null ? null : note("p", "Why it needs nothing from you.", { className: "st-fate" }, why),
     chat.own || chat.remote ? null : h("div", { className: "st-answer" }, [
       h(Press, { label: "Continue", className: "chip flow st-go", on: held.verdict === "continue",
         name: `Continue: ${chat.title}`,

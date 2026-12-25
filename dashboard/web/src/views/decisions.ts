@@ -13,7 +13,7 @@ import {
   byNewest, EVERYTHING, FOR_ALL, headline, mayAdd, mayEdit, period, search, topicsOf, type Change, type Decision,
   type DecisionsActions, type DecisionsData, type Draft, type Query,
 } from "./decisionModel.ts";
-import { projectOf as findProject, type HomeData, type Project } from "./types.ts";
+import { mayConfirm, projectOf as findProject, type HomeData, type Project } from "./types.ts";
 
 /** Drawn at first, and added each time the reader reaches the end. */
 export const PAGE = 30;
@@ -54,7 +54,9 @@ function Action(props: { readonly label: string; readonly tip: Text; readonly qu
 
 /** Writing a new decision or changing one of one's own. */
 function Editor(props: { readonly data: DecisionsData; readonly start: Draft; readonly topics: readonly string[];
-  readonly save: string; readonly onSave: (draft: Draft) => void; readonly onCancel: () => void }) {
+  readonly save: string; readonly onSave: (draft: Draft) => void; readonly onCancel: () => void;
+  /** The words are the owner's or confirmed: they stay as they are. */
+  readonly fixed?: boolean }) {
   const { data } = props;
   const [draft, setDraft] = useState(props.start);
   const set = (more: Partial<Draft>): void => setDraft((current) => ({ ...current, ...more }));
@@ -69,7 +71,10 @@ function Editor(props: { readonly data: DecisionsData; readonly start: Draft; re
     event.preventDefault();
     if (ready) props.onSave(draft);
   } }, [
-    h(Tooltip, { text: "The rule itself, in your own words. It is kept word for word and followed as written.",
+    props.fixed === true ? note("p",
+      "These words were given or confirmed by the owner, so nobody rewrites them. To reword, delete the entry and add it again.",
+      { className: "dec-fixed" }, [h("span", null, draft.words), h("small", null, "The words stay. To reword, delete and add again.")])
+    : h(Tooltip, { text: "The rule itself, in your own words. It is kept word for word and followed as written.",
       control: true, className: "dec-input", children: h("textarea", { rows: 3, value: draft.words,
         placeholder: "What you decided, in your words", "aria-label": "Your words", onInput: typed("words") }) }),
     h(Tooltip, { text: "A short headline to find it by. Left empty, the first sentence is used.", control: true,
@@ -113,10 +118,10 @@ function Waiting(props: { readonly change: Change; readonly data: DecisionsData;
   const decision = data.decisions.find((item) => item.id === change.decision);
   if (decision === undefined) return null;
   const project = projectOf(data, decision.project);
-  const may = mayAdd(data, decision.project);
+  const may = mayConfirm(data);
   const whose = decision.by.you ? "your words" : `${decision.by.name}'s words`;
   return h("article", themed("waiting", project), [
-    note("header", say`AFClaude would change a ${kw("decision", "decision")}. Until it is confirmed, the old one stays in force.`,
+    note("header", say`AFClaude would change a ${kw("decision", "decision")}. Until the owner confirms it, the old one stays in force.`,
       { className: "waiting-head" }, [
         h("strong", null, decision.title),
         h("span", { className: "dec-meta" }, `${projectName(project)} · asked ${formatAge(change.at, data.now)} ago`),
@@ -155,7 +160,7 @@ function Body(props: { readonly decision: Decision; readonly data: DecisionsData
     h("div", { className: "dec-fact" }, [note("dt", tip, {}, name), h("dd", null, value)]);
   const links = decision.links.flatMap((id) => data.decisions.filter((item) => item.id === id));
   if (editing) {
-    return h(Editor, { data, topics: props.topics, save: "Save",
+    return h(Editor, { data, topics: props.topics, save: "Save", fixed: decision.fixed,
       start: { title: decision.title, words: decision.words, reason: decision.reason ?? "",
         project: decision.project, topics: decision.topics },
       onSave: (draft) => {
@@ -189,7 +194,8 @@ function Body(props: { readonly decision: Decision; readonly data: DecisionsData
         onClick: () => props.onTopic(topic) }, topic),
     }))),
     mayEdit(data, decision) ? h("div", { className: "actions" }, [
-      h(Action, { label: "Change", quiet: true, tip: "Rewrite your words, headline, project or topics.",
+      h(Action, { label: "Change", quiet: true, tip: decision.fixed ? "Change its headline, reason, project or topics. The words stay as they are."
+        : "Rewrite the words, headline, project or topics.",
         onClick: () => setEditing(true) }),
       h(Action, { label: "Delete", quiet: true,
         tip: "It stops counting and leaves the list. Undo brings it back.",
@@ -296,7 +302,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     data.changes.length === 0 && done === null ? null : h("section", { className: "waiting-list" }, [
       data.changes.length === 0 ? null : h("h2", null, note("span",
         "Changes AFClaude suggests to what a person decided. Nothing changes before a yes.", {}, [
-          data.role === "viewer" ? "Waiting to be confirmed" : "Waiting for your yes",
+          mayConfirm(data) ? "Waiting for your yes" : "Waiting for the owner",
           h("span", { className: "count" }, String(data.changes.length)),
         ])),
       ...data.changes.map((change) => h(Waiting, { key: change.id, change, data, actions, onGo: go })),

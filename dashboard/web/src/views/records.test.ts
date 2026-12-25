@@ -29,9 +29,14 @@ test("search needs every word, and narrows by project and topic", () => {
   assert.ok(topicsOf(data.decisions).length <= 8, "topics stay few (D-284)");
 });
 
-test("only one's own decision can be changed, and a guest changes nothing", () => {
+test("the owner changes any decision, others their own, a guest nothing", () => {
   const data = decisionSample("normal");
-  for (const decision of data.decisions) assert.equal(mayEdit(data, decision), decision.by.you);
+  assert.ok(data.decisions.some((decision) => !decision.by.you));
+  for (const decision of data.decisions) assert.equal(mayEdit(data, decision), true);
+  const editor = { ...data, role: "editor" as const, projects: data.projects.map((p) => ({ ...p, canWrite: true })) };
+  for (const decision of data.decisions) {
+    assert.equal(mayEdit(editor, decision), decision.by.you && decision.project !== null);
+  }
   const guest = decisionSample("guest");
   assert.ok(guest.decisions.length > 0);
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));
@@ -39,7 +44,7 @@ test("only one's own decision can be changed, and a guest changes nothing", () =
   for (const word of ["Add a decision", "Confirm</button>", "Keep as it is", ">Delete<"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
-  assert.ok(html.includes("Waiting to be confirmed"));
+  assert.ok(html.includes("Waiting for the owner"));
 });
 
 test("500 entries draw only the first ones", () => {
@@ -76,8 +81,9 @@ test("add, change and delete, each with undo; a deleted one keeps its place", ()
   const added = applyRecord(held, { kind: "add", draft });
   assert.equal(byNewest(added.data.decisions)[0]!.words, "W.");
   const mine = data.decisions.find((decision) => decision.by.you)!;
-  const changed = applyRecord(held, { kind: "change", id: mine.id, draft });
-  assert.equal(changed.data.decisions.find((decision) => decision.id === mine.id)!.replaces, mine.words);
+  const free = data.decisions.find((decision) => !decision.fixed)!;
+  const changed = applyRecord(held, { kind: "change", id: free.id, draft });
+  assert.equal(changed.data.decisions.find((decision) => decision.id === free.id)!.replaces, free.words);
   const removed = applyRecord(held, { kind: "remove", id: mine.id });
   assert.ok(!removed.data.decisions.some((decision) => decision.id === mine.id));
   assert.ok(render(h(Decisions, { data: removed.data, actions: ACTIONS }) as VNode).includes(`Deleted: ${mine.title}`));
@@ -114,4 +120,19 @@ test("notes put the last run and what is next on top, and leave past notices out
   assert.ok(!notes("guest").includes("Past notices"));
   assert.ok(notes("empty").includes("Nothing written yet."));
   assert.ok(notes("long").includes("Show older"));
+});
+
+test("only the owner confirms a change; an owner's words are never rewritten", () => {
+  const data = decisionSample("waiting");
+  const editor = { ...data, role: "editor" as const };
+  const html = render(h(Decisions, { data: editor, actions: ACTIONS }) as VNode);
+  assert.ok(html.includes("Waiting for the owner"));
+  for (const word of ["Confirm</button>", "Keep as it is"]) assert.ok(!html.includes(word), word);
+  const settle = { kind: "settle" as const, change: data.changes[0]!.id, accept: true };
+  assert.equal(applyRecord({ data: editor, before: null }, settle).data, editor);
+  const mine = data.decisions.find((decision) => decision.fixed)!;
+  const draft = { title: "New headline", words: "Other words.", reason: "", project: mine.project, topics: [] };
+  const changed = applyRecord({ data, before: null }, { kind: "change", id: mine.id, draft })
+    .data.decisions.find((decision) => decision.id === mine.id)!;
+  assert.deepEqual([changed.title, changed.words], ["New headline", mine.words]);
 });

@@ -352,7 +352,10 @@ const EDITOR: HomeData = {
   role: "editor",
   owner: null,
   notices: [],
-  proposals: [],
+  // waits for the owner: shown, with nothing to press (D-322)
+  proposals: [{ id: "p-water", project: "garden",
+    text: "The owner chose watering reminders at eight. Half the beds get sun by seven. Remind at seven instead?",
+    at: ago(9 * HOURS) }],
   past: TYPICAL.past.filter((item) => item.project !== "bikes" && item.project !== "trips"),
   // may write in one of the two, only read the other
   projects: TYPICAL.projects.filter((project) => project.id !== "bikes" && project.id !== "trips")

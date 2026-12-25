@@ -5444,11 +5444,6 @@ a.pj-new {
   font-size: 13px;
 }
 
-/* room for two lines on a phone, so that an answer moves nothing below it */
-.st-fate {
-  min-height: 2.8em;
-}
-
 .st-answer,
 .st-always {
   display: flex;
@@ -5491,4 +5486,16 @@ a.pj-new {
 :root[data-input="touch"] .stalled .button,
 :root[data-input="touch"] .stalled .link-button {
   min-height: 44px;
+}
+
+/* words that are not edited (D-104): shown where their field would be */
+.dec-fixed {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0;
+}
+
+.dec-fixed small {
+  color: var(--muted);
 }
