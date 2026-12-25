@@ -192,6 +192,12 @@ export function splat(x: number, y: number, color: string, size = 1): void {
   }
 }
 
+/** By a block's far end, where its first line leaves room; smaller where the page is narrow. */
+function splatBy(box: DOMRect, color: string): void {
+  const narrow = window.innerWidth < 700;
+  splat(box.right - (narrow ? 56 : 90), box.top + (narrow ? 10 : 28), color, narrow ? 0.7 : 1);
+}
+
 /** A smear from a point to the right: another project is being looked at. */
 export function smear(x: number, y: number, length: number, color: string): void {
   if (motionLevel() !== "on" || !special.take(MS.smear)) return;
@@ -433,8 +439,7 @@ function play(before: Snapshot): void {
   const answered = [...before.questions].find(([card]) => !card.isConnected);
   const spot = answered === undefined ? undefined : before.seen.get(answered[0] as HTMLElement);
   if (answered !== undefined && spot !== undefined && spot.parent.isConnected && onScreen(spot.box)) {
-    // by the card's far end, where its header leaves room
-    splat(spot.box.right - 90, spot.box.top + 30, answered[1]);
+    splatBy(spot.box, answered[1]);
   }
   // only the outermost: what is inside comes and goes with it
   const gone = new Set<Element>(left);
@@ -534,8 +539,7 @@ function someProject(): Element | null {
 export function showSplat(): void {
   const block = someProject();
   if (block === null) return;
-  const box = block.getBoundingClientRect();
-  splat(box.right - 90, box.top + 24, colorOf(block));
+  splatBy(block.getBoundingClientRect(), colorOf(block));
 }
 
 export function showSmear(): void {
