@@ -636,6 +636,11 @@ class Notices(Env):
         finally:
             c.close()
         self.assertEqual({(a["actor"], a["action"]) for a in audit}, {("cli", "notice.post")})
+        first, second = (n["id"] for n in run(ms.afclaude_notice("list"))["notices"])
+        newer = run(ms.afclaude_notice("post", title="Review done", text="x", project=".", replaces=first,
+                                       reason="There is a newer one."))
+        self.assertTrue(run(ms.afclaude_notice("dismiss", notice_id=second, reason="Over.", solved=True))["dismissed"])
+        self.assertEqual([n["id"] for n in run(ms.afclaude_notice("list"))["notices"]], [newer["id"]])
 
 
 DECISIONS_SRC = """## Budget
@@ -906,8 +911,9 @@ class Stdio(unittest.TestCase):
         # status / postpone words of the two (phase 5a A6: 20529; the identity text went into INSTRUCTIONS), 20750
         # for the hand-off's held_workers (D-340: 20670, after shortening the hand-off description), 20900 for
         # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
-        # 21050 for the UI review rule in afclaude_ask (D-438: 21009)
-        self.assertLess(size, 21050, f"tool list is {size} bytes")
+        # 21050 for the UI review rule in afclaude_ask (D-438: 21009), 21700 for afclaude_notice's dismiss and replaces
+        # (D-564: its parameters, about 600 bytes)
+        self.assertLess(size, 21700, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)
         self.assertFalse(added.is_error)
         self.assertEqual((a["project"], a["project_source"], a["title"]), ("StdioProj", "cwd", "via stdio"))

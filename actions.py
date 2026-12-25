@@ -3819,7 +3819,7 @@ def inbox_dismiss(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, seen: Any
 # A notice is a title and a short text on the dashboard's "Needs your input" section until the owner
 # dismisses it: anything meant for the owner that is not an immediate chat answer. notice.post is the
 # task-manager's (`tasks.py notice post`, MCP afclaude_notice), notice.dismiss the owner's (the inbox
-# API, the CLI). A review report doc (review:*) with a "For the owner" section writes its own notice
+# API, the CLI) and, for its own out-of-date ones, the task-manager's (D-564). A review report doc (review:*) with a "For the owner" section writes its own notice
 # (review_notice below, from doc.set and doc.sync; only that section reaches the page, D-347),
 # audited as notice.post / notice.update in the doc action's transaction.
 
@@ -3856,12 +3856,15 @@ def notice_unreadable(title: object, text: object) -> list[str]:
 
 @action("notice.post", "notice")
 def notice_post(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, project: Any = None,
-                pictures: Any = None) -> Result:
+                pictures: Any = None, replaces: Any = None, reason: Any = None) -> Result:
     """A notice for the owner (D-306): `title`, `text` (the full content, D-279), optionally about
     one project. It stays on the dashboard until the owner dismisses it. Refused when it holds
     something the owner can't read (D-345/D-347, notice_unreadable): write what happened, what it
     means for them and what they can do, in plain words. pictures: see pictures.py; their captions are checked
-    like the text."""
+    like the text. replaces: a shown notice this one updates; it is dismissed with `reason` in the same
+    transaction, by the rules of notice.dismiss (D-564)."""
+    if reason is not None and replaces is None:
+        raise ValueError("a reason goes with replaces: the notice this one updates")
     checked = pictures_mod.prepare(pictures)
     captions = [p["caption"] for p in checked if p["caption"]]
     problems = notice_unreadable(title, "\n".join([text, *captions]) if captions and isinstance(text, str) else text)
@@ -3873,6 +3876,10 @@ def notice_post(conn: sqlite3.Connection, ctx: Ctx, title: Any, text: Any, proje
     n = store.add_notice(conn, title, text, pid, ctx.actor)
     if checked:
         n = {**n, "pictures": store.add_pictures(conn, checked, ctx.actor, notice_id=n["id"])}
+    if replaces is not None:
+        old = store.notice_row(conn, replaces)
+        gone = _dismiss_notice(conn, ctx, old, reason, None, n["id"], None)
+        _audit_row(conn, ctx, "notice.dismiss", "notice", old["id"], *Result(None, None, old, gone).audit_pair())
     return Result(n, n["id"], None, n)
 
 
@@ -3941,19 +3948,101 @@ def refusal_reopen(conn: sqlite3.Connection, ctx: Ctx, cause_id: Any, note: Any 
     return _refusal_cause(conn, ctx, cause_id, "open", note.strip()[:1000] if isinstance(note, str) and note.strip() else None)
 
 
-@action("notice.dismiss", "notice")
-def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any = None) -> Result:
-    """The owner dismisses a notice: it leaves the dashboard (D-306). Its reply thread (D-409) goes with it to the
-    past items when it is answered and nothing in it waits; else it stays as a thread card in the message area, so
-    the task-manager's reply still reaches the owner. `seen`: how many replies the dismissed card showed; when
-    the thread has more by now (the page can be minutes old), it stays as a card too. None (the CLI): not checked."""
-    _check_seen(seen)
-    before = store.notice_row(conn, notice_id)
+DISMISS_REASON_MAX = 500
+# D-564, D-568: only what no longer holds goes, and an updated notice takes its place unless the matter is fully solved
+DISMISS_RULE = ("remove a notice only when it no longer holds, say why in a reason, and say which it is: solved "
+                "(--solved: the matter is fully over) or replaced by an updated notice (--replaced-by N, or post the "
+                "new one with --replaces M)")
+
+
+def _warning_still_true(conn: sqlite3.Connection, source: str) -> str | None:
+    """Why a runner's warning with this `source` still holds, None when it doesn't or nothing records its cause (a
+    push or alert that failed once, a question in a terminal). A failing backup, a pause and an expired login are
+    no notices: the page shows them from their own state (owner_text.shown_on_page)."""
+    if source.startswith("sampler:unpriced-model:"):              # usage_sampler.UNPRICED_SOURCE
+        import compact_timing   # late: only here
+        if compact_timing.price_base(source.split(":", 2)[2]) is None:
+            return "that model still has no price"
+    elif source.startswith("sprint:") and source.endswith(":week-full"):
+        row = store.get_sprint(conn, int(source.split(":")[1]))
+        if row is not None and row["status"] == "waiting_extra_reset":
+            return "the sprint still waits for the extra reset"
+    elif source.startswith("models:trouble:"):                    # models.TROUBLE_SOURCE + when it began
+        trouble = state_unflatten("models", store.state_rows(conn, "models")).get("trouble") or {}
+        if trouble.get("since") == source.split(":", 2)[2]:
+            return "the check for new models still fails"
+    return None
+
+
+def _task_manager_may_dismiss(conn: sqlite3.Connection, n: store.Row) -> None:
+    """D-564: what a task-manager must leave on the page: a notice whose thread waits for an answer (or failed), and
+    a runner's warning whose cause is still there."""
+    root = store.inbox_notice_root(conn, n["id"])
+    if root is not None:
+        import inbox     # late: inbox imports actions
+        rows = store.inbox_thread_rows(conn, root["id"])
+        covered = inbox.covered(rows)
+        reset = timedelta(hours=float(get_setting(conn, "ui_chat_reset_hours")))
+        if (not store.inbox_thread_answered(conn, root["id"]) or
+                any(m["status"] == "error" or (m["id"] not in covered and inbox.waiting(m, reset=reset)) for m in rows)):
+            raise store.InvalidTransition(f"notice #{n['id']} has a reply of the owner without an answer: answer it first")
+    if str(n["created_by"]).startswith("runner:"):
+        still = _warning_still_true(conn, n["source"] or "")
+        if still is not None:
+            raise store.InvalidTransition(f"notice #{n['id']} is a warning that still holds: {still}")
+
+
+def _replacement(conn: sqlite3.Connection, old: store.Row, replaced_by: Any) -> store.Row:
+    """The notice that takes `old`'s place: shown, newer, of the same project or install-wide (an install-wide
+    `old` also by one of AFClaude's own project, whose task-manager looks after those)."""
+    new = store.notice_row(conn, replaced_by)
+    projects = (None, old["project_id"] if old["project_id"] is not None else permissions.afclaude_project_id(conn))
+    if new["id"] <= old["id"] or new["dismissed_at"] is not None or new["project_id"] not in projects:
+        raise store.InvalidTransition(f"notice #{new['id']} can't replace #{old['id']}: it must be a newer one that is "
+                                      "still shown, of the same project or install-wide")
+    return new
+
+
+def _dismiss_notice(conn: sqlite3.Connection, ctx: Ctx, before: store.Row, reason: Any, solved: Any,
+                    replaced_by: Any, seen: int | None) -> store.Row:
+    """Dismiss `before` (notice.dismiss, and notice.post's `replaces`) -> the row after, plus what the audit row
+    keeps of why: dismiss_reason, and solved or replaced_by (D-564)."""
     if before["dismissed_at"] is not None:
         raise store.InvalidTransition(f"notice #{before['id']} is already dismissed")
+    why = reason.strip() if isinstance(reason, str) else ""
+    tm = roles.parse_actor(ctx.actor).kind == "task-manager"
+    if solved and replaced_by is not None or tm and not (why and (solved or replaced_by is not None)):
+        raise ValueError(DISMISS_RULE)
+    note: dict[str, Any] = {"dismiss_reason": why} if why else {}
+    if solved:
+        note["solved"] = True
+    if replaced_by is not None:
+        note["replaced_by"] = _replacement(conn, before, replaced_by)["id"]
+    if tm:
+        if len(why) > DISMISS_REASON_MAX:
+            raise ValueError(f"the reason is shown to the owner: at most {DISMISS_REASON_MAX} characters")
+        if problems := notice_unreadable("", why):
+            raise ValueError("the reason is shown to the owner: plain words (" + "; ".join(problems) + ")")
+        _task_manager_may_dismiss(conn, before)
     after = store.update_notice(conn, before["id"], dismissed_at=store.now_iso())
     _dismiss_notice_thread(conn, ctx, before["id"], seen)
-    return Result(after, after["id"], before, after)
+    return {**after, **note}
+
+
+@action("notice.dismiss", "notice")
+def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any = None, reason: Any = None,
+                   solved: Any = None, replaced_by: Any = None) -> Result:
+    """The owner dismisses a notice: it leaves the dashboard (D-306). So may the project's task-manager once it no
+    longer holds (D-564): with a `reason` in plain words and either `solved` (the matter is fully over) or
+    `replaced_by` (a newer notice with the current state), and not while _task_manager_may_dismiss says it has to
+    stay. Its reply thread (D-409) goes with it to the past items when it is answered and nothing in it waits; else
+    it stays as a thread card in the message area, so the task-manager's reply still reaches the owner. `seen`: how
+    many replies the dismissed card showed; when the thread has more by now (the page can be minutes old), it stays
+    as a card too. None (the CLI): not checked."""
+    _check_seen(seen)
+    before = store.notice_row(conn, notice_id)
+    after = _dismiss_notice(conn, ctx, before, reason, solved, replaced_by, seen)
+    return Result({k: v for k, v in after.items() if k in before}, before["id"], before, after)
 
 
 def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int, seen: int | None) -> None:
