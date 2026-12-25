@@ -223,22 +223,27 @@ function settle(state: Run, target: Element): void {
 
 const ROOM = 240;
 
-/** Two things next to each other that are in full view, with no words one might select: tiles and marks, never
- * a button. */
+/** Two things next to each other that are in full view, with no words one might select: tiles and marks, and
+ * things to press only where the next of the others is more than a screen away. */
 function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const bar = document.querySelector(".topbar");
   const nav = document.querySelector(".nav");
   const ceiling = bar?.getBoundingClientRect().bottom ?? 0;
   const fixed = nav !== null && getComputedStyle(nav).position === "fixed";
   const floor = fixed ? nav.getBoundingClientRect().top : window.innerHeight;
-  const all = [...document.querySelectorAll<HTMLElement>(buttons ? ".tooltip" : ".tooltip[data-stop]")]
-    .filter((element) => buttons || element.querySelector("button, a, textarea, input") === null)
+  const boxes = (pressed: boolean) => [...document.querySelectorAll<HTMLElement>(pressed ? ".tooltip" : ".tooltip[data-stop]")]
+    .filter((element) => pressed || element.querySelector("button, a, textarea, input") === null)
     .filter((element) => element.closest(".topbar, .nav") === null)
     .map((element) => ({ element, box: element.getBoundingClientRect() }))
     .filter(({ box }) => box.width >= 24 && box.height >= 16 && box.height <= 140);
   // with room above, where a finger's magnifier and tooltip stand, so that the caption below stays free
-  const seen = all.filter(({ box }) => box.top >= ceiling + ROOM && box.bottom <= floor - 120);
+  const inSight = (list: typeof all) =>
+    list.filter(({ box }) => box.top >= ceiling + ROOM && box.bottom <= floor - 120);
+  const all = boxes(buttons);
+  const still = inSight(all);
   const low = all.filter(({ box }) => box.top + window.scrollY >= ceiling + ROOM);
+  const far = low.length < 2 || low[0]!.box.top > 2 * window.innerHeight;
+  const seen = still.length >= 2 || !far ? still : inSight(boxes(true));
   const [list, first] = seen.length >= 2 ? [seen, seen[0]] : [low, low[0]];
   // a page with little on it: its parts explain themselves too
   if (first === undefined || list.length < 2) {
