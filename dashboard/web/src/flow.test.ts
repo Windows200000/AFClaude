@@ -164,17 +164,18 @@ test("what opens something fills with the press, stays while open and drains whe
   assert.ok(drain!.options.duration > paintMs(600));
 });
 
-test("minimal is a short soft tint, off is nothing", () => {
-  fresh("minimal");
-  const button = new Fake("button");
-  fire("pointerdown", button);
-  fire("click", button);
-  assert.ok(made[0]!.options.duration < 200 && made[0]!.frames.every((frame) => frame["clipPath"] === "none"));
-  fresh("off");
-  const other = new Fake("button");
-  fire("pointerdown", other);
-  fire("click", other);
-  assert.equal(made.length, 0);
+test("minimal and off: no paint at all, the style sheet has the look (D-628)", () => {
+  for (const level of ["minimal", "off"] as const) {
+    fresh(level);
+    const button = new Fake("button");
+    fire("pointerdown", button);
+    fire("click", button);
+    const choice = toggle();
+    fire("pointerdown", choice);
+    choice.setAttribute("aria-pressed", "true");
+    observe([{ target: choice, attributeName: "aria-pressed", oldValue: "false" }]);
+    assert.equal(made.length, 0, level);
+  }
   setMotion(null);
 });
 
@@ -241,15 +242,14 @@ test("a change of status pours its colour in and runs it out into the edges, one
   assert.deepEqual(layers.map((layer) => layer.removed), [true, false]);
 });
 
-test("a change of status is a fade when minimal and nothing when off", () => {
+test("a change of status has no paint when minimal or off: the outline's colour says it", () => {
   const { host, layers } = tinted();
   made.length = 0;
-  setMotion("minimal");
-  pourOut(host, "teal");
-  assert.ok(made.length === 1 && made[0]!.frames.every((frame) => frame["clipPath"] === "none"));
-  setMotion("off");
-  pourOut(host, "teal");
-  assert.equal(layers.length, 1);
+  for (const level of ["minimal", "off"] as const) {
+    setMotion(level);
+    pourOut(host, "teal");
+  }
+  assert.equal(layers.length + made.length, 0);
   setMotion("vivid");
 });
 

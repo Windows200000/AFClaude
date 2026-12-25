@@ -69,8 +69,10 @@ page for, never from the fields the server has.
 ### Movement
 
 - M1. Playful, paint-like, in the thing's colour; now and then a splat or smear; never overwhelming (D-459, D-462).
-- M2. Three levels, on a slider: **vivid** (liquid flows, drops, splats, smears), **minimal** (basic short slides and
-  fades, still in the thing's colour), **off** (nothing moves) (D-471). Until chosen, reduced motion means off.
+- M2. Three levels, on a slider: **vivid** (liquid flows, drops, splats, smears), **minimal** (the ordinary short
+  fades and slides of any app, things keeping their own colours; no paint code runs, D-628: nothing fills, flashes,
+  frames or sweeps an area), **off** (nothing moves) (D-471). Until chosen, reduced motion means off. A new animated
+  place goes into `minimal.test.ts`; M4 to M7 describe Vivid.
 - M3. The slider arrives in the manner of its target: vivid flows and at most splashes a little (D-493), minimal
   slides, off jumps. The arrival also differs by where the knob started.
 - M4. A button turning on or off fills and drains from a corner, in one continuous movement: the paint creeps and oozes
@@ -87,7 +89,7 @@ page for, never from the fields the server has.
   press does not fill but splats a small uneven blot where it was pressed, which soaks in at once (`splat.ts`).
 - M4e. Where a press puts a whole part away (a notice, a question, a card, a row), paint oozes from the pressed button
   over the whole part and drains away, while what is below comes up with the draining: one movement (D-551). Minimal:
-  a short tint; off: gone at once.
+  the part fades and what is below slides up; off: gone at once.
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M5a. Fill and drain are quick, still one creeping movement (D-566): every such time goes through `paintMs` (ooze.ts),
   in the style sheet `calc(… * var(--paint-pace))`. Not the hint (M6a).

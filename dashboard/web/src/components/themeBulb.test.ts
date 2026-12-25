@@ -8,14 +8,10 @@ import { bulbFrames, ThemeBulb } from "./themeBulb.ts";
 
 test("the glass fills to dark and drains to light, as a moving surface", () => {
   for (const to of ["dark", "light"] as const) {
-    const frames = bulbFrames(to, "vivid", 3).map((frame) => covered(String(frame.clipPath), 22, 22));
+    const frames = bulbFrames(to, 3).map((frame) => covered(String(frame.clipPath), 22, 22));
     assert.deepEqual([frames[0], frames.at(-1)], to === "dark" ? [0, 169] : [169, 0]);
     assert.ok(frames.some((count) => count > 20 && count < 150), "partly full on the way");
   }
-});
-
-test("minimal crossfades", () => {
-  assert.deepEqual(bulbFrames("light", "minimal", 1).map((frame) => frame.opacity), [1, 0]);
 });
 
 test("a press moves it, another in the middle turns it round; off changes at once", async () => {

@@ -2,14 +2,14 @@
 // switch, one colour pouring in behind it while the other drains away ahead of it. A movement is worked out as a
 // whole when it starts (springs, sampled) and given to the browser as keyframes: nothing runs per frame, a
 // redraw of the page leaves it alone, and a second press reads where it is and turns round from there. The
-// switch itself has changed by then: only the paint is late.
+// switch itself has changed by then: only the paint is late. Vivid only: under "minimal" the style sheet eases
+// the knob and the colour across (D-628).
 import { PAINT_PACE } from "../ooze.ts";
 import { motionLevel } from "../motion.ts";
 
 /** Between two keyframes, in ms: one frame of a 120 Hz screen. */
 export const STEP_MS = 1000 / 120;
 const LONGEST = 120;
-const MINIMAL = 24;
 const ROWS = 15;
 /** The empty glass between the two colours, as a share of the track's width. */
 const GAP = 0.36;
@@ -25,17 +25,10 @@ export interface Moment {
 const clamp = (value: number, least: number, most: number): number => Math.max(least, Math.min(most, value));
 const px = (value: number): string => `${value.toFixed(1)}px`;
 
-/** The whole way from `from` to the knob at `target` and the colour changed. "vivid": a springy knob that runs
- * ahead and a heavier liquid that follows. "minimal": both ease over in a fifth of a second. */
-export function travel(from: Moment, target: number, level: "vivid" | "minimal"): Moment[] {
+/** The whole way from `from` to the knob at `target` and the colour changed: a springy knob that runs ahead and a
+ * heavier liquid that follows. */
+export function travel(from: Moment, target: number): Moment[] {
   const frames = [from];
-  if (level === "minimal") {
-    for (let at = 1; at <= MINIMAL; at += 1) {
-      const share = 1 - (1 - at / MINIMAL) ** 3;
-      frames.push({ p: from.p + (target - from.p) * share, pv: 0, m: from.m + (1 - from.m) * share, mv: 0 });
-    }
-    return frames;
-  }
   let { p, pv, m, mv } = from;
   // the switch's paint goes with its knob: the whole spring runs at the paint's pace
   const step = STEP_MS / 1000 / 4 / PAINT_PACE;
@@ -135,10 +128,9 @@ const timing = (frames: readonly Moment[]): KeyframeAnimationOptions =>
   ({ duration: (frames.length - 1) * STEP_MS, id: "slide" });
 
 /** The keyframes of the knob; `go` the pixels from one place to the next, `ends` the last place. */
-function knobFrames(frames: readonly Moment[], go: number, ends: number, level: "vivid" | "minimal",
-  pressed: number, soft = 1): Keyframe[] {
+function knobFrames(frames: readonly Moment[], go: number, ends: number, pressed: number, soft = 1): Keyframe[] {
   return frames.map((at, index) => {
-    const full = level === "vivid" ? knobPose(at, ends) : { x: at.p, sx: 1, sy: 1 };
+    const full = knobPose(at, ends);
     // a wide knob gives less of its shape, or it would leave the track
     const pose = { x: full.x, sx: 1 + (full.sx - 1) * soft, sy: 1 + (full.sy - 1) * soft };
     // the swell of the press goes over into the drop
@@ -154,14 +146,13 @@ const swollen = (knob: Element): number =>
 /** Starts the knob alone from where it is to the place `target`, one of `ends` + 1 places `go` pixels apart. */
 export function slideKnob(knob: HTMLElement, running: Running | undefined, from: number, target: number,
   go: number, ends: number): Running | undefined {
-  const level = motionLevel();
   const current = nowIn(running);
   const at = current ?? { p: from, pv: 0, m: 0, mv: 0 };
   const pressed = current === null ? swollen(knob) : 1;
   for (const animation of running?.animations ?? []) animation.cancel();
-  if (level === "off" || typeof knob.animate !== "function") return undefined;
-  const frames = travel({ ...at, m: 0, mv: 0 }, target, level);
-  return { frames, animations: [knob.animate(knobFrames(frames, go, ends, level, pressed, 0.4), timing(frames))] };
+  if (motionLevel() !== "vivid" || typeof knob.animate !== "function") return undefined;
+  const frames = travel({ ...at, m: 0, mv: 0 }, target);
+  return { frames, animations: [knob.animate(knobFrames(frames, go, ends, pressed, 0.4), timing(frames))] };
 }
 
 const filling = new WeakMap<Element, Running & { readonly before: string }>();
@@ -170,25 +161,21 @@ const filling = new WeakMap<Element, Running & { readonly before: string }>();
  * (`.ms-paint`) pours in as the knob goes `way`, the old one (`.ms-old`) drains ahead of it. */
 export function slideFill(track: HTMLElement, before: string, way: 1 | -1): void {
   if (typeof track.animate !== "function") return;
-  const level = motionLevel();
   const coming = track.querySelector<HTMLElement>(".ms-paint");
   const going = track.querySelector<HTMLElement>(".ms-old");
   const running = filling.get(track);
   const current = nowIn(running);
   for (const animation of running?.animations ?? []) animation.cancel();
   filling.delete(track);
-  if (level === "off" || coming === null || going === null) return;
+  if (motionLevel() !== "vivid" || coming === null || going === null) return;
   const back = current !== null && running!.before === track.getAttribute("data-value");
   going.setAttribute("data-value", before);
-  const frames = travel(back ? turned(current) : { p: 0, pv: 0, m: 0, mv: 0 }, 0, level);
+  const frames = travel(back ? turned(current) : { p: 0, pv: 0, m: 0, mv: 0 }, 0);
   const options = timing(frames);
   const start = performance.now() / 1000;
   const shapes = frames.map((at, index) =>
     liquidShapes(track.clientWidth, track.clientHeight, at, way, start + index * STEP_MS / 1000));
-  const animations = level === "minimal" ? [
-    coming.animate(frames.map((at) => ({ opacity: clamp(at.m, 0, 1) })), options),
-    going.animate(frames.map((at) => ({ visibility: "visible", opacity: 1 - clamp(at.m, 0, 1) })), options),
-  ] : [
+  const animations = [
     coming.animate(shapes.map((shape) => ({ clipPath: shape.inside })), options),
     going.animate(shapes.map((shape) => ({ clipPath: shape.outside, visibility: "visible" })), options),
   ];
@@ -213,7 +200,6 @@ export function slideSwitch(track: HTMLElement, before: Look, now: Look): void {
   // a page without movement (a test's) has nothing to move
   if (typeof track.animate !== "function") return;
   const running = sliding.get(track);
-  const level = motionLevel();
   const knob = track.querySelector<HTMLElement>(".sw-knob");
   const coming = track.querySelector<HTMLElement>(".sw-liquid");
   const going = track.querySelector<HTMLElement>(".sw-old");
@@ -223,7 +209,7 @@ export function slideSwitch(track: HTMLElement, before: Look, now: Look): void {
   const pressed = knob === null || current !== null ? 1 : swollen(knob);
   for (const animation of running?.animations ?? []) animation.cancel();
   sliding.delete(track);
-  if (level === "off" || knob === null || coming === null || going === null || glass === null) return;
+  if (motionLevel() !== "vivid" || knob === null || coming === null || going === null || glass === null) return;
   const target = now.side === "right" ? 1 : 0;
   // back to what is still draining: the same liquids, the other way
   const back = current !== null && running!.before.level === now.level && running!.before.side === now.side;
@@ -233,24 +219,17 @@ export function slideSwitch(track: HTMLElement, before: Look, now: Look): void {
   const rest = before.side === "right" ? 1 : 0;
   const from: Moment = current === null ? { p: rest, pv: 0, m: 0, mv: 0 }
     : back ? turned(current) : { p: current.p, pv: current.pv, m: 0, mv: 0 };
-  const frames = travel(from, target, level);
+  const frames = travel(from, target);
   const start = performance.now() / 1000;
   const go = track.clientWidth - knob.offsetWidth - 2 * knob.offsetLeft;
   const options = timing(frames);
-  const animations = [knob.animate(knobFrames(frames, go, 1, level, pressed), options)];
-  if (level === "minimal") {
-    animations.push(
-      coming.animate(frames.map((at) => ({ opacity: clamp(at.m, 0, 1) })), options),
-      going.animate(frames.map(() => ({ visibility: "visible" })), options),
-    );
-  } else {
-    const shapes = frames.map((at, index) =>
-      liquidShapes(track.clientWidth, track.clientHeight, at, way, start + index * STEP_MS / 1000));
-    animations.push(
-      coming.animate(shapes.map((shape) => ({ clipPath: shape.inside })), options),
-      going.animate(shapes.map((shape) => ({ clipPath: shape.outside, visibility: "visible" })), options),
-      glass.animate(frames.map(() => ({ visibility: "visible" })), options),
-    );
-  }
+  const animations = [knob.animate(knobFrames(frames, go, 1, pressed), options)];
+  const shapes = frames.map((at, index) =>
+    liquidShapes(track.clientWidth, track.clientHeight, at, way, start + index * STEP_MS / 1000));
+  animations.push(
+    coming.animate(shapes.map((shape) => ({ clipPath: shape.inside })), options),
+    going.animate(shapes.map((shape) => ({ clipPath: shape.outside, visibility: "visible" })), options),
+    glass.animate(frames.map(() => ({ visibility: "visible" })), options),
+  );
   sliding.set(track, { frames, animations, before, way });
 }
