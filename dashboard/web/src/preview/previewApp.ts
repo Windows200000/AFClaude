@@ -4,9 +4,10 @@
 // preact-render-to-string in a test, never touching the real DOM.
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { DEFAULT_CHECKS, suggest, type CheckId } from "../colorMath.ts";
+import { suggest } from "../colorMath.ts";
 import { useMode } from "../colorPicker.ts";
-import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, type Colors } from "../palette.ts";
+import { DEFAULT_PALETTE, projectsSeen, rolesSeen, statusColors, useRoleColors, withChecks,
+  type Colors } from "../palette.ts";
 import { formatAge } from "../format.ts";
 import { chooseMotion, motionLevel, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
@@ -63,12 +64,22 @@ export interface Play {
   /** The two guides, started from the link pressed. */
   readonly guide: (from: HTMLElement) => void;
   readonly setupGuide: (from: HTMLElement) => void;
-  readonly newProject: () => void;
+  readonly newProject: (as: NewProjectAs) => void;
 }
+
+/** Whose popup a new project shows: of an owner with own colours (both steps), an owner with the shared
+ * ones (the first alone), or someone with own colours who may not set the shared ones (the second alone). */
+export type NewProjectAs = "both" | "everyone" | "own";
+
+const NEW_PROJECT_AS: readonly { readonly id: NewProjectAs; readonly label: string }[] = [
+  { id: "both", label: "both steps" }, { id: "everyone", label: "for everyone only" },
+  { id: "own", label: "only for you" },
+];
 
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
   readonly choice: Choice; readonly play?: Play }) {
   const { choice } = props;
+  const [newAs, setNewAs] = useState<NewProjectAs>("both");
   return note("div", "This line belongs to the preview, not the dashboard. Everything below is made up and nothing is sent.",
   { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
@@ -109,8 +120,17 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
       props.view === "settings"
-        ? explained("A new project appears. To see how it gets its colour.",
-          h("button", { type: "button", className: "link-button", onClick: props.play.newProject }, "New project"))
+        ? h(Fragment, null, [
+          explained("A new project appears. To see how it gets its colour.",
+            h("button", { type: "button", className: "link-button", onClick: () => props.play!.newProject(newAs) },
+              "New project")),
+          explained("Whose popup the new project shows: both steps, only the one for everyone, or only your own.",
+            h("select", { "aria-label": "New project's popup", onChange: (event: Event) => {
+              const next = NEW_PROJECT_AS.find((item) => item.id === (event.currentTarget as HTMLSelectElement).value);
+              if (next !== undefined) setNewAs(next.id);
+            } }, NEW_PROJECT_AS.map((item) =>
+              h("option", { key: item.id, value: item.id, selected: item.id === newAs }, item.label)))),
+        ])
         : null,
     ]),
     NOT_DONE.length === 0 ? null : h("details", { className: "preview-todo" }, [
@@ -211,7 +231,6 @@ export function PreviewApp(props: PreviewAppProps) {
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
   const [notesState, setNotesState] = useState<NotesState>("normal");
   const [askZone, setAskZone] = useState(false);
-  const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
@@ -223,19 +242,21 @@ export function PreviewApp(props: PreviewAppProps) {
   const seenRoles = rolesSeen(colors);
   useRoleColors(seenRoles, mode);
   const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects) };
-  const newProject = (): void => {
+  const newProject = (as: NewProjectAs): void => {
+    // the case asked for is set up as it would really come about, so that the page behind agrees
+    setViewAs(as === "own" ? "editor" : "owner");
+    setColors((current) => ({ ...current, onlyMe: as !== "everyone" }));
     const at = data.projects.length;
     const id = `new-${at}`;
     const name = NEW_PROJECTS[at % NEW_PROJECTS.length]!;
     // the shared colour: the furthest from the shared ones
-    const color = suggest(data.projects, checks, statusColors(colors.shared));
+    const color = suggest(data.projects, colors.checks, statusColors(colors.shared));
     setDefaults((current) => ({ ...current, [id]: color }));
     setData((current) => ({ ...current,
       projects: [...current.projects, { id, name, color, current: false, threads: [], canWrite: true }] }));
-    if (colors.onlyMe) setAsked(id);
+    setAsked(id);
   };
   const askedProject = data.projects.find((project) => project.id === asked);
-  const others = seen.projects.filter((project) => project.id !== asked);
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
@@ -310,19 +331,23 @@ export function PreviewApp(props: PreviewAppProps) {
           setMotionChoice(next);
         } }),
         h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
-          onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
+          onColor: (project, color) => change({ kind: "color", project, color }) }),
       ]),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {
       key: askedProject.id,
-      name: askedProject.name,
-      others: others.map((project) => ({ name: project.name, color: project.color })),
-      status: statusColors(seenRoles),
-      checks,
-      onChecks: setChecks,
+      project: askedProject,
+      projects: data.projects,
+      colors,
+      role: viewAs,
+      onShared: (color) => change({ kind: "color", project: askedProject.id, color }),
+      onChecks: (checks, own) => setColors((current) => ({
+        ...withChecks({ ...current, onlyMe: own }, checks), onlyMe: current.onlyMe })),
       onDone: (color) => {
-        setColors((current) => ({ ...current,
-          own: { ...current.own, projects: { ...current.own.projects, [askedProject.id]: color } } }));
+        if (color !== undefined) {
+          setColors((current) => ({ ...current,
+            own: { ...current.own, projects: { ...current.own.projects, [askedProject.id]: color } } }));
+        }
         setAsked(null);
       },
     }),

@@ -4,7 +4,7 @@
 // A changed meaning colour is put on the page's root element over the style sheet's variable, adjusted for
 // the look the page has, so that everything that uses the variable follows.
 import { useLayoutEffect } from "preact/hooks";
-import { STATUS_COLORS, type FixedColor, type Mode } from "./colorMath.ts";
+import { DEFAULT_CHECKS, STATUS_COLORS, type CheckId, type FixedColor, type Mode } from "./colorMath.ts";
 import { underWhite } from "./colorPicker.ts";
 import { colorName, projectVars } from "./projectColor.ts";
 import type { Project, Role } from "./views/types.ts";
@@ -38,14 +38,30 @@ export interface Colors {
   readonly onlyMe: boolean;
   /** The meaning colours that are no longer the default, for everyone. */
   readonly shared: RoleChoices;
-  /** What this reader chose for themselves; kept while "Only for me" is off. */
-  readonly own: { readonly roles: RoleChoices; readonly projects: Readonly<Record<string, string>> };
+  /** The picker's checks for everyone: they belong to the shared colours, and whoever may change those may
+   * change them (D-496). */
+  readonly checks: readonly CheckId[];
+  /** What this reader chose for themselves; kept while "Only for me" is off. Without checks of their own,
+   * those for everyone count. */
+  readonly own: { readonly roles: RoleChoices; readonly projects: Readonly<Record<string, string>>;
+    readonly checks?: readonly CheckId[] };
 }
 
-export const DEFAULT_PALETTE: Colors = { onlyMe: false, shared: {}, own: { roles: {}, projects: {} } };
+export const DEFAULT_PALETTE: Colors = { onlyMe: false, shared: {}, checks: DEFAULT_CHECKS,
+  own: { roles: {}, projects: {} } };
 
 /** Shared colours are a global setting (D-149): only owners change them. Everyone may have their own. */
 export const mayEditShared = (role: Role): boolean => role === "owner";
+
+/** The checks that go with the colours this reader sees. */
+export function checksSeen(colors: Colors): readonly CheckId[] {
+  return colors.onlyMe ? colors.own.checks ?? colors.checks : colors.checks;
+}
+
+/** Changes the checks of the colours this reader sees: their own with "Only for me", else everyone's. */
+export function withChecks(colors: Colors, checks: readonly CheckId[]): Colors {
+  return colors.onlyMe ? { ...colors, own: { ...colors.own, checks } } : { ...colors, checks };
+}
 
 /** The meaning colours this reader sees that are not the default. */
 export function rolesSeen(colors: Colors): RoleChoices {

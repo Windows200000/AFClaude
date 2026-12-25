@@ -507,10 +507,29 @@ function Example({ color, mode }: { readonly color: string; readonly mode: Mode 
       ] }));
 }
 
-/** A check as a button, filled while on: its colours stand for what it checks. */
+/** What a check's button shows where the colours are not the dashboard's own: flat blocks of the colours that
+ * get confused, of no colour at all, or of two that really stand the asked-for contrast apart. */
+export const CHECK_BLOCKS = {
+  all: ["#c62828", "#f9a825", "#2e7d32", "#1565c0", "#6a1b9a"],
+  deutan: ["#c4472f", "#7a7a22"],
+  protan: ["#a8324a", "#5c5c4a"],
+  tritan: ["#1f6fd0", "#0d857a"],
+  mono: ["#ffffff", "#808080", "#000000"],
+  // 4.5:1 and, clearly stronger, black on yellow
+  contrast: ["#ffffff", "#767676"],
+  high: ["#ffff00", "#000000"],
+} as const;
+
+/** Blocks of equal width side by side with hard, slightly slanted edges, as a CSS image. */
+export function blocks(colors: readonly string[]): string {
+  const at = (index: number): string => `${Math.round(index * 1000 / colors.length) / 10}%`;
+  return `linear-gradient(105deg, ${colors.map((color, index) => `${color} ${at(index)} ${at(index + 1)}`).join(", ")})`;
+}
+
+/** A check as a button, filled while on: its colours stand for what it checks. The label has a plate of its
+ * own, so the colours are never changed for it to be read. */
 function CheckButton(props: { readonly id: string; readonly label: string; readonly on: boolean;
-  readonly text: string; readonly press: () => void;
-  readonly colors?: Readonly<Record<string, string>> }) {
+  readonly text: string; readonly press: () => void; readonly colors: readonly string[] }) {
   return h(Tooltip, { control: true, text: props.text, className: "cp-check-tip",
     children: h("button", {
       type: "button",
@@ -518,18 +537,11 @@ function CheckButton(props: { readonly id: string; readonly label: string; reado
       className: `cp-check cp-check--${props.id} flow flow--edged`,
       "aria-pressed": props.on ? "true" : "false",
       onClick: props.press,
-      ...(props.colors === undefined ? {} : { style: props.colors }),
-    }, props.label) });
+      "data-fill": blocks(props.colors),
+      style: { "--fill": blocks(props.colors) },
+    }, h("span", { className: "cp-check-label" }, props.label)) });
 }
 
-/** The "others" button runs softly through the other projects' own colours. */
-function otherStripes(others: readonly NamedColor[]): Record<string, string> {
-  const colors = (others.length === 0 ? ["#6e6e88"] : others.slice(0, 4).map((other) => other.color))
-    .map(underWhite);
-  const part = 100 / colors.length;
-  const stops = colors.map((color, at) => `${color} ${(at + 0.5) * part}%`);
-  return { "--a": colors[0]!, "--b": colors.at(-1)!, "--fill": `linear-gradient(105deg, ${stops.join(", ")})` };
-}
 
 export interface ColorPickerProps {
   /** "#rrggbb" */
@@ -547,6 +559,9 @@ export interface ColorPickerProps {
   /** The checks that are on, as remembered by the caller; without it the picker holds them itself. */
   readonly checks?: readonly CheckId[];
   readonly onChecksChange?: (checks: CheckId[]) => void;
+  /** Whose checks these are, over the buttons, and what that means. */
+  readonly checksTitle?: string;
+  readonly checksTip?: string;
 }
 
 export function ColorPicker(props: ColorPickerProps) {
@@ -679,6 +694,13 @@ export function ColorPicker(props: ColorPickerProps) {
 
   const why = told ?? `${likeness(spotLch(position))}${verdict(assessed.score, assessed.reasons)}`;
   const all = checks.length === CHECKS.length;
+  // "Status colours" and "Other projects" show the very colours, as this look draws them
+  const real = (list: readonly string[]): readonly string[] => (list.length === 0 ? ["#6e6e88"] : list);
+  const colorsOf = (id: CheckId): readonly string[] => {
+    if (id === "status") return real(status.map((spot) => spot[mode]));
+    if (id === "others") return real(others.map((other) => shown(other.color, mode).fill));
+    return CHECK_BLOCKS[id];
+  };
 
   return h("div", { className: "cp" },
     h("div", { className: "cp-pick" },
@@ -768,13 +790,14 @@ export function ColorPicker(props: ColorPickerProps) {
           } }, "Suggest a colour") }))),
     h("div", { className: "cp-side" },
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
-        h("h3", null, h(Tooltip, { text: "So everyone can tell colours apart: what yours is checked against. Filled checks are on.", children: "Checks" })),
-        h(CheckButton, { id: "all", label: "All", on: all,
+        h("h3", null, h(Tooltip, { text: `So everyone can tell colours apart: what yours is checked against. Filled checks are on.${
+          props.checksTip === undefined ? "" : ` ${props.checksTip}`}`, children: props.checksTitle ?? "Checks" })),
+        h(CheckButton, { id: "all", label: "All", on: all, colors: CHECK_BLOCKS.all,
           text: `${all ? "Switches every check off." : "Switches every check on."} A check that is on hatches what fails it.`,
           press: () => setChecks(all ? [] : CHECKS.map((check) => check.id)) }),
         CHECKS.map((check) => h(CheckButton, {
           key: check.id, id: check.id, label: check.label, on: checks.includes(check.id), text: check.help,
-          ...(check.id === "others" ? { colors: otherStripes(others) } : {}),
+          colors: colorsOf(check.id),
           press: () => setChecks(CHECKS.map((other) => other.id)
             .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),
         }))),

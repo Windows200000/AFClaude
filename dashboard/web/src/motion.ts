@@ -356,39 +356,27 @@ export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox |
 
 // ---- the animations slider ---------------------------------------------------
 
-/** The slider arrives at "vivid": a smear from where the knob came, paint where it lands and drops thrown off in
- * many colours. `from` and `to` are the knob's middle before and after; the longer the way, the more of it. */
-export function fanfare(from: readonly [number, number], to: readonly [number, number],
-  colors: readonly string[]): void {
+/** The slider arrives at "vivid": a few small drops of its colour come off where the knob lands, on the side it
+ * was thrown to. `from` and `to` are the knob's middle before and after; the longer the way, the further. */
+export function droplets(from: readonly [number, number], to: readonly [number, number], color: string): void {
   if (motionLevel() !== "vivid" || typeof document === "undefined") return;
-  const way = Math.abs(to[0] - from[0]);
+  const way = to[0] - from[0];
   const into = layer("over", MS.splat);
   const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
-  Object.assign(svg.style, { left: `${from[0]}px`, top: `${from[1]}px` });
+  Object.assign(svg.style, { left: `${to[0]}px`, top: `${to[1]}px` });
   into.append(svg);
-  const colorAt = (index: number): string => colors[index % colors.length]!;
-  smearShapes(way).forEach((streak, index) => {
-    const line = svgPart("path", { d: streak.path, fill: "none", stroke: colorAt(index), opacity: streak.opacity,
-      "stroke-width": streak.width, "stroke-linecap": "round" });
-    svg.append(line);
-    run(line, [{ transform: "scaleX(0.02)", opacity: streak.opacity }, { transform: "scaleX(1)", offset: 0.5 },
-      { transform: "scaleX(1)", opacity: 0 }], { duration: MS.splat - 80, delay: streak.delay, fill: "forwards" });
-  });
-  const count = 18 + Math.round(way / 8);
-  for (let index = 0; index < count; index += 1) {
-    // mostly onward, the way the knob was thrown
-    const angle = (index / count - 0.5) * 1.7 * Math.PI + Math.random() * 0.4;
-    const speed = 30 + Math.random() * (40 + way / 2);
-    const drop = svgPart("circle", { cx: 0, cy: 0, r: 2 + Math.random() * (index % 4 === 0 ? 7 : 3.5),
-      fill: colorAt(index), opacity: 0 });
+  for (let index = 0; index < 5; index += 1) {
+    const angle = (index / 4 - 0.5) * Math.PI * 1.1 + (way < 0 ? Math.PI : 0);
+    const speed = 16 + Math.random() * 10 + Math.abs(way) / 12;
+    const drop = svgPart("circle", { cx: 0, cy: 0, r: 1.8 + Math.random() * 1.6, fill: color, opacity: 0 });
     svg.append(drop);
     const at = (share: number): string => {
-      const [x, y] = flight(to[0] - from[0], to[1] - from[1], angle, speed, share);
+      const [x, y] = flight(Math.cos(angle) * 14, Math.sin(angle) * 14, angle, speed, share);
       return `translate(${fixed(x)}px, ${fixed(y)}px)`;
     };
-    run(drop, [{ transform: at(0), opacity: 1 }, { transform: at(0.55), opacity: 1 },
+    run(drop, [{ transform: at(0), opacity: 1 }, { transform: at(0.6), opacity: 1 },
       { transform: `${at(1)} scale(0.3)`, opacity: 0 }],
-    { duration: MS.splat - 160, delay: 140, fill: "forwards", easing: "cubic-bezier(0.1, 0.7, 0.4, 1)" });
+    { duration: 380, delay: 200, fill: "forwards", easing: "cubic-bezier(0.1, 0.7, 0.4, 1)" });
   }
 }
 
