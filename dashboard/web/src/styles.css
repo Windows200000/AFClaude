@@ -69,10 +69,11 @@
    whatever the colour. */
 .themed {
   --p: var(--p-dark);
+  --p-fill: var(--p-fill-dark);
   --p-on: var(--p-on-dark);
   --p-ink: var(--p-ink-dark);
   --p-soft: color-mix(in srgb, var(--p) 15%, transparent);
-  --accent: var(--p);
+  --accent: var(--p-fill);
   --accent-text: var(--p-ink);
   --accent-soft: var(--p-soft);
   --on-accent: var(--p-on);
@@ -81,6 +82,7 @@
 
 :root[data-theme="light"] .themed {
   --p: var(--p-light);
+  --p-fill: var(--p-fill-light);
   --p-on: var(--p-on-light);
   --p-ink: var(--p-ink-light);
 }
@@ -1429,46 +1431,11 @@ h3 {
 /* ---- project settings ------------------------------------------------------ */
 
 .project-settings {
-  max-width: 640px;
+  max-width: 1040px;
 }
 
 .project-settings > h2 {
   margin-bottom: 0.8rem;
-}
-
-.project-setting {
-  margin-bottom: 1.1rem;
-  padding: 0.1rem 0 0.1rem 0.75rem;
-  border-left: 3px solid var(--edge);
-}
-
-.project-setting h3 {
-  color: var(--accent-text);
-}
-
-.colour-row {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.colour-row .tooltip:first-child {
-  align-items: center;
-  gap: 0.55rem;
-}
-
-.colour-label {
-  color: var(--muted);
-}
-
-.swatch {
-  display: inline-block;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: var(--p);
 }
 
 /* ---- motion (D-459; the rest is motion.ts) -------------------------------- */
@@ -2106,18 +2073,107 @@ select {
 
 /* ---- colour picker (D-460) ----------------------------------------------- */
 
-.cp {
-  max-width: 1040px;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  min-width: 0;
-}
-
-.cp-main {
+/* what is selected is a filled button, what is not has only its border; the colour is the item's own */
+.cp-projects {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: 0.5rem;
+}
+
+.cp-project {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  border: 2px solid var(--p);
+  border-radius: var(--radius);
+}
+
+.cp-project button {
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cp-project .cp-name {
+  padding: 0 0.2rem 0 0.75rem;
+  border-radius: 5px 0 0 5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.cp-project .cp-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  padding: 0;
+  border-radius: 0 5px 5px 0;
+  color: var(--muted);
+}
+
+.cp-project--on {
+  background: var(--p-fill);
+}
+
+.cp-project .cp-name[aria-pressed="true"],
+.cp-project--on .cp-eye {
+  color: var(--p-on);
+}
+
+.cp-project .cp-eye:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.cp-project--hidden {
+  border-style: dashed;
+}
+
+.cp-project--hidden .cp-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.cp-fixed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.85rem;
+  margin: 0.4rem 0 0.6rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.cp-fixed .tooltip {
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.cp-history {
+  display: inline-flex;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.cp-history .link-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.cp-history .link-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.cp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1.25rem;
+  min-width: 0;
 }
 
 .cp-pick {
@@ -2129,9 +2185,18 @@ select {
   min-width: 0;
 }
 
+.cp-side {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
 /* dragging here moves the colour, not the page; beside it the page scrolls as ever */
 .cp-area {
   position: relative;
+  overflow: hidden;
   border-radius: var(--radius);
   touch-action: none;
   cursor: crosshair;
@@ -2139,44 +2204,110 @@ select {
   -webkit-touch-callout: none;
 }
 
-/* what shows through where no screen colour exists: flat, so that stripes only ever mean a clash */
+/* what shows through where no screen colour exists: dark in both looks, and flat, so that stripes only ever
+   mean a clash */
 .cp-canvas {
   display: block;
   width: 100%;
-  aspect-ratio: 5 / 3;
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  aspect-ratio: 15 / 11;
+  background: #17171f;
 }
 
-.cp-light {
-  display: flex;
+.cp-label {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  display: inline-flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.3rem;
+  max-width: 45%;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(13, 13, 18, 0.78);
+  color: #ececf4;
+  font-size: 11px;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }
 
-.cp-light > .cp-range {
-  flex: 1;
-  min-width: 0;
+.cp-label::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid #ececf4;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+/* the slider's thumb is 26px wide: the marks' 0 and 360 are half of it inside */
+.cp-hue .cp-range {
+  display: block;
 }
 
 .cp-range input {
   width: 100%;
-  min-height: 44px;
+  height: 44px;
   margin: 0;
-  accent-color: var(--accent);
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+
+.cp-range input::-webkit-slider-runnable-track {
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(to right, oklch(0.68 0.16 0), oklch(0.68 0.16 30), oklch(0.68 0.16 60),
+    oklch(0.68 0.16 90), oklch(0.68 0.16 120), oklch(0.68 0.16 150), oklch(0.68 0.16 180), oklch(0.68 0.16 210),
+    oklch(0.68 0.16 240), oklch(0.68 0.16 270), oklch(0.68 0.16 300), oklch(0.68 0.16 330), oklch(0.68 0.16 360));
+}
+
+.cp-range input::-moz-range-track {
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(to right, oklch(0.68 0.16 0), oklch(0.68 0.16 30), oklch(0.68 0.16 60),
+    oklch(0.68 0.16 90), oklch(0.68 0.16 120), oklch(0.68 0.16 150), oklch(0.68 0.16 180), oklch(0.68 0.16 210),
+    oklch(0.68 0.16 240), oklch(0.68 0.16 270), oklch(0.68 0.16 300), oklch(0.68 0.16 330), oklch(0.68 0.16 360));
+}
+
+.cp-range input::-webkit-slider-thumb {
+  width: 26px;
+  height: 26px;
+  margin-top: -5px;
+  border: 4px solid var(--fg);
+  border-radius: 50%;
+  background: var(--accent);
+  appearance: none;
+}
+
+.cp-range input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  border: 4px solid var(--fg);
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.cp-marks {
+  display: block;
+  width: calc(100% - 26px);
+  height: 16px;
+  margin: -6px 13px 0;
+  overflow: visible;
 }
 
 .cp-why {
-  min-height: 2.8em;
+  min-height: 3em;
+}
+
+.cp-why .tooltip {
+  display: inline;
 }
 
 .cp-why--clash {
   color: var(--waiting);
-}
-
-.cp-note {
-  color: var(--muted);
-  font-size: 13px;
 }
 
 .cp-chosen {
@@ -2187,22 +2318,99 @@ select {
   gap: 0.5rem;
 }
 
+.cp-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cp-checks h3 {
+  width: 100%;
+  margin: 0;
+}
+
+/* filled while on, only the border while off; --a and --b stand for what is checked */
+.cp-check {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 3px solid;
+  border-color: var(--a) var(--b) var(--b) var(--a);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cp-check[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--fill, linear-gradient(105deg, var(--a) 0 50%, var(--b) 50%)) border-box;
+  color: #ffffff;
+  text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
+}
+
+.cp-check--all {
+  --a: #b0382c;
+  --b: #1f5cc0;
+  --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
+}
+
+.cp-check--status {
+  --a: #157a3c;
+  --b: #b81f1f;
+  --fill: linear-gradient(105deg, #157a3c 0 25%, #95520a 25% 50%, #b81f1f 50% 75%, #5b3fd6 75%);
+}
+
+.cp-check--deutan {
+  --a: #b0382c;
+  --b: #3d7a28;
+}
+
+.cp-check--protan {
+  --a: #8a2f4a;
+  --b: #5d6a1c;
+}
+
+.cp-check--tritan {
+  --a: #1f5cc0;
+  --b: #85650a;
+}
+
+.cp-check--mono {
+  --a: #45454d;
+  --b: #74747e;
+}
+
+/* black and white: the look's own text colour as the fill */
+.cp-check--contrast,
+.cp-check--high {
+  --a: var(--fg);
+  --b: var(--fg);
+}
+
+.cp-check--high {
+  border-width: 5px;
+  border-style: double;
+}
+
+.cp-check--contrast[aria-pressed="true"],
+.cp-check--high[aria-pressed="true"] {
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+  text-shadow: none;
+}
+
 .cp-example {
   display: flex;
-  flex: 1 1 260px;
-  align-items: flex-start;
   gap: 0.5rem;
-  max-width: 420px;
-  min-width: 0;
 }
 
 /* each look's own background, whichever look the page has */
 .cp-mode {
-  display: flex;
   flex: 1;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0.75rem;
   min-width: 0;
   padding: 0.75rem;
   border-radius: var(--radius);
@@ -2218,87 +2426,31 @@ select {
   font-size: 13px;
 }
 
-.cp-part {
+.cp-mode .cp-part {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  gap: 0.6rem;
 }
 
 .cp-line {
   height: 3px;
   border-radius: 2px;
-  background: var(--cp-color);
+  background: var(--cp-line);
 }
 
 .cp-button {
   padding: 0.45rem 0.5rem;
   border-radius: var(--radius);
-  background: var(--cp-color);
+  background: var(--cp-fill);
   color: var(--cp-ink);
   font-weight: 600;
   text-align: center;
 }
 
-.cp-phase {
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--cp-color);
-  border-radius: var(--radius);
-}
-
-.cp-phase b {
-  color: var(--cp-color);
-}
-
-.cp-checks {
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.cp-checks legend {
-  float: left;
-  padding: 0;
-  font-weight: 600;
-  line-height: 36px;
-}
-
-.cp-all {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.cp-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
-  column-gap: 1rem;
-  clear: both;
-}
-
-.cp-check {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  min-height: 44px;
-  cursor: pointer;
-}
-
-.cp-check input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 @media (pointer: coarse) {
   .cp .button {
     min-height: 44px;
-  }
-
-  .cp-checks legend {
-    line-height: 44px;
   }
 }
 

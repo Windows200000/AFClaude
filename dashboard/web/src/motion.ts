@@ -274,7 +274,7 @@ export function recolor(ms: number = MS.soft): void {
 /** What opens, closes, arrives or moves as one piece. Never a tooltip's own parts. */
 const TRACKED = ".item, .bubble, .subtasks, .queued-list, .lineup li, .lineup, .phases, .project, .composer, "
   + ".composer > .send-state, .replies, .notices, .inbox, .projects, .past, .overview, .home-rest, .banner, "
-  + ".problem, .stopped, .cp, .project-setting, .past li";
+  + ".problem, .stopped, .cp, .cp-projects, .past li";
 /** More than this gone at once is another page, not something closing. */
 const MOST_GHOSTS = 6;
 
@@ -514,7 +514,7 @@ function smearAt(block: Element): void {
 
 function onProject(event: Event): void {
   if (!(event.target instanceof Element)) return;
-  const block = event.target.closest(".project, .project-setting");
+  const block = event.target.closest(".project");
   const id = block?.getAttribute("data-project") ?? null;
   if (block === null || id === null || id === lastProject) return;
   lastProject = id;
@@ -526,7 +526,7 @@ function onProject(event: Event): void {
 
 /** The middle of the first project's block (or name) that can be seen, scrolled to if none can. */
 function someProject(): Element | null {
-  const blocks = [...document.querySelectorAll(".project, .project-setting, .tag--project.themed")];
+  const blocks = [...document.querySelectorAll(".project, .cp-project, .tag--project.themed")];
   const seen = blocks.filter((block) => {
     const box = block.getBoundingClientRect();
     return box.top > 60 && box.top < window.innerHeight - 100;
@@ -544,7 +544,7 @@ export function showSplat(): void {
 
 export function showSmear(): void {
   const block = someProject();
-  if (block !== null) smearAt(block.closest(".project, .project-setting") ?? block);
+  if (block !== null) smearAt(block.closest(".project") ?? block);
 }
 
 /** Watches every redraw of the page. The first draw is not one, so nothing moves when the page loads. */

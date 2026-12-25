@@ -191,7 +191,7 @@ const TYPICAL: HomeData = {
     {
       id: "garden",
       name: "Garden planner",
-      color: "#009e8e",
+      color: "#19838f",
       current: true,
       canWrite: true,
       threads: [
@@ -215,7 +215,7 @@ const TYPICAL: HomeData = {
     {
       id: "recipes",
       name: "Recipe box",
-      color: "#d63f8c",
+      color: "#9c585f",
       current: false,
       canWrite: true,
       threads: [
@@ -243,7 +243,7 @@ const TYPICAL: HomeData = {
     {
       id: "bikes",
       name: "Bike log",
-      color: "#2f7cf6",
+      color: "#8885e1",
       current: false,
       canWrite: true,
       threads: [
@@ -264,7 +264,7 @@ const TYPICAL: HomeData = {
     {
       id: "trips",
       name: "Trip planner",
-      color: "#7f8c2e",
+      color: "#8c8b25",
       current: false,
       canWrite: true,
       threads: [],
