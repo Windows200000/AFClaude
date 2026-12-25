@@ -1,0 +1,180 @@
+# Memory protection across AFClaude (plan, D-659)
+
+Status: plan only. Nothing below is installed or changed. Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
+D-482, D-656, D-659.
+
+## The case to catch
+
+One test process, a child of a Claude worker, grew by about 10 GB in 30 s (about 330 MB/s). The host (24 GB RAM, 8 GB swap,
+4 cores, EL8, kernel 5.15, systemd 239) thrashed and hung until a reboot. The kernel's OOM killer acts only when RAM and swap
+are both used up, by which time the machine no longer answers. A guard must act while there is still free memory.
+
+## Measured on the reference host (without root)
+
+| Finding | Meaning |
+| --- | --- |
+| cgroup v1; `/sys/fs/cgroup/memory/...` is root-owned | an unprivileged user can't create or limit a memory cgroup |
+| `systemd-run --user --scope -p MemoryMax=100M` succeeds, but the process stays in the unlimited session cgroup | it silently does nothing: never use it |
+| `CONFIG_PSI_DEFAULT_DISABLED=y`, no `/proc/pressure` | no pressure-based tool works without a boot option |
+| `oom_score_adj` raised to 500 is inherited by children, grandchildren and after `setsid`; it can be lowered back to 0 | a victim hint, not a boundary |
+| sshd's master is -1000, dockerd -500; Claude, tmux and tool children are all 0 | today a runaway and Claude look alike to the kernel |
+| An idle Claude Code process: about 280 MB resident, 39 GB virtual, 6.6 GB `VmData` | `ulimit -v` on Claude is impossible; `ulimit -d` on Claude below 7 GB too |
+| `ulimit -d` 200 MB: Python gets `MemoryError`, node crashes at start; 1 GB: node and wasm start | a usable per-process backstop for tool commands at several GB |
+| Containers: web 256 MB, mcp 512 MB, quickview 64 MB (each may also swap as much again); runner and test runner none | `pids_limit` set for runner, mcp, web only |
+| Peaks since boot: runner 1.5 GB (cache included), mcp 283 MB, web 66 MB | basis for the container numbers |
+| `tools/memcap.py` | works, but only when a worker remembers to use it |
+
+Not measured: a container OOM kill (the guard hook counts `docker run --rm` as a command to ask about), joining a delegated
+cgroup, Claude's own cap (needs the root step), Claude under `ulimit -d` in a real session.
+
+## Where AFClaude starts processes
+
+| Start point | Limit today | Proposed |
+| --- | --- | --- |
+| `afclaude-runner` (compose.services, compose, compose.single, dev files) | pids 512, no memory | 2 GB, no swap |
+| `afclaude-mcp`: MCP HTTP server, plus one `docker exec` per session tool call and hook (`docker/host-kit/afclaude_host.py`) | 512 MB | 1 GB, no swap |
+| `afclaude-web` / quickview | 256 MB / 64 MB | same, no swap; quickview gets `pids_limit` |
+| Test install (testenv) and rehearsal containers | as compose; runner none | the same limits, `oom_score_adj` 500 |
+| Runner's children (`runner.py` spawner, `runner_jobs.py` at-jobs, Litestream) | runner container | job children `oom_score_adj` 500, so the runner survives |
+| Claude sessions (`ka_resume.sh` in tmux, through the bridge) | none | guard, later the cgroup |
+| Bash, Monitor, subagent and background commands of a session | none (memcap by hand) | guard, `ulimit -d`, `oom_score_adj` 900, later Claude's own cap |
+| Local MCP servers and hooks of a session | none | guard; later the session cgroup |
+| Headless `claude` calls over the bridge (keep-alive, sampler, rc_send, inbox) | time limits only | `oom_score_adj` 500 in the kit, later the cgroup |
+| Host builds by workers (`npm`, type check, `tools/build_preview.py`) | none | as tool commands |
+| `docker compose build` in `tools/deploy.py` (runs inside dockerd) | none | refuse to build below 4 GB available |
+| Project chats in the isolated environment (planned, D-449, D-455) | n/a | one container per project: 4 GB, no swap, pids 512, `oom_score_adj` 500 |
+| Compute builds, runner-only hosts (planned, D-482, D-656) | n/a | the same container rule; the guard ships with the runner |
+
+## Existing tools
+
+| Tool | Catches the case in time? | Needs | Wrong victim possible | Upkeep, other installs | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code `CLAUDE_CODE_TOOL_MEMORY_LIMIT` (2.1.233+) | yes: caps all tool commands of one session | a memory cgroup Claude can create under; here: the root step | no, its own tool commands only | none; works wherever Claude runs; silently off if the cgroup can't be made | use, and verify |
+| Claude Code `CLAUDE_CODE_WARN_MEMORY_FREE_GIB` (2.1.304+) | warns the model only | nothing (launch environment) | none | none | use |
+| earlyoom | yes (polls up to 10/s) | EPEL; as the user no root | yes: any process of the user, as root any on the host; filters only by name | package per host, not in a container | no |
+| nohang | similar | no EL8 package found (not verified) | as earlyoom | python daemon | no |
+| systemd-oomd | would | systemd 247+, cgroup v2, PSI | by unit | none | not available |
+| systemd slice `MemoryLimit=` | only after swapping: v1 units get no swap limit | root | a user slice also caps the owner's own shells | unit file | no; a plain cgroup unit sets both limits |
+| Switch to cgroup v2 | enables `MemoryMax`, not oomd on systemd 239 | root, boot option, reboot | every service on the host is affected | risky, per host | not now |
+| `oom_score_adj` | no (kernel acts late), but picks the right victim | nothing to raise | lowers the risk for others | none | use |
+| Less swap / lower swappiness | shortens the thrash | root | changes all services | one setting | optional |
+| `ulimit -v` | unusable for Claude (39 GB virtual) | nothing | would break node, bun | | no |
+| `ulimit -d` on tool shells | one process: at once, with a clean error | nothing | only that shell's tree | none | use as backstop |
+| docker `mem_limit`, `memswap_limit`, `oom_score_adj`, `pids_limit` | yes, for containers | nothing | only that container | compose; Coolify and plain docker (D-163) | use |
+| `tools/memcap.py` | yes | a worker must use it | no | ours | keep; the guard reuses its logic |
+
+No existing tool limits one application's process trees on cgroup v1 without root. That gap, and only that, gets our own code.
+
+## Recommendation
+
+### Layer A: without root, now
+
+1. **Containers.** Limits from the table above, `memswap_limit` = `mem_limit`, all as env variables with these defaults.
+2. **Tool shells.** A SessionStart hook in AFClaude's own settings (`claude_home/settings.json`) writes to `CLAUDE_ENV_FILE`
+   (run before every Bash command): `oom_score_adj` 900, `ulimit -S -d` = max(8 GB, RAM/3), a marker variable
+   `AFCLAUDE_GUARDED=1`. No kit re-install.
+3. **Memory guard** (`memory_guard.py`, one per host, unprivileged, host `python3`, standard library only). Every 0.5 s it sums
+   resident + swapped memory of the processes below each AFClaude session. It ends the biggest tool subtree (SIGKILL) when
+   - one session's tool processes exceed the session cap, or
+   - all AFClaude sessions together exceed the total cap, or
+   - the host's `MemAvailable` falls below the floor (then the biggest AFClaude tool subtree, whatever its size), or
+   - one tree has more than 500 processes.
+
+   It may only signal processes that carry AFClaude's marker or AFClaude's config folder in their environment. It never ends
+   `claude`, tmux, sshd or anything outside those trees. If the floor is breached and there is no such victim, it alerts only.
+   The SessionStart hook starts it if it isn't running (a file lock keeps one).
+
+For the case above: the guard ends the process at the session cap after about 18 s, or earlier at the floor; 3 GB of floor give
+about 9 s at that growth rate, against a 0.5 s poll. Limit of layer A: the guard is a user process and could stall on a host
+that is already thrashing. It has to act early, which is why the floor exists.
+
+### Layer B: one root step by the owner
+
+A memory cgroup made at boot, with a total limit for all sessions that they cannot raise, and a child folder they may use.
+The owner installs one unit; it refers to no file a session can write (D-338).
+
+```
+[Unit]
+Description=AFClaude memory cgroup
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'd=/sys/fs/cgroup/memory/afclaude; mkdir -p $$d; \
+  echo 12G > $$d/memory.limit_in_bytes; echo 12G > $$d/memory.memsw.limit_in_bytes; echo 0 > $$d/memory.swappiness; \
+  mkdir -p $$d/sessions; chown USER $$d/sessions $$d/sessions/cgroup.procs $$d/sessions/tasks'
+[Install]
+WantedBy=multi-user.target
+```
+
+The setup prints it with `USER` and the sizes filled in. **The owner's step:** save it and run
+`sudo cp afclaude-memory.service /etc/systemd/system/ && sudo systemctl enable --now afclaude-memory`, then re-run the kit
+install command the dashboard already shows (new `ka_resume.sh`).
+
+Then `ka_resume.sh` puts the session into `afclaude/sessions` before it starts Claude and sets
+`CLAUDE_CODE_TOOL_MEMORY_LIMIT` (the session cap) and `CLAUDE_CODE_WARN_MEMORY_FREE_GIB`. The kernel now enforces the caps at
+once, without swapping, even if our guard is dead. Claude's own cap kills tool commands, not the session.
+
+To verify first (stage 5 begins with this): Claude Code creates its tool cgroup below its own on v1; an unprivileged
+`cgroup.procs` write works; `systemctl daemon-reload` doesn't move the sessions back out (known on v1, so the guard checks
+membership every pass). `systemctl set-property user-N.slice MemoryLimit=` is shorter but caps the owner's shells too and sets no
+swap limit, so it would thrash first.
+
+### Layer C: optional
+
+- `vm.swappiness=10` (root; affects every service).
+- A shared total for containers and sessions: `cgroup_parent: /afclaude` in compose (default empty, so Coolify and other
+  installs are unaffected).
+- A memory view on the dashboard (use per session and container, recent guard events).
+
+## Numbers
+
+R = the host's RAM. Each is a setting (DB, with these formulas as defaults); container limits are compose env variables.
+
+| Setting | Formula | 24 GB | 8 GB |
+| --- | --- | --- | --- |
+| Reserve for the rest of the host | R/4 | 6 GB | 2 GB |
+| All sessions together (guard and cgroup) | R/2 | 12 GB | 4 GB |
+| Tool commands of one session | R/4, at least 2 GB | 6 GB | 2 GB |
+| Floor of `MemAvailable` | R/8 | 3 GB | 1 GB |
+| `ulimit -d` of one tool process | max(8 GB, R/3) | 8 GB | 8 GB (the guard acts first) |
+| runner / mcp / web / quickview | fixed | 2 GB / 1 GB / 256 MB / 64 MB | same |
+| Isolated chat or build container | R/6 | 4 GB | 1.3 GB |
+
+The limits are caps, not reservations: together they may exceed R, and the floor is what protects the host then.
+
+## When a limit is hit
+
+- Only the runaway tool subtree dies (or one container process; `restart: unless-stopped` covers a dead main process).
+  The task-manager's `claude` process is never the guard's target; in-process subagents live on with it.
+- The worker sees a failed command (exit 137 or `MemoryError`) and, through a PostToolUse hook, one line: what the guard
+  ended, how big it was, which limit, and "don't just run it again; find the growth".
+- The owner gets a plain notice: "AFClaude ended a runaway command (`<program>`, 6 GB) in project X. Work goes on." The runner
+  builds it from the guard's event file in the data folder; container OOM kills (cgroup `oom_kill` counts, `docker inspect`
+  `OOMKilled`) get the same kind of notice.
+- A kill is the guard working, so automation is not paused. The same session hitting a limit 3 times in an hour does alert.
+- **Fail-fast for the guard (D-234, D-235).** The guard writes a heartbeat to the data folder every 5 s. The runner checks it
+  while any session is alive: older than 60 s means an alert and `automation_paused` with the reason. The same when the guard
+  cannot read a process it must watch, cannot end a victim in 10 s, or (layer B) a session is outside the cgroup or Claude
+  reports no tool cgroup. A new run does not start without a live guard. The dashboard's host check shows guard and cgroup.
+
+## Stages (one worker each)
+
+| # | What | Files | Tests | Model | Live gate / keep-alive code |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Container limits, `oom_score_adj` for runner job children, build pre-check | `docker/compose*.yml`, `runner.py`, `runner_jobs.py`, `tools/deploy.py`, `testenv.py`, README | compose values parsed; adj of a spawned child; deploy refuses when low | Sonnet | runner: yes |
+| 2 | Memory guard, reusing memcap's process code | `memory_guard.py`, `tools/memcap.py`, `mypy.ini` | fake `/proc`, signal helper patched; victim choice; never outside the marker; one 300 MB real run in a private PID namespace | Opus | no (nothing starts it yet) |
+| 3 | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
+| 4 | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
+| 5 | Root unit text, kit launch in the cgroup, Claude's cap, kit version | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
+
+Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
+from the containers; stages 2 to 4 cover the case that happened; stage 5 makes it hold even without the guard.
+
+## Open questions for the owner
+
+1. May AFClaude ask you for the one root step (layer B)? Recommendation: yes. Without it the protection is our own watcher;
+   with it the system itself enforces the limit.
+2. Should the guard also end runaway commands of Claude sessions you start yourself? Recommendation: no, only sessions
+   AFClaude started; yours get no limits from AFClaude.
+3. Are these sizes right: a quarter of the memory always left for everything else, all sessions together at most half, one
+   session's commands at most a quarter? Recommendation: yes, changeable in settings.
