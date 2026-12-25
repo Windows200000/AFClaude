@@ -5774,6 +5774,11 @@ a.pj-new {
   min-width: 7.2rem;
 }
 
+/* "Only Mon" to "Only Sun" differ in width: "Every day" beside it stays where it is */
+.hr-editor [aria-label="Which days change"] > :first-child button {
+  min-width: 6.5rem;
+}
+
 .hl-failed {
   padding-left: 0.7rem;
   border-left: 3px solid var(--status-error);

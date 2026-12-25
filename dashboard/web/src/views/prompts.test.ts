@@ -76,7 +76,7 @@ test("the list marks only what differs; an opened text shows what was changed an
 
 test("a fold's arrow is not drawn on the summary's ::before, which is its press paint and clipped away", () => {
   const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
-  assert.doesNotMatch(css, /\.[\w-]+(\[open\])?\s*>\s*summary::before/);
+  assert.doesNotMatch(css, /\.[\w-]+[^{},]*summary::before/);
 });
 
 test("the filled text wears the project's colour: themed() gives --p, there is no --project", () => {
