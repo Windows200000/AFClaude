@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { projectSample } from "../preview/projectSamples.ts";
-import { landing, leavesOf, moved, NOTHING_OPEN, partWords, places, rowsOf, runsFirst, runsOf, stepped, takenFrom, toggle,
+import { landing, leavesOf, moved, NOTHING_OPEN, partWords, places, reorderedInside, rowsOf, runsFirst, runsOf, stepped, takenFrom, toggle,
   withProjects, type Leaf } from "./priorityModel.ts";
 
 /** "a1": project a, phase 1. Two tasks in a phase: "a1x a1y". */
@@ -119,4 +119,17 @@ test("the gap opens where the drag is nearest, and where it began nothing moves"
   assert.deepEqual(landing(rows, taken, at, 8), { to: 0, top: 0, height: 40, shifts: [50, 0, 0, 0] });
   assert.deepEqual(landing(rows, taken, at, 98), { to: 3, top: 100, height: 40, shifts: [0, 0, -50, 0] });
   assert.deepEqual(landing(rows, taken, at, 500), { to: 4, top: 150, height: 40, shifts: [0, 0, -50, -50] });
+});
+
+test("a project counts as reordered only where its own pieces swap, not when others move between them (D-535)", () => {
+  const piece = (project: string, name: string): Leaf => ({ id: `${project}/${name}`, project, phase: null,
+    task: name });
+  const [a, b, c, x, y] = [piece("p", "a"), piece("p", "b"), piece("p", "c"), piece("q", "x"), piece("q", "y")];
+  const confirmed = [a, b, x, y, c];
+  assert.deepEqual(reorderedInside(confirmed, confirmed), []);
+  assert.deepEqual(reorderedInside(confirmed, [x, a, y, b, c]), [], "only others moved between them");
+  assert.deepEqual(reorderedInside(confirmed, [c, a, b, x, y]), ["p"], "a later piece above an earlier one");
+  assert.deepEqual(reorderedInside(confirmed, [b, a, y, x, c]), ["p", "q"]);
+  assert.deepEqual(reorderedInside(confirmed, [a, c, piece("p", "new"), x]), [], "new and gone pieces don't count");
+  assert.deepEqual(reorderedInside([], confirmed), []);
 });

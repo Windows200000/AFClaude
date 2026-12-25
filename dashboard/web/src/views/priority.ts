@@ -8,10 +8,10 @@ import { Icon } from "../components/icons.ts";
 import { MARKED_HOST, Splatter } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { kw, say } from "../glossary.ts";
-import { motionLevel } from "../motion.ts";
+import { leaving, motionLevel } from "../motion.ts";
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
-import { landing, moved, NOTHING_OPEN, partWords, places, rowsOf, runsFirst, runsOf, stepped, takenFrom,
+import { landing, moved, NOTHING_OPEN, partWords, places, reorderedInside, rowsOf, runsFirst, runsOf, stepped, takenFrom,
   toggle, type Leaf, type Measured, type Opened, type Row, type Stretch } from "./priorityModel.ts";
 import { NEW_PATH, type LinkProps } from "./projects.ts";
 import type { ProjectInfo } from "./projectTypes.ts";
@@ -24,6 +24,9 @@ export interface PriorityData {
   readonly order: readonly Leaf[];
   /** Ids of the marked projects. */
   readonly marked: ReadonlySet<string>;
+  /** The list as the task-managers last saw it: where a project's own order differs, its plan waits for them
+   * (D-535). */
+  readonly confirmed: readonly Leaf[];
 }
 
 export interface PriorityActions {
@@ -166,6 +169,19 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
   ]);
 }
 
+/** On top: whose own order was changed, one area each in its colour (D-535). It stays in sight while the list
+ * scrolls under it. */
+function Waiting(props: { readonly projects: readonly ProjectInfo[]; readonly marked: ReadonlySet<string> }) {
+  return h("div", { className: "pr-wait", role: "status" }, props.projects.map((project) => h("div",
+    { key: project.id, "data-wait": project.id,
+      ...themed(`pr-wait-one${props.marked.has(project.id) ? ` ${MARKED_HOST}` : ""}`, project) }, [
+    props.marked.has(project.id) ? h(Splatter, { key: "mark", on: true, seed: project.name }) : null,
+    note("p",
+      say`A ${kw("taskManager", "task-manager")} looks after the plan of one project. It is told at its next start.`,
+      {}, [h("strong", null, `${project.name}: order changed`),
+        h("span", null, "Its task-manager rearranges the plan at its next window.")])])));
+}
+
 export function PriorityPage(props: PriorityProps) {
   const { data, actions } = props;
   const may = data.role === "owner" || data.role === "manager";
@@ -184,12 +200,27 @@ export function PriorityPage(props: PriorityProps) {
   const live = useRef<{ drag: Drag | null; y: number; frame: number }>({ drag: null, y: 0, frame: 0 });
   const leaves = data.order;
   const rows = rowsOf(leaves, opened);
+  const waiting = reorderedInside(data.confirmed, leaves);
+  /** How high the area on top was before this draw: the list is scrolled by what it grew, so that what was
+   * just dropped stays where the finger left it. */
+  const top = useRef<number | null>(null);
 
   const keep = (): void => {
     before.current = measure(root.current);
   };
   useLayoutEffect(() => {
+    const area = root.current?.querySelector?.<HTMLElement>(".pr-wait") ?? null;
+    // with the space the column leaves under it
+    const height = area === null ? 0 : area.offsetHeight + (parseFloat(getComputedStyle(root.current!).rowGap) || 0);
+    const grown = top.current === null ? 0 : height - top.current;
+    top.current = height;
     if (before.current !== null) {
+      if (grown !== 0 && typeof window !== "undefined") {
+        const was = window.scrollY;
+        window.scrollBy(0, grown);
+        const by = window.scrollY - was;
+        before.current = new Map([...before.current].map(([key, at]) => [key, at + by]));
+      }
       glide(root.current, before.current);
       before.current = null;
     }
@@ -220,7 +251,16 @@ export function PriorityPage(props: PriorityProps) {
     setSaid(`${told}. Place ${run + 1} of ${runs.length}.`);
     setUndo({ before: leaves, words: `${whose} moved` });
     focus.current = found.key;
+    settle(next);
     actions.reorder(next);
+  };
+
+  /** The areas on top that `next` takes away flow out where they stand. */
+  const settle = (next: readonly Leaf[]): void => {
+    const still = new Set(reorderedInside(data.confirmed, next));
+    for (const id of waiting.filter((project) => !still.has(project))) {
+      leaving(root.current?.querySelector?.(`[data-wait="${id}"]`) ?? null);
+    }
   };
 
   const stop = (): void => {
@@ -415,6 +455,7 @@ export function PriorityPage(props: PriorityProps) {
     ]),
     may ? null : note("p", "Only owners and managers change the order or mark a project.", { className: "pr-note" },
       "You can look, not change."),
+    waiting.length === 0 ? null : h(Waiting, { key: "wait", projects: waiting.map(of), marked: data.marked }),
     h(Now, { data, may, fresh, of, onMark: mark }),
     repeating.length === 0 ? null : h("section", { className: "pr-repeating", "data-key": "repeating" }, [
       note("p", "Repeating projects have their own times, so they are not in the list. When one is due it goes before everything here.",
@@ -447,6 +488,7 @@ export function PriorityPage(props: PriorityProps) {
       h(Tooltip, { text: "Puts the list back as it was before the last move.", control: true,
         children: h("button", { type: "button", className: "button button--quiet", onClick: () => {
           keep();
+          settle(undo.before);
           actions.reorder(undo.before);
           setUndo(null);
           setSaid("Undone.");

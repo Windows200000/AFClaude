@@ -157,6 +157,22 @@ export function withProjects(order: readonly Leaf[], projects: readonly ProjectI
   return [...kept, ...listed.filter((project) => !there.has(project.id)).flatMap(leavesOf)];
 }
 
+/** The projects whose own pieces stand in another order among themselves than the task-manager last
+ * confirmed (D-535), in the order of the list. Other projects moving between them, and pieces that are new or
+ * gone, change nothing. */
+export function reorderedInside(confirmed: readonly Leaf[], order: readonly Leaf[]): readonly string[] {
+  const rank = new Map(confirmed.map((leaf, at) => [leaf.id, at]));
+  const last = new Map<string, number>();
+  const found = new Set<string>();
+  for (const leaf of order) {
+    const at = rank.get(leaf.id);
+    if (at === undefined) continue;
+    if (at < (last.get(leaf.project) ?? -1)) found.add(leaf.project);
+    last.set(leaf.project, at);
+  }
+  return [...found];
+}
+
 export interface RunsFirst {
   /** Marked repeating projects: first, all at the same time. */
   readonly together: readonly string[];
