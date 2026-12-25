@@ -39,6 +39,7 @@ import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healt
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
+import { PEOPLE_STATES, PeopleDemo, peopleRole, type PeopleDemoState } from "./peopleDemo.ts";
 import { HISTORY_STATES, HistoryDemo, historyRole, type HistoryDemoState } from "./historyDemo.ts";
 import { SERVER_STATES, ServerDemo, type ServerDemoState } from "./serverDemo.ts";
 import { SESSION_STATES, SessionsDemo, sessionsRole, type SessionDemoState } from "./sessionsDemo.ts";
@@ -257,6 +258,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [promptState, setPromptState] = useState<PromptState>("changed");
   const [sessionState, setSessionState] = useState<SessionDemoState>("normal");
   const [historyState, setHistoryState] = useState<HistoryDemoState>("normal");
+  const [peopleState, setPeopleState] = useState<PeopleDemoState>("normal");
   const [serverState, setServerState] = useState<ServerDemoState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
@@ -342,6 +344,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setSessionState(SESSION_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "audit" ? { value: historyState, options: HISTORY_STATES,
       onChange: (next) => setHistoryState(HISTORY_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "people" ? { value: peopleState, options: PEOPLE_STATES,
+      onChange: (next) => setPeopleState(PEOPLE_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "host" ? { value: serverState, options: SERVER_STATES,
       onChange: (next) => setServerState(SERVER_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "stalled" ? { value: stalledState, options: STALLED_STATES,
@@ -386,6 +390,7 @@ export function PreviewApp(props: PreviewAppProps) {
         : view === "prompts" ? { ...shellState(data), role: promptsRole(promptState) }
         : view === "driven" ? { ...shellState(data), role: sessionsRole(sessionState) }
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
+        : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
         : view === "status" ? { ...shellState(data), role: healthRole(healthState),
           ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
@@ -403,6 +408,8 @@ export function PreviewApp(props: PreviewAppProps) {
       driven: h(SessionsDemo, { key: sessionState, state: sessionState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
       audit: h(HistoryDemo, { key: historyState, state: historyState, now: data.now, timeZone: data.timeZone,
+        projects: seen.projects }),
+      people: h(PeopleDemo, { key: peopleState, state: peopleState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
       server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
         links: { health: linkTo(href("status")), general: linkTo(href("settings")) } }),
