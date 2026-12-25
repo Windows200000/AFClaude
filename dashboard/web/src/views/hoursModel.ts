@@ -1,0 +1,158 @@
+// The hours in which AFClaude may start work (design F4), as plain data: per weekday one window of whole
+// session windows (D-148, D-030), or none. Mirrors actions.window_set and schedule.check_overlap; 6c swaps the
+// preview's data for the API's.
+
+export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type Day = typeof DAYS[number];
+
+export const DAY_NAMES: Readonly<Record<Day, string>> = {
+  mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday",
+};
+export const shortDay = (day: Day): string => DAY_NAMES[day].slice(0, 3);
+
+export const SESSION_MINUTES = 300;
+/** The most session windows that fit into one day. */
+export const MAX_SESSIONS = 4;
+export const STEP = 30;
+const DAY_MINUTES = 1440;
+const WEEK_MINUTES = 7 * DAY_MINUTES;
+
+export interface DayHours {
+  /** Minutes after midnight, on the half hour. */
+  readonly start: number;
+  /** Whole session windows. */
+  readonly n: number;
+}
+
+export type Week = Readonly<Record<Day, DayHours | null>>;
+
+/** Times of one weekday, in minutes after its midnight; the end may run into the next day. */
+export type Span = readonly [number, number];
+
+export const DEFAULT_HOURS: DayHours = { start: 23 * 60, n: 2 };
+export const everyDay = (hours: DayHours | null): Week =>
+  Object.fromEntries(DAYS.map((day) => [day, hours])) as unknown as Week;
+export const DEFAULT_WEEK: Week = everyDay(DEFAULT_HOURS);
+
+export const clock = (minutes: number): string => {
+  const m = ((minutes % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+};
+
+export const endOf = (hours: DayHours): number => hours.start + hours.n * SESSION_MINUTES;
+
+export const sameHours = (a: DayHours | null, b: DayHours | null): boolean =>
+  a === null || b === null ? a === b : a.start === b.start && a.n === b.n;
+
+/** "23:00 to 09:00". */
+export const span = (hours: DayHours): string => `${clock(hours.start)} to ${clock(endOf(hours))}`;
+
+export const nextDay = (day: Day, by = 1): Day => DAYS[(DAYS.indexOf(day) + by + 7) % 7]!;
+
+/** When each session window of a day begins. */
+export const sessionStarts = (hours: DayHours): readonly number[] =>
+  Array.from({ length: hours.n }, (_, k) => hours.start + k * SESSION_MINUTES);
+
+export type Scope = "day" | "same" | "week";
+
+/** The days a change of `day` reaches: itself, all with the same hours (D-034), or all. */
+export function daysFor(week: Week, day: Day, scope: Scope): readonly Day[] {
+  if (scope === "day") return [day];
+  if (scope === "week") return DAYS;
+  return DAYS.filter((other) => sameHours(week[other], week[day]));
+}
+
+const overlap = (a: Span, b: Span): number => {
+  let total = 0;
+  // the week wraps around: Sunday night runs into Monday
+  for (const shift of [-WEEK_MINUTES, 0, WEEK_MINUTES]) {
+    total += Math.max(0, Math.min(a[1], b[1] + shift) - Math.max(a[0], b[0] + shift));
+  }
+  return total;
+};
+
+const inWeek = (day: Day, [from, to]: Span): Span => {
+  const base = DAYS.indexOf(day) * DAY_MINUTES;
+  return [base + from, base + to];
+};
+
+/** Two days whose windows would run into each other, or null. */
+export function clash(week: Week): readonly [Day, Day] | null {
+  for (const day of DAYS) {
+    const hours = week[day];
+    if (hours === null) continue;
+    for (const other of DAYS) {
+      const next = week[other];
+      if (other === day || next === null) continue;
+      // named in the order they happen: the other one begins while this one still runs
+      if (overlap(inWeek(day, [hours.start, endOf(hours)]), inWeek(other, [next.start, next.start + 1])) > 0) {
+        return [day, other];
+      }
+    }
+  }
+  return null;
+}
+
+export type Changed = { readonly week: Week } | { readonly clash: readonly [Day, Day] };
+
+export function change(week: Week, days: readonly Day[], hours: DayHours | null): Changed {
+  const next = { ...week, ...Object.fromEntries(days.map((day) => [day, hours])) } as Week;
+  const found = clash(next);
+  return found === null ? { week: next } : { clash: found };
+}
+
+export type Usual = Readonly<Record<Day, readonly Span[]>>;
+
+/** How long, in minutes, each day's window lies in hours in which its owner usually uses Claude. */
+export function busyOverlap(week: Week, usual: Usual, day: Day): number {
+  const hours = week[day];
+  if (hours === null) return 0;
+  const window = inWeek(day, [hours.start, endOf(hours)]);
+  return DAYS.reduce((sum, other) => sum
+    + usual[other].reduce((part, busy) => part + overlap(window, inWeek(other, busy)), 0), 0);
+}
+
+/** A choice the page advises against (D-479): from an hour of it on. */
+export const UNADVISED_MINUTES = 60;
+
+/** The weekday and the minute of the day of an instant, in a zone. */
+export function wallClock(at: string, timeZone: string): { readonly day: Day; readonly minute: number } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", hour: "2-digit",
+    minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(at)).map((part) => [part.type, part.value]));
+  return { day: (parts["weekday"] ?? "Mon").toLowerCase().slice(0, 3) as Day,
+    minute: Number(parts["hour"]) * 60 + Number(parts["minute"]) };
+}
+
+export interface Start {
+  /** Days from today. */
+  readonly in: number;
+  readonly day: Day;
+  readonly minute: number;
+  /** The end of that session window. */
+  readonly until: number;
+}
+
+/** The next session window start after `at`, at which AFClaude looks whether to work (D-202); null when
+ * every day is off. */
+export function nextStart(week: Week, at: string, timeZone: string): Start | null {
+  const now = wallClock(at, timeZone);
+  const here = DAYS.indexOf(now.day) * DAY_MINUTES + now.minute;
+  let best: { ahead: number; start: number } | null = null;
+  for (const day of DAYS) {
+    const hours = week[day];
+    if (hours === null) continue;
+    for (const minute of sessionStarts(hours)) {
+      const start = inWeek(day, [minute, minute])[0];
+      const ahead = ((start - here - 1 + 2 * WEEK_MINUTES) % WEEK_MINUTES) + 1;
+      if (best === null || ahead < best.ahead) best = { ahead, start };
+    }
+  }
+  if (best === null) return null;
+  const minute = best.start % DAY_MINUTES;
+  const days = Math.floor((now.minute + best.ahead) / DAY_MINUTES);
+  return { in: days, day: nextDay(now.day, days), minute, until: minute + SESSION_MINUTES };
+}
+
+/** "today", "tomorrow" or the weekday. */
+export const dayWord = (start: Start): string =>
+  start.in === 0 ? "today" : start.in === 1 ? "tomorrow" : DAY_NAMES[start.day];

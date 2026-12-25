@@ -34,6 +34,7 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
   from "./previewAuth.ts";
 import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
+import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
 const SCREENS = [
@@ -41,6 +42,7 @@ const SCREENS = [
   { name: "queue", label: "Projects" },
   { name: "decisions", label: "Decisions" },
   { name: "docs", label: "Notes" },
+  { name: "window", label: "Hours" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
@@ -243,6 +245,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
   const [notesState, setNotesState] = useState<NotesState>("normal");
+  const [hoursState, setHoursState] = useState<HoursState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -316,6 +319,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setDecisionState(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "docs" ? { value: notesState, options: NOTES_STATES,
       onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "window" ? { value: hoursState, options: HOURS_STATES,
+      onChange: (next) => setHoursState(HOURS_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
       onChange: (next) => {
         if (!isProjectsState(next)) return;
@@ -346,12 +351,16 @@ export function PreviewApp(props: PreviewAppProps) {
       } }) }),
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
-      state: shellState(data),
+      // what someone without the right sees: the page is not in their menu, and its address says nothing
+      state: view === "window" && hoursState === "guest" ? { ...shellState(data), role: "viewer" }
+        : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
       decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
       notes: h(NotesDemo, { key: notesState, state: notesState }),
+      hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
+        paused: data.paused !== null }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);
