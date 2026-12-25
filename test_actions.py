@@ -1323,6 +1323,7 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "decision.resolve", "decision.ask", "decision.covered",
+                                                 "decision.judge",    # excluded: needs two entries (test_decisions_conflicts)
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
                                                  "usage.correct",           # excluded: needs a stored sample (test_usage_move)

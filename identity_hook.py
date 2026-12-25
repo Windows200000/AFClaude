@@ -34,7 +34,7 @@ REWRITE_MODES = ("auto", "bypassPermissions")   # payload["permission_mode"] val
 # worker would record what counts at once. There the rewritten command may be asked about (or refused), which is
 # the lesser harm; an owner's own session stays the owner with the id (D-336).
 DECIDES_RE = re.compile(r"(\btasks\.py|(?:^|[;&|(/\s])afclaude\s+tasks)\b[^;&|\n]*?\s(review|decision\s+"
-                        r"(add|edit|expire|delete|confirm|resolve|covered|link|topics|keywords|move))\b")
+                        r"(add|edit|expire|delete|confirm|resolve|judge|ask|covered|link|topics|keywords|move))\b")
 
 
 def _updated(new_input: dict) -> dict:

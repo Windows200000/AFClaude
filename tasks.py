@@ -139,6 +139,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            owner's entry), remove an expired one-off or one that no longer
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
+    tasks.py decision judge NEW OLD VERDICT           the judging of add, for two saved entries
     tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
     tasks.py decision ask ID ID2 [--note T]   ask again about one the answer didn't settle
     tasks.py decision area TOPIC...        their current decisions in full (words, keywords)
@@ -1060,6 +1061,12 @@ def decision_write(conn, args):
         if args.json:
             return dump(r)
         return print(f"{r['newer']} / {r['older']} settled: {r['resolution']}")
+    elif dc == "judge":
+        r = act(conn, "decision.judge", decision=args.id, other=args.other, verdict=args.verdict)
+        if args.json:
+            return dump(r)
+        asked = r.get("conflict_questions", {}).get(r["other"])
+        return print(f"{r['id']} against {r['other']}: {r['verdict']}" + (f", question #{asked}" if asked else ""))
     elif dc == "ask":
         r = act(conn, "decision.ask", decision=args.id, other=args.other, note=args.note)
         if args.json:
@@ -1167,7 +1174,7 @@ def run_decision(conn, args):
             return dump(r)
         return print(f"{r['ref']}: {', '.join(r['marked'])} marked "
                      + (f"as stored in {r['decision']}" if r["decision"] else f"as nothing to store: {r['nothing']}"))
-    if dc in ("edit", "expire", "delete", "confirm", "resolve", "ask", "link", "topics"):
+    if dc in ("edit", "expire", "delete", "confirm", "resolve", "judge", "ask", "link", "topics"):
         return decision_write(conn, args)
     hits = store.find_decision_entries(conn, args.keywords, None if args.all else decisions.CURRENT)
     shown = hits if args.limit == 0 else hits[:args.limit]
@@ -2144,6 +2151,11 @@ def parser():
     g = q.add_mutually_exclusive_group()
     g.add_argument("--maybe", dest="maybe", action="store_const", const=True, help="the owner was not sure")
     g.add_argument("--firm", dest="maybe", action="store_const", const=False, help="settled, though it reads hedged")
+    q = dcs.add_parser("judge", parents=[js], help="judge two saved entries against each other (audited)")
+    q.add_argument("id", metavar="NEW")
+    q.add_argument("other", metavar="OLD")
+    q.add_argument("verdict", metavar="VERDICT", help="fits | refines | replaces:QUOTE (from NEW's words) | "
+                   "conflicts")
     q = dcs.add_parser("resolve", parents=[js], help="settle an open conflict the owner answered outside its "
                        "question (audited)")
     q.add_argument("id", metavar="ID")

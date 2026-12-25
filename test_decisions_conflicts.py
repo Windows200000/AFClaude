@@ -244,6 +244,57 @@ class Conflicts(Env):
         self.assertIsNotNone(store.open_decision_question(self.conn, r["id"]))
 
 
+class JudgeSaved(Env):
+    """decision.judge: the verdicts of decision.add for two entries that exist already."""
+
+    def two(self, author="owner"):
+        self.add()                                                      # D-001, the owner's
+        self.add("Export button red", NEW, author=author, judged={"D-001": "fits"})
+
+    def judge(self, verdict, new="D-002", old="D-001", **kw):
+        return self.do("decision.judge", decision=new, other=old, verdict=verdict, **kw)
+
+    def test_fits_and_refines(self):
+        self.two()
+        self.judge("fits")
+        self.assertEqual(self.get("D-002")["links"], [])
+        self.judge("refines", **MCP)
+        self.assertEqual([x["kind"] for x in self.get("D-002")["links"]], ["refines"])
+
+    def test_an_owners_entry_goes_only_with_a_quote_of_the_newer_words(self):
+        self.two()
+        for bad in ("replaces", "replaces:always green"):
+            with self.assertRaisesRegex(ValueError, "needs the part of the new words"):
+                self.judge(bad)
+        self.assertIsNotNone(self.get("D-001"))
+        self.assertEqual(self.judge("replaces:red from now on", **MCP)["replaced"], ["D-001"])
+        self.assertIsNone(self.get("D-001"))
+
+    def test_an_older_entry_never_replaces_a_newer_one(self):
+        self.add(date="2026-10-02 11:00")
+        self.add("Export button red", NEW, date="2026-10-02 10:00", judged={"D-001": "fits"})
+        with self.assertRaisesRegex(ValueError, "older than"):
+            self.judge("replaces:red from now on")
+
+    def test_the_task_managers_entry_never_replaces_the_owners(self):
+        self.two(author="task-manager")
+        with self.assertRaisesRegex(ValueError, "can't replace"):
+            self.judge("replaces:red from now on")
+        self.assertIsNotNone(self.get("D-001"))
+
+    def test_conflicts_marks_both_asks_once_and_is_then_the_owners_to_settle(self):
+        self.two()
+        qid = self.judge("conflicts", **MCP)["conflict_questions"]["D-001"]
+        self.assertEqual(store.decision_open_conflicts(self.get("D-001")), ["D-002"])
+        self.assertEqual(store.get_task(self.conn, qid)["kind"], "question")
+        for verdict in ("fits", "conflicts", "replaces:red from now on"):
+            with self.assertRaisesRegex(store.InvalidTransition, "only the owner"):
+                self.judge(verdict)
+        self.do("decision.resolve", decision="D-001", other="D-002", keep="both", words="both, on two pages")
+        with self.assertRaisesRegex(store.InvalidTransition, "were settled"):
+            self.judge("conflicts")
+
+
 class Maybe(Env):
     def test_an_existing_entry_is_marked_and_unmarked_and_the_words_stay(self):
         self.add()
@@ -421,7 +472,8 @@ class Workers(Env):
                  ("decision.delete", {"decision": "D-001", "reason": "x"}),
                  ("decision.expire", {"decision": "D-001"}),
                  ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["k"]}),
-                 ("decision.topics", {"decision": "D-001", "op": "add", "topics": ["k"]})]
+                 ("decision.topics", {"decision": "D-001", "op": "add", "topics": ["k"]}),
+                 ("decision.judge", {"decision": "D-001", "other": "D-002", "verdict": "conflicts"})]
         for name, params in calls:
             with self.assertRaises(actions.Proposed, msg=name):
                 self.do(name, actor=self.AGENT, autonomous=True, session=SID, **params)
@@ -489,6 +541,9 @@ class Mcp(Env):
             shown = call("show", id="D-001")
             self.assertIn("[maybe] [OPEN CONFLICT with D-002]", shown["title"])
             self.assertEqual(len(shown["marks"]), 2)
+            new = self.add("Export icon", "a small arrow on it",
+                           judged={"D-001": "fits", "D-002": "fits"})["id"]
+            self.assertEqual(call("judge", id=new, judged={"D-001": "refines"})["verdict"], "refines")
 
 
 if __name__ == "__main__":
