@@ -4,6 +4,7 @@
 import { h } from "preact";
 import { useId, useState } from "preact/hooks";
 import { formatFull } from "../format.ts";
+import { kw, say } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { Heading, themed } from "./parts.ts";
 import { Block, Blocks, Chip } from "./shapes.ts";
@@ -26,7 +27,7 @@ export function LastRun(props: { readonly data: HomeData }) {
       const name = own?.name ?? item.project;
       const done = item.done.length === 1 ? "1 thing done" : `${item.done.length} things done`;
       return h(Block, { key: item.project, project: own, name, num: String(item.done.length),
-        tip: `${name}: ${done} in the last run${item.stuck === null ? "" : ", and something stopped it"}. Press to ${
+        tip: say`${name}: ${done} in the last ${kw("run", "run")}${item.stuck === null ? "" : ", and something stopped it"}. Press to ${
           open === item.project ? "close" : "read"} it.`,
         open: open === item.project, look: open === null || open === item.project ? "full" : "unchosen",
         ...(item.stuck === null ? {} : { status: h(Chip, { tone: "warn", children: "Stopped" }) }),
@@ -35,7 +36,7 @@ export function LastRun(props: { readonly data: HomeData }) {
     shown === undefined ? null : h("div", { key: shown.project, id: panel, ...themed("lr-done", project),
       role: "region", "aria-label": `Done for ${project?.name ?? shown.project}` }, [
       h("ul", null, shown.done.map((what) => h("li", { key: what }, what))),
-      shown.stuck === null ? null : note("p", "Why the run could not finish all of it.", { className: "lr-stuck" },
+      shown.stuck === null ? null : note("p", say`Why the ${kw("run", "run")} could not finish all of it.`, { className: "lr-stuck" },
         [h("b", null, "Stopped: "), shown.stuck]),
     ]),
   ]);
