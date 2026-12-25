@@ -147,7 +147,7 @@ interface Chip {
 function Chips(props: { readonly label: string; readonly items: readonly Chip[]; readonly on: string | null;
   readonly all: string; readonly tip: (name: string) => string; readonly choose: (id: string | null) => void }) {
   if (props.items.length < 2) return null;
-  return h("div", { className: "chips", role: "group", "aria-label": props.label },
+  return h("div", { className: "chips", role: "group", "data-one": true, "aria-label": props.label },
     [null, ...props.items].map((item) => h(Tooltip, { key: item?.id ?? "", control: true,
       text: item === null ? props.all : props.tip(item.name),
       children: h("button", { type: "button", "aria-pressed": (item?.id ?? null) === props.on,
