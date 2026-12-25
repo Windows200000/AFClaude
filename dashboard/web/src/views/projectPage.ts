@@ -341,7 +341,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
     h(Head, props),
     h(Conversation, props),
     project.background === null ? h(Plan, props) : h(Flow, { ...props, background: project.background }),
-    h(Tiles, { ...props, decisions: page("decisions") }),
+    h(Tiles, { ...props, decisions: page("decisions", project.id) }),
     h(Settings, props),
   ]);
 }

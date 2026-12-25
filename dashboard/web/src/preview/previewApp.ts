@@ -337,6 +337,8 @@ export function PreviewApp(props: PreviewAppProps) {
   // a new project made on the Projects page asks for its colour too
   const made = projects.data.projects.find((project) => project.id === due);
   const askedProject = data.projects.find((project) => project.id === due) ?? made;
+  const openDecisions = path.startsWith(`${href("decisions")}/`)
+    ? path.slice(href("decisions").length + 1) : null;
   const openProject = path.startsWith(`${href("queue")}/`) ? path.slice(href("queue").length + 1) : null;
   const linkTo = (to: string): LinkProps => ({
     href: env.href === undefined ? to : env.href(to),
@@ -444,7 +446,9 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
-      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState, marked: marks }),
+      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState, marked: marks, open: openDecisions,
+        also: projectsSeen(colors, projects.data.projects),
+        onShow: (key) => env.go(key === null ? href("decisions") : `${href("decisions")}/${key}`) }),
       chats,
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
@@ -471,7 +475,7 @@ export function PreviewApp(props: PreviewAppProps) {
           .map((project) => ({ ...project, highlighted: marks.has(project.id) })) },
         open: openProject,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`),
-        page: (name) => linkTo(href(name)),
+        page: (name, at) => linkTo(at === undefined ? href(name) : `${href(name)}/${at}`),
         onCreated: (id) => {
           env.go(`${href("queue")}/${id}`);
           // the shared colour it starts with: the furthest from the others (D-496)
