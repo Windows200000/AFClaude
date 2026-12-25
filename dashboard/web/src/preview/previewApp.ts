@@ -35,6 +35,7 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
 import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
+import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healthDemo.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
@@ -46,6 +47,7 @@ const SCREENS = [
   { name: "stalled", label: "Stopped" },
   { name: "docs", label: "Notes" },
   { name: "window", label: "Hours" },
+  { name: "status", label: "Health" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
@@ -247,6 +249,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [notesState, setNotesState] = useState<NotesState>("normal");
   const [hoursState, setHoursState] = useState<HoursState>("normal");
   const [stalledState, setStalledState] = useState<StalledState>("normal");
+  const [healthState, setHealthState] = useState<HealthState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -323,6 +326,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "window" ? { value: hoursState, options: HOURS_STATES,
       onChange: (next) => setHoursState(HOURS_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "status" ? { value: healthState, options: HEALTH_STATES,
+      onChange: (next) => setHealthState(HEALTH_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "stalled" ? { value: stalledState, options: STALLED_STATES,
       onChange: (next) => setStalledState(STALLED_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
@@ -362,6 +367,8 @@ export function PreviewApp(props: PreviewAppProps) {
       // what someone without the right sees: the page is not in their menu, and its address says nothing
       state: (view === "window" && hoursState === "guest") || (view === "stalled" && stalledState === "guest")
         ? { ...shellState(data), role: "viewer" }
+        : view === "status" ? { ...shellState(data), role: healthRole(healthState),
+          ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
@@ -372,6 +379,7 @@ export function PreviewApp(props: PreviewAppProps) {
         paused: data.paused !== null }),
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
+      health: h(HealthDemo, { key: healthState, state: healthState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);

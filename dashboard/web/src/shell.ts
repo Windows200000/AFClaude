@@ -68,7 +68,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   stalled: say`So your own chats don't sit idle: each ${kw("stalled", "stalled chat")} that waits for usage.`,
   queue: say`Shows what comes when: your ${kw("project", "projects")} ranked by you, worked from the top.`,
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
-  status: "So you can trust it: whether the parts that start and watch the work are running.",
+  status: "So you can rely on it: whether AFClaude itself is all right, and what to do if not.",
   driven: "So nothing happens unseen: every Claude chat AFClaude started, and what for.",
   decisions: say`So you are not asked twice: your ${kw("decision", "decisions")}, kept in your own words.`,
   prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
@@ -264,11 +264,12 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
   readonly account: ComponentChildren; readonly settings: ComponentChildren;
   readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
-  readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren }) {
+  readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
-    : view === "settings" ? props.settings : view === "window" ? props.hours : undefined;
+    : view === "settings" ? props.settings : view === "window" ? props.hours
+    : view === "status" ? props.health : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
       around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
@@ -322,6 +323,7 @@ export interface ShellProps {
   readonly notes?: ComponentChildren;
   readonly hours?: ComponentChildren;
   readonly stalled?: ComponentChildren;
+  readonly health?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
@@ -370,6 +372,6 @@ export function Shell(props: ShellProps) {
     h("div", { className: "frame" }, [h(Nav, { nav }),
       h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
         decisions: props.decisions, notes: props.notes, projects: props.projects,
-        hours: props.hours, stalled: props.stalled })]),
+        hours: props.hours, stalled: props.stalled, health: props.health })]),
   ]);
 }

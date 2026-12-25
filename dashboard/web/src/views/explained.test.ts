@@ -1,5 +1,7 @@
 // Everything on screen explains itself (D-458): walks the rendered pages and fails on a text or a control
 // that sits in no explanation, so that new things can't be added without one.
+import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
+import { HealthPage } from "./health.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -113,11 +115,18 @@ test("the check sees what has no explanation", () => {
 
 test("every page of the preview explains everything on it", () => {
   for (const scenario of SCENARIOS.map((item) => item.id)) {
-    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/stalled", "/queue", "/queue/garden",
+    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/decisions", "/docs", "/window", "/status", "/stalled", "/queue", "/queue/garden",
       "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/nope"]) {
       const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
       check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));
     }
+  }
+});
+
+test("the Health page explains everything in each of its states", () => {
+  for (const { id } of HEALTH_STATES) {
+    check(`health ${id}`, h(HealthPage, { data: healthSample(id, sample("typical").now, "Europe/Berlin"),
+      role: healthRole(id), actions: { check: nothing, reload: nothing } }));
   }
 });
 

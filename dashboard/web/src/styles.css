@@ -5722,3 +5722,133 @@ a.pj-new {
 :root[data-input="touch"] .general .gs-text {
   min-height: 44px;
 }
+
+/* ---- health: one line for the whole, problems, then the folded checks ---------- */
+.health {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: var(--column);
+  margin-bottom: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.health h2,
+.health h3,
+.health p {
+  margin: 0;
+}
+
+.hl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.9rem;
+}
+
+.hl-whole {
+  font-size: 22px;
+}
+
+.hl-mark {
+  display: inline-block;
+  min-width: 1.4em;
+  font-weight: 800;
+}
+
+.hl-when,
+.hl-means,
+.hl-more {
+  color: var(--muted);
+}
+
+.hl-when {
+  font-size: 13px;
+}
+
+.hl-failed {
+  padding-left: 0.7rem;
+  border-left: 3px solid var(--status-error);
+}
+
+.hl-problems,
+.hl-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hl-problems {
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+}
+
+.hl-problem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  padding-left: 0.8rem;
+  border-left: 3px solid var(--status-warn);
+}
+
+.hl-problem--error {
+  border-left-color: var(--status-error);
+}
+
+.hl-title {
+  font-size: 15px;
+}
+
+.hl-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.8rem;
+}
+
+.hl-command code {
+  font-size: 14px;
+  user-select: all;
+}
+
+.hl-group {
+  border-top: 1px solid var(--border);
+}
+
+.hl-group > summary {
+  min-height: 44px;
+  line-height: 44px;
+  cursor: pointer;
+}
+
+.hl-group-name {
+  margin-right: 0.8rem;
+  font-weight: 650;
+}
+
+.hl-list {
+  padding-bottom: 0.6rem;
+}
+
+.hl-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1rem;
+  padding: 0.35rem 0;
+}
+
+.hl-value {
+  text-align: right;
+}
+
+.hl-more {
+  grid-column: 1 / -1;
+  font-size: 13px;
+}
+
+:root[data-input="touch"] .health .button,
+:root[data-input="touch"] .health .link-button {
+  min-height: 44px;
+}
