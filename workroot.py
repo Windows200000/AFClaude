@@ -89,18 +89,23 @@ def check_root(value: Any, *, home_dirs: Sequence[str] = (), data_dirs: Sequence
 
 def check_ancestors(root: str, conf: Mapping[str, Any]) -> None:
     """What check_root can't know in the container, from the installed host.json (`conf`): the root is not an ancestor of the
-    data folder, the repo or another root (X1 review, note 8: `/home` or `/mnt` would hold them), nor inside the repo or the
-    data folder or another root (a root inside the data folder is the container's to write). The setup and the host check
-    share it. A ValueError says why."""
-    others = [p for p in [conf.get("data"), *(conf.get("data_dirs") or []), conf.get("repo"),
+    data folder or another root (X1 review, note 8: `/home` or `/mnt` would hold them), nor one of them or inside one (a root
+    inside the data folder is the container's to write). AFClaude's checkout (`repo`) may lie inside the root, like every other
+    project (D-396); the root is not the checkout itself nor inside it. The setup, the restore and the host check share it. A
+    ValueError says why."""
+    others = [p for p in [conf.get("data"), *(conf.get("data_dirs") or []),
                           *(r for r in (conf.get("roots") or []) if r != root)]
               if isinstance(p, str) and p]       # the root itself may be listed already (the installer ran before)
     for p in others:
-        if p == root or p.startswith(root.rstrip("/") + "/"):
-            raise ValueError(f"must not be, or hold, {p!r} (the data folder, AFClaude's checkout or another root of the "
-                             "host kit): its sessions and files would not be separable")
-        if root.startswith(p.rstrip("/") + "/"):
-            raise ValueError(f"must not be inside {p!r} (the data folder, AFClaude's checkout or another root of the host kit)")
+        if _under(p, root):
+            raise ValueError(f"must not be, or hold, {p!r} (the data folder or another root of the host kit): its sessions and "
+                             "files would not be separable")
+        if _under(root, p):
+            raise ValueError(f"must not be inside {p!r} (the data folder or another root of the host kit)")
+    repo = conf.get("repo")
+    if isinstance(repo, str) and repo and _under(root, repo):
+        raise ValueError(f"must not be, or be inside, AFClaude's checkout {repo!r} (the checkout may lie inside the working folder, "
+                         "not the other way round)")
 
 
 @dataclass(frozen=True)
