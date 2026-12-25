@@ -39,6 +39,7 @@ import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healt
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
+import { SERVER_STATES, ServerDemo, type ServerDemoState } from "./serverDemo.ts";
 import { SESSION_STATES, SessionsDemo, sessionsRole, type SessionDemoState } from "./sessionsDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
@@ -254,6 +255,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [healthState, setHealthState] = useState<HealthState>("normal");
   const [promptState, setPromptState] = useState<PromptState>("changed");
   const [sessionState, setSessionState] = useState<SessionDemoState>("normal");
+  const [serverState, setServerState] = useState<ServerDemoState>("normal");
   const [askZone, setAskZone] = useState(false);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
@@ -336,6 +338,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setPromptState(PROMPT_STATES.find((item) => item.id === next)?.id ?? "changed") }
     : view === "driven" ? { value: sessionState, options: SESSION_STATES,
       onChange: (next) => setSessionState(SESSION_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "host" ? { value: serverState, options: SERVER_STATES,
+      onChange: (next) => setServerState(SERVER_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "stalled" ? { value: stalledState, options: STALLED_STATES,
       onChange: (next) => setStalledState(STALLED_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
@@ -393,6 +397,8 @@ export function PreviewApp(props: PreviewAppProps) {
         projects: promptProjects(seen.projects) }),
       driven: h(SessionsDemo, { key: sessionState, state: sessionState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
+      server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
+        links: { health: linkTo(href("status")), general: linkTo(href("settings")) } }),
       health: h(HealthDemo, { key: healthState, state: healthState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {

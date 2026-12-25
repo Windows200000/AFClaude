@@ -4,6 +4,8 @@ import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.t
 import { HealthPage } from "./health.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
+import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
+import { ServerPage, type ServerActions } from "./server.ts";
 import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
 import { SessionsPage } from "./sessions.ts";
 import assert from "node:assert/strict";
@@ -144,6 +146,14 @@ test("the Sessions page explains everything in each of its states", () => {
   for (const { id } of SESSION_STATES) {
     check(`sessions ${id}`, h(SessionsPage, { data: sessionsSample(id, now, projects), actions: { reload: nothing },
       clock: { now, timeZone: "Europe/Berlin" }, role: sessionsRole(id), projects: viewerProjects(projects) }));
+  }
+});
+
+test("the Server page explains everything in each of its states", () => {
+  const { now } = sample("typical");
+  for (const { id } of SERVER_STATES) {
+    check(`server ${id}`, h(ServerPage, { data: serverSample(id, now), actions: actions<ServerActions>(),
+      links: { health: { href: "/status" }, general: { href: "/settings" } }, clock: { now, timeZone: "Europe/Berlin" } }));
   }
 });
 
