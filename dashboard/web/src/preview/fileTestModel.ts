@@ -11,22 +11,16 @@ export interface Variant {
   readonly picker?: boolean;
 }
 
-/** In the order to try them: the most promising for a gallery first. */
+/** The ways the menu asks, under their numbers from the first round so that the answers can be compared
+ * (2, 4, 5, 6 and 10 to 13 are not used by it any more). */
 export const VARIANTS: readonly Variant[] = [
   { n: 1, label: "Pictures only, several", accept: "image/*", multiple: true },
-  { n: 2, label: "Pictures only, one", accept: "image/*" },
   { n: 3, label: "Videos only, several", accept: "video/*", multiple: true },
-  { n: 4, label: "Media plus made-up kind", accept: "image/*,video/*,application/x-none", multiple: true },
-  { n: 5, label: "Named picture kinds", accept: "image/jpeg,image/png,image/webp", multiple: true },
-  { n: 6, label: "Picture file endings", accept: ".jpg,.jpeg,.png", multiple: true },
   { n: 7, label: "Camera, photo", accept: "image/*", capture: "environment" },
   { n: 8, label: "Camera, video", accept: "video/*", capture: "environment" },
   { n: 9, label: "Sound files", accept: "audio/*", multiple: true },
-  { n: 10, label: "Sound recorder", accept: "audio/*", capture: "environment" },
-  { n: 11, label: "Pictures and PDF", accept: "image/*,application/pdf", multiple: true },
-  { n: 12, label: "Everything", accept: "*/*", multiple: true },
-  { n: 13, label: "Pictures and videos", accept: "image/*,video/*", multiple: true },
   { n: 14, label: "Newer file window", multiple: true, picker: true },
+  { n: 15, label: "Plain file input", multiple: true },
 ];
 
 /** What can be noted as opened. A chooser offers several at once, so any number goes together; "nothing"
@@ -68,7 +62,7 @@ export interface Result {
 /** What inputs and a picker ask for, as said in an explanation. */
 export function asks(variant: Variant): string {
   if (variant.picker === true) return "Uses showOpenFilePicker, several files.";
-  const parts = [`accept="${variant.accept ?? ""}"`];
+  const parts = [variant.accept === undefined ? "no accept" : `accept="${variant.accept}"`];
   if (variant.multiple === true) parts.push("multiple");
   if (variant.capture !== undefined) parts.push(`capture="${variant.capture}"`);
   return parts.join(" ");
@@ -123,7 +117,9 @@ export function browserText(found: Detected, chosen: Browser | undefined): strin
   return chosen === found.name ? `${own}, ${found.system}` : `${chosen} (says ${own}), ${found.system}`;
 }
 
-export function summary(browser: string, results: Readonly<Record<number, Result>>, recording: string): string {
+/** `menu`: what came of each entry of the new menu. */
+export function summary(browser: string, results: Readonly<Record<number, Result>>, recording: string,
+  menu: Readonly<Record<string, string>> = {}): string {
   const parts = VARIANTS.flatMap((variant) => {
     const result = results[variant.n];
     const chosen = CHOICES.filter((choice) => result?.opened?.includes(choice.id) === true);
@@ -139,7 +135,8 @@ export function summary(browser: string, results: Readonly<Record<number, Result
     return said.length === 0 ? [] : [`${variant.n}: ${said.join(", ")}`];
   });
   return [browser, ...(parts.length === 0 ? ["nothing noted"] : parts),
-    ...(recording === NOT_TRIED ? [] : [`record: ${recording}`])].join("; ");
+    ...(recording === NOT_TRIED ? [] : [`record: ${recording}`]),
+    ...Object.entries(menu).map(([entry, outcome]) => `menu ${entry}: ${outcome.replace(/;/g, " ")}`)].join("; ");
 }
 
 export const NOT_TRIED = "not tried";
@@ -149,6 +146,7 @@ export interface Saved {
   /** Only what was noted: chosen files are not kept. */
   readonly results: Readonly<Record<number, Result>>;
   readonly recording: string;
+  readonly menu?: Readonly<Record<string, string>>;
 }
 
 export function pack(saved: Saved): string {
@@ -159,7 +157,8 @@ export function pack(saved: Saved): string {
 
 /** What `pack` wrote; anything else in it is left out. */
 export function unpack(text: string): Saved {
-  const data = JSON.parse(text) as { browser?: unknown; results?: unknown; recording?: unknown } | null;
+  const data = JSON.parse(text) as
+    { browser?: unknown; results?: unknown; recording?: unknown; menu?: unknown } | null;
   const results: Record<number, Result> = {};
   for (const [n, value] of Object.entries((data?.results ?? {}) as Record<string, unknown>)) {
     const { opened, other } = (value ?? {}) as { opened?: unknown; other?: unknown };
@@ -169,6 +168,9 @@ export function unpack(text: string): Saved {
       ...(typeof other === "string" ? { other } : {}),
     };
   }
+  const menu = Object.fromEntries(Object.entries((data?.menu ?? {}) as Record<string, unknown>)
+    .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   return { browser: BROWSERS.find((browser) => browser === data?.browser), results,
-    recording: typeof data?.recording === "string" ? data.recording : NOT_TRIED };
+    recording: typeof data?.recording === "string" ? data.recording : NOT_TRIED,
+    ...(Object.keys(menu).length === 0 ? {} : { menu }) };
 }

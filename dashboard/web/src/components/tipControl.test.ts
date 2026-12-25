@@ -390,7 +390,7 @@ test("with animations off or reduced motion a tooltip only appears and goes", (t
   setMotion("off");
   assert.equal(motionLevel(), "off");
   // no document: anything that drew would throw
-  tipFlowOut(bubble, box, "#fff", box);
+  tipFlowOut(bubble, box, "#fff", null, () => null);
   tipRecolor(bubble, "#fff", "#000");
   tipPop(box, "#fff", true, box);
   assert.equal(animated, 0);
@@ -586,6 +586,22 @@ test("tap-hold holds through the browser's imitated mouse events and a redraw of
   assert.deepEqual(s.log, ["show two touch"]);
   s.tick(PRESS_DELAY_MS * 2);
   assert.equal(one.node.presses, 0);
+});
+
+test("a mouse that dragged words of a button selects them and presses nothing", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const press = (to: number): boolean => {
+    let stopped = false;
+    s.controller.pointerDown(s.mouse(one.node, 10));
+    s.controller.click({ target: one.node, pointerType: "mouse", clientX: to, clientY: 0,
+      preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, true);
+    return stopped;
+  };
+  s.select(true);
+  assert.deepEqual([press(60), press(12)], [true, false]);
+  s.select(false);
+  assert.equal(press(60), false);
 });
 
 test("the keyboard coming or going closes what is up", (t) => {

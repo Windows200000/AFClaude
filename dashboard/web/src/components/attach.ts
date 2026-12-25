@@ -7,7 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hook
 import { note, tip } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
 import { flowOpen, flowShut } from "./menuFlow.ts";
-import { canRecord } from "./microphone.ts";
+import { canRecord, micReport } from "./microphone.ts";
 import { Listen, newAudio, Recorder } from "./recorder.ts";
 import { Tooltip } from "./tooltip.ts";
 
@@ -147,7 +147,9 @@ const WAYS = {
 
 /** Everything about adding files to one box: `clip` is the paperclip with its menu, `status` what stands at the
  * box (the recorder, or what did not work), `nothing` for a try that brought no file another way. */
-export function useAttach(onFiles: (files: readonly File[]) => void): {
+export function useAttach(onFiles: (files: readonly File[]) => void,
+  /** What came of each try, for the File test's line. */
+  onOutcome?: (of: Source, outcome: string) => void): {
   readonly clip: ComponentChildren;
   readonly status: ComponentChildren;
   readonly nothing: () => void;
@@ -174,13 +176,17 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
     watch.current?.();
     watch.current = null;
   };
-  const got = (files: readonly File[]): void => {
+  const told = useRef(onOutcome);
+  told.current = onOutcome;
+  const got = (files: readonly File[], of: Source): void => {
     unwatch();
     setNotice(null);
+    told.current?.(of, `added ${files.length} ${files[0]?.type || "unknown type"}`);
     add.current(files);
   };
   const none = (of: Source): void => {
     unwatch();
+    told.current?.(of, "nothing added");
     setNotice(nothingAdded(of));
   };
 
@@ -197,13 +203,14 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
   const pickFiles = (choose: Picker): void => {
     choose({ multiple: true })
       .then((handles) => Promise.all(handles.map((handle) => handle.getFile())))
-      .then(got, (error: unknown) => {
+      .then((files) => got(files, FILES), (error: unknown) => {
         if (error instanceof Error && error.name === "AbortError") {
           none(FILES);
           return;
         }
         // the plain input from now on; it needs the press to be still fresh, else one more tap
         pickerFailed.current = true;
+        told.current?.(FILES, `file window failed (${error instanceof Error ? error.name : String(error)})`);
         if (navigator.userActivation?.isActive === true) press(FILES);
         else {
           setOnceMore(true);
@@ -218,6 +225,7 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
     if (source.id === "record") {
       if (!canRecord()) {
         press(SOUND);
+        told.current?.(source, "can't record in the page");
         setNotice({ tone: "warn", of: source, ways: ["sound"],
           text: "This browser can't record in the page. Choose a sound instead." });
       } else if (recording === null) {
@@ -345,24 +353,25 @@ export function useAttach(onFiles: (files: readonly File[]) => void): {
         const files = [...(input.files ?? [])];
         // emptied, so that the same file can be chosen again
         input.value = "";
-        if (files.length > 0) got(files);
+        if (files.length > 0) got(files, source);
         else none(source);
       },
     })),
   ]);
 
+  const RECORD = SOURCES.find((source) => source.id === "record") as Source;
   const status = recording !== null
     ? h(Recorder, {
       key: recording.id,
       audio: recording.audio,
       onDone: (file) => {
         setRecording(null);
-        got([file]);
+        got([file], RECORD);
       },
       onFail: (text, failure) => {
         setRecording(null);
-        const of = SOURCES.find((source) => source.id === "record") as Source;
-        setNotice({ tone: "warn", of, text,
+        told.current?.(RECORD, failure === undefined ? text : micReport(failure));
+        setNotice({ tone: "warn", of: RECORD, text,
           ways: failure?.name === "unsupported" ? ["sound"] : ["again", "sound"] });
       },
       onDiscard: () => setRecording(null),

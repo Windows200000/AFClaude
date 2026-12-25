@@ -2,7 +2,7 @@
 // a status dot, a message bubble and the one-line text field.
 import { h, type ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { Chosen, fileDrop, useAttach } from "../components/attach.ts";
+import { Chosen, fileDrop, useAttach, type Source } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { sending } from "../motion.ts";
@@ -98,6 +98,8 @@ export interface FieldProps {
   readonly hint?: ComponentChildren;
   /** Explains the send button. */
   readonly buttonTip?: { readonly short: string; readonly verbose: string };
+  /** What came of each try to add files (the File test). */
+  readonly onOutcome?: (of: Source, outcome: string) => void;
   /** Explains the box itself, on hover, on keyboard focus, or with longer explanations on a first tap. */
   readonly tip?: { readonly short: string; readonly verbose: string };
 }
@@ -118,7 +120,7 @@ export function Field(props: FieldProps) {
     props.onFiles?.(next);
   };
   const addFiles = (more: readonly File[]): void => setFiles([...files, ...more]);
-  const attach = useAttach(addFiles);
+  const attach = useAttach(addFiles, props.onOutcome);
   const empty = value.trim() === "" && files.length === 0;
   const send = (): void => {
     if (empty) return;

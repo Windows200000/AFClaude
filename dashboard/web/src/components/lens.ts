@@ -261,6 +261,11 @@ export function stayDrop(on: boolean): void {
   if (drop !== null) drop.stays = on;
 }
 
+/** The magnifier itself, while it is there. */
+export function glassOf(): HTMLElement | null {
+  return drop?.lens?.glass ?? null;
+}
+
 /** The magnifier's place and size, to pop with the bubble. */
 export function glassBox(): DOMRect | null {
   const glass = drop?.lens?.glass;
