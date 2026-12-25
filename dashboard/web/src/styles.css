@@ -6027,7 +6027,7 @@ a.pp-tile {
   color: var(--status-warn);
 }
 
-/* ---- history: changes by day, each a line in its project's colour ----- */
+/* ---- history: a square per change in its project's colour, old and new as patches ------ */
 .history {
   display: flex;
   flex-direction: column;
@@ -6040,13 +6040,12 @@ a.pp-tile {
 
 .history h2,
 .history p,
-.history dl,
-.history dd {
+.history .page-head {
   margin: 0;
 }
 
 .history h2 {
-  margin: 0.5rem 0 0.4rem;
+  margin: 0.5rem 0 0.6rem;
   font-size: 14px;
   color: var(--muted);
 }
@@ -6067,12 +6066,9 @@ a.pp-tile {
   border-color: var(--accent);
 }
 
-:where([data-finger]) .history .chip {
-  min-height: 44px;
-}
-
 .history > .button,
-.hi-undo .button,
+.hi-side .button,
+.hi-ask .button,
 .hi-failed .button {
   align-self: flex-start;
   min-height: 44px;
@@ -6081,56 +6077,86 @@ a.pp-tile {
 .hi-list {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+  gap: 14px;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-/* no boxes (D-442): one line on the left, in the project's colour, else the app's */
 .hi-item {
-  border-left: 3px solid var(--accent);
-  padding-left: 0.75rem;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 10px;
 }
 
-.hi-item summary {
-  padding: 0.1rem 0;
-  display: block;
-  min-height: 44px;
-  cursor: pointer;
-  list-style: none;
+.hi-burst {
+  grid-template-columns: 44px minmax(0, 1fr);
 }
 
-.hi-item summary::-webkit-details-marker {
-  display: none;
+/* without a project, the app's; a project's own colour comes from .themed, which a plain default would beat */
+.hi-square:not(.themed),
+.hi-values:not(.themed) {
+  --p: var(--accent);
+  --p-fill: var(--accent);
+  --p-on: #fff;
 }
 
-.hi-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.6rem;
-  padding: 0.2rem 0;
-}
-
-.hi-row::after {
-  content: "▸";
-  margin-left: auto;
-  color: var(--muted);
-}
-
-.hi-item details[open] .hi-row::after {
-  content: "▾";
+.hi-square {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  background: var(--p-fill);
+  color: var(--p-on);
 }
 
 .hi-main {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
 }
 
+.hi-main summary {
+  --flow-fill: var(--accent-soft);
+  display: block;
+  min-height: 24px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.hi-main summary::-webkit-details-marker {
+  display: none;
+}
+
+.hi-burst > details > summary {
+  min-height: 44px;
+}
+
+.hi-burst > details > .hi-list {
+  margin-top: 10px;
+}
+
+.hi-burst > details {
+  align-items: stretch;
+}
+
 .hi-say {
-  font-weight: 600;
+  font-weight: 650;
+}
+
+/* more inside */
+.hi-say::after {
+  content: " ▸";
+  color: var(--muted);
+}
+
+details[open] > summary .hi-say::after {
+  content: " ▾";
 }
 
 .hi-say--undone {
@@ -6138,74 +6164,79 @@ a.pp-tile {
   color: var(--muted);
 }
 
-.hi-facts {
+/* the old value drained, the new one filled (flow.ts pours it across when it is taken back) */
+.hi-values {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 0.15rem 0.7rem;
-  font-size: 13px;
-  color: var(--muted);
+  gap: 6px;
 }
 
-.hi-state {
-  color: var(--fg);
+.hi-value {
+  min-width: 0;
+  padding: 2px 8px;
+  border: 2px solid var(--p);
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 700;
+  --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
+  --flow-border: 2px;
 }
 
-/* who: a round letter for a person, a speech bubble for a Claude chat, AFClaude's mark for itself */
+.hi-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.hi-wide {
+  grid-column: 2 / -1;
+}
+
+/* who: an initial for a person, a speech bubble for a Claude chat, AFClaude's mark for itself */
 .hi-mark {
-  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin-top: 1px;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.hi-mark--person {
-  border: 2px solid var(--fg);
-  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+  font-size: 19px;
+  font-weight: 800;
 }
 
 .hi-mark--chat {
-  height: 17px;
-  margin-top: 3px;
-  border: 2px solid var(--fg);
-  border-radius: 5px 5px 5px 0;
+  height: 19px;
+  border: 3px solid currentColor;
+  border-radius: 7px 7px 7px 0;
+}
+
+.hi-mark--app {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg);
 }
 
 .hi-mark--app svg {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
 }
 
 .hi-body {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
-  padding: 0.4rem 0 0.4rem calc(22px + 0.6rem);
+  gap: 4px;
+  padding: 6px 0;
 }
 
-.hi-values {
+.hi-facts {
   display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.15rem 0.7rem;
 }
 
-.hi-values div {
-  display: flex;
-  gap: 0.6rem;
-}
-
-.hi-values dt {
-  flex: none;
-  width: 3.6rem;
-  color: var(--muted);
-}
-
-.hi-undo,
 .hi-ask,
 .hi-failed {
   display: flex;
