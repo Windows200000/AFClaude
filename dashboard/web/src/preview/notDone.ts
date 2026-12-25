@@ -3,7 +3,6 @@
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
   "Minimal animations: ordinary button effects, nothing from the paint theme",
-  "Viewer, editor and manager fill like paint",
   "Sign-in: no keyboard by itself, and the guide behind the question mark works",
   "Sign-up: the hint guide can't be skipped, new wording, more paint between the steps",
   "Sign-in options: only SSO, its set-up, and which group gets which role",
