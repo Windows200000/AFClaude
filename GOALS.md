@@ -10,7 +10,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 6. [x] Phase 5d, export of the Claude data: done, used for the move on 24.12.
 7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
 8. [x] After the move: first night and daily backup went well, and the old folder is gone with the owner's yes
-9. [~] UI, the look of all pages: built and in the preview; the last 21 wishes of 25.12. are left, then it is final
+9. [~] UI, the look of all pages: built and in the preview; the new hints are in, about 20 wishes of 25.12. are left, then it is final
 10. [~] Backend of the new dashboard: sign-in works; showing real data has 4 of 18 steps done, Home is next
 11. [ ] Backend for changing things from the new dashboard: tasks, answers, settings
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
@@ -39,6 +39,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 * old 12: [~] Usage split autonomous vs manual (plan docs/usage_split_plan.md; S1 done; usage_split.py core + S2 (typed_messages, driver per turn) merged and deployed 31.10., S2 live check OK 20.11.; next S3 per-request costs and split in each sample, then S4 other devices, S5 per-side ratios, S6 consumers): tag AFClaude-driven periods in user sessions; estimate other-device usage; a separate session→weekly ratio per side from single-side intervals
 
 Side work:
+- [~] Decision store: conflicts are never simply accepted (live 25.12.); left: repair of the stored entries, start list for every project (D-602)
 - [x] Quickview status page (`export_quickview.py`, `quickview/`), 29.09. Follow-up: the export should read GOALS.md + OPEN_QUESTIONS.md + the task inbox instead of parsing PROGRESS.md
 - [x] Limit-ratio monitoring (`limit_ratio.py`), 29.09.:: how fast session % vs weekly % rise, per user, split AFClaude vs user; surfaced on the quickview for window planning
 - [x] Task-manager usage report (`usage_report.py`), 29.09.: per-subagent + session tokens, deltas via --record/--last
