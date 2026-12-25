@@ -167,7 +167,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const panel = (key: string, item: Project | null) => {
     const all = listOf(data, key, data.decisions);
     // with corrections to take, the others step aside
-    const taken = data.done?.what === "taken" ? data.done.decision?.id : undefined;
+    const what = data.done?.what;
+    const taken = what === "taken" || what === "written" || what === "dismissed" ? data.done?.decision?.id : undefined;
     const withFix = busy ? [] : all.filter((decision) => data.fixes[decision.id] !== undefined || decision.id === taken);
     return h("div", { key: "panel", ref: found === null ? opened : undefined, ...themed("dec-panel", item) }, [
       adding && mayAdd(data, item === null ? null : item.id) ? box(item) : null,

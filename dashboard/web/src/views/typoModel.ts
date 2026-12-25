@@ -64,3 +64,24 @@ export function diffWords(before: string, after: string): readonly Part[] {
   close();
   return parts;
 }
+
+/** The same with every mistyped word on its own (D-599): a run of them, word for word, is split. */
+export function typoParts(before: string, after: string): readonly Part[] {
+  return diffWords(before, after).flatMap((part) => {
+    if (part.to === undefined) return [part];
+    const [gone, come] = [tokens(part.from), tokens(part.to)];
+    return gone.length < 2 || gone.length !== come.length ? [part] : gone.map((token, at) =>
+      ({ space: at === 0 ? part.space : token.space, from: token.word, to: come[at]!.word }));
+  });
+}
+
+/** The text of `parts` where the n-th fix reads `pick(n)`, or stays as written where that says nothing. */
+export function compose(parts: readonly Part[], pick: (at: number, part: Part) => string | undefined): string {
+  let at = -1;
+  return parts.map((part) => {
+    if (part.to === undefined) return part.space + part.from;
+    at += 1;
+    const word = pick(at, part) ?? part.from;
+    return word === "" ? "" : part.space + word;
+  }).join("");
+}
