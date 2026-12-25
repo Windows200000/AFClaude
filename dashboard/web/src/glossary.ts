@@ -120,7 +120,7 @@ export function explained(text: Text): readonly KeywordId[] {
   return out;
 }
 
-/** What a bubble holds: the text, and under it at once each marked word with its explanation (D-550). */
+/** What a bubble holds: the text, and under it at once each marked word with its explanation (D-552). */
 export function renderBubble(text: Text): ComponentChildren {
   return [renderText(text), ...explained(text).map((id) => {
     const entry = GLOSSARY[id];

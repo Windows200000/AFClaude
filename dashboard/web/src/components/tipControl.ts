@@ -550,7 +550,7 @@ export class TipController {
     }
     const handle = this.page.anchorOf(event.target);
     if (handle === null) return;
-    // a tap opens nothing: what a finger opens is gone when it lifts (D-550)
+    // a tap opens nothing: what a finger opens is gone when it lifts (D-552)
     if (!hover || (handle.control && !handle.content && handle.area !== true)) this.close();
     const element = closest(event.target, CONTROLS);
     // the mouse, the keyboard and a screen reader press at once; so does a second tap
