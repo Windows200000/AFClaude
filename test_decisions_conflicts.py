@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
@@ -18,6 +19,7 @@ import decision_coverage
 import decision_near
 import decisions as dec
 import host
+import identity_hook
 import store
 import tasks
 from testenv import SID
@@ -299,10 +301,68 @@ class Cli(Env):
         self.assertEqual((code, self.get("D-001")), (0, None))
 
 
+class Workers(Env):
+    """D-619 / D-182: whatever a worker tries, it becomes a proposal or is refused; nothing counts at once."""
+    AGENT = f"agent:{SID}:w1"
+
+    def setUp(self):
+        super().setUp()
+        self.add()
+        self.before = [dict(r) for r in self.conn.execute("SELECT * FROM decisions")]
+
+    def unchanged(self):
+        self.assertEqual([dict(r) for r in self.conn.execute("SELECT * FROM decisions")], self.before)
+
+    def test_the_actions_only_propose(self):
+        calls = [("decision.add", {"title": "Mine", "topics": ["x"], "author": "task-manager"}),
+                 ("decision.edit", {"decision": "D-001", "title": "Changed"}),
+                 ("decision.delete", {"decision": "D-001", "reason": "x"}),
+                 ("decision.expire", {"decision": "D-001"}),
+                 ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["k"]}),
+                 ("decision.topics", {"decision": "D-001", "op": "add", "topics": ["k"]})]
+        for name, params in calls:
+            with self.assertRaises(actions.Proposed, msg=name):
+                self.do(name, actor=self.AGENT, autonomous=True, session=SID, **params)
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.confirm", decision="D-001", actor=self.AGENT, autonomous=True, session=SID)
+        self.unchanged()
+
+    def test_the_cli_of_a_task_managers_worker(self):
+        env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": SID, "AFCLAUDE_AGENT_ID": "w1"}
+        for argv in (["add", "--title", "Mine", "--topic", "x", "--author", "task-manager"],
+                     ["delete", "D-001", "--reason", "x"]):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                tasks.main(["--db", self.db, "decision", *argv])
+            self.assertIn("proposed as P-", out.getvalue())
+        self.unchanged()
+
+    def test_the_hook_names_a_worker_for_decision_writes_in_every_mode(self):
+        for mode in ("default", "bypassPermissions"):
+            for cmd in ("python3 tasks.py decision add --title x", "cd /x && python3 tasks.py --db d decision delete D-1",
+                        "python3 tasks.py review 3 approve", "afclaude tasks decision edit D-1"):
+                out = identity_hook.bash_output({"agent_id": "w1", "permission_mode": mode,
+                                                 "tool_input": {"command": cmd}})
+                self.assertIn("AFCLAUDE_AGENT_ID=w1", json.dumps(out), (mode, cmd))
+        self.assertIsNone(identity_hook.bash_output({"agent_id": "w1", "permission_mode": "default",
+                                                     "tool_input": {"command": "python3 tasks.py decision show D-1"}}))
+
+
 class Mcp(Env):
+    def test_a_workers_call_only_proposes(self):
+        import asyncio
+        import mcp_server as ms
+        self.add()
+        token = ms.STAMP.set({"session": SID, "agent": "w1"})
+        self.addCleanup(ms.STAMP.reset, token)
+        with mock.patch.object(ms, "db", lambda: store.connect(self.db)), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": SID}):
+            out = asyncio.run(ms.tool_errors(ms.afclaude_decisions)("propose", title="A worker's", topics=["x"]))
+        self.assertTrue(json.loads(out)["proposed"], out)
+        self.assertEqual(len(store.list_decision_entries(self.conn)), 1)
+
     def test_record_refusal_conflict_and_marks(self):
         import asyncio
-        from unittest import mock
         import mcp_server as ms
         from mcp.server.mcpserver.exceptions import ToolError
         self.add(maybe=True)

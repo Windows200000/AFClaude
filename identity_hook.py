@@ -9,7 +9,8 @@ subagent from its parent and a /clear'd session from the id the MCP server start
                              would not reach the second command of `cd x && python3 tasks.py ...`), only in
                              permission mode auto or bypassPermissions: a rewritten command no longer matches
                              a prefix allow rule (`Bash(python3 tasks.py:*)`), so in default / dontAsk mode it
-                             would be refused or ask; there a subagent counts as its parent
+                             would be refused or ask; there a subagent counts as its parent, except for decision
+                             writes and proposal reviews (D-619)
 
 Stdlib only and no database: a bare python3 start is ~14 ms, the whole hook ~24 ms (the plan's latency target
 is 50 ms). It returns updatedInput and no permissionDecision, so the permission rules keep applying. It fails
@@ -29,6 +30,11 @@ CLI_RE = re.compile(r"\b(tasks|keepalive|usage_report|limit_ratio|runner|project
                     r"telemetry|compact_timing|deploy|export_quickview|questions|setup|runner_state)\.py\b"
                     r"|(?:^|[;&|(/\s])afclaude\s+(?:tasks|machine|keepalive|usage-report|prompts|runner|hook)\b")
 REWRITE_MODES = ("auto", "bypassPermissions")   # payload["permission_mode"] values where the Bash rewrite is safe
+# A subagent's decision writes and proposal reviews get the id in every mode (D-619): without it a task-manager's
+# worker would record what counts at once. There the rewritten command may be asked about (or refused), which is
+# the lesser harm; an owner's own session stays the owner with the id (D-336).
+DECIDES_RE = re.compile(r"(\btasks\.py|(?:^|[;&|(/\s])afclaude\s+tasks)\b[^;&|\n]*?\s(review|decision\s+"
+                        r"(add|edit|expire|delete|confirm|resolve|covered|link|topics|keywords|move))\b")
 
 
 def _updated(new_input: dict) -> dict:
@@ -59,15 +65,15 @@ def mcp_output(payload: dict) -> dict | None:
 
 def bash_output(payload: dict) -> dict | None:
     """The command with the agent id exported, only inside a subagent, only for our CLIs and only in a
-    permission mode where the rewritten command is still allowed (REWRITE_MODES)."""
+    permission mode where the rewritten command is still allowed (REWRITE_MODES; decision writes in any)."""
     agent = payload.get("agent_id")
     tool_input = payload.get("tool_input")
-    if payload.get("permission_mode") not in REWRITE_MODES:
-        return None
     if not isinstance(agent, str) or not ID_RE.match(agent) or not isinstance(tool_input, dict):
         return None
     cmd = tool_input.get("command")
     if not isinstance(cmd, str) or not CLI_RE.search(cmd):
+        return None
+    if payload.get("permission_mode") not in REWRITE_MODES and not DECIDES_RE.search(cmd):
         return None
     return _updated(dict(tool_input, command=f"export AFCLAUDE_AGENT_ID={agent}; {cmd}"))
 
