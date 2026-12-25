@@ -26,10 +26,14 @@ import { NOT_DONE } from "./notDone.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
+import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
+import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
 const SCREENS = [
   { name: "inbox", label: "Home" },
+  { name: "decisions", label: "Decisions" },
+  { name: "docs", label: "Notes" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
@@ -204,6 +208,8 @@ export function PreviewApp(props: PreviewAppProps) {
   const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
   const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
+  const [decisionState, setDecisionState] = useState<DecisionState>("normal");
+  const [notesState, setNotesState] = useState<NotesState>("normal");
   const [askZone, setAskZone] = useState(false);
   const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
@@ -259,6 +265,10 @@ export function PreviewApp(props: PreviewAppProps) {
   const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
     : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
     : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
+    : view === "decisions" ? { value: decisionState, options: DECISION_STATES,
+      onChange: (next) => setDecisionState(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "docs" ? { value: notesState, options: NOTES_STATES,
+      onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "settings" ? { value: viewAs, options: VIEW_AS,
       onChange: (next) => setViewAs(VIEW_AS.find((item) => item.id === next)?.id ?? viewAs) }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
@@ -283,6 +293,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
+      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
+      notes: h(NotesDemo, { key: notesState, state: notesState }),
       login: h(SignInDemo, { key: signInAnswer, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);

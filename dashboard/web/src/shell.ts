@@ -262,7 +262,8 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 }
 
 function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
-  readonly account: ComponentChildren; readonly settings: ComponentChildren }) {
+  readonly account: ComponentChildren; readonly settings: ComponentChildren;
+  readonly decisions: ComponentChildren; readonly notes: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : view === "settings" && mayOpen(props.nav.role, view) ? props.settings : undefined;
@@ -275,6 +276,13 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   }
   if (view === "inbox" && props.home !== undefined) {
     return h("main", { className: "view view--home", "data-view": view }, props.home);
+  }
+  const records = view === "decisions" ? props.decisions : view === "docs" ? props.notes : undefined;
+  if (records !== undefined) {
+    return h("main", { className: "view", "data-view": view }, [
+      around(PAGE_HEAD, h("h1", null, VIEW_LABELS[view as KnownView])),
+      records,
+    ]);
   }
   // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
   const allowed = mayOpen(props.nav.role, view);
@@ -301,6 +309,8 @@ export interface ShellProps {
   readonly account?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
+  readonly decisions?: ComponentChildren;
+  readonly notes?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
@@ -347,6 +357,7 @@ export function Shell(props: ShellProps) {
       ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
-      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings })]),
+      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
+        decisions: props.decisions, notes: props.notes })]),
   ]);
 }
