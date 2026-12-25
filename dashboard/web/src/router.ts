@@ -38,7 +38,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "decisions", path: "/decisions" },
   { name: "prompts", path: "/prompts" },
   { name: "settings", path: "/settings" },
-  { name: "general", path: "/settings/general" },
+  { name: "general", path: "/settings/config" },
   { name: "colors", path: "/settings/colours" },
   { name: "account", path: "/account" },
   { name: "people", path: "/people" },
@@ -54,6 +54,7 @@ const BY_NAME: ReadonlyMap<KnownView, string> = new Map(ROUTES.map((route) => [r
 /** The addresses of pages that became part of another one (16_pages.md): old links and bookmarks lead on. */
 export const MOVED: Readonly<Record<string, string>> = {
   "/stalled": "/chats", "/driven": "/chats", "/status": "/host", "/docs": "/", "/colours": "/settings/colours",
+  "/settings/general": "/settings/config",
 };
 
 /** A project's own page hangs under the projects' address ("/queue/<id>"), its opened decisions under the

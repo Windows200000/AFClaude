@@ -1,5 +1,5 @@
-// Settings, General (16_pages.md "General"): a search, what you changed, then the groups as tiles that open
-// in place (D-540). Only settings that have an effect with what is chosen are on the page (D-538,
+// Settings, Config (16_pages.md "Config"): a search, what you changed, then the groups' names, each opening
+// in place (D-540). No cards: headings, space, colour and lines order the page (D-577). Only settings that have an effect with what is chosen are on the page (D-538,
 // visibility.ts). Each explains itself and goes back to its default (D-075), says why a value is not
 // recommended (D-479), and a saved change or reset can be taken back.
 import { h, type ComponentChildren } from "preact";
@@ -9,9 +9,8 @@ import { join, plain, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import type { LinkProps } from "./projects.ts";
 import { LOG_NAMES, SETTING_TEXTS, type Meta } from "./generalTexts.ts";
-import { AUTO, differs, ELSEWHERE, fixed, GONE, grouped, GROUPS, groupOf, onPage, resettable, toReset, unadvised,
+import { AUTO, differs, ELSEWHERE, fixed, GONE, grouped, CATEGORIES, groupOf, onPage, resettable, toReset, unadvised,
   valuesOf, type Group, type Held, type Place, type Setting, type Value } from "./generalModel.ts";
-import { Block, Blocks, Chip } from "./shapes.ts";
 import { unmet } from "./visibility.ts";
 
 export interface GeneralData extends Held {
@@ -305,22 +304,26 @@ const rows = (props: Shared, settings: readonly Setting[], label: string) =>
 const changedOf = (settings: readonly Setting[]): readonly Setting[] =>
   settings.filter((setting) => !fixed(setting) && differs(setting));
 
-/** A group as a tile: its name, a filled square per changed setting, and what is not advised. */
-function Door(props: { readonly group: Group; readonly all: readonly Setting[]; readonly open: string | null;
+/** A group: its name, filled while it is open (D-544), a filled square per changed setting, and what is not
+ * advised. The name is the only thing pressed; nothing is boxed (D-577). */
+function Door(props: { readonly group: Group; readonly all: readonly Setting[]; readonly open: boolean;
   readonly onPress: () => void }) {
   const { group, open } = props;
   const changed = changedOf(group.settings).length;
   const bad = group.settings.filter((setting) => !fixed(setting)
     && unadvised(setting.key, props.all).length > 0).length;
   const state = changed === 0 ? "Everything as AFClaude comes with it." : `${changed} changed.`;
-  return h(Block, { project: null, name: group.name, className: "gs-door",
-    tip: `${group.about} ${state}`,
-    onOpen: props.onPress, open: open === group.id,
-    look: open === null || open === group.id ? "full" : "drained",
-    ...(bad === 0 ? {} : { status: h(Chip, { tone: "warn", children: `${bad} not advised` }) }),
-    line: h("span", { className: "gs-squares", role: "img", "aria-label": `${changed} changed` },
-      Array.from({ length: changed }, (_, at) => h("i", { key: at }))),
-  });
+  const tip = join([group.about, state]);
+  return note("div", tip, { className: "gs-group" }, [
+    h(Tooltip, { key: "name", text: tip, control: true, children: h("button", { type: "button",
+      className: "gs-door flow", "aria-label": group.name, "aria-expanded": open ? "true" : "false",
+      onClick: props.onPress }, group.name) }),
+    h("span", { key: "marks", className: "gs-marks" }, [
+      h("span", { key: "squares", className: "gs-squares", role: "img", "aria-label": `${changed} changed` },
+        Array.from({ length: changed }, (_, at) => h("i", { key: at }))),
+      bad === 0 ? null : h("span", { key: "bad", className: "gs-bad" }, `${bad} not advised`),
+    ]),
+  ]);
 }
 
 /** Where a setting that is not here is set, or why it has no effect now, and the way there. */
@@ -350,7 +353,7 @@ export function found(settings: readonly Setting[], query: string): readonly Set
   return settings.filter((setting) => {
     if (GONE.has(setting.key)) return false;
     const meta = textsOf(setting.key);
-    const group = GROUPS.find((one) => one.id === groupOf(setting))?.name ?? "";
+    const group = CATEGORIES.find((one) => one.id === groupOf(setting))?.name ?? "";
     const text = `${meta.name} ${plain(meta.about)} ${group}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
@@ -395,13 +398,13 @@ export function GeneralSettings(props: GeneralProps) {
         changed.length === 0 && data.done?.at !== "all" ? null : h("section", { key: "changed" }, [
           h("div", { key: "head", className: "gs-head" }, [
             h("h2", null, "Changed by you"),
-            h(Reset, { at: "all", label: "Reset all", settings: here, data, actions }),
+            h(Reset, { at: "all", label: "All back to default", settings: here, data, actions }),
           ]),
           rows(props, changed, "Changed by you"),
         ]),
-        h(Blocks, { key: "groups", kind: "pairs", choice: true, className: "gs-groups" },
+        h("div", { key: "groups", className: "gs-groups", role: "group", "data-one": true, "aria-label": "Groups" },
           grouped(here).flatMap((group) => [
-            h(Door, { key: group.id, group, all: data.settings, open,
+            h(Door, { key: group.id, group, all: data.settings, open: open === group.id,
               onPress: () => setOpen(open === group.id ? null : group.id) }),
             open !== group.id ? null : h("section", { key: `${group.id} panel`, className: "gs-panel",
               "data-group": group.id, "aria-label": group.name }, [

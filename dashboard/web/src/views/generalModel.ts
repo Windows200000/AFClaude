@@ -1,6 +1,7 @@
-// Settings, General (16_pages.md "General", D-075, D-540) as plain data: what actions.settings() returns, which values differ
+// Settings, Config (16_pages.md "Config", D-075, D-540, D-616) as plain data: what actions.settings() returns, which values differ
 // from their default, which are not recommended and why (D-479), and changing, resetting and undoing.
 
+import { kw, say, type Text } from "../glossary.ts";
 import { visible } from "./visibility.ts";
 
 export type Value = unknown;
@@ -51,7 +52,7 @@ export const GONE: ReadonlySet<string> = new Set(["pacing_min_gap"]);
 export const valuesOf = (settings: readonly Setting[]): Readonly<Record<string, Value>> =>
   Object.fromEntries(settings.map((setting) => [setting.key, setting.value]));
 
-/** What General shows with what is chosen (D-538): not what has its place elsewhere, nor what has no effect. */
+/** What Config shows with what is chosen (D-538): not what has its place elsewhere, nor what has no effect. */
 export function onPage(settings: readonly Setting[]): readonly Setting[] {
   const values = valuesOf(settings);
   return settings.filter((setting) => !GONE.has(setting.key) && ELSEWHERE[setting.key] === undefined
@@ -88,17 +89,17 @@ export const UNADVISED: readonly Unadvised[] = [
   { key: "session_stop_pct", test: over(98),
     why: "At 99% the session can fill up before the hand-off is saved, and the next one pays to read everything again." },
   { key: "session_stop_pct", test: under(80),
-    why: "More than a fifth of every session window stays unused at night." },
+    why: "More than a fifth of every session stays unused at night." },
   { key: "sprint_final_hour_pct", test: over(99),
     why: "At 100% the session locks until it resets, and the chat's cache can be lost." },
   { key: "sprint_keepwarm_min", test: over(49),
     why: "The cache lasts an hour, so this leaves little time if a ping is late." },
   { key: "last_stretch_target_pct", test: over(99),
-    why: "At 100% your week is used up before its reset, with nothing left for you." },
+    why: "At 100% your weekly limit is used up before its reset, with nothing left for you." },
   { key: "last_stretch_target_pct", test: under(95),
-    why: "What is left of your week at its reset is lost." },
+    why: "What is left of your weekly limit at its reset is lost." },
   { key: "last_mile_hours", test: (value) => value === 0,
-    why: "With this off, whatever your week has left at its reset is lost." },
+    why: "With this off, whatever your weekly limit has left at its reset is lost." },
   { key: "pacing_session_cap", test: over(94),
     why: "Work can start into a nearly full session and stop again at once." },
   { key: "pacing_idle_min", test: under(15),
@@ -108,7 +109,7 @@ export const UNADVISED: readonly Unadvised[] = [
   { key: "run_start_factor", test: (value) => typeof value === "number" && value > 0 && value < 1,
     why: "Below 1, work starts too late to use its session window." },
   { key: "usage_model", test: (value) => value === "linear",
-    why: "The simple rule does not look ahead, so it can use more of your week than you would want." },
+    why: "Today's pace does not look ahead, so it can use more of your weekly limit than you want." },
   { key: "compaction_enabled", test: (value) => value === false,
     why: "Long chats then grow without limit, and every message in them costs more." },
   { key: "compaction_threshold_tokens", test: over(300_000),
@@ -212,44 +213,77 @@ export function apply(held: Held, change: Change, fails = false): Held {
   return { settings, problem: null, done: change.kind === "undo" ? null : { at, what, before } };
 }
 
-// --- groups --------------------------------------------------------------------------------------------------
+// --- categories ----------------------------------------------------------------------------------------------
 
 export interface Group {
   readonly id: string;
   readonly name: string;
   /** What its settings are for. */
-  readonly about: string;
+  readonly about: Text;
   readonly settings: readonly Setting[];
 }
 
-/** The tiles; the sprint's and the runner's time limits are groups of their own. */
-export const GROUPS: readonly { readonly id: string; readonly name: string; readonly about: string }[] = [
-  { id: "budget", name: "Usage and budget",
-    about: "So your share stays yours: when AFClaude may start and how much of your usage it takes." },
-  { id: "sprint", name: "Sprints",
-    about: "For using up your week fast: how hard a sprint works and where it holds back." },
-  { id: "automation", name: "How it runs",
-    about: "Shapes how work goes on without you: starting, chats and tidying up." },
-  { id: "limits", name: "Time limits for jobs",
-    about: "So a stuck job cannot go on for ever: how long each background job may take." },
-  { id: "storage", name: "Safety copies and storage",
-    about: "So your data survives and the disk does not fill: what is copied and how long things stay." },
-  { id: "auth", name: "Signing in",
-    about: "Keeps others out: how long you stay signed in and when you are asked again." },
-  { id: "host", name: "This server",
-    about: "So AFClaude fits its server: its warnings, where chats run and its Claude folder." },
+export interface Category {
+  readonly id: string;
+  readonly name: string;
+  readonly about: Text;
+  /** Its settings in the order shown; the job time limits are all `runner_timeout_*`, in the server's order. */
+  readonly keys: readonly string[];
+}
+
+/** By what a person wants to do (D-616): what one is likely to change comes first, the technical last. Those
+ * set elsewhere are in here too, so that the search finds them. */
+export const CATEGORIES: readonly Category[] = [
+  { id: "usage", name: "Your usage", about: "How much of your Claude usage AFClaude takes, and how much stays yours.",
+    keys: ["session_stop_pct", "last_stretch_target_pct", "reserve_threshold", "last_mile_hours", "usage_model",
+      "pacing_session_cap", "projection_threshold", "cutoff_after_window_hours", "stage_share"] },
+  { id: "when", name: "When it works", about: "When AFClaude starts work, and how it stays out of your way.",
+    keys: ["automation_paused", "automation_paused_reason", "window_days", "window_tz", "pacing_idle_min",
+      "pacing_last_mile_yield", "fillup_enabled", "fillup_factor", "run_start_factor", "window_ping",
+      "runner_start_catchup"] },
+  { id: "sprint", name: "Using up your week",
+    about: say`For a ${kw("sprint", "sprint")}: how it ends, how hard it works and where it holds back.`,
+    keys: ["sprint_end_mode", "sprint_final_hour_pct", "sprint_session_stop_pct", "sprint_keepwarm_min",
+      "sprint_resume_wait_min"] },
+  { id: "chats", name: "Your chats", about: "Where chats run, how you follow them and when you are told about them.",
+    keys: ["remote_control_task_manager", "remote_control_continue", "remote_control_review", "remote_control_test",
+      "chat_places", "chat_place_default", "ui_chat_reset_hours", "proposal_alert_hours"] },
+  { id: "tidy", name: "Long and idle chats", about: "Keeps chats cheap and tidy: clearing, closing and going on.",
+    keys: ["compaction_enabled", "compaction_threshold_tokens", "cleanup_finished_grace_minutes",
+      "cleanup_idle_hours", "stall_take_over_idle", "stall_verify_minutes"] },
+  { id: "auth", name: "Signing in", about: "Keeps others out: how long you stay signed in and when you are asked again.",
+    keys: ["auth_remember_device_days", "auth_idle_timeout_min", "auth_absolute_lifetime_h",
+      "auth_reauth_window_min", "auth_max_sessions_per_user", "auth_login_rate", "auth_mds_max_age_days",
+      "auth_trusted_proxies"] },
+  { id: "copies", name: "Safety copies", about: "So your data survives: what is copied, when, and how long it stays.",
+    keys: ["backup_time", "backup_keep", "backup_weekly_day", "restore_starts_paused", "db_wal_retention_days",
+      "db_wal_archive_max_mb", "db_wal_min_free_mb", "db_wal_max_mb", "db_wal_lag_alert_s",
+      "db_wal_alert_after_checks"] },
+  { id: "disk", name: "Disk and records", about: "So the disk doesn't fill: how long records stay and when you are warned.",
+    keys: ["log_retention_days", "log_retention_overrides", "picture_retention_days", "runner_runs_retention_days",
+      "host_disk_warn_gb", "host_disk_fail_gb"] },
+  { id: "sso", name: "Sign-in service", about: "Signing in through your own sign-in service. It is set up on the server.",
+    keys: ["auth_oidc_enabled", "auth_oidc_label", "auth_oidc_issuer", "auth_oidc_client_id",
+      "auth_oidc_client_secret", "auth_oidc_scopes", "auth_oidc_groups_claim", "auth_oidc_group_map",
+      "auth_oidc_backchannel_logout"] },
+  { id: "server", name: "Claude and server", about: "Set once: your plan, the folders AFClaude uses and what it was tried with.",
+    keys: ["claude_plan", "session_hours", "claude_config_mode", "owner_session_continuation",
+      "claude_transcript_retention_days", "working_root", "working_root_origin", "host_claude_tested_version"] },
+  { id: "limits", name: "Job time limits", about: "So a stuck job can't hang for ever: how long each background job may take.",
+    keys: [] },
 ];
 
 export function groupOf(setting: Described): string {
   if (setting.key.startsWith("runner_timeout_")) return "limits";
-  if (setting.key.startsWith("sprint_")) return "sprint";
-  return setting.section === "schedule" ? "budget" : setting.section;
+  const found = CATEGORIES.find((category) => category.keys.includes(setting.key));
+  if (found === undefined) throw new Error(`setting in no category: ${setting.key}`);
+  return found.id;
 }
 
-/** Each setting given in its group; a group with none is left out. */
+/** Each setting given in its category, in the category's order; a category with none is left out. */
 export function grouped(settings: readonly Setting[]): readonly Group[] {
-  const unknown = settings.filter((setting) => !GROUPS.some((group) => group.id === groupOf(setting)));
-  if (unknown.length > 0) throw new Error(`settings in no group: ${unknown.map((setting) => setting.key).join(", ")}`);
-  return GROUPS.map((group) => ({ ...group, settings: settings.filter((setting) => groupOf(setting) === group.id) }))
+  return CATEGORIES.map(({ id, name, about, keys }) => ({ id, name, about,
+    settings: settings.filter((setting) => groupOf(setting) === id)
+      .sort((one, other) => keys.indexOf(one.key) - keys.indexOf(other.key)) }))
     .filter((group) => group.settings.length > 0);
 }

@@ -55,7 +55,7 @@ Home, Projects, Priority, Chats, Decisions, Settings, and the dark switch. **Not
 ## Where chats run (D-455)
 
 A project's chats run on the server itself or in a space of their own (no other words for it on screen). Set-up asks
-which of the two this server offers and what a new project gets; General settings hold both. The choice stands in a
+which of the two this server offers and what a new project gets; Config holds both. The choice stands in a
 project's settings and on "New project", for owners only, and only with both offered; AFClaude's own project has none.
 Whoever writes to a chat on the server can reach the server: letting such a person in (People, invites) or moving a
 project there with such people in it is said first, by name, with the way out (cancel, or the project keeps or gets its
@@ -192,7 +192,7 @@ Decisions [New] [Fix typos]
 [Hours: the week in small bars   ][Colours: the project colours, slanted]
 [Server: solid, "All fine"       ][People: initials with their patches  ]
 [Account: a patch per protection ][History: today's changes as patches  ]
-[Prompts: lines, changed filled  ][General: squares, changed filled     ]
+[Prompts: lines, changed filled  ][Config: squares, changed filled      ]
 ```
 
 A tile opens into its page with "‹ Settings" beside the heading. At 1280 px an opened page has all eight names in one line
@@ -215,7 +215,7 @@ above it. A page the reader may not open has no tile; with one or two tiles left
 ## Colours (being built: D-510, D-511)
 
 **For:** giving every project and meaning its colour. The picker as it is, on its own page: things to colour, area, hue,
-sentence, checks. The animation slider from General comes last here: it is about looks too.
+sentence, checks. The animation slider from General (now Config) comes last here: it is about looks too.
 
 ## Server (Health and Server together)
 
@@ -287,14 +287,18 @@ Tuesday 16, 14³⁰
 - **Moves:** undoing, paint runs back from the new patch into the old. **Dropped:** both filter rows, name and time lines.
 - **Empty:** "Nothing changed yet." **Trouble:** changed again since: it says what undoing would lose, first.
 
-## General
+## Config
 
-**For:** finding one of the many settings.
+**For:** finding one of the many settings, the ones likely to be changed first (D-616). Called "General" before;
+its old address `/settings/general` leads to `/settings/config`.
 
-- **First:** a search, then "Changed by you" with each such setting and its control, "Reset all" beside its heading; then
-  the groups as tiles in the app's colour with a filled square per changed setting.
-- **Actions:** change a value; "Back to Automatic" (or to the default) beside a changed one. **Opens:** a group in place,
-  its reset at the end. Nothing follows the tiles (D-540).
+- **First:** a search, then "Changed by you" with each such setting and its control, "All back to default" beside its
+  heading; then the categories as names over a line, two abreast (three on a desktop), with a filled square per changed
+  setting. No cards (D-577). Order: Your usage, When it works, Using up your week, Your chats, Long and idle chats,
+  Signing in, Safety copies, Disk and records, Sign-in service, Claude and server, Job time limits.
+- **Actions:** change a value; "Back to Automatic" (or to the default) beside a changed one. **Opens:** a category in
+  place, its reset at the end. Nothing follows the categories (D-540). Which setting is where:
+  `views/generalModel.ts` (`CATEGORIES`).
 - **Search:** finds every setting, also one set on Hours or one that has no effect now: it says why and leads there.
 - **Dropped:** "Most used" (now on Hours), "Smallest budget worth starting" (D-541), default lines (tooltip), Animations
   (Colours), "AFClaude: On" (top bar).

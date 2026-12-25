@@ -210,7 +210,7 @@ Then fill a table of page x rule. Each cell: yes, no (say where), or not on this
 px, dark and light, and at vivid, minimal and off. Then fix every "no".
 
 Pages: Home, Projects, a project, Priority, Chats, Decisions, Settings (the board), Hours, Colours, Server, People,
-Account, Prompts, History, General, Sign in, Set up, every dialog and menu, the top bar and tab bar.
+Account, Prompts, History, Config, Sign in, Set up, every dialog and menu, the top bar and tab bar.
 
 1. Does each project's thing wear its project's colour (C2), and are status colours only status (C3, C4)?
 2. Is everything told by colour also told without it, and readable in dark and light (C5, C6)?

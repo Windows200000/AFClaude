@@ -12,7 +12,7 @@ import type { Screen, ScreenContext } from "./screen.ts";
 
 const ADDRESSES: Readonly<Record<Page, string>> = {
   home: "/", projects: "/queue", priority: "/priority", chats: "/chats", decisions: "/decisions",
-  settings: "/settings/general", hours: "/window", colors: "/settings/colours", people: "/people",
+  settings: "/settings/config", hours: "/window", colors: "/settings/colours", people: "/people",
   prompts: "/prompts", audit: "/audit", server: "/host",
 };
 

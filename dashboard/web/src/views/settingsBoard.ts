@@ -7,6 +7,7 @@ import type { Text } from "../glossary.ts";
 import { projectVars } from "../projectColor.ts";
 import { openOut, PageHead, type LinkTo } from "./shapes.ts";
 
+/** "general" is the page shown as Config. */
 export type TileName = "window" | "colors" | "host" | "people" | "account" | "audit" | "prompts" | "general";
 
 export interface BoardData {

@@ -20,23 +20,23 @@ const PACING: Choice = { key: "usage_model", is: "pacing" };
 const TOPUP: Choice = { key: "fillup_enabled", is: true };
 
 const FORECAST = need([PACING], "usage_model",
-  "Only the forecast uses it: choose “Forecast” under “How the week is judged”.");
+  "Only used when your use is guessed: choose “Guess your use” under “How your weekly limit is judged”.");
 const SIMPLE = need([{ key: "usage_model", is: "linear" }], "usage_model",
-  "Only the simple rule uses it: choose “Simple rule” under “How the week is judged”.");
-/** The forecast and the top-up both wait while you are active. */
-const WAITS = need([PACING, TOPUP], "usage_model", "With the simple rule only a top-up waits for you: choose "
-  + "“Forecast” under “How the week is judged”, or switch on “Top up a session before it ends”.");
-const FILLUP = need([TOPUP], "fillup_enabled", "The top-up is off: switch on “Top up a session before it ends”.");
+  "Only used with today's pace: choose “Go by today's pace” under “How your weekly limit is judged”.");
+/** Guessing your use and the one more go both wait while you are active. */
+const WAITS = need([PACING, TOPUP], "usage_model", "With today's pace only the one more go waits for you: choose "
+  + "“Guess your use” under “How your weekly limit is judged”, or switch on “One more go before the session end reset”.");
+const FILLUP = need([TOPUP], "fillup_enabled", "The one more go is off: switch on “One more go before the session end reset”.");
 const LAST_HOURS = need([{ key: "last_mile_hours", not: 0 }], "last_mile_hours",
-  "There are no last hours before the reset: set them on Hours to anything but 0.");
+  "There are no last hours before the weekly usage reset: set them on Hours to anything but 0.");
 const SHORTEN = need([{ key: "compaction_enabled", is: true }], "compaction_enabled",
-  "Long chats are not shortened: switch on “Shorten long chats”.");
+  "Long chats are not cleared: switch on “Clear long chats”.");
 const PAUSED = need([{ key: "automation_paused", is: true }], "automation_paused",
   "AFClaude is not paused: the reason is shown while it is.");
 const OWN_FOLDER = need([{ key: "claude_config_mode", is: "separate" }], "claude_config_mode",
   "AFClaude uses your own Claude folder: choose “Its own” under “Claude folder”.");
 const PROVIDER = need([{ key: "auth_oidc_enabled", is: true }], "auth_oidc_enabled",
-  "Sign-in with your provider is off: it is switched on at the server.");
+  "Sign-in through a sign-in service is off: it is switched on at the server.");
 
 const BOTH_PLACES = need([{ key: "chat_places", is: "both" }], "chat_places",
   "There is nothing to choose with one place set up: choose “Both” under “Where chats may run”.");

@@ -2,7 +2,6 @@
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "General becomes Config: new order, likely changes on top, full hints, no cards",
   "Colours becomes Personalisation; Personal colours with its warning as a popup",
   "Minimal animations: ordinary button effects, nothing from the paint theme",
   "A serious red warning for Go back in time",
