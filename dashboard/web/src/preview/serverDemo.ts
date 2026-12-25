@@ -1,17 +1,21 @@
 // The Server page over made-up data. Names, folders and versions are invented.
 import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { ServerPage, type ServerActions, type ServerData, type ServerLinks } from "../views/server.ts";
+import type { CheckName, CheckStatus, HealthFacts, Job } from "../views/healthModel.ts";
+import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
 import { MOVE_STEPS, type Copy, type Move, type Tier } from "../views/serverModel.ts";
 import { StepUpDialog } from "../views/stepUp.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 
 export const SERVER_STATES = [
-  { id: "normal", label: "all good" },
-  { id: "copying", label: "copy running" },
-  { id: "failing", label: "last copy failed" },
+  { id: "normal", label: "all fine" },
+  { id: "one", label: "one problem" },
+  { id: "several", label: "several problems" },
+  { id: "failing", label: "copies failing" },
+  { id: "stopped", label: "background work not running" },
+  { id: "recheck", label: "check again fails" },
   { id: "nocopy", label: "no copy yet" },
-  { id: "full", label: "almost no free space" },
+  { id: "copying", label: "copy running" },
   { id: "making", label: "move file being made" },
   { id: "ready", label: "move file ready" },
   { id: "moved", label: "moved away (locked)" },
@@ -20,26 +24,67 @@ export const SERVER_STATES = [
 ] as const;
 export type ServerDemoState = typeof SERVER_STATES[number]["id"];
 
+const MINUTE = 60_000;
 const GB = 1e9;
+const CHECK_NAMES: readonly CheckName[] = ["claude", "logged_in", "tmux", "bridge", "kit", "mcp", "disk",
+  "claude_version", "usage", "clock", "working_root", "claude_config"];
+/** name, minutes since it ran, minutes until the next (null: only when needed) */
+const JOBS: readonly (readonly [string, number, number | null])[] = [
+  ["window_start", 310, 530], ["dispatcher", 4, 6], ["watch", 1, 1], ["sampler", 9, 6], ["stall_scan", 1, 2],
+  ["phone_push", 95, null], ["backup", 400, 1040], ["wal_check", 1, 1], ["host_check", 25, 35],
+  ["quickview", 2, 1], ["prune_logs", 400, 1040],
+];
 
-export function serverSample(state: ServerDemoState, now: string): ServerData {
+export function healthFacts(state: ServerDemoState, now: string, timeZone: string): HealthFacts {
+  const at = (minutes: number): string => new Date(Date.parse(now) + minutes * MINUTE).toISOString();
+  const stopped = state === "stopped";
+  const failing = state === "failing";
+  const bad: Partial<Record<CheckName, CheckStatus>> = state === "one" ? { disk: "fail" }
+    : state === "several" ? { logged_in: "fail", usage: "skip", disk: "warn" } : {};
+  const jobs: Job[] = JOBS.map(([name, since, next]) => ({ name,
+    lastAt: at(stopped ? -since - 140 : -since), nextAt: next === null ? null : at(next),
+    fails: failing && name === "backup" ? 2 : 0 }));
+  const free = state === "one" ? 0.3 * GB : state === "several" ? 3.4 * GB : 14 * GB;
+  return {
+    now, timeZone,
+    checkedAt: at(stopped ? -165 : -25),
+    checks: CHECK_NAMES.map((name) => ({ name, status: bad[name] ?? "ok" })),
+    disks: [{ place: "data", freeBytes: free }, { place: "projects", freeBytes: free === 14 * GB ? 62 * GB : free }],
+    diskWarnBytes: 5 * GB,
+    diskFailBytes: GB,
+    heartbeatAt: stopped ? at(-140) : at(-0.2),
+    jobs,
+    backup: state === "nocopy" ? { at: null, verifiedAt: null, bytes: 0, kept: 0 }
+      : { at: at(failing ? -1840 : -420), verifiedAt: at(failing ? -1839 : -419), bytes: 62e6, kept: 14 },
+    backupProblem: failing ? { since: at(-400), failures: 2, cause: "other" } : null,
+    walProblem: failing ? { since: at(-420), failures: 5 } : null,
+    walCheckedAt: at(stopped ? -140 : -1),
+    databaseBytes: 112e6,
+  };
+}
+
+export function serverSample(state: ServerDemoState, now: string, timeZone: string): ServerData {
   if (state === "loading" || state === "failed") return { load: state };
   const ago = (hours: number): string => new Date(Date.parse(now) - hours * 3_600_000).toISOString();
   const copy = (hours: number, tier: Tier): Copy => ({ id: `copy-${hours}`, at: ago(hours), tier, bytes: 62e6 });
-  const failing = state === "failing" || state === "full";
-  const copies = state === "nocopy" ? [] : [copy(failing ? 31 : 7, "daily"), copy(52, "manual"), copy(55, "daily"),
-    copy(79, "daily"), copy(103, "weekly"), copy(127, "daily"), copy(271, "weekly")];
+  const failing = state === "failing";
+  const copies = state === "nocopy" ? [] : [copy(failing ? 31 : 7, "daily"), copy(52, "manual"), copy(103, "daily"),
+    copy(10 * 24, "weekly"), copy(17 * 24, "weekly"), copy(28 * 24, "weekly")];
   const move: Move = state === "making" ? { phase: "making", step: 2 }
     : state === "ready" ? { phase: "ready", bytes: 1.3 * GB, login: true, history: true } : { phase: "none" };
   return {
     load: "ok",
-    server: { name: "example-server", version: "1.4.2", projectsFolder: "/srv/example/projects",
-      dataFolder: "/srv/example/data", freeBytes: state === "full" ? 0.3 * GB : 14 * GB,
-      copiesBytes: copies.length * 62e6, problems: state === "full" ? ["The disk is almost full."] : [] },
+    facts: healthFacts(state, now, timeZone),
+    checking: false,
+    checkFailed: false,
+    name: "example-server",
+    version: "1.4.2",
+    projectsFolder: "/srv/example/projects",
+    dataFolder: "/srv/example/data",
     copies,
     copying: state === "copying",
-    failed: failing ? { at: ago(7), full: state === "full" } : null,
     historyFrom: state === "nocopy" ? null : ago(7 * 24),
+    gaps: failing ? [{ from: ago(30), to: now }] : state === "several" ? [{ from: ago(70), to: ago(52) }] : [],
     move,
     movedAt: state === "ready" ? ago(0.1) : state === "moved" ? ago(50) : null,
     repositories: ["garden-planner", "recipe-box"],
@@ -53,12 +98,13 @@ const LOST: readonly string[] = ["4 messages of yours and AFClaude's 3 replies",
 const CONFIRM: StepUpView = { passkey: true, pairs: [], pair: 0, provider: null, unsupported: false, busy: false,
   asking: false, error: null };
 
-/** How long each made-up job takes. */
-const STEP_MS = 1500;
+/** How long each made-up job takes; also the preview's check, so that its running state can be seen. */
+export const STEP_MS = 1500;
 
-export function ServerDemo(props: { readonly state: ServerDemoState; readonly now: string; readonly timeZone: string;
-  readonly links: ServerLinks }) {
-  const [data, setData] = useState<ServerData>(() => serverSample(props.state, props.now));
+export function ServerDemo(props: { readonly state: ServerDemoState; readonly now: string;
+  readonly timeZone: string }) {
+  const sample = (state: ServerDemoState): ServerData => serverSample(state, props.now, props.timeZone);
+  const [data, setData] = useState<ServerData>(() => sample(props.state));
   const [confirm, setConfirm] = useState<((yes: boolean) => void) | null>(null);
   const [said, setSaid] = useState(false);
   // the dialog the app would show before any write
@@ -71,12 +117,24 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
     setData((old) => old.load === "ok" ? next(old) : old);
   const moving = data.load === "ok" && data.move.phase === "making" ? data.move.step : null;
   const copying = data.load === "ok" && data.copying;
+  const checking = data.load === "ok" && data.checking;
   // a state chosen in "Show" stays as it is; only what was pressed goes on
   const [started, setStarted] = useState({ copy: false, move: false });
   useEffect(() => {
+    if (!checking) return undefined;
+    const timer = setTimeout(() => change((old) => props.state === "recheck"
+      ? { ...old, checking: false, checkFailed: true }
+      : { ...old, checking: false, facts: { ...old.facts, checkedAt: old.facts.now } }), STEP_MS);
+    return () => clearTimeout(timer);
+  }, [checking]);
+  useEffect(() => {
     if (!copying || !started.copy) return undefined;
-    const timer = setTimeout(() => change((old) => ({ ...old, copying: false, failed: null,
-      copies: [{ id: "new", at: props.now, tier: "manual", bytes: 62e6 }, ...old.copies] })), 2 * STEP_MS);
+    const timer = setTimeout(() => change((old) => ({ ...old, copying: false,
+      gaps: old.gaps.map((gap) => ({ ...gap, to: gap.to === props.now ? new Date(Date.parse(props.now) - MINUTE).toISOString() : gap.to })),
+      facts: { ...old.facts, backupProblem: null, walProblem: null,
+        backup: { at: props.now, verifiedAt: props.now, bytes: 62e6, kept: old.facts.backup.kept + 1 } },
+      copies: [{ id: `new-${old.copies.length}`, at: props.now, tier: "manual", bytes: 62e6 }, ...old.copies],
+      historyFrom: old.historyFrom ?? new Date(Date.parse(props.now) - MINUTE).toISOString() })), 2 * STEP_MS);
     return () => clearTimeout(timer);
   }, [copying, started.copy]);
   useEffect(() => {
@@ -89,6 +147,7 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
   }, [moving, started.move]);
   const [chosen, setChosen] = useState({ login: true, history: true });
   const actions: ServerActions = {
+    check: () => change((old) => ({ ...old, checking: true, checkFailed: false })),
     copyNow: () => void stepUp().then((yes) => {
       if (!yes) return;
       setStarted((old) => ({ ...old, copy: true }));
@@ -103,10 +162,10 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
       change((old) => ({ ...old, move: { phase: "making", step: 0 } }));
     }),
     download: () => void stepUp().then(setSaid),
-    reload: () => setData(serverSample("normal", props.now)),
+    reload: () => setData(sample("normal")),
   };
   return h(Fragment, null, [
-    h(ServerPage, { data, actions, links: props.links, clock: { now: props.now, timeZone: props.timeZone } }),
+    h(ServerPage, { data, actions }),
     said ? h("p", { className: "sv-muted", role: "status" }, "The preview has no file to download.") : null,
     confirm === null ? null : h(StepUpDialog, { view: CONFIRM, name: "alex", actions: {
       passkey: () => answer(true), choosePair: () => {}, factors: () => answer(true), provider: () => answer(true),

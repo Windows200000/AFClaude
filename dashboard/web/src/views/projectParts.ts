@@ -1,9 +1,9 @@
 // What the Projects list and a project's page share: how a project stands in a few words, and its plan as a
 // block's step marks.
-import { formatEta } from "../format.ts";
-import type { Step } from "./shapes.ts";
-import type { Phase } from "./types.ts";
-import { progress, stateOf, type ProjectInfo, type ProjectState } from "./projectTypes.ts";
+import { formatEta, formatWhen } from "../format.ts";
+import type { Step, StepState } from "./shapes.ts";
+import type { Phase, PhaseState } from "./types.ts";
+import { nextFinish, progress, stateOf, type ProjectInfo, type ProjectState, type ProjectsData } from "./projectTypes.ts";
 
 export const STATE_TIPS: Readonly<Record<ProjectState, string>> = {
   working: "It is being worked on right now.",
@@ -13,12 +13,20 @@ export const STATE_TIPS: Readonly<Record<ProjectState, string>> = {
   idle: "All that was asked is done. Write to it to give it work.",
 };
 
-/** A finishing phase counts as done (D-395); one begun and not done is half. */
+const STEP_STATES: Readonly<Record<PhaseState, StepState>> = {
+  done: "done", finishing: "finishing", doing: "doing", blocked: "blocked", pending: "open",
+};
+
 export function steps(phases: readonly Phase[], named: boolean): readonly Step[] {
-  return phases.map((phase) => ({
-    state: phase.state === "done" || phase.state === "finishing" ? "done" : phase.state === "pending" ? "open" : "half",
-    ...(named ? { name: phase.name } : {}),
-  }));
+  return phases.map((phase) => ({ state: STEP_STATES[phase.state], ...(named ? { name: phase.name } : {}) }));
+}
+
+/** "Sharing tomorrow", "Printing 25 Mar": which step ends next and when; null without an estimate. */
+export function nextText(phases: readonly Phase[], data: Pick<ProjectsData, "now" | "timeZone">): string | null {
+  const next = nextFinish(phases);
+  if (next === null) return null;
+  const at = new Date(Date.parse(data.now) + next.etaMs).toISOString();
+  return `${next.phase.name} ${formatWhen(at, data.now, data.timeZone).day}`;
 }
 
 /** "Working on Reminders, ~1d": the step in hand and about how long it still takes. */

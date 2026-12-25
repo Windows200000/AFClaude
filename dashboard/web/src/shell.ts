@@ -160,7 +160,7 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
     control: canPause,
     className: "automation",
     children: canPause
-      ? h(StateButton, { tone: look.level, word: look.word, paused: state.paused, className: look.pill,
+      ? h(StateButton, { tone: look.level, word: look.word, className: look.pill,
         label: `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
         onClick: () => props.onTogglePause?.() })
       : h("span", { className: `${look.pill} pill--static` }, h("span", { className: "automation-label" }, look.word)),
@@ -278,9 +278,8 @@ function pageOf(view: ViewName, role: Role | null, views: Views): ComponentChild
     case "prompts": return views.prompts;
     case "audit": return views.audit;
     case "decisions": return views.decisions;
-    // until one page does both: health under server, stopped over running
-    case "host": return views.health === undefined ? views.server
-      : [h("div", { key: "health" }, views.health), h("div", { key: "server" }, views.server)];
+    case "host": return views.server;
+    // until one page does both: stopped over running
     case "chats": {
       const stopped = mayStopped(role) ? views.stalled : undefined;
       return views.chats ?? (stopped === undefined ? views.driven
@@ -354,7 +353,6 @@ export interface ShellProps {
   readonly decisions?: ComponentChildren;
   readonly hours?: ComponentChildren;
   readonly stalled?: ComponentChildren;
-  readonly health?: ComponentChildren;
   readonly prompts?: ComponentChildren;
   readonly driven?: ComponentChildren;
   readonly audit?: ComponentChildren;

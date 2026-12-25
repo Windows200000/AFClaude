@@ -8,6 +8,7 @@
 // `shades`). A clash warns and never locks.
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { painting } from "./flow.ts";
 import {
   adjustedL, CHECKS, DEFAULT_CHECKS, STATUS_COLORS, BACKGROUNDS, TEXT_CONTRAST, hexToLch, hexToRgb, judge, lchToRgb,
   maxChroma, rgbToHex, sample, samples, shown, suggest, toByte, type CheckId, type FixedColor, type Judge,
@@ -366,7 +367,7 @@ function ahead(from: number, key: string, rules: Judge, busy: () => boolean): ()
   let step = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const next = (): void => {
-    // a finger's frames come first
+    // a finger's frames come first, and the paint's
     if (busy()) {
       timer = setTimeout(next, AHEAD_WAIT_MS);
       return;
@@ -722,7 +723,7 @@ export function ColorPicker(props: ColorPickerProps) {
     if (element !== null && !sliding.current) element.value = String(Math.round(position.h) % 360);
   }, [position.h]);
   useEffect(() => (typeof canvas.current?.getContext === "function" ? ahead(hue, rulesKey, rules,
-    () => dragging.current || sliding.current) : undefined),
+    () => dragging.current || sliding.current || painting()) : undefined),
     [rulesKey]);
 
   /** The most similar colour of a spot, in words. */

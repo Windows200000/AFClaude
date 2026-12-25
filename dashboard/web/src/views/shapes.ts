@@ -30,7 +30,7 @@ export interface LinkTo {
 
 const NEW_TAB = { target: "_blank", rel: "noopener noreferrer" } as const;
 
-export type StepState = "done" | "half" | "open";
+export type StepState = "done" | "finishing" | "doing" | "blocked" | "open";
 export interface Step {
   readonly state: StepState;
   /** Named under the bar in a large block on a wide screen. */
@@ -40,14 +40,25 @@ export interface Step {
 export type Tone = "wait" | "error" | "ok" | "warn";
 export type Look = "full" | "drained" | "unchosen";
 
-/** One bar per step: full = done, half = begun, edge = open. */
-export function StepMarks(props: { readonly steps: readonly Step[] }) {
-  const done = props.steps.filter((step) => step.state === "done").length;
-  return h("span", { className: "steps", role: "img", "aria-label": `${done} of ${props.steps.length} steps done` },
-    props.steps.map((step, at) => h("span", { key: at, className: "step" }, [
-      h("i", { className: `step-bar step-bar--${step.state}` }),
-      step.name === undefined ? null : h("span", { className: "step-name" }, step.name),
-    ])));
+const STEP_WORDS: Readonly<Record<StepState, string>> = {
+  done: "done", finishing: "nearly done", doing: "being worked on", blocked: "stuck", open: "not started",
+};
+
+/** One bar per step in the colour of its status, never by colour alone: full = done (green) or nearly done
+ * (blue), half = being worked on, barred = stuck, edge = not started. `after` stands behind the bars: the
+ * count and what comes next. */
+export function StepMarks(props: { readonly steps: readonly Step[]; readonly after?: ComponentChildren }) {
+  const done = props.steps.filter((step) => step.state === "done" || step.state === "finishing").length;
+  const label = `${done} of ${props.steps.length} steps done: ${props.steps.map((step, at) =>
+    `${step.name ?? `step ${at + 1}`} ${STEP_WORDS[step.state]}`).join(", ")}`;
+  return h("span", { className: "steps-row" }, [
+    h("span", { key: "bars", className: "steps", role: "img", "aria-label": label },
+      props.steps.map((step, at) => h("span", { key: at, className: "step" }, [
+        h("i", { className: `step-bar step-bar--${step.state}` }),
+        step.name === undefined ? null : h("span", { className: "step-name" }, step.name),
+      ]))),
+    props.after === undefined ? null : h("span", { key: "after", className: "steps-after" }, props.after),
+  ]);
 }
 
 /** The one state that matters now: a solid patch of its status colour with its word. */
@@ -89,6 +100,8 @@ export interface BlockProps {
   /** One line under the name. */
   readonly line?: ComponentChildren;
   readonly steps?: readonly Step[];
+  /** Behind the step marks: how many are done, what comes next. */
+  readonly stepsAfter?: ComponentChildren;
   /** The bottom row: something at its left, the buttons at its right. */
   readonly foot?: ComponentChildren;
   readonly buttons?: ComponentChildren;
@@ -136,7 +149,7 @@ export function Block(props: BlockProps) {
     ]),
     props.line === undefined ? null : h("span", { key: "line", className: "block-line" }, props.line),
     props.steps === undefined || props.steps.length === 0 ? null
-      : h(StepMarks, { key: "steps", steps: props.steps }),
+      : h(StepMarks, { key: "steps", steps: props.steps, after: props.stepsAfter }),
     props.foot === undefined && props.buttons === undefined ? null : h("span", { key: "foot", className: "block-foot" }, [
       h("span", { className: "block-foot-text" }, props.foot),
       h("span", { className: "block-buttons" }, props.buttons),

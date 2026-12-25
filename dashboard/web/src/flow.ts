@@ -535,6 +535,11 @@ function onClick(event: Event): void {
   }
 }
 
+/** Whether paint is under way somewhere. Its frames are worked on the main thread: work that can wait does, or
+ * the paint stands still meanwhile. */
+export const painting = (): boolean => typeof document !== "undefined" && typeof document.getAnimations === "function"
+  && document.getAnimations().some((one) => one.id === "flow" && one.playState === "running");
+
 /** Called by the two browser entry points, after installMotion. */
 export function installFlow(): void {
   document.addEventListener("pointerdown", onDown, true);

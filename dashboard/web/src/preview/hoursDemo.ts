@@ -1,7 +1,7 @@
 // The Hours page over made-up data: the actions change it here, and each can be taken back.
 import { h } from "preact";
 import { useState } from "preact/hooks";
-import { Hours, type HoursActions, type HoursData } from "../views/hours.ts";
+import { Hours, type Amount, type HoursActions, type HoursData } from "../views/hours.ts";
 import { DAYS, DEFAULT_WEEK, everyDay, type Span, type Usual, type Week } from "../views/hoursModel.ts";
 
 export const HOURS_STATES = [
@@ -29,6 +29,16 @@ const MANY: Week = {
   sun: { start: 20 * HOUR, n: 1 },
 };
 
+const FIGURES: HoursData["figures"] = {
+  kept: 13, lastHours: 9,
+  session: "A full session has cost 11 to 15% of your week lately.",
+  miss: "Over the last 8 weeks the forecast was off by 6% of a week on average.",
+};
+const PAST: HoursData["past"] = {
+  sat: "Last Saturday: worked until 07, two steps of Garden planner done.",
+  sun: "Last Sunday: did not start, your week had no room for a full session.",
+};
+
 export const FAILED = "Not saved: the server did not answer. Your hours are as before. Try again in a moment.";
 
 export interface HeldHours {
@@ -38,11 +48,13 @@ export interface HeldHours {
 
 export function hoursSample(state: HoursState, now: string, timeZone: string, paused: boolean): HoursData {
   const week = state === "empty" ? everyDay(null) : state === "many" ? MANY : state === "normal" ? MIXED : DEFAULT_WEEK;
-  return { now, timeZone, week, usual: USUAL, paused, problem: null, done: null };
+  return { now, timeZone, week, usual: USUAL, paused, kept: "auto", lastHours: "auto", figures: FIGURES,
+    past: state === "empty" ? {} : PAST, problem: null, done: null };
 }
 
 export type HoursAction =
   | { readonly kind: "set"; readonly week: Week; readonly what: string }
+  | { readonly kind: "keep"; readonly key: "kept" | "lastHours"; readonly value: Amount }
   | { readonly kind: "zone"; readonly timeZone: string }
   | { readonly kind: "undo" }
   | { readonly kind: "dismiss" };
@@ -52,6 +64,9 @@ export function applyHours(held: HeldHours, action: HoursAction, fails = false):
   if (action.kind === "dismiss") return { ...held, data: { ...held.data, problem: null } };
   if (fails) return { ...held, data: { ...held.data, problem: FAILED, done: null } };
   const data = { ...held.data, problem: null, done: null };
+  if (action.kind === "keep") {
+    return { data: { ...data, [action.key]: action.value, done: "Changed." }, before: data };
+  }
   return action.kind === "set" ? { data: { ...data, week: action.week, done: action.what }, before: data }
     : { data: { ...data, timeZone: action.timeZone, done: `Times are now in ${action.timeZone}.` }, before: data };
 }
@@ -64,6 +79,7 @@ export function HoursDemo(props: { readonly state: HoursState; readonly now: str
     setHeld((current) => applyHours(current, action, props.state === "wrong"));
   const actions: HoursActions = {
     set: (week, what) => act({ kind: "set", week, what }),
+    keep: (key, value) => act({ kind: "keep", key, value }),
     zone: (timeZone) => act({ kind: "zone", timeZone }),
     undo: () => act({ kind: "undo" }),
     dismiss: () => act({ kind: "dismiss" }),

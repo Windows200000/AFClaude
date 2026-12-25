@@ -1,5 +1,6 @@
-// The Server page's data (F10, F13, design §11): the server AFClaude runs on, the safety copies, going back
-// to an earlier moment and moving to another server. The checks themselves live on the Health page.
+// The Server page's data (F10, F13, design §11): the server AFClaude runs on and how it stands, the safety
+// copies, going back to an earlier moment and moving to another server.
+import type { HealthFacts } from "./healthModel.ts";
 
 export type Tier = "daily" | "weekly" | "manual";
 
@@ -8,17 +9,6 @@ export interface Copy {
   readonly at: string;
   readonly tier: Tier;
   readonly bytes: number;
-}
-
-export interface Server {
-  readonly name: string;
-  readonly version: string;
-  readonly projectsFolder: string;
-  readonly dataFolder: string;
-  readonly freeBytes: number;
-  readonly copiesBytes: number;
-  /** What fails on this server, in plain words; the Health page says more. */
-  readonly problems: readonly string[];
 }
 
 export interface MoveChoices {
@@ -40,15 +30,28 @@ export type Move =
   | { readonly phase: "making"; /** Index into MOVE_STEPS. */ readonly step: number }
   | { readonly phase: "ready"; readonly bytes: number; readonly login: boolean; readonly history: boolean };
 
+/** A time nothing was copied (the copies failed), so it can't be gone back to. */
+export interface Gap {
+  readonly from: string;
+  readonly to: string;
+}
+
 export interface ServerState {
-  readonly server: Server;
+  readonly facts: HealthFacts;
+  /** The checks are running again. */
+  readonly checking: boolean;
+  /** The last "Check again" did not finish. */
+  readonly checkFailed: boolean;
+  readonly name: string;
+  readonly version: string;
+  readonly projectsFolder: string;
+  readonly dataFolder: string;
   readonly copies: readonly Copy[];
   /** A copy is being made right now. */
   readonly copying: boolean;
-  /** Set while the latest attempt failed; `full`: the disk had no room. */
-  readonly failed: { readonly at: string; readonly full: boolean } | null;
   /** The earliest moment one can go back to (db_wal_retention_days); null: there is no history yet. */
   readonly historyFrom: string | null;
+  readonly gaps: readonly Gap[];
   readonly move: Move;
   /** Set once AFClaude has moved away: this server is locked (D-379). */
   readonly movedAt: string | null;
@@ -57,14 +60,97 @@ export interface ServerState {
   readonly claudeVersion: string;
 }
 
-/** How many copies show before the rest is folded away. */
-export const NEWEST_SHOWN = 3;
+// ---- the bar of copies -------------------------------------------------------
+// Positions run from 0 (the oldest copy) to 1 (now). The kept history, where every moment can be gone back
+// to, has the right part; the single copies older than it have the left, where the knob rests on a copy.
 
-export const TIER_WORDS: Readonly<Record<Tier, string>> = { daily: "Daily", weekly: "Weekly", manual: "By hand" };
+/** How much of the bar the older copies get, where there are any. */
+const OLDER_SHARE = 0.35;
+/** One press of an arrow key inside the history. */
+export const KEY_STEP_MS = 30 * 60_000;
 
-export function newestCopies(copies: readonly Copy[]): { shown: Copy[]; rest: Copy[] } {
-  const sorted = [...copies].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  return { shown: sorted.slice(0, NEWEST_SHOWN), rest: sorted.slice(NEWEST_SHOWN) };
+export interface Bar {
+  readonly oldest: number;
+  readonly from: number;
+  readonly now: number;
+  readonly split: number;
+  /** The single copies older than the history, oldest first. */
+  readonly older: readonly Copy[];
+  readonly gaps: readonly { readonly from: number; readonly to: number }[];
+}
+
+/** null: there is nothing to go back to. */
+export function barOf(copies: readonly Copy[], historyFrom: string | null, gaps: readonly Gap[],
+  now: string): Bar | null {
+  if (historyFrom === null) return null;
+  const from = Date.parse(historyFrom);
+  const older = copies.filter((copy) => Date.parse(copy.at) < from).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const first = older[0];
+  return { from, now: Date.parse(now), older, split: first === undefined ? 0 : OLDER_SHARE,
+    oldest: first === undefined ? from : Date.parse(first.at),
+    gaps: gaps.map((gap) => ({ from: Date.parse(gap.from), to: Date.parse(gap.to) })) };
+}
+
+export function positionOf(bar: Bar, at: number): number {
+  if (at >= bar.from) return bar.split + (1 - bar.split) * Math.min(1, (at - bar.from) / Math.max(1, bar.now - bar.from));
+  return bar.split * Math.max(0, (at - bar.oldest) / Math.max(1, bar.from - bar.oldest));
+}
+
+/** Out of a gap, to its nearer usable end. */
+function usable(bar: Bar, at: number): number {
+  const gap = bar.gaps.find((one) => at > one.from && at < one.to);
+  if (gap === undefined) return at;
+  return gap.to >= bar.now || at - gap.from <= gap.to - at ? gap.from : gap.to;
+}
+
+/** The moment at a place of the bar, to the minute. */
+export function momentAt(bar: Bar, position: number): number {
+  if (position >= 1) return bar.now;
+  if (position >= bar.split || bar.older.length === 0) {
+    const share = Math.max(0, position - bar.split) / (1 - bar.split);
+    return usable(bar, Math.floor((bar.from + share * (bar.now - bar.from)) / 60_000) * 60_000);
+  }
+  const places = [...bar.older.map((copy) => Date.parse(copy.at)), bar.from];
+  const far = (at: number): number => Math.abs(positionOf(bar, at) - position);
+  return places.reduce((best, at) => far(at) < far(best) ? at : best);
+}
+
+/** One step earlier (-1) or later (1) from a moment: half an hour in the history, a copy before it. */
+export function stepFrom(bar: Bar, at: number, way: -1 | 1, times = 1): number {
+  let now = at;
+  for (let i = 0; i < times; i++) {
+    const copies = bar.older.map((copy) => Date.parse(copy.at));
+    if (way === -1 && now <= bar.from) now = [...copies].reverse().find((copy) => copy < now) ?? now;
+    else if (way === 1 && now < bar.from) now = copies.find((copy) => copy > now) ?? bar.from;
+    else {
+      const next = Math.min(bar.now, Math.max(bar.from, now + way * KEY_STEP_MS));
+      const gap = bar.gaps.find((one) => next > one.from && next < one.to);
+      now = gap === undefined ? next : way === 1 ? Math.min(bar.now, gap.to) : gap.from;
+    }
+  }
+  return now;
+}
+
+/** The copy the moment is, when it is older than the history: that one is restored as a whole. */
+export const copyAt = (bar: Bar, at: number): Copy | null =>
+  at >= bar.from ? null : bar.older.find((copy) => Date.parse(copy.at) === at) ?? null;
+
+/** "4 weeks", "7 days", "5 hours". */
+export function spanWords(ms: number): string {
+  const hours = Math.max(1, Math.round(ms / 3_600_000));
+  const [count, unit] = hours < 48 ? [hours, "hour"] : hours < 14 * 24 ? [Math.round(hours / 24), "day"]
+    : [Math.round(hours / 168), "week"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+/** "Tuesday 16" (with the month when it is not the one of `now`), and the clock's two parts. */
+export function momentWords(at: number, timeZone: string, now = at): { day: string; hour: string; minutes: string } {
+  const read = (moment: number) => Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long",
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(moment)).map((part) => [part.type, part.value]));
+  const parts = read(at);
+  const month = parts["month"] === read(now)["month"] ? "" : ` ${parts["month"]}`;
+  return { day: `${parts["weekday"]} ${parts["day"]}${month}`, hour: parts["hour"]!, minutes: parts["minute"]! };
 }
 
 /** Why the password can't be used, or null. */
@@ -74,29 +160,8 @@ export function passwordProblem(password: string, again: string, least: number):
   return null;
 }
 
-/** "2026-03-10T14:05": the wall-clock time a time zone shows, as a date and time field takes it. */
-export function wallClock(at: string, timeZone: string): string {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit",
-    day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(at))
-    .map((part) => [part.type, part.value]));
-  return `${parts["year"]}-${parts["month"]}-${parts["day"]}T${parts["hour"]}:${parts["minute"]}`;
-}
-
-/** The other way round; null for no time. An hour a clock change skips reads as the one after it. */
-export function fromWallClock(value: string, timeZone: string): string | null {
-  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) return null;
-  const asUtc = Date.parse(`${value}:00Z`);
-  if (Number.isNaN(asUtc)) return null;
-  const offset = (at: number): number => Date.parse(`${wallClock(new Date(at).toISOString(), timeZone)}:00Z`) - at;
-  return new Date(asUtc - offset(asUtc - offset(asUtc))).toISOString();
-}
-
-/** A moment can be gone back to when the history reaches it and it has passed. */
-export function inHistory(at: string | null, from: string | null, now: string): boolean {
-  return at !== null && from !== null && Date.parse(at) >= Date.parse(from) && Date.parse(at) <= Date.parse(now);
-}
-
 /** The commands run on the server itself, with AFClaude's services stopped (design §11.1, §11.4). */
 export const rollbackCommand = (at: string, dryRun: boolean): string =>
   `python3 backup.py rollback --at "${at.replace(/\.\d{3}Z$/, "Z")}"${dryRun ? " --dry-run" : ""}`;
+export const restoreCommand = (copy: string): string => `python3 backup.py restore ${copy} --into restored-data`;
 export const UNLOCK_COMMAND = "python3 backup.py unfence --new-server-not-running";

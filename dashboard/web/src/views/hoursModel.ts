@@ -112,6 +112,25 @@ export function busyOverlap(week: Week, usual: Usual, day: Day): number {
     + usual[other].reduce((part, busy) => part + overlap(window, inWeek(other, busy)), 0), 0);
 }
 
+/** 22 or 22³⁰: minutes only when they aren't :00, small and raised (design S6). */
+export const short = (minutes: number): string => {
+  const [hour, minute] = clock(minutes).split(":") as [string, string];
+  return minute === "00" ? hour : `${hour}${[...minute].map((digit) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[Number(digit)]).join("")}`;
+};
+
+/** The minutes the week's field shows, from a day's midnight on. It holds every window with room to drag and at
+ * least a day; it only ever grows (`shown`), so that the scale does not jump under a finger. */
+export function axisFor(week: Week, shown?: Span): Span {
+  const all = DAYS.flatMap((day) => week[day] ?? []);
+  const room = 3 * 60;
+  let from = Math.max(0, Math.min(18 * 60, ...all.map((hours) => Math.floor(hours.start / room) * room - room)));
+  let to = Math.max(36 * 60, ...all.map((hours) => Math.ceil(endOf(hours) / room) * room + room));
+  to = Math.min(to, 44 * 60);
+  if (shown !== undefined) [from, to] = [Math.min(from, shown[0]), Math.max(to, shown[1])];
+  if (to - from < DAY_MINUTES) from = Math.max(0, to - DAY_MINUTES);
+  return [from, to];
+}
+
 /** A choice the page advises against (D-479): from an hour of it on. */
 export const UNADVISED_MINUTES = 60;
 
@@ -156,3 +175,70 @@ export function nextStart(week: Week, at: string, timeZone: string): Start | nul
 /** "today", "tomorrow" or the weekday. */
 export const dayWord = (start: Start): string =>
   start.in === 0 ? "today" : start.in === 1 ? "tomorrow" : DAY_NAMES[start.day];
+
+const NUMBERS = ["no", "one", "two", "three", "four"];
+
+/** "Monday", "Mon, Tue", "Every day"; today is "Tonight" or "Today". */
+export function who(days: readonly Day[], today: Day, hours: DayHours | null): string {
+  if (days.length === 7) return "Every day";
+  if (days.length > 1) return days.map(shortDay).join(", ");
+  const day = days[0]!;
+  return day !== today ? DAY_NAMES[day] : hours !== null && hours.start >= 17 * 60 ? "Tonight" : "Today";
+}
+
+export interface Sentence {
+  readonly text: string;
+  /** Not recommended (D-479): the sentence says why. */
+  readonly warn: boolean;
+}
+
+/** What the chosen days' hours mean, in one sentence that changes with the finger. */
+export function sentence(week: Week, usual: Usual | null, days: readonly Day[], day: Day, today: Day): Sentence {
+  if (DAYS.every((other) => week[other] === null)) {
+    return { text: "AFClaude only works when you press Run.", warn: false };
+  }
+  const hours = week[day];
+  const name = who(days, today, hours);
+  if (hours === null) return { text: `${name}: off. AFClaude doesn't start by itself then.`, warn: false };
+  const end = endOf(hours);
+  const words = `${name} from ${short(hours.start)}, ${NUMBERS[hours.n]} session${hours.n === 1 ? "" : "s"}`;
+  if (usual === null) return { text: `${words}, until ${short(end)}.`, warn: false };
+  const busy = days.filter((other) => busyOverlap(week, usual, other) >= UNADVISED_MINUTES);
+  if (busy.length > 0) {
+    return { warn: true, text: `${words}, until ${short(end)}. Not advised: you usually use Claude then${
+      days.length > 1 ? ` (${busy.map(shortDay).join(", ")})` : ""}, so it waits for you and you share the limits.` };
+  }
+  const morning = usual[nextDay(day)][0];
+  const before = end > DAY_MINUTES && morning !== undefined && end - DAY_MINUTES <= morning[0] + UNADVISED_MINUTES;
+  return { warn: false, text: `${words}, ${before ? "done before you usually start" : `until ${short(end)}, clear of your usual hours`}.` };
+}
+
+export interface Suggestion {
+  readonly days: readonly Day[];
+  readonly hours: DayHours;
+  /** Minutes later (negative: earlier) than now. */
+  readonly by: number;
+}
+
+/** A small move that takes a window out of the owner's usual hours (D-035), the worst one first; null: none. */
+export function suggestion(week: Week, usual: Usual): Suggestion | null {
+  const busy = (of: Week, day: Day): number => busyOverlap(of, usual, day);
+  const worst = DAYS.filter((day) => busy(week, day) >= UNADVISED_MINUTES)
+    .sort((a, b) => busy(week, b) - busy(week, a));
+  for (const day of worst) {
+    const hours = week[day]!;
+    const days = daysFor(week, day, "same").filter((other) => busy(week, other) >= UNADVISED_MINUTES);
+    for (let step = 1; step <= 8; step++) {
+      for (const by of [-step * STEP, step * STEP]) {
+        const start = hours.start + by;
+        if (start < 0 || start > DAY_MINUTES - STEP) continue;
+        const moved = { start, n: hours.n };
+        const result = change(week, days, moved);
+        if ("week" in result && days.every((other) => busy(result.week, other) < UNADVISED_MINUTES)) {
+          return { days, hours: moved, by };
+        }
+      }
+    }
+  }
+  return null;
+}

@@ -72,6 +72,8 @@ export interface Paint {
 export const STEP_MS = 1000 / 60;
 /** Round the button, so that a border the fill also covers is covered. */
 const OVER = 5;
+/** How much faster than on average a movement starts; it ends at a creep. */
+const SLOWING = 1.5;
 /** How softly two tongues run into each other. */
 const SOFT = 3.5;
 
@@ -214,6 +216,68 @@ function nearest(tongues: readonly Tongue[], v: number): number {
 /** The tongue that heads for the middle. */
 const leading = (of: Liquid, tongues: readonly Tongue[]): number => nearest(tongues, of.middle.v);
 
+/** How far into the button the paint can be seen along each way across it: from where to where, and whether the
+ * area grows with the square of that (from a spot). */
+function room(of: Liquid): { readonly v: number; readonly lo: number; readonly hi: number }[] {
+  const { size: { w, h }, round } = of;
+  // every second place is enough for a share
+  return of.across.filter((_, at) => at % 2 === 0).map((v) => {
+    if (round === undefined) {
+      const upright = of.origin === "top" || of.origin === "bottom";
+      return { v, lo: 0, hi: v >= 0 && v <= (upright ? w : h) ? upright ? h : w : 0 };
+    }
+    const angle = round.from + v / round.radius;
+    let lo = 0;
+    let hi = of.length;
+    for (const [at, ray, size] of [[round.x, Math.cos(angle), w], [round.y, Math.sin(angle), h]] as const) {
+      if (Math.abs(ray) < 1e-9) {
+        if (at < 0 || at > size) hi = 0;
+        continue;
+      }
+      const [near, far] = [-at / ray, (size - at) / ray].sort((a, b) => a - b) as [number, number];
+      lo = Math.max(lo, near);
+      hi = Math.min(hi, far);
+    }
+    return { v, lo, hi: Math.max(lo, hi) };
+  });
+}
+
+/** How much of the button is under the paint, in no particular unit. */
+function share(of: Liquid, places: ReturnType<typeof room>, paint: Paint): number {
+  let sum = 0;
+  for (const { v, lo, hi } of places) {
+    if (hi <= lo) continue;
+    const front = clamp(edge(of.reach, of.front, paint.front, v, 1), lo, hi);
+    const back = clamp(edge(of.reach, of.back, paint.back, v, -1), lo, hi);
+    if (front > back) sum += of.round === undefined ? front - back : (front * front - back * back) / 2;
+  }
+  return sum;
+}
+
+/** The same way at an even gait (the owner sees a freeze where the paint as seen stands still): what changes on
+ * the button, however the tongues push and hesitate, goes on from the first step to the last and only slows at
+ * the end. Dead stretches, past the button's edge or with tongues resting together, are passed over. */
+function gait(of: Liquid, way: readonly Paint[]): Paint[] {
+  const places = room(of);
+  const shares = way.map((paint) => share(of, places, paint));
+  const done = [0];
+  for (let at = 1; at < way.length; at += 1) done.push(done[at - 1]! + Math.abs(shares[at]! - shares[at - 1]!));
+  const last = way.length - 1;
+  const all = done[last]!;
+  if (all === 0) return [...way];
+  let at = 0;
+  return way.map((paint, step) => {
+    if (step === 0 || step === last) return paint;
+    const goal = all * (1 - (1 - step / last) ** SLOWING);
+    while (at < last - 1 && done[at + 1]! < goal) at += 1;
+    const span = done[at + 1]! - done[at]!;
+    const part = span === 0 ? 1 : clamp((goal - done[at]!) / span, 0, 1);
+    const between = (key: "front" | "back"): number[] =>
+      way[at]![key].map((value, tongue) => value + (way[at + 1]![key][tongue]! - value) * part);
+    return { front: between("front"), back: between("back") };
+  });
+}
+
 /** The paint's way from `from` to `to`, one state per step: every tongue goes on from where it is. */
 export function flowWay(of: Liquid, from: Paint, to: Paint, ms: number, seed: number): Paint[] {
   const random = dice(seed);
@@ -221,12 +285,12 @@ export function flowWay(of: Liquid, from: Paint, to: Paint, ms: number, seed: nu
   const front = paces(of.front.length, random, lead, to.front[lead]! < from.front[lead]!);
   const back = paces(of.back.length, random, leading(of, of.back));
   const steps = Math.max(2, Math.round(ms / STEP_MS));
-  return [...Array(steps + 1).keys()].map((step) => {
+  return gait(of, [...Array(steps + 1).keys()].map((step) => {
     const x = step / steps;
     const move = (a: readonly number[], b: readonly number[], pace: readonly ((x: number) => number)[]) =>
       a.map((value, at) => x >= 1 ? b[at]! : value + (b[at]! - value) * pace[at]!(x));
     return { front: move(from.front, to.front, front), back: move(from.back, to.back, back) };
-  });
+  }));
 }
 
 /** Over the button and back where it came from, in one movement: each tongue turns round in its own time, slowing
@@ -239,7 +303,7 @@ export function washWay(of: Liquid, from: Paint, ms: number, seed: number): Pain
   // only just over the far end: the top is where it turns, not a place to stay
   const top = of.front.map(() => of.length);
   const steps = Math.max(2, Math.round(ms / STEP_MS));
-  return [...Array(steps + 1).keys()].map((step) => {
+  return gait(of, [...Array(steps + 1).keys()].map((step) => {
     const x = step / steps;
     const front = from.front.map((value, at) => {
       const turn = at === lead ? 0.4 : turns[at]!;
@@ -247,7 +311,7 @@ export function washWay(of: Liquid, from: Paint, ms: number, seed: number): Pain
       return none[at]! + (top[at]! - none[at]!) * (x >= 1 ? 0 : Math.cos(Math.PI / 2 * (x - turn) / (1 - turn)));
     });
     return { front, back };
-  });
+  }));
 }
 
 /** Whether the paint is over the middle of the button: what the words stand on. */
