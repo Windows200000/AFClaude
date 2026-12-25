@@ -1,32 +1,20 @@
-// A colour per project (D-457): the palette stays apart from the colours that tell something, a new project
-// gets a free one, and text and lines in any colour can be read, dark and light.
+// A colour per project (D-457): what the picker's checks judge is what the screen shows, text in a project's
+// colour can be read whatever colour was picked, and every colour has a word.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { BEHIND, contrast, distance, mix, nextColor, PALETTE, projectVars, SOFT_SHARE } from "./projectColor.ts";
+import { BACKGROUNDS, DEFAULT_CHECKS, hexToRgb, judge, tint } from "./colorMath.ts";
+import { sample } from "./preview/samples.ts";
+import { BEHIND, colorName, contrast, mix, projectVars, SOFT_SHARE } from "./projectColor.ts";
 import { cssRules } from "./testing/css.ts";
 
 const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
 const vars = (selector: string): Map<string, string> =>
   new Map(cssRules(styles).find((rule) => rule.selector === selector && rule.media === "")?.declarations);
-const THEMES = [["dark", ":root"], ["light", ':root[data-theme="light"]']] as const;
+const MODES = ["dark", "light"] as const;
 
-test("the palette is apart from itself, the status colours and the app's purple, in both themes", () => {
-  assert.ok(PALETTE.length >= 10);
-  const taken = THEMES.flatMap(([, selector]) => ["--accent", "--status-ok", "--status-warn", "--status-error",
-    "--status-info", "--waiting", "--blocked"].flatMap((name) => vars(selector).get(name) ?? []));
-  for (const [index, { name, color }] of PALETTE.entries()) {
-    for (const other of PALETTE.slice(index + 1)) {
-      assert.ok(distance(color, other.color) >= 0.1, `${name} and ${other.name}`);
-    }
-    // light mode's status colours are darker versions of the same hues: the bright ones judge the hue
-    for (const reserved of taken.slice(0, 6)) assert.ok(distance(color, reserved) >= 0.1, `${name} and ${reserved}`);
-  }
-});
-
-test("text is 4.5:1 and a line 3:1 in any colour, dark and light, and so is what is written on it", () => {
-  const colors = [...PALETTE.map((entry) => entry.color), "#000000", "#ffffff", "#0000ff", "#ffff00", "#ff0000",
-    "#777777"];
+test("each look shows the picker's shade, and text in any colour is 4.5:1 on it and beside it", () => {
+  const colors = ["#000000", "#ffffff", "#777777"];
   for (let r = 0; r < 256; r += 51) {
     for (let g = 0; g < 256; g += 51) {
       for (let b = 0; b < 256; b += 51) {
@@ -36,30 +24,32 @@ test("text is 4.5:1 and a line 3:1 in any colour, dark and light, and so is what
   }
   for (const color of colors) {
     const set = projectVars(color);
-    assert.ok(contrast(set["--p-on"] ?? "", color) >= 4.5, `on ${color}`);
-    for (const [theme] of THEMES) {
-      for (const behind of [BEHIND[theme], mix(color, BEHIND[theme], SOFT_SHARE)]) {
-        assert.ok(contrast(set[`--p-ink-${theme}`] ?? "", behind) >= 4.5, `${color} text, ${theme}`);
-        assert.ok(contrast(set[`--p-mark-${theme}`] ?? "", behind) >= 3, `${color} line, ${theme}`);
+    for (const mode of MODES) {
+      const shade = set[`--p-${mode}`] ?? "";
+      assert.equal(shade, tint(color, mode));
+      assert.ok(contrast(set[`--p-on-${mode}`] ?? "", shade) >= 4.5, `on ${color}, ${mode}`);
+      for (const behind of [BEHIND[mode], mix(shade, BEHIND[mode], SOFT_SHARE), BACKGROUNDS[mode]]) {
+        assert.ok(contrast(set[`--p-ink-${mode}`] ?? "", behind) >= 4.5, `${color} text, ${mode}`);
       }
     }
   }
 });
 
 test("the contrast is judged against what the style sheet draws", () => {
-  for (const [theme, selector] of THEMES) assert.equal(vars(selector).get("--surface-2"), BEHIND[theme]);
+  assert.equal(vars(":root").get("--surface-2"), BEHIND.dark);
+  assert.equal(vars(':root[data-theme="light"]').get("--surface-2"), BEHIND.light);
   assert.ok(vars(".themed").get("--p-soft")?.includes(`${SOFT_SHARE * 100}%`));
 });
 
-test("a new project gets a free colour, the farthest from those in use", () => {
-  assert.equal(nextColor([]), PALETTE[0]?.color);
-  const used: string[] = [];
-  for (let at = 0; at < PALETTE.length; at += 1) used.push(nextColor(used));
-  assert.equal(new Set(used).size, PALETTE.length);
-  const second = nextColor([used[0] ?? ""]);
-  for (const entry of PALETTE) {
-    assert.ok(distance(second, used[0] ?? "") >= distance(entry.color, used[0] ?? ""), entry.name);
+test("the made-up projects clash with nothing, so the preview starts clean", () => {
+  const { projects } = sample("typical");
+  for (const project of projects) {
+    const others = projects.filter((other) => other !== project);
+    assert.deepEqual(judge(others, DEFAULT_CHECKS).reasons(hexToRgb(project.color)), [], project.name);
   }
-  // all taken: the one used least
-  assert.equal(nextColor([...used, ...used.slice(1)]), used[0]);
+});
+
+test("any colour has a word", () => {
+  assert.deepEqual(["#009e8e", "#d63f8c", "#2f7cf6", "#7f8c2e", "#888888", "#ef4444"].map(colorName),
+    ["teal", "pink", "blue", "olive", "grey", "red"]);
 });

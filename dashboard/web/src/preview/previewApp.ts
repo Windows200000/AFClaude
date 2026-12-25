@@ -4,6 +4,7 @@
 // preact-render-to-string in a test, never touching the real DOM.
 import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { DEFAULT_CHECKS, type CheckId } from "../colorMath.ts";
 import { formatAge } from "../format.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
@@ -138,6 +139,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
   const [askZone, setAskZone] = useState(false);
+  const [checks, setChecks] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
@@ -180,7 +182,7 @@ export function PreviewApp(props: PreviewAppProps) {
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       settings: h(ProjectSettings, { projects: data.projects,
-        onColor: (project, color) => change({ kind: "color", project, color }) }),
+        onColor: (project, color) => change({ kind: "color", project, color }), checks, onChecks: setChecks }),
     }),
     askZone ? h(TimeZonePopup, {
       browser: browserZone(),

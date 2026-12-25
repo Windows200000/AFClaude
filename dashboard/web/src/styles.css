@@ -60,21 +60,24 @@
 
 /* everything of one project: the accent is its colour, so buttons, links, fields, own messages and focus
    rings inside follow. Status colours are their own variables and stay. --p, --p-on and the two pairs
-   come from projectColor.ts, which keeps text at 4.5:1 and lines at 3:1 whatever the colour. */
+   come in pairs from projectColor.ts: the colour picker's shade per look, and for text one that is 4.5:1
+   whatever the colour. */
 .themed {
+  --p: var(--p-dark);
+  --p-on: var(--p-on-dark);
   --p-ink: var(--p-ink-dark);
-  --p-mark: var(--p-mark-dark);
   --p-soft: color-mix(in srgb, var(--p) 15%, transparent);
   --accent: var(--p);
   --accent-text: var(--p-ink);
   --accent-soft: var(--p-soft);
   --on-accent: var(--p-on);
-  --edge: var(--p-mark);
+  --edge: var(--p);
 }
 
 :root[data-theme="light"] .themed {
+  --p: var(--p-light);
+  --p-on: var(--p-on-light);
   --p-ink: var(--p-ink-light);
-  --p-mark: var(--p-mark-light);
 }
 
 * {
@@ -602,12 +605,12 @@ h3 {
 }
 
 .themed .field textarea {
-  border-color: color-mix(in srgb, var(--p-mark) 70%, var(--field-border));
+  border-color: color-mix(in srgb, var(--p) 70%, var(--field-border));
 }
 
 .themed .field textarea:focus {
-  border-color: var(--p-mark);
-  box-shadow: 0 0 0 1px var(--p-mark);
+  border-color: var(--p);
+  box-shadow: 0 0 0 1px var(--p);
 }
 
 .field .input-cost {
@@ -1450,13 +1453,6 @@ h3 {
   color: var(--muted);
 }
 
-.swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-  padding: 0.5rem 0;
-}
-
 .swatch {
   display: inline-block;
   width: 24px;
@@ -1465,16 +1461,6 @@ h3 {
   border: 0;
   border-radius: 6px;
   background: var(--p);
-}
-
-button.swatch {
-  width: 40px;
-  height: 40px;
-}
-
-.swatch[aria-pressed="true"] {
-  outline: 2px solid var(--fg);
-  outline-offset: 2px;
 }
 
 /* ---- preview build only (D-211) ------------------------------------------- */
@@ -1832,11 +1818,6 @@ select {
     min-width: 44px;
   }
 
-  button.swatch {
-    width: 44px;
-    height: 44px;
-  }
-
   summary {
     padding-block: 0.8rem;
   }
@@ -1922,3 +1903,201 @@ select {
   }
 }
 
+
+/* ---- colour picker (D-460) ----------------------------------------------- */
+
+.cp {
+  max-width: 1040px;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.cp-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.cp-pick {
+  display: flex;
+  flex: 3 1 300px;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 600px;
+  min-width: 0;
+}
+
+/* dragging here moves the colour, not the page; beside it the page scrolls as ever */
+.cp-area {
+  position: relative;
+  border-radius: var(--radius);
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* what shows through where no screen colour exists: flat, so that stripes only ever mean a clash */
+.cp-canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 5 / 3;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.cp-light {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.cp-light > .cp-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.cp-range input {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.cp-why {
+  min-height: 2.8em;
+}
+
+.cp-why--clash {
+  color: var(--waiting);
+}
+
+.cp-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.cp-chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.cp-example {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: flex-start;
+  gap: 0.5rem;
+  max-width: 420px;
+  min-width: 0;
+}
+
+/* each look's own background, whichever look the page has */
+.cp-mode {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border-radius: var(--radius);
+  background: var(--cp-bg);
+  color: #ececf4;
+}
+
+.cp-mode--light {
+  color: #16161f;
+}
+
+.cp-mode-name {
+  font-size: 13px;
+}
+
+.cp-part {
+  display: flex;
+  flex-direction: column;
+}
+
+.cp-line {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--cp-color);
+}
+
+.cp-button {
+  padding: 0.45rem 0.5rem;
+  border-radius: var(--radius);
+  background: var(--cp-color);
+  color: var(--cp-ink);
+  font-weight: 600;
+  text-align: center;
+}
+
+.cp-phase {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--cp-color);
+  border-radius: var(--radius);
+}
+
+.cp-phase b {
+  color: var(--cp-color);
+}
+
+.cp-checks {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.cp-checks legend {
+  float: left;
+  padding: 0;
+  font-weight: 600;
+  line-height: 36px;
+}
+
+.cp-all {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cp-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  column-gap: 1rem;
+  clear: both;
+}
+
+.cp-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.cp-check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .cp .button {
+    min-height: 44px;
+  }
+
+  .cp-checks legend {
+    line-height: 44px;
+  }
+}

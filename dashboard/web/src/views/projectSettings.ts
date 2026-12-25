@@ -1,14 +1,17 @@
 // Settings of the projects themselves: for now each one's colour (D-457), picked in the colour picker.
 import { h } from "preact";
 import { useState } from "preact/hooks";
+import type { CheckId } from "../colorMath.ts";
+import { ColorPicker } from "../colorPicker.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { colorName } from "../projectColor.ts";
-import { ColorPicker } from "./paletteList.ts";
 import { Heading, PROJECT_MORE, themed } from "./parts.ts";
 import type { Project } from "./types.ts";
 
 export function ProjectSettings(props: { readonly projects: readonly Project[];
-  readonly onColor: (projectId: string, color: string) => void }) {
+  readonly onColor: (projectId: string, color: string) => void;
+  /** The picker's checks that are on, kept by the caller so that they stay. */
+  readonly checks: readonly CheckId[]; readonly onChecks: (checks: CheckId[]) => void }) {
   const [open, setOpen] = useState<string | null>(null);
   return h("section", { className: "project-settings" }, [
     h(Heading, {
@@ -22,7 +25,7 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
       h("div", { className: "colour-row" }, [
         h(Tooltip, {
           short: `The colour of ${project.name}: ${colorName(project.color)}.`,
-          verbose: `${colorName(project.color)}, ${project.color}. ${PROJECT_MORE}`,
+          verbose: `${project.color}, ${colorName(project.color)}. ${PROJECT_MORE}`,
           children: [
             h("span", { className: "colour-label" }, "Colour"),
             h("span", { className: "swatch", "aria-hidden": "true" }),
@@ -49,6 +52,8 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
           others: props.projects.filter((other) => other !== project)
             .map((other) => ({ name: other.name, color: other.color })),
           onChange: (color) => props.onColor(project.id, color),
+          checks: props.checks,
+          onChecksChange: props.onChecks,
         })
         : null,
     ])),

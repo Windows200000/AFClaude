@@ -17,6 +17,7 @@ import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
+import { tint } from "../colorMath.ts";
 import { Account, type AccountActions } from "./account.ts";
 import { Home } from "./home.ts";
 import { Overview } from "./overview.ts";
@@ -100,7 +101,9 @@ function shownWords(html: string): string {
 // D-442: one level of box. What draws one is read off styles.css. Not counted as boxes: what one presses or
 // types into, small marks, the page and its two bars, and explanations (they float over the page).
 const NOT_A_BOX = ["brand-mark", "pill", "badge", "dot", "switch", "count", "tag", "bar", "spin", "tooltip-bubble",
-  "topbar", "nav", "banner", "preview-banner"];
+  "topbar", "nav", "banner", "preview-banner",
+  // the colour picker's example draws a line, a button and a phase tile on each look's background
+  "cp-line", "cp-button", "cp-phase"];
 const CONTROLS = ["html", "body", "root", "button", "input", "textarea", "select", "a"];
 const MEDIA = [[], ["@media (max-width: 760px)", "@media (pointer: coarse)", "@media (hover: none)"],
   ["@media (min-width: 1080px)"]];
@@ -550,17 +553,42 @@ test("everything of a project carries its colour, what concerns all of them stay
   assert.deepEqual(marked("phases").map(of), [data.phases?.project]);
   for (const element of elements.filter((found) => of(found) !== undefined)) {
     assert.ok(classes(element).includes("themed"));
-    assert.ok(element.attributes["style"]?.includes(`--p:${colour.get(of(element) ?? "")};`), of(element));
+    const shade = tint(colour.get(of(element) ?? "") ?? "", "dark");
+    assert.ok(element.attributes["style"]?.includes(`--p-dark:${shade};`), of(element));
   }
 });
 
 test("a project's colour is changed under Settings and everything of it follows", () => {
   const settings = page("typical", "/settings");
   assert.ok(settings.includes("Change the colour of Garden planner"));
-  assert.ok(!settings.includes('class="swatches"'), "the picker opens on a press");
+  assert.ok(!settings.includes('class="cp"'), "the picker opens on a press");
   const changed = applyAction(sample("typical"), { kind: "color", project: "garden", color: "#9d3d74" });
   const html = render(h(Home, { data: changed, actions: NO_ACTIONS }));
-  assert.ok(html.includes("--p:#9d3d74;") && !html.includes("--p:#14c7b4;"));
+  assert.ok(html.includes(`--p-dark:${tint("#9d3d74", "dark")};`));
+  assert.ok(!html.includes(`--p-dark:${tint("#009e8e", "dark")};`));
+});
+
+test("the colour picker under Settings recolours at once and keeps its checks (D-460)", async () => {
+  const { root, container } = fakeDom();
+  preactRender(h(PreviewApp, { env: env("/settings") }), container);
+  const button = (start: string) => root.all().find((node) => node.localName === "button"
+    && (node.attrs.get("aria-label") ?? node.textContent).startsWith(start)) as FakeElement;
+  const press = async (start: string) => {
+    button(start).dispatch("click");
+    await new Promise((done) => setTimeout(done, 60));
+  };
+  const checked = () => root.all().filter((node) => node.localName === "input" && node.type === "checkbox"
+    && node.checked).length;
+  await press("Change the colour of Garden planner");
+  assert.ok(root.all().some((node) => node.className === "cp"));
+  await press("All off");
+  assert.equal(checked(), 0);
+  await press("Close the colour of Garden planner");
+  await press("Change the colour of Recipe box");
+  assert.equal(checked(), 0, "still off");
+  const drawn = tree(root, { tag: "root", attributes: {}, children: [], parent: null });
+  assert.deepEqual(await nested(drawn), [], "the open picker adds no box in a box");
+  preactRender(null, container);
 });
 
 test("no explanation sits inside another one, and every one has a longer text (D-458)", () => {
