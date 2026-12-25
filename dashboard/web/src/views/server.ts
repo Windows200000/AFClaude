@@ -91,7 +91,9 @@ export function checked(facts: HealthFacts, found: readonly Problem[]): readonly
       check.status === "skip")),
     row("stopped", "Background work", running(facts)
       ? "Does everything while you are away. It reports every few seconds." : "Does everything while you are away."),
-    ...parts(facts).filter((part) => part.id !== "copies" && part.id !== "server").map((part) => {
+    // a part named like a check is that check: one row for the two
+    ...parts(facts).filter((part) => part.id !== "copies" && part.id !== "server"
+      && !facts.checks.some((check) => CHECK_WORDS[check.name].name === part.name)).map((part) => {
       const last = part.lastAt === null ? "Not yet run." : `Last ran ${ago(part.lastAt, facts.now)}.`;
       const fails = part.fails > 0 && part.fails < FAILS_LIMIT ? ` Failed ${part.fails} times in a row, which usually passes.` : "";
       return row(`part-${part.id}`, part.name, `${part.what} ${last}${fails}`);
@@ -106,14 +108,15 @@ export function checked(facts: HealthFacts, found: readonly Problem[]): readonly
 }
 
 const STATE_WORDS = { ok: "fine", warn: "look at this", error: "not working", skip: "not checked" } as const;
+const TONES = { error: "error", warn: "wait" } as const;
 
+/** What has nothing wrong: every problem is already said above, with what to do, and only there. */
 function Checks(props: { readonly facts: HealthFacts; readonly found: readonly Problem[] }) {
-  return h("ul", { className: "sv-checks", "aria-label": "Checks" }, checked(props.facts, props.found).map((one) =>
-    h("li", { key: one.id, className: `sv-check sv-check--${one.state}` }, [
-      note("span", `${one.what} Now: ${STATE_WORDS[one.state]}.`, { className: "sv-check-name" }, one.fix?.title ?? one.name),
-      one.fix === undefined ? null : h("span", { className: "sv-check-fix" }, one.fix.todo),
-      one.fix?.command === undefined ? null : h(Command, { command: one.fix.command }),
-    ])));
+  const rest = checked(props.facts, props.found).filter((one) => one.fix === undefined);
+  return h("ul", { className: "sv-checks", "aria-label": props.found.length === 0 ? "Checks" : "The other checks" },
+    rest.map((one) => h("li", { key: one.id, className: `sv-check sv-check--${one.state}` },
+      note("span", `${one.what} Now: ${STATE_WORDS[one.state]}.`, {},
+        `${one.state === "skip" ? "–" : "✓"} ${one.name}`))));
 }
 
 function Verdict(props: { readonly data: ServerState; readonly actions: ServerActions }) {
@@ -131,8 +134,8 @@ function Verdict(props: { readonly data: ServerState; readonly actions: ServerAc
       { className: "sv-alert", role: "alert" }, "The check did not finish. What you see is from before.") : null,
     found.length === 0 ? h(Block, { key: "fine", project: null, tone: "ok", size: "large", className: "sv-verdict sv-verdict--fine",
       name: "All fine", tip, onOpen: toggle, open, num: `checked ${formatAge(facts.checkedAt, facts.now)} ago` })
-    : found.map((problem, at) => h(Block, { key: problem.id, project: null, tone: "error", size: "large",
-      className: "sv-verdict", name: problem.title, tip, onOpen: toggle, open,
+    : found.map((problem, at) => h(Block, { key: problem.id, project: null, tone: TONES[problem.level],
+      size: "large", className: "sv-verdict", name: problem.title, tip, onOpen: toggle, open,
       line: `${problem.means} ${problem.todo}`,
       // one button for them all, on the first
       ...(at === 0 && problem.id !== "moved" ? { buttons: again } : {}),
@@ -271,17 +274,16 @@ function Tiles(props: { readonly data: ServerState }) {
   const { facts } = data;
   const [open, setOpen] = useState(false);
   const disk = facts.disks.find((one) => one.place === "data")?.freeBytes ?? 0;
-  const low = disk < facts.diskFailBytes ? " tile--error" : disk < facts.diskWarnBytes ? " tile--warn" : "";
   const copied = data.copies.reduce((sum, copy) => sum + copy.bytes, 0);
-  const tile = (caption: string, value: string, tip: Text, tone = "") => note("div", tip, { className: `tile sv-tile${tone}` }, [
+  // no state colour here: what is wrong is said once, by the verdict
+  const tile = (caption: string, value: string, tip: Text) => note("div", tip, { className: "tile sv-tile" }, [
     h("span", { className: "tile-caption" }, caption), h("span", { className: "tile-value" }, value)]);
   return h("div", { className: "sv-server" }, [
     h("div", { className: "sv-tiles" }, [
-      tile("Free", sizeWords(disk), `Room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`, low),
+      tile("Free", sizeWords(disk), `Room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
       tile("Last copy", facts.backup.at === null ? "none" : formatAge(facts.backup.at, facts.now),
         facts.backup.at === null ? "No daily copy has been made yet." : `The last good daily copy, ${
-          formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in General.`,
-        facts.backupProblem === null ? "" : " tile--error"),
+          formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in General.`),
       h(Tooltip, { text: "The version running here. Press for this server's name and folders.", control: true,
         className: "sv-tile-wrap", children: h("button", { type: "button", className: "tile sv-tile", "aria-expanded": open ? "true" : "false",
           onClick: () => setOpen(!open) }, [h("span", { className: "tile-caption" }, "AFClaude"),

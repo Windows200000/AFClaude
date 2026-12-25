@@ -55,6 +55,9 @@ const DRAG_PX = 6;
 const DEFAULT_START = DEFAULT_WEEK.mon!.start;
 const LAST_START = 24 * 60 - STEP;
 
+const hintUp = (): boolean => [...document.querySelectorAll(".tooltip-bubble")]
+  .some((bubble) => bubble.getBoundingClientRect().width > 0);
+
 const sessions = (n: number): string => `${n} session${n === 1 ? "" : "s"}`;
 const clamp = (value: number, from: number, to: number): number => Math.min(to, Math.max(from, value));
 
@@ -144,6 +147,11 @@ function Row(props: RowProps) {
     if (drag === null || drag.day !== day) return;
     const dx = event.clientX - drag.x;
     if (!drag.moved && Math.abs(dx) < DRAG_PX) return;
+    // a finger that holds a hint up is sliding the hint, not the hours (D-520)
+    if (!drag.moved && event.pointerType === "touch" && hintUp()) {
+      props.onDrag(null);
+      return;
+    }
     props.onDrag({ ...drag, moved: true, to: dragged(drag, dx) });
   };
   const drop = (): void => {
@@ -276,7 +284,6 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
   /** Where a day that was switched off began, so that it comes back there. */
   const starts = useRef<Partial<Record<Day, number>>>({});
   const scale = useRef<Span | undefined>(undefined);
-  const axis = scale.current = axisFor(data.week, scale.current);
   const startOf = (of: Day): number => data.week[of]?.start ?? starts.current[of] ?? DEFAULT_START;
 
   const save = (week: Week, days: readonly Day[], hours: DayHours | null): void => {
@@ -320,6 +327,9 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
   const following = daysFor(data.week, moving?.day ?? day, scope);
   const shown: Week = moving === null ? data.week
     : { ...data.week, ...Object.fromEntries(following.map((other) => [other, moving.to])) };
+  // the scale makes room for what is under the finger, so that no piece and no time runs out of the field;
+  // the drag itself keeps measuring in the scale it was grabbed in
+  const axis = scale.current = axisFor(shown, scale.current);
   const inWay = moving === null ? null : change(data.week, following, moving.to);
   const said = inWay !== null && "clash" in inWay
     ? { warn: true, text: `${clashWords(inWay.clash)}: let go and nothing changes.` }
@@ -342,7 +352,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
 
   return h("div", { className: "hours" }, [
     data.paused ? h("p", { className: "hr-warn" }, "AFClaude is paused: nothing new starts until you switch it on.") : null,
-    h("div", { className: "hr-field" }, [
+    h("div", { className: moving === null ? "hr-field" : "hr-field hr-field--dragging" }, [
       h("div", { className: "hr-axis", "aria-hidden": "true" }, h("span", { className: "hr-axis-line" },
         marks.map((minute) => h("span", { key: minute,
           style: { "--at": `${((minute - axis[0]) / (axis[1] - axis[0])) * 100}%` } },

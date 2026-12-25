@@ -5222,8 +5222,10 @@ a.pp-tile {
   bottom: 0;
   left: var(--at);
   width: var(--len);
-  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--fg) 45%, transparent) 0 1.5px,
-    transparent 1.5px 8px);
+  /* a small tile, not a repeating gradient: that one comes out as a few stray lines on a wide line */
+  --hatch: color-mix(in srgb, var(--fg) 24%, transparent);
+  background: linear-gradient(135deg, var(--hatch) 25%, transparent 25% 50%, var(--hatch) 50% 75%, transparent 75%)
+    0 0 / 7px 7px;
   pointer-events: none;
 }
 
@@ -5276,8 +5278,10 @@ a.pp-tile {
   line-height: 1.15;
 }
 
-.hr-to {
-  opacity: 0.85;
+/* the times stand above the hatch, which crosses the piece around them */
+.hr-times {
+  position: relative;
+  z-index: 1;
 }
 
 @container (min-width: 72px) {
@@ -5323,7 +5327,12 @@ a.pp-tile {
 
 /* tonight and the days that follow the finger at full strength, the others a step back */
 .hr-row:not(.hr-row--reached):not(.hr-row--tonight) .hr-segment {
-  opacity: 0.7;
+  background: color-mix(in srgb, var(--accent) 68%, var(--surface));
+}
+
+/* on the light page a lighter step would lose the white times */
+:root[data-theme="light"] .hr-row:not(.hr-row--reached):not(.hr-row--tonight) .hr-segment {
+  background: color-mix(in srgb, var(--accent) 88%, var(--surface));
 }
 
 .hours .hr-say {
@@ -5369,6 +5378,7 @@ a.pp-tile {
 .hours .hr-seg .chip,
 .hr-moves .button {
   flex: 1;
+  justify-content: center;
   min-height: 44px;
   padding-inline: 0.3rem;
 }
@@ -5377,14 +5387,15 @@ a.pp-tile {
   display: flex;
 }
 
+/* an offer, not a state: the app's own colour; the warning itself is the sentence */
 .hr-better {
   flex: 1;
   min-height: 52px;
   padding: 0.6rem 0.8rem;
-  border: 0;
+  border: 2px solid var(--accent);
   border-radius: 10px;
-  background: var(--status-warn);
-  color: #17171f;
+  background: none;
+  color: inherit;
   font: inherit;
   font-weight: 700;
   text-align: left;
@@ -5435,9 +5446,17 @@ a.pp-tile {
 .hr-figures summary {
   display: flex;
   align-items: center;
+  width: fit-content;
   min-height: 44px;
-  color: var(--accent-text);
+  padding: 0 0.8rem;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  list-style: none;
   cursor: pointer;
+}
+
+.hr-figures summary::-webkit-details-marker {
+  display: none;
 }
 
 .hr-figures p {
@@ -5467,13 +5486,23 @@ a.pp-tile {
   gap: 0.5rem;
 }
 
-/* the pieces slide to their new place; held by a finger they follow at once */
-:root[data-motion="vivid"] .hr-row:not(.hr-row--dragging) .hr-block {
+/* the pieces slide to their new place, and the scale with them when it has to make room; held by a finger they
+   follow at once */
+:root[data-motion="vivid"] .hr-row:not(.hr-row--dragging) .hr-block,
+:root[data-motion="vivid"] .hr-field:not(.hr-field--dragging) :is(.hr-tick, .hr-busy),
+:root[data-motion="vivid"] .hr-field:not(.hr-field--dragging) .hr-axis-line > span {
   transition: left 420ms cubic-bezier(0.34, 1.45, 0.5, 1), width 420ms cubic-bezier(0.34, 1.45, 0.5, 1);
 }
 
-:root[data-motion="minimal"] .hr-row:not(.hr-row--dragging) .hr-block {
+:root[data-motion="minimal"] .hr-row:not(.hr-row--dragging) .hr-block,
+:root[data-motion="minimal"] .hr-field:not(.hr-field--dragging) :is(.hr-tick, .hr-busy),
+:root[data-motion="minimal"] .hr-field:not(.hr-field--dragging) .hr-axis-line > span {
   transition: left 200ms ease, width 200ms ease;
+}
+
+/* a mouse's hint would stand where the piece was, over the other days */
+:root:has(.hr-field--dragging) .tooltip-bubble {
+  visibility: hidden;
 }
 
 /* ---- chats (views/chats.ts, 16_pages.md "Chats") ---------------------------- */
@@ -6485,6 +6514,11 @@ a.pp-tile {
   display: none;
 }
 
+/* open, it stays its own colour, a shade deeper: flow.ts's grey would wash the verdict out */
+.sv-verdict [aria-expanded] {
+  --flow-fill: color-mix(in srgb, #000 14%, transparent);
+}
+
 .sv-command {
   position: relative;
   z-index: 2;
@@ -6520,7 +6554,7 @@ a.pp-tile {
   font-weight: 650;
 }
 
-/* every check: the fine ones small patches, the failing ones across with their fix */
+/* the checks with nothing wrong: quiet marks, so that the verdict stays the page's colour */
 .sv-checks {
   display: flex;
   flex-wrap: wrap;
@@ -6531,45 +6565,16 @@ a.pp-tile {
 }
 
 .sv-check {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
-  padding: 0.45rem 0.7rem;
+  padding: 0.35rem 0.65rem;
+  border: 1.5px solid var(--status-ok);
   border-radius: 8px;
-  background: var(--status-ok);
-  color: #07130b;
   font-size: 14px;
 }
 
-:root[data-theme="light"] .sv-check--ok {
-  color: #fff;
-}
-
-.sv-check--error,
-.sv-check--warn {
-  flex-basis: 100%;
-  padding: 0.7rem 0.8rem;
-  font-size: 15px;
-}
-
-.sv-check--error {
-  background: #c81e1e;
-  color: #fff;
-}
-
-.sv-check--warn {
-  background: #f59e0b;
-  color: #1a1000;
-}
-
 .sv-check--skip {
-  background: var(--surface-2);
+  border-style: dashed;
+  border-color: var(--muted);
   color: var(--muted);
-}
-
-.sv-check-name {
-  font-weight: 700;
 }
 
 .sv-part {
@@ -6822,6 +6827,13 @@ a.pp-tile {
 
 button.sv-tile {
   cursor: pointer;
+  --flow-fill: var(--accent);
+  --flow-ink: var(--on-accent);
+}
+
+/* its caption would be grey on the fill */
+button.sv-tile[aria-expanded="true"] .tile-caption {
+  color: inherit;
 }
 
 .sv-facts {
@@ -6950,6 +6962,22 @@ button.pl-everything { cursor: pointer; }
 .pl-add { flex-direction: row; }
 
 .pl-choices > * { flex: 1 1 4.5rem; }
+
+/* the two kinds of invite stay side by side */
+.pl-who-kind { flex: 1 1 14rem; }
+
+/* four in one row on a phone */
+.pl-choices[data-one] .pl-choice { padding: 0 0.25rem; white-space: nowrap; font-size: 14px; }
+
+/* what stands open is filled in the app's colour, not in flow.ts's grey */
+.people :is(.head-button, .button--quiet)[aria-expanded] { --flow-fill: var(--accent); --flow-ink: var(--on-accent); }
+
+/* a name keeps its picture and its "You" readable */
+.people .pl-who[aria-expanded] { --flow-fill: var(--accent-soft); --flow-ink: var(--fg); }
+
+/* a patch keeps showing its share: only a tint of the project under it */
+.people .pl-patch[aria-expanded] { --flow-fill: color-mix(in srgb, var(--p-fill, var(--accent)) 25%, transparent);
+  --flow-ink: var(--fg); }
 
 .pl-choice, .pl-pick { width: 100%; min-height: 44px; padding: 0 0.6rem; border: 2px solid var(--p, var(--accent));
   border-radius: 10px; background: var(--bg); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer;
