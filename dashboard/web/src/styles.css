@@ -2361,7 +2361,9 @@ select {
   min-height: 44px;
   padding: 0 0.85rem;
   border: 3px solid;
-  border-color: var(--a) var(--b) var(--b) var(--a);
+  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
+  border-color: color-mix(in srgb, var(--a) 70%, var(--fg)) color-mix(in srgb, var(--b) 70%, var(--fg))
+    color-mix(in srgb, var(--b) 70%, var(--fg)) color-mix(in srgb, var(--a) 70%, var(--fg));
   border-radius: var(--radius);
   background: transparent;
   color: var(--fg);
