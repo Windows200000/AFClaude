@@ -75,6 +75,10 @@ export class FakeElement extends FakeNode {
     return [...this.attrs].map(([name, value]) => ({ name, value }));
   }
 
+  appendChild(node: FakeNode): FakeNode {
+    return this.insertBefore(node, null);
+  }
+
   insertBefore(node: FakeNode, before: FakeNode | null): FakeNode {
     node.remove();
     const at = before === null ? this.childNodes.length : this.childNodes.indexOf(before);
@@ -165,6 +169,7 @@ export class FakeElement extends FakeNode {
 
 export class FakeDocument {
   activeElement: FakeElement | null = null;
+  readonly body: FakeElement = this.createElement("body");
 
   createElement(name: string): FakeElement {
     return new FakeElement(name, this);
