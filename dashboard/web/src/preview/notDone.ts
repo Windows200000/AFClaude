@@ -2,7 +2,6 @@
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "Hints: the pop when they close, and no jump to the top while moving (being repaired)",
   "Account, History and Prompts: their new design",
   "Home: what the last run did",
   "A project's chats: on the server itself or in an environment of their own",
