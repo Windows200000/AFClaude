@@ -155,7 +155,7 @@ function Flow(props: PageProps & { readonly background: Background }) {
         : schedule === null ? "On press" : "Paused"),
       h("span", null, schedule ?? "Runs when you press Run"),
     ]),
-    last !== null && !last.ok ? null : note("p", "How the last run went.", { className: "pp-last" }, last === null
+    last !== null && !last.ok ? null : note("p", say`How the last ${kw("run", "run")} went.`, { className: "pp-last" }, last === null
       ? "It has not run yet."
       : [h("b", { "aria-label": "Went well" }, "✓"), h("span", null, last.text), h(Age, { at: last.at, clock })]),
   ]);
