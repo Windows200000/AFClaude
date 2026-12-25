@@ -368,7 +368,7 @@ test("every fixed colour has a place on the area", () => {
   }
 });
 
-function settings(role: Role = "owner", start: Colors = DEFAULT_PALETTE) {
+function settings(role: Role = "owner", start: Colors = { ...DEFAULT_PALETTE, checks: ["others"] }) {
   let projects = sample("typical").projects;
   const defaults = Object.fromEntries(projects.map((project) => [project.id, project.color]));
   let colors = start;
@@ -382,8 +382,7 @@ function settings(role: Role = "owner", start: Colors = DEFAULT_PALETTE) {
     colors = next;
     void view.redraw(element());
   };
-  const element = () => h(ProjectSettings, { projects, colors, onColors, onColor, defaults, role,
-    checks: ["others"] as CheckId[], onChecks: () => {} });
+  const element = () => h(ProjectSettings, { projects, colors, onColors, onColor, defaults, role });
   const view = mount(element());
   const find = (match: (node: FakeElement) => boolean): FakeElement => {
     const found = view.root.all().find((node) => node.localName === "button" && match(node));
@@ -455,6 +454,34 @@ test("only owners change the shared colours; everyone may have their own, which 
     assert.equal(projectsSeen(colors(), [project("garden")])[0]!.color, project("garden").color);
     assert.equal(colors().own.projects.garden, mine);
   }
+});
+
+test("\"Only for me\" is a filling button with the warning of more upkeep beside it, before and after", async () => {
+  const { view, named } = settings();
+  const only = () => named("Only for me");
+  assert.ok(only().className.split(" ").includes("flow"));
+  assert.equal(only().getAttribute("aria-pressed"), "false");
+  assert.match(view.text(), /More upkeep: you choose every new project's colour a second time/);
+  await view.press(only());
+  assert.equal(only().getAttribute("aria-pressed"), "true");
+  assert.match(view.text(), /More upkeep: new projects need your colour too/);
+});
+
+test("each set has its own checks: everyone's with the shared colours, one's own with one's own", async () => {
+  const { view, named, colors } = settings("owner", DEFAULT_PALETTE);
+  const check = (name: string) => view.root.all().find((node) => node.name === name)!;
+  assert.match(view.text(), /Checks for everyone/);
+  await view.press(check("mono"));
+  assert.ok(!colors().checks.includes("mono"));
+  assert.equal(colors().own.checks, undefined);
+  await view.press(named("Only for me"));
+  assert.match(view.text(), /Your own checks/);
+  assert.ok(!pressed(check("mono")), "one's own start from everyone's");
+  await view.press(check("tritan"));
+  assert.ok(!colors().own.checks!.includes("tritan"));
+  assert.ok(colors().checks.includes("tritan"), "everyone's stay");
+  await view.press(named("Only for me"));
+  assert.ok(pressed(check("tritan")));
 });
 
 test("a chosen meaning colour takes over its variables, readable in both looks", () => {

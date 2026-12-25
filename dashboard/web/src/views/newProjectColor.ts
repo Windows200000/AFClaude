@@ -1,37 +1,132 @@
-// With "Only for me" on, a new project has no colour of the reader's yet: it asks, with the colour furthest
-// from all of theirs already chosen.
+// A new project's colour (D-496): first the one for everyone, by the shared colours and the checks set for
+// everyone, then, for a reader with own colours, the same project again against theirs and their own checks.
+// Whoever may not set the shared ones gets only the second step, whoever has no own colours only the first.
+// Closing halfway leaves nothing open: the shared colour chosen so far stays, and without one of their own the
+// reader sees that.
 import { h } from "preact";
-import { useState } from "preact/hooks";
-import { suggest, type CheckId, type FixedColor, type NamedColor } from "../colorMath.ts";
-import { ColorPicker } from "../colorPicker.ts";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { hexToRgb, judge, suggest, type CheckId } from "../colorMath.ts";
+import { ColorPicker, shortReasons } from "../colorPicker.ts";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { projectVars } from "../projectColor.ts";
+import { checksSeen, mayEditShared, projectsSeen, rolesSeen, statusColors, type Colors } from "../palette.ts";
+import { colorName, projectVars } from "../projectColor.ts";
+import { note } from "./explain.ts";
+import type { Project, Role } from "./types.ts";
 
 export function NewProjectColor(props: {
-  readonly name: string;
-  readonly others: readonly NamedColor[];
-  readonly status: readonly FixedColor[];
-  readonly checks: readonly CheckId[];
-  readonly onChecks: (checks: CheckId[]) => void;
-  /** The reader's colour for the project. */
-  readonly onDone: (color: string) => void;
+  /** The new project, with the shared colour it has so far: the furthest from the others. */
+  readonly project: Project;
+  /** All projects with their shared colours. */
+  readonly projects: readonly Project[];
+  readonly colors: Colors;
+  readonly role: Role;
+  /** The colour for everyone. */
+  readonly onShared: (color: string) => void;
+  /** The checks of one set: the reader's `own`, or everyone's. */
+  readonly onChecks: (checks: CheckId[], own: boolean) => void;
+  /** Over: the reader's own colour, or undefined where theirs is the one for everyone. */
+  readonly onDone: (own: string | undefined) => void;
 }) {
-  // once: the furthest from the others is a search through the colours
-  const [suggested] = useState(() => suggest(props.others, props.checks, props.status));
-  const [color, setColor] = useState(suggested);
-  const changed = color !== suggested;
-  return h(Dialog, { wide: true, title: `Your colour for ${props.name}`, onClose: () => props.onDone(suggested),
-    children: h("div", { className: "themed cp-new", style: projectVars(color) }, [
-      h("p", null, "A new project. This colour is the furthest from your others; only you see it."),
-      h(ColorPicker, { value: color, others: props.others, status: props.status, onChange: setColor,
-        checks: props.checks, onChecksChange: props.onChecks }),
+  const { project, colors, onDone } = props;
+  const shared = project.color;
+  const forAll = mayEditShared(props.role);
+  const forMe = colors.onlyMe;
+  const two = forAll && forMe;
+  const others = props.projects.filter((other) => other.id !== project.id);
+  const named = (list: readonly Project[]) => list.map((other) => ({ name: other.name, color: other.color }));
+  const mine = { others: named(projectsSeen({ ...colors, onlyMe: true }, others)),
+    status: statusColors(rolesSeen({ ...colors, onlyMe: true })), checks: checksSeen({ ...colors, onlyMe: true }) };
+
+  /** What the second step starts with: the colour for everyone, unless it clashes among the reader's. */
+  const preselect = (from: string) => {
+    const clashes = judge(mine.others, mine.checks, mine.status).assess(hexToRgb(from)).reasons;
+    const suggested = clashes.length === 0 ? from : suggest(mine.others, mine.checks, mine.status);
+    return { from, clashes, suggested, color: suggested };
+  };
+
+  const [step, setStep] = useState<"everyone" | "me">(forAll ? "everyone" : "me");
+  const [draft, setDraft] = useState(shared);
+  const [chosen, setChosen] = useState(!forAll);
+  // once per colour for everyone: the furthest from the others is a search through the colours
+  const [own, setOwn] = useState(() => (forAll ? null : preselect(shared)));
+  const body = useRef<HTMLDivElement>(null);
+  const here = useRef(step);
+  useLayoutEffect(() => {
+    if (here.current === step) return;
+    here.current = step;
+    const dialog = (body.current as { closest?: (all: string) => { scrollTop: number } | null } | null)
+      ?.closest?.("dialog");
+    if (dialog) dialog.scrollTop = 0;
+  }, [step]);
+
+  const next = (): void => {
+    props.onShared(draft);
+    setChosen(true);
+    if (own?.from !== draft) setOwn(preselect(draft));
+    setStep("me");
+  };
+  const everyone = step === "everyone";
+  const color = everyone ? draft : own!.color;
+  const settled = chosen && draft === shared;
+
+  const swatch = (who: "everyone" | "me", value: string | null, filled: boolean, state: string, tip: string) =>
+    h(Tooltip, { text: tip, children: h("span", {
+      className: `themed flow cp-swatch${value === null ? " cp-swatch--empty" : ""}`,
+      "data-swatch": who, "data-on": filled ? "true" : "false",
+      // not aria-current: the flow reads that as filled
+      "data-current": step === who ? "true" : undefined,
+      ...(value === null ? {} : { style: projectVars(value), "data-color": value }),
+    }, [who === "everyone" ? "Everyone" : "Only you", h("small", null, state)]) });
+  const everyoneSwatch = swatch("everyone", everyone ? draft : shared, everyone ? settled : true,
+    everyone && !settled ? "choosing" : colorName(shared), "The colour all others see for it.");
+  const mySwatch = !forMe ? null : swatch("me", everyone ? null : own!.color, false,
+    everyone ? "next" : "choosing", "Your own colour for it, seen by you alone.");
+
+  const button = (text: string, tip: string, press: () => void, quiet = false, className = "") =>
+    h(Tooltip, { key: text, control: true, text: tip, className, children: h("button", { type: "button",
+      className: quiet ? "button button--quiet" : "button", onClick: press }, text) });
+
+  const title = everyone ? "For everyone" : "Only for you";
+  const says = everyone ? "Everyone will see this colour. It is checked with the checks for everyone."
+    : forAll ? "The same project, now among your own colours, with your own checks. Only you see this one."
+      : "The colour for everyone was chosen already. Now yours, with your own checks: only you see it.";
+  const start = everyone || own === null ? null
+    : own.clashes.length === 0 ? "Preselected: the colour for everyone. It does not clash among yours."
+      : own.suggested === own.from ? `Preselected: the colour for everyone, as no colour is further from yours. It still clashes: ${
+        shortReasons(own.clashes)}.`
+      : `Preselected: the colour furthest from yours, as the one for everyone clashes here: ${
+        shortReasons(own.clashes)}.`;
+  const closing = everyone
+    ? `Closing now keeps the ${colorName(shared)} for everyone${forMe ? ", and you see it too" : ""}.`
+    : `Closing now keeps the colour for everyone, ${colorName(shared)}, for you too.`;
+
+  return h(Dialog, { wide: true, title: `New project: ${project.name}`, onClose: () => onDone(undefined),
+    children: h("div", { ref: body, className: "themed cp-new", style: projectVars(color) }, [
+      note("div", "So you know for whom you are choosing.", { className: "cp-step", "aria-live": "polite" }, [
+        h("h3", null, two ? h("span", { className: "cp-step-count" }, `${everyone ? 1 : 2} of 2`) : null, title),
+        h("p", null, says)]),
+      h("div", { className: "cp-swatches" }, everyoneSwatch, mySwatch),
+      start === null ? null : note("p", "So you can tell whether to look closer.", { className: "cp-new-start" }, start),
+      h(ColorPicker, { key: step, value: color,
+        others: everyone ? named(others) : mine.others,
+        status: everyone ? statusColors(colors.shared) : mine.status,
+        checks: everyone ? colors.checks : mine.checks,
+        onChecksChange: (checks) => props.onChecks(checks, !everyone),
+        checksTitle: everyone ? "Checks for everyone" : "Your own checks",
+        checksTip: everyone ? "Switching one changes it for everyone." : "Switching one changes nothing for others.",
+        onChange: (picked) => (everyone ? setDraft(picked) : setOwn({ ...own!, color: picked })) }),
       h("div", { className: "cp-new-buttons" },
-        h(Tooltip, { control: true, text: "Keeps the colour chosen to stand apart from your others. You can change it here any time.",
-          children: h("button", { type: "button", className: changed ? "button button--quiet" : "button",
-            onClick: () => props.onDone(suggested) }, "Keep it") }),
-        h(Tooltip, { control: true, text: "Takes your own pick: press the area, slide the hue or type a code, then press this.",
-          children: h("button", { type: "button", className: changed ? "button" : "button button--quiet",
-            disabled: !changed, onClick: () => props.onDone(color) }, "Change") })),
+        note("p", "So nothing is left open if you stop here.", { className: "cp-new-closing" }, closing),
+        button("Close", "Stops here. The colours can be changed in the settings any time.", () => onDone(undefined),
+          true, "cp-new-close"),
+        two && !everyone ? button("Back", "Returns to the colour for everyone.", () => setStep("everyone"), true)
+          : null,
+        everyone && two ? button("Next: yours", "Sets the colour for everyone, then asks for your own.", next)
+          : everyone ? button("Use for everyone", "Sets this colour for all who see it.", () => {
+            props.onShared(draft);
+            onDone(undefined);
+          }) : button("Use for me", "Sets what you see; others keep theirs.",
+            () => onDone(color === shared ? undefined : color))),
     ]) });
 }

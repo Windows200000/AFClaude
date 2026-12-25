@@ -559,6 +559,9 @@ export interface ColorPickerProps {
   /** The checks that are on, as remembered by the caller; without it the picker holds them itself. */
   readonly checks?: readonly CheckId[];
   readonly onChecksChange?: (checks: CheckId[]) => void;
+  /** Whose checks these are, over the buttons, and what that means. */
+  readonly checksTitle?: string;
+  readonly checksTip?: string;
 }
 
 export function ColorPicker(props: ColorPickerProps) {
@@ -787,7 +790,8 @@ export function ColorPicker(props: ColorPickerProps) {
           } }, "Suggest a colour") }))),
     h("div", { className: "cp-side" },
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
-        h("h3", null, h(Tooltip, { text: "So everyone can tell colours apart: what yours is checked against. Filled checks are on.", children: "Checks" })),
+        h("h3", null, h(Tooltip, { text: `So everyone can tell colours apart: what yours is checked against. Filled checks are on.${
+          props.checksTip === undefined ? "" : ` ${props.checksTip}`}`, children: props.checksTitle ?? "Checks" })),
         h(CheckButton, { id: "all", label: "All", on: all, colors: CHECK_BLOCKS.all,
           text: `${all ? "Switches every check off." : "Switches every check on."} A check that is on hatches what fails it.`,
           press: () => setChecks(all ? [] : CHECKS.map((check) => check.id)) }),

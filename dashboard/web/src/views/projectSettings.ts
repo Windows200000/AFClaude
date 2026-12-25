@@ -1,16 +1,17 @@
 // The colours (D-457, D-460), all in one place, so that they can be fitted to each other: the projects' and
 // the ones that carry a meaning. Every one is a button in its own colour; the pressed one is edited in the
 // colour picker, the others are what it is compared with, unless hidden. "Only for me" switches between the
-// shared colours, which only owners change (D-149), and the reader's own.
+// shared colours, which only owners change (D-149), and the reader's own (D-495). Each of the two sets has
+// its own checks (D-496).
 import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
-import type { CheckId } from "../colorMath.ts";
 import { ColorPicker, useMode } from "../colorPicker.ts";
-import { SlideTrack } from "../components/slideSwitch.ts";
+import { Icon } from "../components/icons.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { fixedColor, mayEditShared, projectsSeen, ROLE_COLORS, rolesSeen, statusColors, type Colors,
-  type RoleId } from "../palette.ts";
+import { checksSeen, fixedColor, mayEditShared, projectsSeen, ROLE_COLORS, rolesSeen, statusColors, withChecks,
+  type Colors, type RoleId } from "../palette.ts";
 import { colorName, projectVars } from "../projectColor.ts";
+import { note } from "./explain.ts";
 import { Heading, PROJECT_MORE } from "./parts.ts";
 import type { Project, Role } from "./types.ts";
 
@@ -56,9 +57,7 @@ export function ProjectSettings(props: {
   readonly onColor: (projectId: string, color: string) => void;
   /** The projects' colours as they were given to them. */
   readonly defaults: Readonly<Record<string, string>>;
-  readonly role: Role;
-  /** The picker's checks that are on, kept by the caller so that they stay. */
-  readonly checks: readonly CheckId[]; readonly onChecks: (checks: CheckId[]) => void }) {
+  readonly role: Role }) {
   const { colors } = props;
   const mode = useMode();
   const [picked, setPicked] = useState<string | null>(null);
@@ -221,9 +220,12 @@ export function ProjectSettings(props: {
       h(Tooltip, { control: true,
         text: own ? "Back to the shared colours; yours are kept for next time."
           : "Makes it yours: you start from the shared colours, and what you change only you see.",
-        children: h("button", { type: "button", className: "cp-switch sw", role: "switch",
-          "aria-checked": own ? "true" : "false", onClick: toggle },
-        h(SlideTrack, { level: own ? "dark" : "light", knob: own ? "right" : "left" }), "Only for me") }),
+        children: h("button", { type: "button", className: "cp-only flow", "aria-pressed": own ? "true" : "false",
+          onClick: toggle }, "Only for me") }),
+      note("p", "So you know what you take on: nobody else looks after your own colours.",
+        { className: "cp-upkeep" }, [h(Icon, { name: "warn" }), h("span", null, h("strong", null, "More upkeep: "),
+          own ? "new projects need your colour too, and clashes in yours are yours to settle."
+            : "you choose every new project's colour a second time, and settle clashes in your own yourself.")]),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
         h(Tooltip, { text: own || mayEdit ? whose : `${whose} "Only for me" gives you your own.`, children: whose }))),
     ...group("Projects", projects),
@@ -250,8 +252,11 @@ export function ProjectSettings(props: {
         onChange: (color) => edit(selected, color),
         onPreview: preview,
         onGesture: () => { fresh.current = true; },
-        checks: props.checks,
-        onChecksChange: props.onChecks,
+        checks: checksSeen(colors),
+        onChecksChange: (next) => props.onColors(withChecks(colors, next)),
+        checksTitle: own ? "Your own checks" : "Checks for everyone",
+        checksTip: own ? "These are yours: switching one changes nothing for others."
+          : "These belong to the shared colours: switching one changes it for everyone.",
       })),
   ]);
 }
