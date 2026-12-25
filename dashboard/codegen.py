@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 
-from dashboard.api_types import ErrorResponse, ForbiddenDetails, SanitizedHtml
+from dashboard.api_types import BytesReply, ErrorResponse, ForbiddenDetails, SanitizedHtml
 from dashboard.errors import ERROR_CODES
 
 if TYPE_CHECKING:
@@ -61,7 +61,8 @@ def openapi(endpoints: Sequence[Endpoint]) -> dict[str, Any]:
             wanted.append((ep.request, "validation"))
         if ep.params is not None:
             wanted.append((ep.params, "validation"))
-        wanted.append((ep.response, "serialization"))
+        if not issubclass(ep.response, BytesReply):
+            wanted.append((ep.response, "serialization"))
     wanted.append((ErrorResponse, "serialization"))
     wanted.append((ForbiddenDetails, "serialization"))   # inside the free-form `details`: declared on its own
     wanted.append((SanitizedHtml, "serialization"))     # always generated: the frontend's HTML sink takes it
@@ -75,8 +76,9 @@ def openapi(endpoints: Sequence[Endpoint]) -> dict[str, Any]:
 
     paths: dict[str, Any] = {}
     for ep in endpoints:
-        responses: dict[str, Any] = {str(s): {"description": ep.summary, "content": content(refs[(ep.response, "serialization")])}
-                                     for s in ep.statuses}
+        body = ({m: {"schema": {"type": "string", "format": "binary"}} for m in ep.response.media_types}
+                if issubclass(ep.response, BytesReply) else content(refs[(ep.response, "serialization")]))
+        responses: dict[str, Any] = {str(s): {"description": ep.summary, "content": body} for s in ep.statuses}
         responses["default"] = {"description": "error (the one error shape, §8)", "content": content(error_ref)}
         op: dict[str, Any] = {"operationId": ep.name, "summary": ep.summary, "x-access": ep.access,
                               "responses": responses}
@@ -223,14 +225,21 @@ def typescript(doc: dict[str, Any], endpoints: Sequence[Endpoint]) -> str:
         else:
             out.append(f"export type {ts_name(name)} = {ts_type(schema)};")
         out.append("")
-    out.append("export const ENDPOINTS = {")
+    # what answers bytes is no call of the client: a page puts its path into an element's address
+    calls = [ep for ep in endpoints if not issubclass(ep.response, BytesReply)]
+    out.append("export const FILES = {")
     for ep in endpoints:
+        if issubclass(ep.response, BytesReply):
+            out.append(f"  {ep.name}: {{ path: {json.dumps(ep.path)} }},")
+    out += ["} as const;", ""]
+    out.append("export const ENDPOINTS = {")
+    for ep in calls:
         out.append(f"  {ep.name}: {{ method: {json.dumps(ep.method)}, path: {json.dumps(ep.path)}, "
                    f"access: {json.dumps(ep.access)}, role: {json.dumps(ep.role if ep.access == 'session' else None)}, "
                    f"idempotent: {'true' if ep.idempotent else 'false'} }},")
     out += ["} as const;", "export type EndpointName = keyof typeof ENDPOINTS;", ""]
     out.append("export interface EndpointTypes {")
-    for ep in endpoints:
+    for ep in calls:
         op = doc["paths"][ep.path][ep.method.lower()]
         req = ts_type(op["requestBody"]["content"]["application/json"]["schema"]) if ep.request else "null"
         par = ts_type(op["x-params"]) if ep.params else "null"

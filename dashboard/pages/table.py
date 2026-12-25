@@ -1,0 +1,10 @@
+"""Every page's endpoints in one tuple, for routes.ENDPOINTS."""
+from __future__ import annotations
+
+from dashboard.pages import (chats, decisions, docs, history, home, hours, people,
+                             pictures, priority, projects, prompts, server, settings, topbar)
+from dashboard.routes import Endpoint
+
+MODULES = (chats, decisions, docs, history, home, hours, people,
+           pictures, priority, projects, prompts, server, settings, topbar)
+ENDPOINTS: tuple[Endpoint, ...] = tuple(endpoint for module in MODULES for endpoint in module.ENDPOINTS)
