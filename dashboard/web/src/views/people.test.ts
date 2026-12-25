@@ -5,7 +5,7 @@ import { render } from "preact-render-to-string";
 import { finished, PEOPLE_STATES, peopleSample, type PeopleDemoState } from "../preview/peopleDemo.ts";
 import { mayOpen, SETTINGS_PAGES } from "../shell.ts";
 import { PeoplePage, type PeopleData } from "./people.ts";
-import { allowed, needsStepUp, ownerBlock, readerOf, removeBlock, undoOf, visiblePeople, visibleProjects,
+import { allowed, lacking, needsStepUp, ownerBlock, readerOf, removeBlock, undoOf, visiblePeople, visibleProjects,
   type Change, type Member } from "./peopleModel.ts";
 
 const NOW = "2026-03-10T12:00:00.000Z";
@@ -39,7 +39,7 @@ test("a manager sees their own project's people and nothing of other projects, i
   assert.deepEqual(visiblePeople(data).map((person) => person.id), ["you", "kim", "ren"]);
   assert.ok(visiblePeople(data).every((person) => person.grants.every((item) => item.project === "a")));
   const page = drawn(data);
-  for (const hidden of ["Noa", "Sam", "Beta", "Invite", "Computers", "Reset sign-in", "Remove"]) {
+  for (const hidden of ["Noa", "Sam", "Beta", "Invite", "Computers", "Reset sign-in", "Remove", "pl-who\" aria-expanded"]) {
     assert.ok(!page.includes(hidden), hidden);
   }
 });
@@ -66,7 +66,6 @@ test("the last owner made here can't be removed or demoted; a group's owner does
   assert.ok(!allowed(data, { kind: "remove", who: "you" }));
   assert.match(ownerBlock(data, member(data, "sam"))!, /group/);
   assert.ok(!allowed(data, { kind: "remove", who: "sam" }));
-  assert.ok(drawn(data).includes("Make another person owner first"));
   // a computer that is an owner is no way back in either
   const machine = { ...data, computers: data.computers.map((item) => ({ ...item, owner: true })) };
   assert.ok(!allowed(machine, { kind: "owner", who: "you", to: false }));
@@ -78,7 +77,7 @@ test("the last owner made here can't be removed or demoted; a group's owner does
 test("waiting people come first, and what a group gave is said and can't be changed", () => {
   const data = loaded("waiting");
   assert.equal(visiblePeople(data)[0]?.id, "mika");
-  assert.ok(drawn(data).includes("Waiting for access"));
+  assert.ok(drawn(data).includes("No access yet"));
   assert.ok(!allowed(loaded(), grant("ren", "a", null)));
   assert.ok(drawn(loaded()).includes("From group gardeners"));
 });
@@ -91,6 +90,7 @@ test("a change is made, can be undone where it can be, and rights changes ask th
   assert.equal(member(next, "kim").grants.find((item) => item.project === "a")?.role, "manager");
   assert.equal(member(next, "kim").version, 2);
   assert.ok(drawn(next).includes("Undo"));
+  assert.ok(drawn(next).includes(">M<"), "the patch says the new right");
   assert.equal(undoOf(data, { kind: "remove", who: "kim" }), null);
   assert.ok(needsStepUp(change) && needsStepUp({ kind: "reset", who: "kim" }));
   assert.ok(!needsStepUp({ kind: "rename", who: "laptop", name: "x" }));
@@ -104,4 +104,28 @@ test("a link's secret is shown once, and the states say what happened", () => {
   assert.ok(drawn(loaded("conflict")).includes("Sam changed this while you were looking"));
   assert.ok(drawn(loaded("alone")).includes("Only you so far."));
   for (const { id } of PEOPLE_STATES) assert.ok(drawn(peopleSample(id, NOW, projects)).length > 0, id);
+});
+
+test("a patch says its right with a letter and a share of paint; an owner has one, \"Everything\"", () => {
+  const data = loaded();
+  const page = drawn(data);
+  for (const [letter, share] of [["V", "viewer"], ["E", "editor"], ["M", "manager"]] as const) {
+    assert.ok(page.includes(`>${letter}<`) && page.includes(`pl-share--${share}`), share);
+  }
+  assert.ok(page.includes("Everything"));
+  assert.ok(page.includes("Add a project for Kim") === false, "she is in both");
+  assert.ok(page.includes("Add a project for Noa"));
+});
+
+test("\"+\" offers only what the reader may give", () => {
+  const data = loaded("manager");
+  assert.deepEqual(lacking(data, member(data, "noa")).map((project) => project.id), ["a"]);
+  assert.deepEqual(lacking(loaded(), member(loaded(), "noa")).map((project) => project.id), ["a"]);
+  assert.deepEqual(lacking(loaded(), member(loaded(), "you")), []);
+});
+
+test("the last owner is told why, under the name or \"Everything\"", () => {
+  const data = loaded("lastowner");
+  const job = { change: { kind: "owner", who: "you", to: false }, state: "failed" } as const;
+  assert.ok(drawn({ ...data, job }).includes("Make another person owner first"));
 });

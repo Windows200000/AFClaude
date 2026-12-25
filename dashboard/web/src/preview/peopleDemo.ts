@@ -12,6 +12,7 @@ export const PEOPLE_STATES = [
   { id: "normal", label: "a usual team" },
   { id: "alone", label: "only you" },
   { id: "waiting", label: "someone waiting" },
+  { id: "many", label: "twelve projects" },
   { id: "invited", label: "an invite just made" },
   { id: "manager", label: "as a manager of one project" },
   { id: "lastowner", label: "you, the last owner" },
@@ -29,11 +30,18 @@ export function peopleRole(state: PeopleDemoState): Role {
 /** How long the made-up server takes. */
 const WAIT_MS = 1200;
 
+const MANY = [["Allotment plan", "#2f7d32"], ["Bicycle repair log", "#1565c0"], ["Choir sheet music archive", "#8e24aa"],
+  ["Dinner rota", "#c62828"], ["Everything about the roof and the gutters", "#00838f"], ["Family photos", "#ef6c00"],
+  ["Garden irrigation controller", "#558b2f"], ["Holiday bookings", "#ad1457"], ["Insurance paperwork", "#4527a0"],
+  ["Jam recipes", "#f9a825"], ["Kitchen renovation", "#6d4c41"], ["Library-of-things-lending-desk", "#37474f"]]
+  .map(([name, color], at) => ({ id: `many-${at}`, name: name!, color: color! }));
+
 const after = (now: string, hours: number): string => new Date(Date.parse(now) + hours * 3_600_000).toISOString();
 
 export function peopleSample(state: PeopleDemoState, now: string, projects: readonly PeopleProject[]): PeopleData {
   if (state === "loading") return { load: "loading" };
   if (state === "loadfail") return { load: "failed" };
+  if (state === "many") projects = MANY;
   const grant = (at: number, role: ProjectRole, group: string | null = null): Grant =>
     ({ project: projects[at % projects.length]!.id, role, group });
   const member = (id: string, name: string, owner: boolean, grants: readonly Grant[], more: Partial<Member> = {}): Member =>
@@ -48,6 +56,10 @@ export function peopleSample(state: PeopleDemoState, now: string, projects: read
   ];
   if (state === "lastowner") {
     team.splice(1, 1, member("sam", "Sam", true, [], { ownerGroup: "afclaude-admins" }));
+  }
+  if (state === "many") {
+    team.splice(2, 1, member("kim", "Kim Oyelaran-Castellanos de la Fuente", false,
+      MANY.map((_, at) => grant(at, (["viewer", "editor", "manager"] as const)[at % 3]!))));
   }
   if (state === "waiting") team.push(member("mika", "Mika", false, []));
   const computers = state === "alone" ? [] : [
