@@ -27,7 +27,8 @@
   --field-border: #6e6e88;
   --track: #4a4a5e;
   --radius: 8px;
-  --tooltip-duration: 120ms;
+  /* how much of the thing's colour fills its tooltip: text stays over 4.5:1 with any colour (tipColor.test) */
+  --tip-mix: 28%;
   /* motion.ts MS */
   --m-press: 120ms;
   --m-move: 200ms;
@@ -59,6 +60,7 @@
   --border: #dadae6;
   --field-border: #84849a;
   --track: #b0b0c2;
+  --tip-mix: 24%;
 }
 
 /* ---- a project's colour (D-457) -------------------------------------------- */
@@ -717,7 +719,7 @@ h3 {
   width: 100%;
   min-height: 36px;
   padding: 0.35rem 0.6rem;
-  border: 1px solid var(--accent);
+  border: 1px solid var(--edge);
   border-radius: var(--radius);
   background: transparent;
   font-size: 14px;
@@ -1283,7 +1285,7 @@ h3 {
   height: 12px;
   margin-right: 0.3rem;
   border: 2px solid var(--accent-soft);
-  border-top-color: var(--accent);
+  border-top-color: var(--edge);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
 }
@@ -1357,7 +1359,14 @@ h3 {
   margin: 0 auto;
 }
 
-/* ---- tooltip (D-230): instant, ~120ms fade/scale on the way in ------------ */
+/* ---- tooltip (D-230): instant, in the colour of what it explains ----------- */
+
+/* registered so that it can change gradually on the way to the next thing (motion.ts) */
+@property --tip {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #a9a9bd;
+}
 
 .tooltip-bubble {
   display: none;
@@ -1370,9 +1379,9 @@ h3 {
   margin-bottom: 6px;
   padding: 0.4rem 0.6rem;
   transform: translateX(calc(-50% + var(--tip-shift, 0px)));
-  border: 1px solid var(--edge);
-  border-radius: 6px;
-  background: var(--surface-2);
+  border: 2px solid var(--tip);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--tip) var(--tip-mix), var(--surface-2));
   color: var(--fg);
   font-size: 12.5px;
   font-weight: 450;
@@ -1388,7 +1397,6 @@ h3 {
 .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
 .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
   display: block;
-  animation: tip-in var(--tooltip-duration) ease;
 }
 
 /* on a touch screen a tap on the bubble is a tap on its own anchor: it closes it, nothing underneath */
@@ -1418,20 +1426,59 @@ h3 {
 .tooltip[data-tip-side="below"] > .tooltip-bubble {
   top: 100%;
   bottom: auto;
-  margin: 6px 0 0;
+  /* the hint stands between the two */
+  margin: 24px 0 0;
 }
 
-/* no scaling and no sideways movement: the bubble is measured while this starts (tooltip.ts,
-   place()), and either would leave it cut off at the left edge */
-@keyframes tip-in {
-  from { opacity: 0; translate: 0 3px; }
+/* how to get rid of it, riding on the bubble so that it flows along; read to nobody */
+.tooltip-bubble::before {
+  content: "shake to close" / "";
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 50%;
+  translate: calc(-50% + var(--hint-shift, 0px));
+  padding: 0 0.35rem;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--tip-ink, var(--fg));
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
-    animation: none;
-  }
+/* while it is pushed, an outline drawn behind the words stands for its edge */
+.tooltip-bubble[data-ripple] {
+  background: transparent;
+  border-color: transparent;
+}
+
+.tip-ripple {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  z-index: -1;
+  overflow: visible;
+  fill: color-mix(in srgb, var(--tip) var(--tip-mix), var(--surface-2));
+  stroke: var(--tip);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+/* a popped one is gone at once: its skin is motion.ts's */
+.tooltip-bubble[data-pop] {
+  transition: none !important;
+}
+
+.tooltip-bubble[data-hint="below"]::before {
+  top: calc(100% + 3px);
+  bottom: auto;
+}
+
+/* only while a finger or the mouse holds it up: there is nothing to shake at the keyboard or after a tap */
+.tooltip-bubble[data-by="keys"]::before,
+.tooltip-bubble[data-by="tap"]::before {
+  content: none;
 }
 
 /* ---- project settings ------------------------------------------------------ */
@@ -1470,6 +1517,32 @@ h3 {
 .motion-paint {
   position: absolute;
   overflow: visible;
+}
+
+.motion-layer--over {
+  z-index: 90;
+  /* as a popover, to lie over bubbles in the top layer */
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.motion-skin {
+  position: absolute;
+  border: 2px solid var(--drop);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--drop) 28%, transparent);
+}
+
+.motion-strand {
+  position: absolute;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--drop);
+  transform-origin: 7px 7px;
 }
 
 .motion-wave {
@@ -1609,7 +1682,7 @@ h3 {
   }
 
   :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
+  :root:not([data-motion="off"]) .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
     opacity: 1;
   }
 
@@ -1619,11 +1692,6 @@ h3 {
     transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
       fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
   }
-}
-
-:root[data-motion="off"] .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
-  animation: none;
 }
 
 @keyframes bar-in {
@@ -2654,4 +2722,73 @@ select {
 .tip-button > .button,
 .tip-button > .check {
   flex: 1 1 auto;
+}
+
+/* The preview's "File test" page (src/preview/fileTest.ts). */
+.filetest {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 16px 12px 80px;
+}
+
+.filetest h1,
+.filetest h2 {
+  font-size: 17px;
+}
+
+.filetest-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+
+.filetest-button {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.filetest-button[aria-pressed="true"],
+.filetest-copy {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.filetest-button:disabled {
+  opacity: 0.5;
+}
+
+.filetest-seen {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.filetest-seen > *,
+.filetest-item > .tooltip {
+  display: grid;
+}
+
+.filetest audio,
+.filetest textarea,
+.filetest-other {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+.filetest textarea,
+.filetest-other {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  padding: 8px;
 }

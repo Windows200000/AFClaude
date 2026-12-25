@@ -16,6 +16,7 @@ import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
 import { inboxCount, type HomeActions, type HomeData } from "../views/types.ts";
+import { FileTest } from "./fileTest.ts";
 import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
@@ -28,6 +29,9 @@ const SCREENS = [
   { name: "account", label: "Account" },
   { name: "settings", label: "Project colours" },
 ] as const;
+
+/** Not one of the app's routes: a page of the preview alone. */
+const FILE_TEST = "/filetest";
 
 /** Something to press in the preview's own line, with its explanation. */
 function explained(short: string, more: string, children: ComponentChildren, key?: string) {
@@ -61,7 +65,8 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       "aria-current": props.view === screen.name ? "page" : undefined,
       // a plain link: following it changes the fragment, which the router hears
       href: props.linkTo(href(screen.name)),
-    }, screen.label), screen.name))),
+    }, screen.label), screen.name)).concat(explained("Try the ways of choosing files.", "Only the preview has this page.",
+      h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
     explained("Show this screen in another situation.", "A normal day, something wrong, a guest, and so on.",
       h("label", null, [
       "Show: ",
@@ -184,6 +189,9 @@ export function PreviewApp(props: PreviewAppProps) {
     const timer = setTimeout(() => change({ kind: "sorted" }), SORT_MS);
     return () => clearTimeout(timer);
   }, [data]);
+  // the file test has no shell, whose router otherwise hears the moves
+  useEffect(() => env.onPopState(() => {}), [env]);
+  const fileTest = view === "not_found" && env.pathname() === FILE_TEST;
   const actions = actionsFor(change, () => show("typical"));
   const answers = (value: Answer, options: readonly { readonly id: Answer; readonly label: string }[],
     set: (next: Answer) => void): Choice => ({
@@ -201,7 +209,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
     h(PreviewBanner, { view, choice, linkTo: (path) => env.href === undefined ? path : env.href(path),
-      ...(view === "login" || view === "setup" ? {} : { play: {
+      ...(view === "login" || view === "setup" || fileTest ? {} : { play: {
         splat: showSplat,
         smear: showSmear,
         finishStep: () => {
@@ -210,7 +218,7 @@ export function PreviewApp(props: PreviewAppProps) {
           change({ kind: "finishPhase" });
         },
       } }) }),
-    h(Shell, {
+    fileTest ? h(FileTest, null) : h(Shell, {
       env,
       state: shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),

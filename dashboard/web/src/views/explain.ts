@@ -83,8 +83,12 @@ export function threadTip(thread: Thread, clock: Clock): Tip {
   const count = thread.messages.length;
   let state = "Answered.";
   if (thread.needsYou) state = "AFClaude asked you something back.";
+  else if (last?.failed === true) state = "The last message did not arrive.";
   else if (last?.from === "you") state = "Waiting for AFClaude.";
+  // the button is only there once there is a reply
+  const answered = thread.messages.some((message) => message.from === "assistant");
   return tip(`One conversation: ${count} message${count === 1 ? "" : "s"}, the last ${
     last === undefined ? "just now" : ago(last.at, clock.now)}. ${state}`,
-    "It stays on one topic. Something new goes into the project's own box; Dismiss moves this to Past.");
+    `It stays on one topic. Something new goes into the project's own box${
+      answered ? "; Dismiss moves this to Past" : ""}.`);
 }

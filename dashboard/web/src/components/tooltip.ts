@@ -2,6 +2,10 @@
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
 import { cloneElement, h, isValidElement, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { tipFlowOut, tipFlowOver, tipPop, tipRipple, tipRippleStop } from "../motion.ts";
+import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
+import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
+  type TipHandle } from "./tipControl.ts";
 
 // One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
 // on reload; 7b turns it into a per-user setting instead. A module-level value plus a tiny
@@ -64,73 +68,126 @@ function hasHover(): boolean {
     && window.matchMedia("(hover: hover)").matches;
 }
 
-export const LONG_PRESS_MS = 450;
-/** A finger that moved this far is scrolling, not holding. */
-const MOVE_PX = 10;
+export { LONG_PRESS_MS, LongPress, REST_MS };
 
-/** A finger or pen held still (D-458): `onLong` after a moment. The click such a press may end in is not one. */
-export class LongPress {
-  private readonly onLong: () => void;
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private fired = false;
-  private x = 0;
-  private y = 0;
+// ---- the page's one set of listeners ------------------------------------------
 
-  constructor(onLong: () => void) {
-    this.onLong = onLong;
+const handles = new WeakMap<object, TipHandle>();
+
+function anchorOf(node: unknown): TipHandle | null {
+  for (let at = node as { parentNode?: unknown } | null | undefined; at !== null && at !== undefined;
+    at = at.parentNode as { parentNode?: unknown } | null) {
+    const found = handles.get(at);
+    if (found !== undefined) return found;
   }
-
-  /** A press is being held, or was held long enough. */
-  get active(): boolean {
-    return this.timer !== null || this.fired;
-  }
-
-  down(x: number, y: number, pointer: string): void {
-    this.reset();
-    if (pointer === "mouse") return;
-    this.x = x;
-    this.y = y;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      this.fired = true;
-      this.onLong();
-    }, LONG_PRESS_MS);
-  }
-
-  move(x: number, y: number): void {
-    if (Math.hypot(x - this.x, y - this.y) > MOVE_PX) this.end();
-  }
-
-  /** Lifted, or the browser took the touch over to scroll. */
-  end(): void {
-    if (this.timer !== null) clearTimeout(this.timer);
-    this.timer = null;
-  }
-
-  reset(): void {
-    this.end();
-    this.fired = false;
-  }
-
-  /** Whether the press before this click was a long one; asked once. */
-  takeClick(): boolean {
-    const long = this.fired;
-    this.fired = false;
-    return long;
-  }
+  return null;
 }
 
-/** How long the pointer rests on a text before it is explained: passing over it or starting to select must
- * not bring anything up. */
-export const REST_MS = 600;
+const controllers = new WeakMap<Document, TipController>();
 
-/** Only one explanation is open at a time. */
-let closeOpen: (() => void) | null = null;
+/** Listens to the whole page, once: every tooltip only says which element is its own. */
+function controllerOf(page: Document): TipController {
+  const known = controllers.get(page);
+  if (known !== undefined) return known;
+  const controller = new TipController({
+    anchorOf,
+    hit: (x, y) => page.elementFromPoint?.(x, y) ?? null,
+    selection: selectedText,
+    now: () => Date.now(),
+  });
+  controllers.set(page, controller);
+  const listen = <E extends Event>(type: string, run: (event: E) => void, passive = true): void =>
+    page.addEventListener(type, run as (event: Event) => void, { capture: true, passive });
+  listen<PointerEvent>("pointerover", (event) => controller.pointerOver(event));
+  listen<PointerEvent>("pointerout", (event) => {
+    if (event.pointerType === "mouse" && event.relatedTarget === null) controller.pointerLeft();
+  });
+  listen<PointerEvent>("pointermove", (event) => controller.pointerMove(event));
+  listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
+  listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
+  listen("pointercancel", () => controller.pointerCancel());
+  // the browser took the whole touch over, to select: the explanation goes quietly, the selection stays
+  listen("touchcancel", () => controller.lift("plain"));
+  listen<TouchEvent>("touchmove", (event) => {
+    const touch = event.touches?.[0];
+    if (touch !== undefined) controller.touchMove(touch.clientX, touch.clientY);
+  });
+  listen("selectionchange", () => controller.selectionChanged());
+  // not passive: a held finger that slides on must neither scroll the page nor end in a press
+  for (const type of ["touchmove", "touchend"]) {
+    listen(type, (event) => {
+      if (controller.owns && event.cancelable) event.preventDefault();
+      if (type === "touchend") controller.lift();
+    }, false);
+  }
+  listen<MouseEvent>("click", (event) => controller.click(event, hasHover(), verboseTooltips), false);
+  listen("focusin", (event) => controller.focusIn(event.target,
+    (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
+  listen("focusout", (event) => controller.focusOut(event.target));
+  listen<KeyboardEvent>("keydown", (event) => controller.key(event.key));
+  listen("input", (event) => controller.input(event.target));
+  // scrolling under a resting mouse; a finger's scroll starts with a press, which closes by itself
+  listen("wheel", () => controller.close());
+  listen("contextmenu", (event) => controller.contextMenu(event), false);
+  return controller;
+}
 
-/** Whether an event happened in this explanation itself and not in one inside it: the innermost one wins. */
-function isOwn(anchor: HTMLElement | null, event: Event): boolean {
-  const target = event.target as { closest?: (selector: string) => unknown } | null;
-  return anchor === null || target?.closest === undefined || target.closest(".tooltip, .tooltip--content") === anchor;
+function selectedText(): Selected | null {
+  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
+  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  return {
+    key: `${range.startOffset} ${range.endOffset} ${selection.toString()}`,
+    restore: () => {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    },
+  };
+}
+
+/** Moves an open bubble off selected text, the browser's handles and its copy menu. */
+function dodge(anchor: HTMLElement, bubble: HTMLElement): void {
+  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
+  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return;
+  const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
+  const ceiling = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
+  const box = bubble.getBoundingClientRect();
+  const top = clearOf(box, selection.getRangeAt(0).getBoundingClientRect(), ceiling, floorOf() - EDGE);
+  if (top === null) return;
+  bubble.setAttribute("data-float", "true");
+  bubble.setAttribute("popover", "manual");
+  if (bubble.matches(":popover-open") === false) bubble.showPopover?.();
+  bubble.style.setProperty("top", `${Math.round(top)}px`);
+  bubble.style.setProperty("left", `${Math.round(box.left)}px`);
+}
+
+/** Where the last one stood, so that the next can flow over from there. */
+let trail: { readonly box: DOMRect; readonly color: string; readonly time: number } | null = null;
+const FLOW_OVER_MS = 200;
+
+const bubbleOf = (anchor: HTMLElement): HTMLElement | null =>
+  anchor.querySelector?.<HTMLElement>(":scope > .tooltip-bubble") ?? null;
+
+/** Gives the bubble its colour, places the hint and lets the paint flow. */
+function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
+  if (typeof getComputedStyle !== "function" || typeof anchor.closest !== "function") return;
+  const { color, from } = paintOf(anchor);
+  const root = getComputedStyle(document.documentElement);
+  bubble.style.setProperty("--tip", color);
+  bubble.style.setProperty("--tip-ink", inkFor(color, root.getPropertyValue("--bg").trim(),
+    root.getPropertyValue("--fg").trim()));
+  bubble.setAttribute("data-by", by);
+  bubble.removeAttribute("data-pop");
+  const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
+  const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
+  const box = bubble.getBoundingClientRect();
+  const hint = hintPlace(box, ceiling, document.documentElement.clientWidth);
+  bubble.setAttribute("data-hint", hint.side);
+  bubble.style.setProperty("--hint-shift", `${hint.shift}px`);
+  if (trail !== null && Date.now() - trail.time < FLOW_OVER_MS) {
+    tipFlowOver(bubble, box, color, trail);
+    tipRipple(bubble);
+  } else tipFlowOut(bubble, box, color, from);
 }
 
 export interface TooltipProps {
@@ -219,7 +276,10 @@ function place(anchor: HTMLElement): void {
   const tile = anchor.classList.contains("tile");
   const keep = tile ? [...document.querySelectorAll(".tile--usage")].map((other) => other.getBoundingClientRect()) : [];
   const inBar = bar !== null && bar.contains(anchor);
-  const picked = pickSide(measure("above").rect, measure("below").rect, anchor.getBoundingClientRect(),
+  // above, the hint needs its room too
+  const high = measure("above").rect;
+  const picked = pickSide({ ...high, top: high.top - HINT_HEIGHT }, measure("below").rect,
+    anchor.getBoundingClientRect(),
     { top: ceiling + EDGE, bottom: (inBar ? window.innerHeight : floorOf()) - EDGE }, keep);
   show(picked.side);
   // only on a touch screen: under a mouse the page would move away from the pointer
@@ -240,8 +300,9 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
   const ceiling = (bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
   const floor = (bar?.contains(anchor) === true ? window.innerHeight : floorOf()) - EDGE;
   const above = rect.top - 6 - size.height;
-  const below = rect.bottom + 6;
-  const fitsAbove = above >= ceiling;
+  // below, the hint stands between the two
+  const below = rect.bottom + 6 + HINT_HEIGHT;
+  const fitsAbove = above - HINT_HEIGHT >= ceiling;
   const fitsBelow = below + size.height <= floor;
   let top: number;
   if (fitsBelow && (!hasHover() || !fitsAbove)) top = below;
@@ -258,8 +319,8 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
 }
 
 /**
- * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458): no show delay; the short fade/scale on the
- * way in is CSS only (`prefers-reduced-motion` drops it there, not here, styles.css). The "?"
+ * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458). This component is the element and its
+ * text; when it opens and closes is tipControl.ts, its colour tipColor.ts, its movement motion.ts. The "?"
  * toggle (D-249) swaps in the longer text where one is given. A closed bubble is `display: none`,
  * so it never widens the page.
  */
@@ -271,28 +332,10 @@ export function Tooltip(props: TooltipProps) {
   const control = props.control === true;
   const content = props.content === true;
   const id = useId();
-  const [press] = useState(() => new LongPress(() => setOpen(true)));
-  /** The wait before a resting pointer is answered; `held`: a mouse button went down on the text. */
-  const rest = useRef<{ timer: ReturnType<typeof setTimeout> | null; held: boolean;
-    at: { x: number; y: number } | null }>({ timer: null, held: false, at: null });
-  const calm = (): void => {
-    if (rest.current.timer !== null) clearTimeout(rest.current.timer);
-    rest.current.timer = null;
-  };
-  const resting = (event: MouseEvent): void => {
-    rest.current.at = { x: event.clientX, y: event.clientY };
-    if (rest.current.held || open) return;
-    calm();
-    rest.current.timer = setTimeout(() => {
-      rest.current.timer = null;
-      // what is being read or copied is not covered
-      if (typeof window === "undefined" || (window.getSelection?.()?.toString() ?? "") === "") setOpen(true);
-    }, REST_MS);
-  };
-  useEffect(() => () => {
-    press.reset();
-    calm();
-  }, [press]);
+  /** How it was opened, and where the pointer was. */
+  const opened = useRef<{ by: OpenedBy; at: Point | null }>({ by: "mouse", at: null });
+  const traits = useRef({ control, content, focusable: props.focusable === true });
+  traits.current = { control, content, focusable: props.focusable === true };
   // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
   const children = control && isValidElement(props.children)
     ? cloneElement(props.children, { "aria-describedby": id })
@@ -300,75 +343,69 @@ export function Tooltip(props: TooltipProps) {
 
   useLayoutEffect(() => {
     const anchor = ref.current;
+    if (anchor === null || typeof document === "undefined") return undefined;
+    const controller = controllerOf(document);
+    const handle: TipHandle = {
+      get control() { return traits.current.control; },
+      get content() { return traits.current.content; },
+      get focusable() { return traits.current.focusable; },
+      contains: (node) => anchor.contains(node as Node),
+      inBubble: (node) => bubbleOf(anchor)?.contains(node as Node) === true,
+      show: (by, at) => {
+        opened.current = { by, at };
+        setOpen(true);
+      },
+      stir: () => {
+        const bubble = bubbleOf(anchor);
+        if (bubble !== null) tipRipple(bubble);
+      },
+      dodge: () => {
+        const bubble = bubbleOf(anchor);
+        if (bubble !== null) dodge(anchor, bubble);
+      },
+      hide: (why) => {
+        const bubble = bubbleOf(anchor);
+        if (typeof bubble?.getBoundingClientRect === "function" && bubble.style?.getPropertyValue !== undefined) {
+          const box = bubble.getBoundingClientRect();
+          const color = bubble.style.getPropertyValue("--tip");
+          if (why === "pop") {
+            bubble.setAttribute("data-pop", "true");
+            tipPop(box, color);
+          }
+          trail = why === "pop" ? null : { box, color, time: Date.now() };
+          tipRippleStop();
+        }
+        setOpen(false);
+      },
+    };
+    handles.set(anchor, handle);
+    return () => {
+      handles.delete(anchor);
+      controller.forget(handle);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const anchor = ref.current;
     if (!open || anchor === null) return undefined;
-    const close = (): void => setOpen(false);
-    if (closeOpen !== null && closeOpen !== close) closeOpen();
-    closeOpen = close;
     const float = content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null;
-    const bubble = float ? anchor.querySelector<HTMLElement>(":scope > .tooltip-bubble") : null;
+    const bubble = bubbleOf(anchor);
     const move = (): void => {
-      if (bubble !== null) placeFloat(anchor, bubble, rest.current.at);
+      if (float && bubble !== null) placeFloat(anchor, bubble, opened.current.at);
     };
     if (float) {
       move();
       document.addEventListener("scroll", move, true);
-    } else place(anchor);
+    } else if (typeof anchor.closest === "function") place(anchor);
+    if (bubble !== null) {
+      if (opened.current.by === "touch" && typeof anchor.closest === "function") dodge(anchor, bubble);
+      dress(anchor, bubble, opened.current.by);
+    }
     return () => {
-      if (closeOpen === close) closeOpen = null;
       if (float) document.removeEventListener("scroll", move, true);
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
     };
   }, [open, text]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onOutside = (event: Event): void => {
-      if (ref.current !== null && event.target instanceof Node && !ref.current.contains(event.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onOutside);
-    return () => document.removeEventListener("pointerdown", onOutside);
-  }, [open]);
-
-  const hover = content ? {
-    // mouseover, not mouseenter: moving on to an explanation inside this one has to be noticed
-    onMouseOver: (event: MouseEvent) => {
-      if (!hasHover()) return;
-      if (isOwn(ref.current, event)) resting(event);
-      else {
-        calm();
-        setOpen(false);
-      }
-    },
-    onMouseMove: (event: MouseEvent) => {
-      if (hasHover() && isOwn(ref.current, event)) resting(event);
-    },
-    onMouseLeave: () => {
-      calm();
-      rest.current.held = false;
-      if (hasHover()) setOpen(false);
-    },
-    // selecting with the mouse
-    onMouseDown: (event: MouseEvent) => {
-      if (!hasHover() || !isOwn(ref.current, event)) return;
-      calm();
-      rest.current.held = true;
-      setOpen(false);
-    },
-  } : {
-    onMouseEnter: () => { if (hasHover()) setOpen(true); },
-    onMouseLeave: () => { if (hasHover()) setOpen(false); },
-  };
 
   return h(
     props.as ?? "span",
@@ -379,59 +416,6 @@ export function Tooltip(props: TooltipProps) {
       className: [content ? "tooltip--content" : "tooltip", props.className ?? ""]
         .filter((name) => name !== "").join(" "),
       "data-tooltip-open": open ? "true" : undefined,
-      ...hover,
-      // keyboard focus only: a mouse click or a tap is handled above and below. A tapped text box counts as
-      // ":focus-visible" too, so there the tap decides, as for a button.
-      onFocusIn: (event: FocusEvent) => {
-        if (!isOwn(ref.current, event)) {
-          if (content) setOpen(false);
-          return;
-        }
-        // a text takes the keyboard's explanation only where it has the tab stop, or for a field inside it
-        if (content && props.focusable !== true
-          && !["INPUT", "SELECT", "TEXTAREA"].includes((event.target as { tagName?: string }).tagName ?? "")) return;
-        if (event.target instanceof Element && event.target.matches(":focus-visible")
-          && (hasHover() || event.target.tagName !== "TEXTAREA")) setOpen(true);
-      },
-      onFocusOut: () => setOpen(false),
-      onPointerDown: (event: PointerEvent) => {
-        // in a text box a held finger pastes and selects: that stays the browser's
-        if ((event.target as { localName?: string }).localName === "textarea") return;
-        if (!isOwn(ref.current, event)) return;
-        rest.current.at = { x: event.clientX, y: event.clientY };
-        press.down(event.clientX, event.clientY, event.pointerType);
-      },
-      onPointerMove: (event: PointerEvent) => press.move(event.clientX, event.clientY),
-      onPointerUp: () => press.end(),
-      // a browser that starts selecting takes the touch over: an explanation already up stays
-      onPointerCancel: () => press.reset(),
-      onKeyDownCapture: () => press.reset(),
-      // the browser's own menu for a held link or button would cover the explanation; for a text it is wanted
-      onContextMenu: (event: Event) => {
-        if (press.active && !content) event.preventDefault();
-      },
-      // typing in an explained box: the explanation is out of the way
-      onInputCapture: () => setOpen(false),
-      onClickCapture: (event: MouseEvent) => {
-        if (press.takeClick()) {
-          event.preventDefault();
-          event.stopPropagation();
-        } else if (!isOwn(ref.current, event)) {
-          return;
-        } else if (content) {
-          if (!hasHover()) setOpen(false);
-        } else if (hasHover()) {
-          if (control) setOpen(false);
-        } else if (!control) {
-          setOpen((value) => !value);
-        } else if (verboseTooltips && !open) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(true);
-        } else {
-          setOpen(false);
-        }
-      },
       tabIndex: content ? (props.focusable === true ? 0 : undefined) : control ? undefined : 0,
       "aria-describedby": control ? undefined : id,
     },

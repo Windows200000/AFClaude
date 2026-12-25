@@ -17,6 +17,7 @@ import { ROUTES, type NavigationEnv } from "../router.ts";
 import { Shell } from "../shell.ts";
 import { cssRules, drawsBox } from "../testing/css.ts";
 import { FakeElement, fakeDom, settle } from "../testing/dom.ts";
+import { mount } from "../testing/mount.ts";
 import { shown } from "../colorMath.ts";
 import { Account, type AccountActions } from "./account.ts";
 import { Home } from "./home.ts";
@@ -348,8 +349,40 @@ test("each message in the waiting list can be followed up, and the typed text su
     root.all().find((node) => node.localName === "form")?.dispatch("submit");
     await settle();
     assert.deepEqual(sent, [["th-b", "and by date"]]);
+    assert.equal(field()?.value, "", "what was sent is gone from the box");
     preactRender(null, container);
   });
+
+test("a reply that arrives, and a conversation that folds, leave what is being typed in its box", async () => {
+  const project = sample("typical").projects[0]!;
+  const you = { from: "you", text: "Is it in?", at: CLOCK.now } as const;
+  const card = (messages: Thread["messages"], quiet = false) => h(ThreadCard, { project, clock: CLOCK,
+    actions: NO_ACTIONS, thread: { id: "th-x", needsYou: false, quiet, messages } });
+  const view = mount(card([you]));
+  const box = () => view.root.all().find((node) => node.localName === "textarea");
+  await view.press(view.button("Follow up"));
+  await settle();
+  box()!.value = "And the photo?";
+  box()!.dispatch("input");
+  await settle();
+  const answered = [you, { from: "assistant", text: "Yes.", at: CLOCK.now } as const];
+  await view.redraw(card(answered));
+  assert.equal(box()?.value, "And the photo?");
+  await view.redraw(card(answered, true));
+  assert.equal(box()?.value, "And the photo?");
+  view.root.querySelectorAll("form")[0]?.dispatch("submit");
+  await settle();
+  assert.ok(!view.text().includes("And the photo?"));
+});
+
+test("a guest is not told that a question or a change waits for them", () => {
+  const data = sample("typical");
+  const html = render(h(Home, { data: { ...data, role: "viewer",
+    projects: data.projects.map((project) => ({ ...project, canWrite: false })) }, actions: NO_ACTIONS }));
+  assert.ok(html.includes("A question to those who run the project"));
+  assert.ok(!html.includes("A question for you") && !html.includes("one of your decisions")
+    && !html.includes("Until you press") && !html.includes("you decided"), "nothing about the guest's own decisions");
+});
 
 test("a message still waiting among the threads can be followed up too, a failed one not (D-377)", () => {
   const data = sample("typical");
@@ -603,19 +636,25 @@ test("no explanation sits inside another one, and every one has a longer text (D
 });
 
 test("holding a button explains it and does not press it (D-458)", async (t) => {
-  const { root, container } = fakeDom();
-  let pressed = 0;
+  const { document, root, container } = fakeDom();
   preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
-    children: h("button", { onClick: () => { pressed += 1; } }, "Go") }), container);
+    children: h("button", null, "Go") }), container);
   const wrapper = root.all()[0] as FakeElement;
+  const target = wrapper.all().find((element) => element.localName === "button");
+  const at = { target, pointerType: "touch", clientX: 5, clientY: 5 };
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  wrapper.dispatch("pointerdown");
+  document.dispatch("pointerdown", at);
   t.mock.timers.tick(LONG_PRESS_MS);
   t.mock.timers.reset();
   await settle();
   assert.equal(wrapper.attrs.get("data-tooltip-open"), "true");
+  document.dispatch("pointerup", at);
+  let stopped = 0;
+  document.dispatch("click", { target, preventDefault: () => { stopped += 1; }, stopPropagation: () => { stopped += 1; } });
+  assert.equal(stopped, 2, "the click that ends the hold reaches nothing");
+  await settle();
+  assert.equal(wrapper.attrs.get("data-tooltip-open"), undefined, "letting go closes it");
   preactRender(null, container);
-  assert.equal(pressed, 0);
 });
 
 test("a phase tile opens only with parts, and counts them only while some are done (D-453)", () => {

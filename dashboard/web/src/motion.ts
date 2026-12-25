@@ -8,7 +8,7 @@ import { options } from "preact";
 /** The durations, in milliseconds; styles.css has the same ones as `--m-*`. */
 export const MS = {
   press: 120, quick: 160, move: 200, soft: 240,
-  wave: 600, smear: 620, splat: 720, cooldown: 2500,
+  wave: 600, smear: 620, splat: 720, cooldown: 2500, flow: 180, pop: 300,
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
@@ -50,8 +50,13 @@ export class SpecialGate {
 
 /** Draws the change at once, and only then shows it moving: an animation never holds anything back. */
 export function animatedFlush<T>(flush: () => void, snapshot: () => T, play: (before: T) => void): void {
-  const before = motionLevel() === "off" ? null : snapshot();
-  flush();
+  let before: T | null = null;
+  try {
+    if (motionLevel() !== "off") before = snapshot();
+  } finally {
+    // also when looking at the page failed: Preact asks only once, so a redraw left out here would be the last
+    flush();
+  }
   if (before !== null) play(before);
 }
 
@@ -148,12 +153,17 @@ function run(element: Element, frames: Keyframe[], timing: KeyframeAnimationOpti
 }
 
 /** A layer over the whole window that takes no press and is read to nobody, gone when `ms` are over. */
-function layer(kind: "paint" | "ghost", ms: number): HTMLDivElement {
+function layer(kind: "paint" | "ghost" | "over", ms: number): HTMLDivElement {
   const box = document.createElement("div");
   box.className = `motion-layer motion-layer--${kind}`;
   box.setAttribute("aria-hidden", "true");
   box.inert = true;
   document.body.append(box);
+  // over the bubbles, which are in the browser's top layer or high in the page
+  if (kind === "over" && typeof box.showPopover === "function") {
+    box.popover = "manual";
+    box.showPopover();
+  }
   setTimeout(() => box.remove(), ms + 40);
   return box;
 }
@@ -269,6 +279,180 @@ export function recolor(ms: number = MS.soft): void {
   recoloring = setTimeout(() => root.classList.remove("motion-recolor"), ms + 40);
 }
 
+// ---- a tooltip's paint (D-459) ------------------------------------------------
+
+interface TipBox {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const middleOf = (box: TipBox): readonly [number, number] => [box.left + box.width / 2, box.top + box.height / 2];
+
+const nearest = (value: number, least: number, most: number): number => Math.max(least, Math.min(value, most));
+
+/** A drop of paint pulled from the coloured part to the bubble's near edge, and gone into it. */
+function strand(from: TipBox, to: TipBox, color: string): void {
+  const [fx, fy] = middleOf(from);
+  const start = [nearest(to.left + to.width / 2, from.left, from.left + from.width), fy] as const;
+  const end = [nearest(start[0], to.left + 10, to.left + to.width - 10),
+    fy < to.top + to.height / 2 ? to.top + 3 : to.top + to.height - 3] as const;
+  const length = Math.hypot(end[0] - start[0], end[1] - start[1]);
+  const drop = document.createElement("div");
+  drop.className = "motion-strand";
+  drop.style.setProperty("--drop", color);
+  Object.assign(drop.style, { left: `${start[0] - 7}px`, top: `${start[1] - 7}px`,
+    width: `${Math.round(length) + 14}px` });
+  layer("over", MS.flow).append(drop);
+  const turn = `rotate(${Math.atan2(end[1] - start[1], end[0] - start[0]).toFixed(3)}rad)`;
+  run(drop, [{ transform: `${turn} scale(${(14 / (length + 14)).toFixed(3)}, 0.6)`, opacity: 1 },
+    { transform: `${turn} scale(1, 0.75)`, opacity: 0.85, offset: 0.45 },
+    { transform: `translate(${end[0] - start[0]}px, ${end[1] - start[1]}px) ${turn} `
+      + `scale(${(20 / (length + 14)).toFixed(3)}, 1)`, opacity: 0 }], { duration: MS.flow, fill: "forwards" });
+}
+
+/** The bubble spreads out of the coloured part of what it explains. Its words are there from the first
+ * frame; only how much of them is uncovered grows, and fast. */
+export function tipFlowOut(bubble: HTMLElement, box: TipBox, color: string, from: TipBox): void {
+  if (motionLevel() === "off" || typeof bubble.animate !== "function") return;
+  const [fx, fy] = middleOf(from);
+  const x = Math.round(nearest(fx - box.left, 8, box.width - 8));
+  const y = Math.round(fy < box.top + box.height / 2 ? 0 : box.height);
+  const reach = Math.ceil(Math.hypot(Math.max(x, box.width - x), box.height)) + 40;
+  run(bubble, [{ clipPath: `circle(12px at ${x}px ${y}px)` }, { clipPath: `circle(${reach}px at ${x}px ${y}px)` }],
+    { duration: MS.flow, fill: "none" });
+  strand(from, box, color);
+}
+
+/** The bubble flows from where the last one stood to its own place, taking its new colour on the way. */
+export function tipFlowOver(bubble: HTMLElement, box: TipBox, color: string,
+  last: { readonly box: TipBox; readonly color: string }): void {
+  if (motionLevel() === "off" || typeof bubble.animate !== "function") return;
+  const [x, y] = middleOf(last.box);
+  const [toX, toY] = middleOf(box);
+  // the individual properties add to the bubble's own transform
+  run(bubble, [{ translate: `${x - toX}px ${y - toY}px`, scale: "0.92", "--tip": last.color },
+    { translate: "0px 0px", scale: "1", "--tip": color }], { duration: MS.flow, fill: "none" });
+}
+
+/** The one pop that is running: letting go happens often, so there is never more than this small one. */
+let popping: HTMLElement | null = null;
+
+/** A tooltip that was let go or shaken: its empty skin wobbles, pops like a soap bubble and splatters into
+ * nothing. The words are gone at once. Nothing under "calm". */
+export function tipPop(box: TipBox, color: string): void {
+  if (motionLevel() !== "on" || typeof document === "undefined") return;
+  popping?.remove();
+  popping = layer("over", MS.pop);
+  const skin = document.createElement("div");
+  skin.className = "motion-skin";
+  skin.style.setProperty("--drop", color);
+  Object.assign(skin.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
+    height: `${box.height}px` });
+  popping.append(skin);
+  const shape = (x: number, y: number): string => `scale(${x}, ${y})`;
+  run(skin, [{ transform: shape(1, 1), opacity: 1 }, { transform: shape(1.05, 0.9), offset: 0.14 },
+    { transform: shape(0.95, 1.08), offset: 0.28 }, { transform: shape(1.04, 0.96), offset: 0.42 },
+    { transform: shape(1.1, 1.14), opacity: 0.7, offset: 0.55 }, { transform: shape(1.16, 1.22), opacity: 0 }],
+  { duration: MS.pop, easing: "linear", fill: "forwards" });
+  const [x, y] = middleOf(box);
+  const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
+  Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, color });
+  popping.append(svg);
+  for (let index = 0; index < 10; index += 1) {
+    const angle = (index + Math.random() * 0.6) / 10 * 2 * Math.PI;
+    const [cx, cy] = [Math.cos(angle) * box.width / 2, Math.sin(angle) * box.height / 2];
+    const far = 10 + Math.random() * 18;
+    const drop = svgPart("circle", { cx: 0, cy: 0, r: 1.5 + Math.random() * 2.5, fill: "currentColor", opacity: 0 });
+    svg.append(drop);
+    run(drop, [{ transform: `translate(${cx}px, ${cy}px)`, opacity: 1 },
+      { transform: `translate(${cx + Math.cos(angle) * far}px, ${cy + Math.sin(angle) * far}px) scale(0.2)`,
+        opacity: 0 }], { duration: MS.pop / 2, delay: MS.pop / 2, fill: "forwards" });
+  }
+}
+
+/** The outline of a rounded box whose edge carries small waves. */
+export function ripplePath(width: number, height: number, radius: number, amplitude: number, phase: number): string {
+  const r = Math.min(radius, width / 2, height / 2);
+  const [w, h] = [width - 2 * r, height - 2 * r];
+  const arc = Math.PI / 2 * r;
+  // the four sides and corners, as a walk along the edge: position and the way out of the box
+  const parts: readonly (readonly [number, (at: number) => readonly [number, number, number, number]])[] = [
+    [w, (at) => [r + at, 0, 0, -1]],
+    [arc, (at) => corner(width - r, r, -Math.PI / 2 + at / r)],
+    [h, (at) => [width, r + at, 1, 0]],
+    [arc, (at) => corner(width - r, height - r, at / r)],
+    [w, (at) => [width - r - at, height, 0, 1]],
+    [arc, (at) => corner(r, height - r, Math.PI / 2 + at / r)],
+    [h, (at) => [0, height - r - at, -1, 0]],
+    [arc, (at) => corner(r, r, Math.PI + at / r)],
+  ];
+  function corner(x: number, y: number, angle: number): readonly [number, number, number, number] {
+    const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    return [x + c * r, y + s * r, c, s];
+  }
+  const around = 2 * (w + h) + 4 * arc;
+  // a whole number of waves, about one per 34 px, so that the ends meet
+  const waves = Math.max(3, Math.round(around / 34));
+  const count = waves * 6;
+  const points: string[] = [];
+  let part = 0;
+  let before = 0;
+  for (let index = 0; index < count; index += 1) {
+    const at = index / count * around;
+    while (part < parts.length - 1 && at - before > parts[part]![0]) before += parts[part++]![0];
+    const [x, y, outX, outY] = parts[part]![1](at - before);
+    const out = amplitude * Math.sin(index / 6 * 2 * Math.PI - phase);
+    points.push(`${fixed(x + outX * out)} ${fixed(y + outY * out)}`);
+  }
+  return `M${points.join("L")}Z`;
+}
+
+const RIPPLE_PX = 2.5;
+let ripple: { readonly bubble: HTMLElement; readonly svg: SVGElement; readonly path: SVGElement;
+  width: number; height: number; kicked: number; frame: number } | null = null;
+
+export function tipRippleStop(): void {
+  if (ripple === null) return;
+  cancelAnimationFrame(ripple.frame);
+  ripple.svg.remove();
+  ripple.bubble.removeAttribute("data-ripple");
+  ripple = null;
+}
+
+/** The bubble is being pushed: waves run around its outline and settle once it rests. Only an outline
+ * drawn behind the words moves; its size is read once. */
+export function tipRipple(bubble: HTMLElement): void {
+  if (motionLevel() === "off" || typeof requestAnimationFrame !== "function"
+    || typeof bubble.append !== "function" || typeof document === "undefined") return;
+  if (ripple?.bubble === bubble) {
+    ripple.kicked = performance.now();
+    return;
+  }
+  tipRippleStop();
+  const [width, height] = [bubble.offsetWidth, bubble.offsetHeight];
+  if (!(width > 0)) return;
+  const svg = svgPart("svg", { class: "tip-ripple", width, height, "aria-hidden": "true" });
+  const path = svgPart("path", {});
+  svg.append(path);
+  bubble.append(svg);
+  bubble.setAttribute("data-ripple", "true");
+  const state = { bubble, svg, path, width, height, kicked: performance.now(), frame: 0 };
+  ripple = state;
+  const draw = (time: number): void => {
+    // fades out over about a quarter of a second after the last push
+    const energy = Math.exp(-Math.max(0, time - state.kicked) / 90);
+    if (energy < 0.06 || !bubble.isConnected) {
+      tipRippleStop();
+      return;
+    }
+    path.setAttribute("d", ripplePath(state.width, state.height, 10, RIPPLE_PX * energy, time / 45));
+    state.frame = requestAnimationFrame(draw);
+  };
+  draw(state.kicked);
+}
+
 // ---- what a redraw changed --------------------------------------------------
 
 /** What opens, closes, arrives or moves as one piece. Never a tooltip's own parts. */
@@ -323,9 +507,14 @@ export function sending(form: Element | null): void {
   { duration: MS.soft, fill: "forwards" });
 }
 
+/** The page's own pieces: a ghost still fading is a copy of one, and touched it would stand there in full again. */
+export function tracked(page: ParentNode = document): HTMLElement[] {
+  return [...page.querySelectorAll<HTMLElement>(TRACKED)].filter((element) => element.closest(".motion-layer") === null);
+}
+
 function snapshot(): Snapshot {
   const seen = new Map<HTMLElement, Seen>();
-  for (const element of document.querySelectorAll<HTMLElement>(TRACKED)) {
+  for (const element of tracked()) {
     if (element.parentElement !== null) {
       seen.set(element, { box: element.getBoundingClientRect(), parent: element.parentElement });
     }
@@ -419,7 +608,7 @@ function play(before: Snapshot): void {
     turnPage();
     return;
   }
-  const now = [...document.querySelectorAll<HTMLElement>(TRACKED)];
+  const now = tracked();
   const entered = now.filter((element) => !before.seen.has(element));
   const left = [...before.seen.keys()].filter((element) => !element.isConnected);
   const finished = [...before.unfinished].find((phase) => phase.isConnected && phase.classList.contains("phase--done"));
