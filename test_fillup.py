@@ -74,6 +74,83 @@ class Computation(unittest.TestCase):
         self.assertIsNone(fillup.run_budget({"reason": "nothing"}))
 
 
+def traj(*points, **kw):
+    """A run row with a trajectory of (minute, session %)."""
+    return dict({"kind": "window-start", "start": RESET.isoformat(), "session_start_pct": None,
+                 "trajectory": [[m, p, 50.0] for m, p in points]}, **kw)
+
+
+def steady(rate, minutes=120, step=5, **kw):
+    return traj(*((m, rate * m / 60) for m in range(0, minutes + 1, step)), **kw)
+
+
+class BusyRate(unittest.TestCase):
+    """How fast a window fills while many workers run: the best 60 minutes of a run, not its whole average."""
+
+    def test_best_hour_of_a_run_with_pauses(self):
+        r = traj(*((m, 0) for m in range(0, 60, 5)), *((m, (m - 60) * 0.8) for m in range(60, 121, 5)),
+                 *((m, 48 + (m - 120) * 0.1) for m in range(125, 240, 5)))
+        self.assertAlmostEqual(fillup.best_hour(r), 48.0)
+
+    def test_the_window_may_start_between_two_readings(self):
+        # the best hour ends at a reading (70) and starts between two (10)
+        self.assertAlmostEqual(fillup.best_hour(traj((0, 0), (20, 10), (40, 30), (60, 50), (70, 65), (90, 65))), 60.0)
+
+    def test_too_short_or_too_few_readings(self):
+        self.assertIsNone(fillup.best_hour(steady(40, minutes=45)))
+        self.assertIsNone(fillup.best_hour(traj((0, 0), (40, 30), (80, 60))))
+        self.assertIsNone(fillup.best_hour(traj()))
+        self.assertAlmostEqual(fillup.best_hour(steady(40, minutes=55)), 40.0)      # its own 55 minutes
+        self.assertAlmostEqual(fillup.best_hour(steady(40, minutes=75, step=15)), 40.0)     # the sampler's readings alone
+
+    def test_the_start_value_counts(self):
+        self.assertAlmostEqual(fillup.best_hour(traj((20, 20), (40, 30), (60, 40), session_start_pct=5.0)), 35.0)
+
+    def test_broken_trajectories(self):
+        for t in (None, "x", {}, [None, 3, [], [1], ["a", 2], [5, None], [True, True]]):
+            self.assertIsNone(fillup.best_hour({"trajectory": t}))
+            self.assertIsNone(fillup.best_hour({"trajectory": t, "resumed": t}))
+        self.assertIsNone(fillup.best_hour({}))
+        r = steady(30)
+        r["trajectory"] = [None, ["x", 1, 2], [-3, 90, 1]] + r["trajectory"][::-1]      # junk, before the start, out of order
+        self.assertAlmostEqual(fillup.best_hour(r), 30.0)
+
+    def test_a_reset_or_a_drop_is_never_counted_across(self):
+        up = [(m, 40 + m / 2) for m in range(0, 31, 5)]                                 # 30 min, then a new window
+        self.assertIsNone(fillup.best_hour(traj(*up, *((m, m - 35) for m in range(35, 66, 5)))))
+        self.assertAlmostEqual(fillup.best_hour(traj(*up, *((m, (m - 35) / 2) for m in range(35, 126, 5)))), 30.0)
+
+    def test_resumed_work_counts_in_parts_of_its_own(self):
+        more = [[m, (m - 200) * 0.75, 50.0] for m in range(200, 281, 5)]
+        self.assertAlmostEqual(fillup.best_hour(steady(10, minutes=60, resumed=[more])), 45.0)
+        self.assertAlmostEqual(fillup.best_hour(steady(10, minutes=60, resumed=[more[:8], more[8:]])), 10.0)
+
+    def test_median_of_the_last_usable_runs(self):
+        day = [(RESET + timedelta(days=i)).isoformat() for i in range(20)]
+        runs = [steady(90, start=day[i]) for i in range(5)] + [steady(20 + i, start=day[5 + i]) for i in range(10)]
+        short = [steady(80, minutes=20, start=day[16]), traj((0, 5), (30, 5), (60, 5), (90, 5), start=day[17]), "junk"]
+        self.assertEqual(fillup.busy_rate(list(reversed(runs + short))), (24.5, 10))
+        self.assertEqual(fillup.busy_rate([]), (None, 0))
+        # by the time, whatever the offset: 23:30Z is later than 00:10+02:00 of the next day
+        self.assertAlmostEqual(fillup.busy_rate([steady(30, start="2026-10-08T23:30:00+00:00"),
+                                                 steady(50, start="2026-10-09T00:10:00+02:00")], n=1)[0], 30.0)
+        self.assertEqual(fillup.busy_rate(short), (None, 0))
+
+    def test_chat_runs_count_and_sprints_and_going_runs_dont(self):
+        got = fillup.busy_rate([steady(30), steady(50, kind="chat"), steady(5, kind="sprint"), steady(5, ongoing=True)])
+        self.assertAlmostEqual(got[0], 40.0)
+        self.assertEqual(got[1], 2)
+
+    def test_the_summary_shows_it_and_the_starts_keep_the_old_rate(self):
+        r = steady(40, rate_pct_per_h=25.0, empty_to_full_min=240.0)
+        got = run_metrics.summary([r])
+        self.assertEqual((got["busy_rate_pct_per_h"], got["busy_full_min"], got["n_busy"]), (40.0, 150.0, 1))
+        self.assertEqual((got["median_empty_to_full_min"], got["recent_empty_to_full_min"]), (240.0, 240.0))
+        self.assertEqual(fillup.fill_rate([r])[0], 25.0)
+        none = run_metrics.summary([dict(r, trajectory=[])])
+        self.assertEqual((none["busy_rate_pct_per_h"], none["busy_full_min"], none["n_busy"]), (None, None, 0))
+
+
 class Decide(unittest.TestCase):
     def test_wait_then_fire(self):
         d = decide(now=RESET - timedelta(minutes=30))

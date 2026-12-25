@@ -561,12 +561,69 @@ class Update(unittest.TestCase):
         self.assertEqual(r["user_share"], 0.01)
         with open(self.out) as fh:
             self.assertEqual(len(fh.readlines()), 1)
+        kept = {k: v for k, v in r.items() if k != "resumed_final"}
+        rows = self.up(M(330))                                # its 5 h are over: closed for good
+        self.assertEqual((rows[0]["resumed"], rows[0]["resumed_final"]), ([], True))
+        self.assertEqual({k: v for k, v in rows[0].items() if k != "resumed_final"}, kept)
         mtime = os.path.getmtime(self.out)
         calls = []
         rows2 = self.up(M(400), activity_fn=lambda *a: calls.append(a) or (None, [], None))
         self.assertEqual(rows2, rows)                         # final: not recomputed, file not rewritten
         self.assertEqual(calls, [])
         self.assertEqual(os.path.getmtime(self.out), mtime)
+
+    def watched(self, *points, start=F, **kw):
+        """Adds watcher readings (minute, session %) of the run fired at `start`."""
+        with open(self.watch, "a") as fh:
+            for m, p in points:
+                fh.write(json.dumps(dict({"at": M(m).isoformat(), "fetched_at": M(m).isoformat(), "run_start": start.isoformat(),
+                                          "session": SID, "session_pct": p, "session_resets_at": WEND.isoformat(),
+                                          "weekly_pct": 90.0, "weekly_resets_at": WRESET.isoformat(), "stale": False}, **kw)) + "\n")
+
+    def idle_at_thirty(self):
+        """The run's transcript stops at 30, so its row ends idle there."""
+        main = os.path.join(self.projects, "-proj", f"{SID}.jsonl")
+        _write(main, [{"type": "user", "timestamp": F.isoformat(), "message": {"role": "user", "content": "go"}}] +
+               [{"type": "assistant", "timestamp": M(m).isoformat(), "message": {"content": "x"}} for m in range(0, 31, 3)])
+        os.remove(os.path.join(self.projects, "-proj", SID, "subagents", "agent-1.jsonl"))
+        _write(self.samples, [sample_row(m, p, 70) for m, p in ((-15, 0), (0, 0), (15, 5), (30, 10))])
+        _write(self.watch, [])
+
+    def test_work_after_an_idle_end_joins_the_final_row(self):
+        """The row is final long before the work goes on: it gets the readings, nothing else changes."""
+        import fillup
+        self.idle_at_thirty()
+        first = self.up(M(70))[0]
+        self.assertEqual((first["end_reason"], first["final"], first["resumed"]), ("idle", True, []))
+        self.watched(*((m, 10 + (m - 100)) for m in range(100, 171, 5)))
+        self.watched((175, 99), start=M(174))                 # another run's reading
+        _write(self.samples, [sample_row(m, p, 70) for m, p in ((-15, 0), (0, 0), (15, 5), (30, 10), (120, 30))])  # one seen by both
+        calls = []
+        r = self.up(M(180), activity_fn=lambda *a: calls.append(a) or (None, [], None))[0]
+        self.assertEqual({k: v for k, v in r.items() if k != "resumed"}, {k: v for k, v in first.items() if k != "resumed"})
+        self.assertEqual((len(r["resumed"]), len(r["resumed"][0]), r["resumed"][0][0], r["resumed"][0][-1]),
+                         (1, 15, [100.0, 10, 90.0], [170.0, 80, 90.0]))
+        self.assertEqual((calls, r["resumed_final"]), ([], False))
+        self.assertIsNone(fillup.best_hour(first))            # half an hour alone is too short
+        self.assertAlmostEqual(fillup.best_hour(r), 60.0)
+
+    def test_a_final_row_from_before_gets_its_resumed_work_once(self):
+        self.idle_at_thirty()
+        self.watched((100, 10), start=F.astimezone(rm.BERLIN))       # the same fire, written with another offset
+        self.watched((105, 15))
+        row = {k: v for k, v in self.up(M(400))[0].items() if not k.startswith("resumed")}
+        _write(self.out, [row])
+        r = self.up(M(5000))[0]
+        self.assertEqual((r["resumed"], r["resumed_final"]), ([[[100.0, 10, 90.0], [105.0, 15, 90.0]]], True))
+
+    def test_the_resumed_work_is_cut_at_pauses_and_session_resets(self):
+        self.idle_at_thirty()
+        self.watched((100, 20), (105, 25), (130, 26), (135, 30))
+        self.watched((140, 40), session_resets_at=(WEND + timedelta(hours=5)).isoformat())     # a new window, above the old %
+        self.watched((145, 0), (150, 4), session_resets_at=None)
+        self.watched((155, 50), stale=True)
+        self.watched((156, None))
+        self.assertEqual([[p[1] for p in part] for part in self.up(M(400))[0]["resumed"]], [[20, 25], [26, 30], [40], [0, 4]])
 
     def test_a_chat_record_gets_a_row_and_the_final_rows_stay(self):
         import chat_run
@@ -849,7 +906,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual((b["n"], b["median_empty_to_full_min"], b["last"]["fill_min"]), (1, 90.0, 90.0))
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
             page = fh.read()
-        for needle in ("fillTile(k.fill)", "Session fill time", "median empty → full", "fill_min_est"):
+        for needle in ("fillTile(k.fill)", "Session fill time", "busy_full_min", "with many workers"):
             self.assertIn(needle, page)
 
 

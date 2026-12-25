@@ -219,7 +219,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     background: #2a2a2a; color: #e8eaed; border: 1px solid rgba(168,85,247,.5); border-radius: 6px; padding: 4px 8px;
     font-size: 12px; font-weight: 400; line-height: 1.35; text-align: left; white-space: normal; z-index: 10; pointer-events: none;
     visibility: hidden; opacity: 0; transform: translateY(3px); transition: opacity .12s ease-out, transform .12s ease-out; }
-.st[data-tip]:focus::after { visibility: visible; opacity: 1; transform: none; }
+.st[data-tip]:focus::after, .k[data-tip]:focus::after { visibility: visible; opacity: 1; transform: none; }
+.k[data-tip] { cursor: help; }
+.k[data-tip]::after { left: 0; width: auto; max-width: none; }
 @media (hover: hover) { [data-tip]:hover::after { visibility: visible; opacity: 1; transform: none; } }
 #msg-form { display: flex; align-items: flex-end; gap: 8px; }
 #msg-text { flex: 1; min-width: 0; min-height: 44px; resize: vertical; background: #161616; color: #e8eaed; border: 1px solid rgba(255,255,255,.15);
@@ -433,8 +435,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       });
   }
 
-  function tile(k, v, extra) {
-    return '<div class="tile"><div class="k">' + esc(k) + '</div><div class="v">' + v + "</div>" + (extra || "") + "</div>";
+  function tile(k, v, extra, tip) {
+    return '<div class="tile"><div class="k"' + (tip ? ' tabindex="0" data-tip="' + esc(tip) + '"' : "") + ">" + esc(k) + '</div><div class="v">' + v + "</div>" + (extra || "") + "</div>";
   }
   // a meter with no reset time has no window open (0%, nothing used since the last reset)
   function pctTile(k, u, extra) {
@@ -449,15 +451,22 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     var m = Math.round(min);
     return Math.floor(m / 60) + "h" + ("0" + (m % 60)).slice(-2) + "m";
   }
-  // D-207: how long an AFClaude run takes to fill the session limit (run_metrics.summary)
+  // "about 2 h 30", to ten minutes: a middle value of earlier runs is no more exact
+  function aboutHm(min) {
+    var m = Math.max(10, Math.round(min / 10) * 10), h = Math.floor(m / 60);
+    return "about " + (h ? h + " h" + (m % 60 ? " " + m % 60 : "") : m + " min");
+  }
+  // D-207: how long an AFClaude run takes to fill the session limit (run_metrics.summary): at the pace of its busiest hour
   function fillTile(f) {
     if (!f) return tile("Session fill time", "–");
     if (f.error) return tile("Session fill time", "–", '<div class="mut">' + esc(f.error) + "</div>");
     if (!f.n) return tile("Session fill time", "–", '<div class="mut">no AFClaude run recorded yet</div>');
-    var l = f.last || {}, v, lines = [];
-    if (l.fill_min != null) v = hm(l.fill_min) + " to 100%";
-    else if (l.fill_min_est != null) v = "~" + hm(l.fill_min_est) + " est.";
-    else v = "–";
+    var l = f.last || {}, lines = [], busy = f.busy_full_min != null;
+    var v = busy ? aboutHm(f.busy_full_min) : "–";
+    var tip = busy ? "Empty to full at the pace of a run's busiest hour, the middle value of the last " + f.n_busy + " runs. " +
+      "A run that spreads its work up to the session's reset, or has few workers, takes longer." +
+      (f.recent_empty_to_full_min != null ? " Middle value over recent whole runs, pauses included: " + hm(f.recent_empty_to_full_min) + "." : "") : "";
+    lines.push('<div class="mut">' + (busy ? "with many workers" : "no run of an hour measured yet") + "</div>");
     lines.push('<div class="mut">' + (l.ongoing ? "running since " : "last run ") + esc(l.start_berlin || "?") + " (" +
       esc(l.kind || "?") + "): " + (l.session_start_pct != null ? l.session_start_pct : "?") + "% → " +
       (l.session_end_pct != null ? l.session_end_pct : "?") + "% in " + hm(l.duration_min) +
@@ -465,10 +474,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (l.rate_pct_per_h != null) lines.push('<div class="mut">' + l.rate_pct_per_h + " session %/h" +
       (l.t95_min != null ? " · 95% after " + hm(l.t95_min) : "") +
       (l.weekly_delta != null ? " · week +" + l.weekly_delta + "%" : "") + "</div>");
-    lines.push('<div class="mut">median empty → full: ' + (f.median_empty_to_full_min != null ? hm(f.median_empty_to_full_min) : "–") +
-      (f.p25_p75_empty_to_full_min ? " (IQR " + hm(f.p25_p75_empty_to_full_min[0]) + "–" + hm(f.p25_p75_empty_to_full_min[1]) + ")" : "") +
-      " over " + (f.n_rated || 0) + " of " + f.n + " runs</div>");
-    return tile("Session fill time", v, lines.join(""));
+    if (l.fill_min != null) lines.push('<div class="mut">it filled the session in ' + hm(l.fill_min) + "</div>");
+    return tile("Session fill time", v, lines.join(""), tip);
   }
   // D-212: the next planned fill-up run (the watcher's plan in keepalive_fillup.json)
   function fillupTile(f, w) {

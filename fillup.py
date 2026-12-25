@@ -48,6 +48,10 @@ last_stretch_pace() turns the weekly % still to fill (the week target - weekly %
 the weekly reset - PACE_AIM_BEFORE into weekly %/h, and compares it with a typical past run (the
 same median rate x the session-to-week ratio); keepalive.last_stretch_pace_text words it for the
 continue message and --decide, and the task-manager throttles its worker load by it.
+
+The busy fill rate (busy_rate) answers another question than fill_rate: how fast a window fills while many
+workers run. fill_rate takes whole runs, with their pauses and the pacing that spreads a run over its window on
+purpose (D-309); busy_rate takes each run's best 60 minutes (best_hour). The dashboard shows it.
 """
 from __future__ import annotations
 
@@ -61,6 +65,12 @@ import chat_run
 UTC = timezone.utc
 DEFAULT_RATE = 60.0                     # session-%/h without run data
 RECENT_RUNS = 10                        # the rate is the median over this many recent runs with a rate
+BUSY_SPAN = 60.0                        # best_hour: minutes of a run's busiest stretch
+BUSY_MIN_SPAN = 50.0                    # a stretch this long still counts, at its own length: a run that starts an hour
+#                                         before its window's end has its last reading a few minutes short of the hour
+BUSY_READINGS = 4                       # readings in those minutes: the sampler's alone (every 15 min) are enough,
+#                                         fewer (a hole in the readings) could be one jump of the whole-% meter
+BUSY_MIN_RISE = 1.0                     # session-%/h: below it the run used nothing measurable (run_metrics.MIN_DELTA)
 MIN_LEFT = timedelta(minutes=1)         # no fill-up this close to the reset (a 3% fill-up starts ~3 min before)
 MIN_REMAINING = 1.0                     # session % worth a fill-up
 BUDGET_SLACK = 1.0                      # weekly % (the weekly meter is an integer)
@@ -122,6 +132,71 @@ def fill_rate(rows: Sequence[Any], n: int = RECENT_RUNS) -> tuple[float, str]:
     if not rates:
         return DEFAULT_RATE, f"default {DEFAULT_RATE:g} %/h (no measured runs)"
     return float(statistics.median(rates)), f"median of the last {len(rates)} runs"
+
+
+def _stretches(row: Mapping[str, Any]) -> list[list[tuple[float, float]]]:
+    """A run row's readings as [(minutes since its start, session %)], cut into stretches the session % only rises
+    in: its start value and trajectory, then each part of the work that went on after its end ("resumed",
+    run_metrics.resumed_work). A drop is a new session window or a reset meter; broken entries are left out."""
+    start, resumed = _num(row.get("session_start_pct")), row.get("resumed")
+    parts: list[Any] = [row.get("trajectory"), *(resumed if isinstance(resumed, list) else [])]
+    out: list[list[tuple[float, float]]] = []
+    for i, part in enumerate(parts):
+        pts = [(0.0, start)] if i == 0 and start is not None else []
+        for x in part if isinstance(part, list) else []:
+            t, pct = (_num(x[0]), _num(x[1])) if isinstance(x, (list, tuple)) and len(x) >= 2 else (None, None)
+            if t is not None and pct is not None and t >= 0:
+                pts.append((t, pct))
+        cur: list[tuple[float, float]] = []
+        for p in sorted(pts, key=lambda p: p[0]):
+            if cur and p[1] < cur[-1][1]:
+                out.append(cur)
+                cur = []
+            cur.append(p)
+        if cur:
+            out.append(cur)
+    return out
+
+
+def _pct_at(pts: Sequence[tuple[float, float]], t: float) -> float:
+    """The session % at minute t of a stretch, linear between its readings."""
+    for (t0, p0), (t1, p1) in zip(pts, pts[1:]):
+        if t <= t1:
+            return p1 if t1 <= t0 else p0 + (p1 - p0) * max(t - t0, 0.0) / (t1 - t0)
+    return pts[-1][1]
+
+
+def best_hour(row: Mapping[str, Any]) -> Optional[float]:
+    """The session-%/h of a run's best BUSY_SPAN minutes inside one stretch, or None: the run is too short
+    (BUSY_MIN_SPAN) or has too few readings (BUSY_READINGS). The best window starts or ends at a reading, as the
+    session % runs straight between them."""
+    best: Optional[float] = None
+    for pts in _stretches(row):
+        first, last = pts[0][0], pts[-1][0]
+        span = min(BUSY_SPAN, last - first)
+        if span < BUSY_MIN_SPAN:
+            continue
+        for lo in {x for t, _ in pts for x in (t, t - span)}:
+            lo = min(max(lo, first), last - span)
+            if sum(lo - 1e-6 <= t <= lo + span + 1e-6 for t, _ in pts) >= BUSY_READINGS:
+                rate = (_pct_at(pts, lo + span) - _pct_at(pts, lo)) * 60 / span
+                best = rate if best is None else max(best, rate)
+    return best
+
+
+def busy_rate(rows: Sequence[Any], n: int = RECENT_RUNS) -> tuple[Optional[float], int]:
+    """-> (session-%/h, runs): how fast a session window fills while many workers run: the median of the best hours of
+    the last n runs that have one, None without any. Runs started in chat count (D-417); a sprint's don't
+    (D-403, as in fill_rate), nor does a run that is still going."""
+    best: list[float] = []
+    for r in sorted((r for r in rows if isinstance(r, dict) and r.get("kind") != "sprint" and not r.get("ongoing")),
+                    key=lambda r: _ts(r.get("start")) or datetime.min.replace(tzinfo=UTC), reverse=True):
+        rate = best_hour(r)
+        if rate is not None and rate >= BUSY_MIN_RISE:
+            best.append(rate)
+            if len(best) == n:
+                break
+    return (float(statistics.median(best)) if best else None), len(best)
 
 
 def fill_time(remaining: float, rate: float) -> timedelta:
