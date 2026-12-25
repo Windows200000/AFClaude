@@ -408,7 +408,7 @@ test("with animations off or reduced motion a tooltip only appears and goes", (t
   setMotion("off");
   assert.equal(motionLevel(), "off");
   // no document: anything that drew would throw
-  tipFlowOut(bubble, box, null);
+  tipFlowOut(bubble, box);
   tipRecolor(bubble, "#fff", "#000");
   tipPop(box, "#fff", true, box);
   assert.equal(animated, 0);

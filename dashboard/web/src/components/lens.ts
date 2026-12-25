@@ -1,15 +1,15 @@
 // What a held finger shows (D-458): a magnifier just past the finger with what is under it, the tooltip past
 // that, both behaving as one drop of paint. One frame loop, running only while something moves; only
 // transforms change. The mouse has the drop's movement and no magnifier.
-import { type Body, BURST, dropStep, follow, LENS, shapeOf, stackAt } from "./drop.ts";
+import { type Body, dropStep, LENS, shapeOf, stackAt } from "./drop.ts";
 
 /** How much the window above the finger enlarges: not at all, so that more fits into it. */
 const ZOOM = 1;
 /** What is this far off the screen is not painted in the magnifier's picture. */
 const MARGIN = 250;
 const DEPTH = 6;
-/** A finger this near to where the bubble stands leaves it there: a held finger is never quite still. */
-const STILL_PX = 7;
+/** The farthest off its own place a mouse's bubble starts, coming over from the last one. */
+const SWING_PX = 48;
 
 interface Point {
   readonly x: number;
@@ -132,8 +132,6 @@ interface Drop {
   readonly touch: boolean;
   readonly lens: Lens | null;
   readonly body: Body;
-  /** Where the bubble is placed by: the body, but not moved by tiny movements. */
-  rest: Point;
   to: Point;
   readonly size: { readonly width: number; readonly height: number };
   side: "above" | "below" | null;
@@ -163,23 +161,18 @@ function screenOf(): { width: number; ceiling: number; floor: number } {
 function draw(state: Drop, time: number): boolean {
   const seconds = state.last === 0 ? 0.016 : (time - state.last) / 1000;
   state.last = time;
-  // little stirring is the hand's own unrest and does not show
-  const energy = Math.max(0, state.energy * Math.exp(-(performance.now() - state.since) / 300) - BURST / 5) * 1.25;
+  const energy = state.energy * Math.exp(-(performance.now() - state.since) / 300);
   const goal = state.touch ? state.to : { x: 0, y: 0 };
   dropStep(state.body, goal.x, goal.y, seconds);
-  const before = state.rest;
-  if (state.touch) state.rest = follow(state.rest, state.body, STILL_PX);
-  const quiet = state.touch && energy === 0 && state.rest === before;
-  const shape = quiet ? "none" : shapeOf(state.body, energy, state.axis, time, 0.1);
+  const shape = shapeOf(state.body, energy, state.axis, time, 0.1);
   const { bubble } = state;
   if (state.stays && !state.touch) return false;
   if (state.touch) {
     const stack = stackAt(state.body, state.size, screenOf(), state.side);
     state.side = stack.side;
     if (!state.stays) {
-      const place = stackAt(state.rest, state.size, screenOf(), stack.side).bubble;
       bubble.setAttribute("data-hint", stack.side);
-      bubble.style.translate = `${place.left.toFixed(1)}px ${place.top.toFixed(1)}px`;
+      bubble.style.translate = `${stack.bubble.left.toFixed(1)}px ${stack.bubble.top.toFixed(1)}px`;
       bubble.style.transform = shape;
     }
     if (state.lens !== null) {
@@ -242,17 +235,21 @@ export function holdDrop(bubble: HTMLElement, finger: Point, glass: boolean): vo
   if (bubble.matches(":popover-open") === true) bubble.hidePopover();
   const lens = known?.lens ?? (glass ? openLens() : null);
   bubble.showPopover?.();
-  drop = { bubble, touch: true, lens, body: still(finger), rest: finger, to: finger,
+  drop = { bubble, touch: true, lens, body: known?.body ?? still(finger), to: finger,
     size: { width: bubble.offsetWidth, height: bubble.offsetHeight }, side: known?.side ?? null,
     stays: false, covered: false, energy: known?.energy ?? 0, since: performance.now(), axis: known?.axis ?? [1, 0], frame: 0, last: 0 };
   draw(drop, performance.now());
   wake();
 }
 
-/** A mouse's bubble: `from` is where it starts, seen from its place. */
+/** A mouse's bubble: `from` is where it starts, seen from its place, brought nearer where it is far. */
 export function swingDrop(bubble: HTMLElement, from: Point = { x: 0, y: 0 }): void {
   endDrop();
-  drop = { bubble, touch: false, lens: null, body: still(from), rest: from, to: from, size: { width: 0, height: 0 }, side: null,
+  const near = Math.min(1, SWING_PX / Math.max(1, Math.hypot(from.x, from.y)));
+  const start = { x: from.x * near, y: from.y * near };
+  // before the first frame: it must not be seen at its place and then jump back
+  if (start.x !== 0 || start.y !== 0) bubble.style.translate = `${start.x.toFixed(1)}px ${start.y.toFixed(1)}px`;
+  drop = { bubble, touch: false, lens: null, body: still(start), to: start, size: { width: 0, height: 0 }, side: null,
     stays: false, covered: false, energy: 0, since: 0, axis: [1, 0], frame: 0, last: 0 };
   wake();
 }

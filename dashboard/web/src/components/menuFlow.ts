@@ -43,7 +43,7 @@ export function flowOpen(menu: HTMLElement, clip: HTMLElement): void {
     return;
   }
   menu.style.setProperty("--tip", colorOf(menu));
-  tipFlowOut(menu, from, null, OOZE);
+  tipFlowOut(menu, from, OOZE);
   clip.animate([{ scale: 1 }, { scale: 1.35, offset: 0.4 }, { scale: 0.92, offset: 0.75 }, { scale: 1 }],
     { duration: MS.soft, easing: EASE });
   const entries = [...menu.querySelectorAll<HTMLElement>("button")];

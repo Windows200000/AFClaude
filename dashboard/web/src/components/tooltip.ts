@@ -410,8 +410,25 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   const last = trail !== null && Date.now() - trail.time < FLOW_OVER_MS ? trail : null;
   if (last !== null) tipRecolor(bubble, color, last.color);
   // a held one is already where the finger has it
-  if (!bubble.hasAttribute("data-held") && motionLevel() !== "off") swingDrop(bubble);
-  tipFlowOut(bubble, from, last);
+  comeOut(bubble, from, last?.box ?? null);
+}
+
+/** A first one flows out of its element. One that takes over from another keeps its full size while the finger or
+ * pointer moves (D-542): a held one is carried on by the drop (lens.ts), a mouse's swings over from where the
+ * last stood. */
+export function comeOut(bubble: HTMLElement, from: Box, last: DOMRect | null): void {
+  const level = motionLevel();
+  if (!bubble.hasAttribute("data-held") && level !== "off") {
+    if (last === null || level !== "vivid") swingDrop(bubble);
+    else {
+      const box = bubble.getBoundingClientRect();
+      swingDrop(bubble, { x: last.left + last.width / 2 - box.left - box.width / 2,
+        y: last.top + last.height / 2 - box.top - box.height / 2 });
+    }
+  }
+  // what is still pouring belongs to the one before
+  if (last !== null && level === "vivid") stopPour();
+  else tipFlowOut(bubble, from);
 }
 
 export interface TooltipProps {
