@@ -150,7 +150,7 @@ test("the opened waiting list and the file menu explain everything", async () =>
     children: element.childNodes.map((child) => "localName" in child ? drawn(child as FakeElement)
       : child.textContent),
   });
-  assert.ok(view.text().includes("Photos and videos"));
+  assert.ok(view.text().includes("Record sound"));
   assert.deepEqual(unexplained(drawn(view.root)), []);
 });
 

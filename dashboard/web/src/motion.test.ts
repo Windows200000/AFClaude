@@ -14,20 +14,26 @@ function withReduced(reduced: boolean, run: () => void): void {
     run();
   } finally {
     Reflect.deleteProperty(globalThis, "window");
-    setMotion("on");
+    setMotion("vivid");
   }
 }
 
-test("a device set to reduce motion has it off, whatever the switch says", () => {
+test("a device set to reduce motion has it off unless the reader chooses here", () => {
   withReduced(false, () => {
-    for (const setting of ["on", "calm", "off"] as const) {
+    for (const setting of ["vivid", "minimal", "off"] as const) {
       setMotion(setting);
       assert.equal(motionLevel(), setting);
     }
   });
   withReduced(true, () => {
-    setMotion("on");
+    setMotion(null);
     assert.equal(motionLevel(), "off");
+    setMotion("vivid");
+    assert.equal(motionLevel(), "vivid");
+  });
+  withReduced(false, () => {
+    setMotion(null);
+    assert.equal(motionLevel(), "vivid");
   });
 });
 
@@ -42,14 +48,14 @@ test("one special moment at a time, with a pause after it", () => {
   assert.equal(gate.take(MS.smear), true);
 });
 
-test("calm and off make no paint: nothing of the page is even asked for", () => {
+test("minimal and off make no paint: nothing of the page is even asked for", () => {
   // there is no document here: painting would throw
-  for (const setting of ["calm", "off"] as const) {
+  for (const setting of ["minimal", "off"] as const) {
     setMotion(setting);
     splat(1, 1, "#000");
     smear(1, 1, 100, "#000");
   }
-  setMotion("on");
+  setMotion("vivid");
 });
 
 test("the page changes at once: an animation never holds a redraw back", () => {
@@ -67,7 +73,7 @@ test("the page changes at once: an animation never holds a redraw back", () => {
   order.length = 0;
   redraw();
   assert.deepEqual(order, ["draw"]);
-  setMotion("on");
+  setMotion("vivid");
 });
 
 test("a second change leaves the fading picture of the first alone", () => {
@@ -95,15 +101,8 @@ test("the style sheet: paint is behind the page, no layer takes a press, the dur
   }
 });
 
-test("every movement of the style sheet is off for reduced motion and for the switch", () => {
-  const from = css.indexOf("/* ---- motion (D-459");
-  const start = css.indexOf("@media (prefers-reduced-motion: no-preference) {", from);
-  const inside = css.slice(start, css.indexOf("\n}\n", start));
-  const selectors = [...inside.matchAll(/^ {2}(:root[^{]*)\{/gm)].map((match) => match[1] ?? "");
-  assert.ok(selectors.length > 10);
-  for (const selector of selectors) {
-    assert.ok(selector.includes('data-motion="off"') || selector.includes(".motion-recolor"), selector);
-  }
-  // before it, in the motion section, only the layers and shapes, none of which moves by itself
-  assert.doesNotMatch(css.slice(from, start), /animation: (?!none)|transition:/);
+test("\"off\" stops every movement of the style sheet, in one rule, and nothing else decides", () => {
+  assert.match(css, /\n:root\[data-motion="off"\] \*,\n:root\[data-motion="off"\] \*::before,\n:root\[data-motion="off"\] \*::after \{\n  animation: none !important;\n  transition: none !important;\n\}/);
+  // the reader's choice goes before the device's setting, so no rule may ask the device
+  assert.ok(!css.includes("prefers-reduced-motion"));
 });

@@ -116,6 +116,9 @@ export class FakeElement extends FakeNode {
     this.ownerDocument.activeElement = this;
   }
 
+  /** A file input opens nothing here; a test puts its own in place to count. */
+  click(): void {}
+
   /** Where a list hangs is measured in a real browser only. */
   readonly style = { setProperty: (): void => {} };
 

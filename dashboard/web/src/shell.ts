@@ -6,10 +6,11 @@
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
+import { SlideTrack } from "./components/slideSwitch.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
-import { chooseTheme, statusClass, storedTheme, type Theme } from "./theme.ts";
+import { chooseTheme, storedTheme, type Theme } from "./theme.ts";
 import { around, note, tip, type Tip } from "./views/explain.ts";
 import type { Role } from "./views/types.ts";
 
@@ -148,7 +149,8 @@ function automationShort(state: ShellState, canPause: boolean): string {
   return canPause ? `${doing} Press to pause it.` : doing;
 }
 
-/** The bar's one state mark (D-454): on, paused, or a problem, which goes before paused. */
+/** The bar's one state mark (D-454): a sliding switch for on and paused, red for a problem, which goes before
+ * paused. Where it can't be pressed it has no knob. */
 function Automation(props: { readonly state: ShellState; readonly onTogglePause: (() => void) | undefined }) {
   const { state } = props;
   const problem = state.runner === "problem";
@@ -159,11 +161,6 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
     : state.paused
       ? { level: "warn" as const, word: "Paused", pill: "pill pill--paused" }
       : { level: "ok" as const, word: "On", pill: "pill" };
-  const inner = [
-    h("span", { className: `dot ${statusClass(look.level)}` }),
-    h("span", { className: "automation-label" }, look.word),
-    canPause ? h(Icon, { name: state.paused ? "play" : "pause" }) : null,
-  ];
   return h(Tooltip, {
     short: automationShort(state, canPause),
     verbose: "Green: AFClaude starts work by itself inside its hours, as long as usage allows it. Amber: paused, so "
@@ -173,11 +170,12 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
     children: canPause
       ? h("button", {
         type: "button",
-        className: look.pill,
+        className: `${look.pill} sw`,
         "aria-label": `${problem ? "Problem. " : ""}${state.paused ? "Resume" : "Pause"} AFClaude`,
         onClick: () => props.onTogglePause?.(),
-      }, inner)
-      : h("span", { className: `${look.pill} pill--static` }, inner),
+      }, h(SlideTrack, { level: look.level, knob: state.paused ? "left" : "right", word: look.word,
+        icon: state.paused ? "play" : "pause" }))
+      : h("span", { className: `${look.pill} pill--static` }, h("span", { className: "automation-label" }, look.word)),
   });
 }
 
@@ -238,7 +236,7 @@ function ThemeSwitch() {
       role: "switch",
       "aria-checked": dark ? "true" : "false",
       "aria-label": "Dark mode",
-      className: "nav-link",
+      className: "nav-link sw",
       onClick: () => {
         const next: Theme = dark ? "light" : "dark";
         recolor();
@@ -246,7 +244,7 @@ function ThemeSwitch() {
         setTheme(next);
       },
     }, [
-      h("span", { className: "switch", "aria-hidden": "true" }),
+      h(SlideTrack, { level: theme, knob: dark ? "right" : "left" }),
       h("span", null, ["Dark", h("span", { className: "theme-more" }, " mode")]),
     ]),
   });

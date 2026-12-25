@@ -2,7 +2,7 @@
 // a status dot, a message bubble and the one-line text field.
 import { h, type ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { Attach, Chosen, fileDrop } from "../components/attach.ts";
+import { Chosen, fileDrop, useAttach, type Source } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { sending } from "../motion.ts";
@@ -98,6 +98,8 @@ export interface FieldProps {
   readonly hint?: ComponentChildren;
   /** Explains the send button. */
   readonly buttonTip?: { readonly short: string; readonly verbose: string };
+  /** What came of each try to add files (the File test). */
+  readonly onOutcome?: (of: Source, outcome: string) => void;
   /** Explains the box itself, on hover, on keyboard focus, or with longer explanations on a first tap. */
   readonly tip?: { readonly short: string; readonly verbose: string };
 }
@@ -118,6 +120,7 @@ export function Field(props: FieldProps) {
     props.onFiles?.(next);
   };
   const addFiles = (more: readonly File[]): void => setFiles([...files, ...more]);
+  const attach = useAttach(addFiles, props.onOutcome);
   const empty = value.trim() === "" && files.length === 0;
   const send = (): void => {
     if (empty) return;
@@ -154,15 +157,19 @@ export function Field(props: FieldProps) {
   return h("form", {
     ref: form,
     className: "field",
-    ...fileDrop(addFiles),
+    ...fileDrop(addFiles, attach.nothing),
     onSubmit: (event: Event) => {
       event.preventDefault();
       send();
     },
   }, [
     h(Chosen, { files, onRemove: (file) => setFiles(files.filter((other) => other !== file)) }),
-    h(Attach, { onFiles: addFiles }),
-    h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
+    attach.status,
+    // the paperclip stands inside the box, at its right edge (beside the box's explanation, not in it)
+    h("div", { className: "field-input" }, [
+      h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
+      attach.clip,
+    ]),
     props.hint ?? null,
     h(Tooltip, { ...buttonTip, control: true, children: button }),
   ]);

@@ -5,6 +5,7 @@
 // shows what changed. `installMotion()` is called by the two browser entry points alone.
 import { options } from "preact";
 import { pour, type Pour } from "./components/liquid.ts";
+import { keepMotion, motionFor, showMotion, storedMotion, type MotionSetting } from "./theme.ts";
 
 /** The durations, in milliseconds; styles.css has the same ones as `--m-*`. */
 export const MS = {
@@ -13,22 +14,25 @@ export const MS = {
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
-/** "calm": no splats and smears. "off": nothing moves. */
-export type MotionSetting = "on" | "calm" | "off";
+export type { MotionSetting };
 
-let setting: MotionSetting = "on";
+/** The reader's choice; null while they have made none. */
+let setting: MotionSetting | null = null;
 
-const reduced = (): boolean => typeof window !== "undefined" && window.matchMedia !== undefined
-  && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** What applies now: the setting, or nothing at all for a reader who asked their device for less motion. */
+/** What applies now. The one place that says it: the scripts ask here, the style sheet reads the attribute. */
 export function motionLevel(): MotionSetting {
-  return reduced() ? "off" : setting;
+  return motionFor(setting);
 }
 
-export function setMotion(next: MotionSetting): void {
+export function setMotion(next: MotionSetting | null): void {
   setting = next;
-  if (typeof document !== "undefined") document.documentElement?.setAttribute("data-motion", next);
+  if (typeof document !== "undefined") showMotion(motionLevel());
+}
+
+/** The reader's own choice, kept in this browser. */
+export function chooseMotion(next: MotionSetting): void {
+  setMotion(next);
+  keepMotion(next);
 }
 
 /** One special moment at a time, with a pause after it. */
@@ -185,7 +189,7 @@ const special = new SpecialGate();
 
 /** A splat of paint at a point: a question answered, a step finished. */
 export function splat(x: number, y: number, color: string, size = 1): void {
-  if (motionLevel() !== "on" || !special.take(MS.splat)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.splat)) return;
   const svg = paint(x, y, color, MS.splat);
   svg.style.scale = String(size);
   const { pool, wash, fingers, drops } = splatShapes();
@@ -211,7 +215,7 @@ function splatBy(box: DOMRect, color: string): void {
 
 /** A smear from a point to the right: another project is being looked at. */
 export function smear(x: number, y: number, length: number, color: string): void {
-  if (motionLevel() !== "on" || !special.take(MS.smear)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.smear)) return;
   const svg = paint(x, y, color, MS.smear);
   for (const streak of smearShapes(length)) {
     const line = svgPart("path", { d: streak.path, fill: "none", stroke: "currentColor", opacity: streak.opacity,
@@ -223,51 +227,6 @@ export function smear(x: number, y: number, length: number, color: string): void
 }
 
 /** The page takes a new project colour as a ring spreading from where it was picked. */
-export function wave(x: number, y: number, color: string): void {
-  if (motionLevel() === "off") return;
-  recolor(MS.wave);
-  const ring = document.createElement("div");
-  ring.className = "motion-wave";
-  ring.style.left = `${x}px`;
-  ring.style.top = `${y}px`;
-  ring.style.setProperty("--wave", color);
-  layer("paint", MS.wave).append(ring);
-  const reach = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y)) / 100;
-  run(ring, [{ transform: "scale(0.2)", opacity: 0.55 }, { transform: `scale(${reach.toFixed(2)})`, opacity: 0 }],
-    { duration: MS.wave, fill: "forwards" });
-}
-
-/** Where the pointer last was pressed or let go, and whether it is still down (a drag). */
-const pointer = { x: 0, y: 0, down: false };
-let waiting: string | null = null;
-let waveTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** A project's colour changed: the wave starts once it has settled, so a drag makes one and not many. */
-export function recolored(color: string): void {
-  if (motionLevel() === "off" || typeof document === "undefined") return;
-  waiting = color;
-  clearTimeout(waveTimer);
-  if (!pointer.down) waveTimer = setTimeout(settledColor, 120);
-}
-
-function settledColor(): void {
-  const color = waiting;
-  waiting = null;
-  if (color === null || pointer.down) return;
-  if (pointer.x === 0 && pointer.y === 0) wave(window.innerWidth / 2, window.innerHeight / 3, color);
-  else wave(pointer.x, pointer.y, color);
-}
-
-function onPointer(event: PointerEvent): void {
-  pointer.x = event.clientX;
-  pointer.y = event.clientY;
-  pointer.down = event.type === "pointerdown";
-  if (!pointer.down && waiting !== null) {
-    clearTimeout(waveTimer);
-    waveTimer = setTimeout(settledColor, 40);
-  }
-}
-
 let recoloring: ReturnType<typeof setTimeout> | undefined;
 
 /** For a moment colours fade into their new values instead of jumping (a new look, a new project colour). */
@@ -294,12 +253,12 @@ const middleOf = (box: TipBox): readonly [number, number] => [box.left + box.wid
 const nearest = (value: number, least: number, most: number): number => Math.max(least, Math.min(value, most));
 
 /** The bubble comes out of the coloured part of what it explains, or over from the one before: as liquid
- * (liquid.ts). Under "calm" it only fades in. */
+ * (liquid.ts). Under "minimal" it only fades in. */
 export function tipFlowOut(bubble: HTMLElement, box: Pour["from"], color: string,
   last: Pour["last"], glass: Pour["glass"]): void {
   const level = motionLevel();
   if (level === "off" || typeof bubble.animate !== "function") return;
-  if (level === "calm") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
+  if (level === "minimal") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
   else pour({ bubble, glass, from: box, color, last });
 }
 
@@ -379,20 +338,58 @@ function popOne(box: TipBox, color: string, big: boolean, radius: number, into: 
   }
 }
 
-/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "calm" its
+/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "minimal" its
  * skin only shrinks away. */
 export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox | null): void {
   const level = motionLevel();
   if (level === "off" || typeof document === "undefined") return;
   popping?.remove();
   const into = popping = layer("over", MS.pop);
-  if (level === "calm") {
+  if (level === "minimal") {
     run(skinOf(box, color, 10, into), [{ transform: "scale(1)", opacity: 1 },
       { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
     return;
   }
   popOne(box, color, big, 10, into);
   if (glass !== null) popOne(glass, color, big, 24, into);
+}
+
+// ---- the animations slider ---------------------------------------------------
+
+/** The slider arrives at "vivid": a smear from where the knob came, paint where it lands and drops thrown off in
+ * many colours. `from` and `to` are the knob's middle before and after; the longer the way, the more of it. */
+export function fanfare(from: readonly [number, number], to: readonly [number, number],
+  colors: readonly string[]): void {
+  if (motionLevel() !== "vivid" || typeof document === "undefined") return;
+  const way = Math.abs(to[0] - from[0]);
+  const into = layer("over", MS.splat);
+  const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
+  Object.assign(svg.style, { left: `${from[0]}px`, top: `${from[1]}px` });
+  into.append(svg);
+  const colorAt = (index: number): string => colors[index % colors.length]!;
+  smearShapes(way).forEach((streak, index) => {
+    const line = svgPart("path", { d: streak.path, fill: "none", stroke: colorAt(index), opacity: streak.opacity,
+      "stroke-width": streak.width, "stroke-linecap": "round" });
+    svg.append(line);
+    run(line, [{ transform: "scaleX(0.02)", opacity: streak.opacity }, { transform: "scaleX(1)", offset: 0.5 },
+      { transform: "scaleX(1)", opacity: 0 }], { duration: MS.splat - 80, delay: streak.delay, fill: "forwards" });
+  });
+  const count = 18 + Math.round(way / 8);
+  for (let index = 0; index < count; index += 1) {
+    // mostly onward, the way the knob was thrown
+    const angle = (index / count - 0.5) * 1.7 * Math.PI + Math.random() * 0.4;
+    const speed = 30 + Math.random() * (40 + way / 2);
+    const drop = svgPart("circle", { cx: 0, cy: 0, r: 2 + Math.random() * (index % 4 === 0 ? 7 : 3.5),
+      fill: colorAt(index), opacity: 0 });
+    svg.append(drop);
+    const at = (share: number): string => {
+      const [x, y] = flight(to[0] - from[0], to[1] - from[1], angle, speed, share);
+      return `translate(${fixed(x)}px, ${fixed(y)}px)`;
+    };
+    run(drop, [{ transform: at(0), opacity: 1 }, { transform: at(0.55), opacity: 1 },
+      { transform: `${at(1)} scale(0.3)`, opacity: 0 }],
+    { duration: MS.splat - 160, delay: 140, fill: "forwards", easing: "cubic-bezier(0.1, 0.7, 0.4, 1)" });
+  }
 }
 
 // ---- what a redraw changed --------------------------------------------------
@@ -431,6 +428,8 @@ const colorOf = (element: Element): string => getComputedStyle(element).getPrope
 export function sending(form: Element | null): void {
   if (form === null || motionLevel() === "off" || typeof form.querySelector !== "function"
     || typeof getComputedStyle !== "function") return;
+  // minimal: the new bubble only fades in
+  if (motionLevel() === "minimal") return;
   const box = form.querySelector("textarea");
   const button = form.querySelector("button[type=submit]");
   // an answer's card goes as a whole, with its own moment
@@ -493,7 +492,8 @@ export function ghost(element: HTMLElement, box: DOMRect, parent: Element): void
     inside = shell;
   }
   layer("ghost", MS.quick).append(inside);
-  run(copy, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.97, 0.8)" }],
+  const shrunk = motionLevel() === "vivid" ? "scale(0.97, 0.8)" : "none";
+  run(copy, [{ opacity: 1, transform: "none" }, { opacity: 0, transform: shrunk }],
     { duration: MS.quick, fill: "forwards", easing: "ease-out" });
 }
 
@@ -505,7 +505,9 @@ export function leaving(element: Element | null): void {
 }
 
 function arrive(element: HTMLElement): void {
-  if (element.classList.contains("bubble--you") && sent !== null) {
+  if (motionLevel() === "minimal") {
+    run(element, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.quick });
+  } else if (element.classList.contains("bubble--you") && sent !== null) {
     const to = element.getBoundingClientRect();
     const dx = Math.max(-80, Math.min(80, sent.from.left - to.left));
     const dy = Math.max(-90, Math.min(90, sent.from.top - to.top));
@@ -516,7 +518,7 @@ function arrive(element: HTMLElement): void {
     run(element, [{ transform: "translateY(8px)", opacity: 0 }, { transform: "none", opacity: 1 }],
       { duration: MS.soft });
   }
-  if (element.matches(".bubble, .subtasks, .queued-list")) {
+  if (motionLevel() === "vivid" && element.matches(".bubble, .subtasks, .queued-list")) {
     const color = colorOf(element);
     run(element, [{ boxShadow: `0 0 0 3px ${color}` }, { boxShadow: "0 0 0 0 transparent" }],
       { duration: MS.wave, fill: "none", easing: "ease-out" });
@@ -680,11 +682,10 @@ export function showSmear(): void {
 
 /** Watches every redraw of the page. The first draw is not one, so nothing moves when the page loads. */
 export function installMotion(): void {
-  setMotion(setting);
+  setMotion(storedMotion());
+  // the device's setting decides while the reader has chosen nothing
+  window.matchMedia?.("(prefers-reduced-motion: reduce)").addEventListener?.("change", () => setMotion(setting));
   options.debounceRendering = (flush) => queueMicrotask(() => animatedFlush(flush, snapshot, play));
-  for (const type of ["pointerdown", "pointerup", "pointercancel"] as const) {
-    document.addEventListener(type, onPointer, true);
-  }
   document.addEventListener("click", onProject, true);
   document.addEventListener("focusin", onProject, true);
 }

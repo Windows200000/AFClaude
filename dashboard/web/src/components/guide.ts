@@ -159,7 +159,7 @@ const centre = (box: DOMRect): readonly [number, number] => [box.left + box.widt
 
 /** A drop of paint from one place to the next, taking its colour. */
 function flow(from: Element, to: Element): void {
-  if (motionLevel() === "off" || typeof document.body.animate !== "function") return;
+  if (motionLevel() !== "vivid" || typeof document.body.animate !== "function") return;
   const [ax, ay] = centre(from.getBoundingClientRect());
   const [bx, by] = centre(to.getBoundingClientRect());
   const drop = document.createElement("div");
@@ -271,7 +271,7 @@ function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const color = paintOf(first.element).color;
   const second = near.find(({ other, far }) => far < 260 && paintOf(other.element).color !== color) ?? near[0];
   if (second === undefined) return null;
-  if (seen.length < 2) first.element.scrollIntoView({ block: "center", behavior: "smooth" });
+  if (seen.length < 2) first.element.scrollIntoView({ block: "center", behavior: motionLevel() === "off" ? "auto" : "smooth" });
   return [first.element, second.other.element];
 }
 

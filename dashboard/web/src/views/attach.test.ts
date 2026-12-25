@@ -47,8 +47,8 @@ test("a project shows its box above its conversations, a new one on top", () => 
   assert.deepEqual(replies, newestFirst(replies, threadTimes));
 });
 
-test("the menu offers each chooser with its own input; a computer only those that differ there", async () => {
-  const touchOnly = ["Take a photo", "Record a video", "Record audio"];
+test("the menu is the same in every browser, each entry with its own input", async () => {
+  const touchOnly = ["Photos", "Videos", "Take a photo", "Record a video"];
   for (const touch of [true, false]) {
     const view = mount(h(Field, { placeholder: "Message…", button: "Send", onSend: nothing }));
     Object.assign(globalThis, { window: { scrollBy: nothing, matchMedia: () => ({ matches: touch }) } });
@@ -65,10 +65,11 @@ test("the menu offers each chooser with its own input; a computer only those tha
     const of = inputs.map((input) => [input.getAttribute("data-source"), input.getAttribute("accept"),
       input.getAttribute("capture") ?? (input as unknown as { capture?: string }).capture ?? null,
       input.getAttribute("multiple") !== null || (input as unknown as { multiple?: boolean }).multiple === true]);
-    assert.deepEqual(of, [["media", "image/*,video/*", null, true], ["photo", "image/*", "environment", false],
-      ["video", "video/*", "environment", false], ["audio", "audio/*", "user", false], ["files", null, null, true]]);
+    assert.deepEqual(of, [["photos", "image/*", null, true], ["videos", "video/*", null, true],
+      ["photo", "image/*", "environment", false], ["video", "video/*", "environment", false],
+      ["files", null, null, true], ["sound", "audio/*", null, true]]);
     let pressed = 0;
-    Object.assign(inputs[1] as object, { click: () => { pressed += 1; } });
+    Object.assign(inputs[2] as object, { click: () => { pressed += 1; } });
     await view.press(view.button("Take a photo"));
     assert.equal(pressed, 1, "opened in the press itself");
     assert.equal(view.root.all().find((node) => node.localName === "ul"), undefined, "the menu closed");

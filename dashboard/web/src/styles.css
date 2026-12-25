@@ -93,6 +93,11 @@
   box-sizing: border-box;
 }
 
+/* no blue box of the phone's browser around what is pressed: things show a press in their own colour (inherited by all) */
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -213,37 +218,6 @@ sup {
   font-weight: 700;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 34px;
-  padding: 0 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-2);
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.pill--static {
-  cursor: default;
-}
-
-.pill--paused {
-  border-color: var(--status-warn);
-}
-
-.pill--problem {
-  border-color: var(--status-error);
-}
-
-.pill .icon {
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-}
-
 .tile-caption {
   color: var(--muted);
   font-size: 10px;
@@ -354,42 +328,6 @@ sup {
 .nav-link[aria-current] {
   color: var(--accent-text);
   background: var(--accent-soft);
-}
-
-/* the dark/light switch: the menu's last entry */
-.nav-item--theme {
-  margin-top: 0.75rem;
-}
-
-.switch {
-  position: relative;
-  flex: none;
-  width: 22px;
-  height: 13px;
-  margin: 0 -2px;
-  border: 1px solid var(--muted);
-  border-radius: 999px;
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-[aria-checked="true"] > .switch {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-[aria-checked="true"] > .switch::after {
-  left: 11px;
-  background: #fff;
 }
 
 .nav .tooltip-bubble {
@@ -599,6 +537,7 @@ h3 {
   min-height: 36px;
   max-height: 10rem;
   padding: 7px 0.65rem;
+  padding-inline-end: 46px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
@@ -626,10 +565,22 @@ h3 {
   align-self: center;
 }
 
+/* the box and the paperclip inside it: centred on one line, at the bottom once the text grows */
+.field-input {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
 /* a box with an explanation: the wrapper takes the box's place in the row */
 .field-box {
   flex: 1;
   min-width: 0;
+}
+
+.field-box textarea {
+  width: 100%;
 }
 
 /* ---- home ----------------------------------------------------------------- */
@@ -784,13 +735,15 @@ h3 {
   width: 100%;
 }
 
-/* a line of its own for the box; the paperclip and the button follow below */
-.inbox .question .field .field-box {
+/* a line of its own for the box, its button follows below */
+.inbox .question .field .field-input {
   flex: 1 0 100%;
   order: -1;
 }
 
-.inbox .question .field .chosen {
+.inbox .question .field .chosen,
+.inbox .question .field .attach-notice,
+.inbox .question .field .recorder {
   order: -2;
 }
 
@@ -1299,12 +1252,6 @@ h3 {
   to { rotate: 360deg; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spin {
-    animation-duration: 3s;
-  }
-}
-
 .composer {
   display: flex;
   flex-direction: column;
@@ -1605,15 +1552,6 @@ button {
 }
 
 
-.motion-wave {
-  position: absolute;
-  width: 200px;
-  height: 200px;
-  margin: -100px;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, transparent 55%, var(--wave) 88%, transparent);
-}
-
 .motion-drop {
   position: absolute;
   width: 14px;
@@ -1636,8 +1574,6 @@ button {
 }
 
 .motion-setting {
-  display: flex;
-  gap: 1.2rem;
   margin: 0 0 1.2rem;
   padding: 0;
   border: 0;
@@ -1648,13 +1584,56 @@ button {
   font-weight: 750;
 }
 
-/* a choice is a button: filled while chosen, else only the border (docs/dashboard_design/15_ui_guidelines.md) */
+/* three steps in one track, the knob a drop of paint under the chosen one; the further, the more colour */
+.ms {
+  --knob: var(--neutral);
+  --knob-ink: #101016;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: min(100%, 300px);
+  padding: 3px;
+  border: 1px solid var(--field-border);
+  border-radius: 999px;
+  touch-action: pan-y;
+}
+
+.ms[data-value="minimal"] {
+  --knob: color-mix(in srgb, var(--accent) 55%, var(--neutral));
+}
+
+.ms[data-value="vivid"] {
+  --knob: var(--accent);
+  --knob-ink: #fff;
+}
+
+.ms-knob {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 999px;
+  background: var(--knob);
+}
+
+.ms[data-value="minimal"] .ms-knob {
+  left: calc(3px + (100% - 6px) / 3);
+}
+
+.ms[data-value="vivid"] .ms-knob {
+  left: calc(3px + (100% - 6px) * 2 / 3);
+}
+
+.ms > .tooltip {
+  display: grid;
+}
+
 .motion-choice {
-  min-width: 44px;
-  min-height: 36px;
-  padding: 0 0.9rem;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
+  min-height: 38px;
+  padding: 0 0.4rem;
+  border: 0;
+  border-radius: 999px;
   background: transparent;
   color: var(--fg);
   font-size: 14px;
@@ -1662,96 +1641,106 @@ button {
 }
 
 .motion-choice[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--on-accent);
+  color: var(--knob-ink);
 }
 
-/* all of it only where the reader wants movement: their device's setting first, then the one under Settings */
-@media (prefers-reduced-motion: no-preference) {
-  /* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
-     amber edge) gets no ring of another colour. */
-  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
-    .icon-button, .preview-link) {
-    transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
-      border-color var(--m-soft) ease, color var(--m-soft) ease;
-  }
+/* the arrival is in the manner of where it goes: vivid stretches and bounces (and motion.ts throws paint),
+   minimal slides, off jumps */
+:root[data-motion="vivid"] .ms-knob {
+  transition: left 0.42s cubic-bezier(0.3, 1.5, 0.45, 1), background-color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
-    .icon-button, .preview-link):active {
-    transform: scale(0.95);
-    transition-duration: 40ms;
-  }
+:root[data-motion="minimal"] .ms-knob {
+  transition: left var(--m-move) ease, background-color var(--m-move) ease;
+}
 
-  :root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
-    box-shadow: 0 0 0 4px var(--accent-soft);
-  }
+/* "off": nothing moves, whatever a rule above or below says. data-motion is what motion.ts says applies. */
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
 
-  /* a tile holds its own explanation, which is measured: only what is in it gives */
-  :root:not([data-motion="off"]) .tile {
-    transition: background-color var(--m-soft) ease, border-color var(--m-soft) ease;
-  }
+/* all of it only where movement is wanted */
+/* presses: a small give, and a ring of the colour that fades on release. What tells a state (a red or
+   amber edge) gets no ring of another colour. */
+:root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+  .icon-button, .preview-link) {
+  transition: transform var(--m-press) ease, box-shadow var(--m-soft) ease, background-color var(--m-soft) ease,
+    border-color var(--m-soft) ease, color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .tile-value {
-    transition: scale var(--m-press) ease;
-  }
+:root:not([data-motion="off"]) :is(.button, .link-button, .nav-link, .subnav-link, .option, .phase, .pill,
+  .icon-button, .preview-link):active {
+  transform: scale(0.95);
+  transition-duration: 40ms;
+}
 
-  :root:not([data-motion="off"]) .tile:active .tile-value {
-    scale: 0.92;
-  }
+:root:not([data-motion="off"]) :is(.button, .option, .nav-link, .subnav-link, .icon-button, .link-button):active {
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
 
-  :root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
-    background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  }
+/* a tile holds its own explanation, which is measured: only what is in it gives */
+:root:not([data-motion="off"]) .tile {
+  transition: background-color var(--m-soft) ease, border-color var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .switch,
-  :root:not([data-motion="off"]) .switch::after {
-    transition: left var(--m-move) ease, background-color var(--m-move) ease, border-color var(--m-move) ease;
-  }
+:root:not([data-motion="off"]) .tile-value {
+  transition: scale var(--m-press) ease;
+}
 
-  /* first show: the bars fill, the ring draws itself */
-  :root:not([data-motion="off"]) .bar rect {
-    animation: bar-in var(--m-wave) cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
-    transition: width var(--m-wave) ease;
-  }
+:root:not([data-motion="off"]) .tile:active .tile-value {
+  scale: 0.92;
+}
 
-  :root:not([data-motion="off"]) .donut circle {
-    animation: donut-in var(--m-wave) ease backwards;
-  }
+:root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
 
-  :root:not([data-motion="off"]) .past[open] > ul {
-    animation: drop-in var(--m-soft) ease;
-  }
+/* first show: the bars fill, the ring draws itself */
+:root:not([data-motion="off"]) .bar rect {
+  animation: bar-in var(--m-wave) cubic-bezier(0.2, 0.8, 0.25, 1) backwards;
+  transition: width var(--m-wave) ease;
+}
 
-  /* the parts of a step come one after another */
-  :root:not([data-motion="off"]) .subtasks li {
-    animation: drop-in var(--m-soft) ease backwards;
-  }
+:root:not([data-motion="off"]) .donut circle {
+  animation: donut-in var(--m-wave) ease backwards;
+}
 
-  :root:not([data-motion="off"]) .subtasks li:nth-child(2) { animation-delay: 30ms; }
-  :root:not([data-motion="off"]) .subtasks li:nth-child(3) { animation-delay: 60ms; }
-  :root:not([data-motion="off"]) .subtasks li:nth-child(n + 4) { animation-delay: 90ms; }
+:root:not([data-motion="off"]) .past[open] > ul {
+  animation: drop-in var(--m-soft) ease;
+}
 
-  :root:not([data-motion="off"]) .subtasks .dot {
-    animation: dot-in var(--m-wave) ease backwards;
-  }
+/* the parts of a step come one after another */
+:root:not([data-motion="off"]) .subtasks li {
+  animation: drop-in var(--m-soft) ease backwards;
+}
 
-  /* an explanation also leaves softly; only its opacity, as it is measured */
-  :root:not([data-motion="off"]) .tooltip-bubble {
-    opacity: 0;
-    transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
-  }
+:root:not([data-motion="off"]) .subtasks li:nth-child(2) { animation-delay: 30ms; }
+:root:not([data-motion="off"]) .subtasks li:nth-child(3) { animation-delay: 60ms; }
+:root:not([data-motion="off"]) .subtasks li:nth-child(n + 4) { animation-delay: 90ms; }
 
-  :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
-  :root:not([data-motion="off"]) .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
-    opacity: 1;
-  }
+:root:not([data-motion="off"]) .subtasks .dot {
+  animation: dot-in var(--m-wave) ease backwards;
+}
 
-  /* a new look or a new project colour: colours flow instead of jumping */
-  :root.motion-recolor,
-  :root.motion-recolor * {
-    transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
-      fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
-  }
+/* an explanation also leaves softly; only its opacity, as it is measured */
+:root:not([data-motion="off"]) .tooltip-bubble {
+  opacity: 0;
+  transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
+}
+
+:root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+:root:not([data-motion="off"]) .tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
+  opacity: 1;
+}
+
+/* a new look or a new project colour: colours flow instead of jumping */
+:root.motion-recolor,
+:root.motion-recolor * {
+  transition: background-color var(--m-soft) ease, color var(--m-soft) ease, border-color var(--m-soft) ease,
+    fill var(--m-soft) ease, stroke var(--m-soft) ease !important;
 }
 
 @keyframes bar-in {
@@ -2155,10 +2144,6 @@ select {
     display: none;
   }
 
-  .pill {
-    padding: 0 0.55rem;
-  }
-
   .view {
     padding: 0.75rem 0.75rem 80px;
   }
@@ -2200,10 +2185,6 @@ select {
   }
 
   /* as high as the icons beside it */
-  .switch {
-    margin-block: 2.5px;
-  }
-
   .nav .tooltip-bubble {
     top: auto;
     bottom: 100%;
@@ -2261,8 +2242,9 @@ select {
   color: var(--muted);
 }
 
-.cp-project--on {
-  background: var(--p-fill);
+.cp-project {
+  --flow-fill: var(--p-fill);
+  --flow-border: 2px;
 }
 
 .cp-project .cp-name[aria-pressed="true"],
@@ -2284,25 +2266,82 @@ select {
   text-decoration: line-through;
 }
 
-.cp-fixed {
+/* whose colours these are, and the switch for one's own: filled with the knob at the right while on */
+.cp-whose {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem 0.85rem;
-  margin: 0.4rem 0 0.6rem;
+  gap: 0.5rem 0.85rem;
+  margin-bottom: 0.4rem;
+}
+
+.cp-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 44px;
+  padding: 0 0.95rem 0 0.4rem;
+  border: 2px solid var(--field-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cp-switch[aria-checked="true"] {
+  border-color: var(--accent);
+}
+
+.cp-switch .sw-track {
+  width: 46px;
+  height: 26px;
+}
+
+.cp-switch .sw-knob {
+  width: 20px;
+  height: 20px;
+}
+
+.cp-switch .sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 23px);
+}
+
+.cp-whose-text {
+  flex: 1 1 12rem;
   color: var(--muted);
   font-size: 13px;
 }
 
-.cp-fixed .tooltip {
-  align-items: center;
-  gap: 0.35rem;
+.cp-group {
+  margin: 0.6rem 0 0.35rem;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* one that may only be read: its name and code, nothing to press */
+.cp-project .cp-name:disabled {
+  padding-right: 0.75rem;
+  color: var(--fg);
+  cursor: default;
+}
+
+.cp-code {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  user-select: all;
 }
 
 .cp-history {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.5rem;
-  margin-left: auto;
+  margin: 0.4rem 0;
 }
 
 .cp-history .link-button {
@@ -2351,48 +2390,57 @@ select {
   -webkit-touch-callout: none;
 }
 
-/* what shows through where no screen colour exists: dark in both looks, and flat, so that stripes only ever
-   mean a clash */
 .cp-canvas {
   display: block;
   width: 100%;
   aspect-ratio: 15 / 11;
-  background: #17171f;
 }
 
-.cp-label {
+/* another colour of about the slice's hue: a dot at its own place, fading there, never travelling */
+.cp-mark {
   position: absolute;
   top: var(--y);
   left: var(--x);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  max-width: 45%;
-  padding: 0.05rem 0.4rem;
-  border-radius: 999px;
-  background: rgba(13, 13, 18, 0.78);
-  color: #ececf4;
-  font-size: 11px;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
+  opacity: var(--o);
   pointer-events: none;
 }
 
-/* a name that has to move while the hue slides goes there steadily */
-@media (prefers-reduced-motion: no-preference) {
-  .cp-label {
-    transition: top 160ms linear, left 160ms linear;
-  }
-}
-
-.cp-label::before {
+.cp-mark::before {
   content: "";
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border: 1px solid #ececf4;
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
   border-radius: 50%;
   background: var(--dot);
+  box-shadow: 0 0 0 1.5px #000000;
+}
+
+.cp-mark-name {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  max-width: 9rem;
+  overflow: hidden;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(13, 13, 18, 0.72);
+  color: #ececf4;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+.cp-mark--left .cp-mark-name {
+  right: 12px;
+  left: auto;
+}
+
+:root:not([data-motion="off"]) .cp-mark {
+  transition: opacity 220ms ease;
 }
 
 /* a finger on the slider or just beside it slides, and never moves the page */
@@ -2496,15 +2544,74 @@ select {
   margin: 0;
 }
 
-/* filled while on, only the border while off; --a and --b stand for what is checked */
+.cp-code-field {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.cp-input {
+  width: 8.5rem;
+  min-height: 44px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font-family: ui-monospace, monospace;
+  font-size: 16px;
+}
+
+.cp-input[aria-invalid="true"] {
+  border-style: dashed;
+}
+
+/* its line is always there, so that nothing moves when it says something */
+.cp-code-note {
+  height: 1.3em;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.cp-new {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dialog--wide {
+  width: min(44rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+/* stays in sight under the picker, which may be taller than the screen */
+.cp-new-buttons {
+  position: sticky;
+  bottom: -1.25rem;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  padding: 0.6rem 0;
+  background: var(--surface);
+}
+
+/* filled while on, only the border while off; --a and --b stand for what is checked. They blend into each
+   other, and the border takes the same blend in the same places, on and off (the flow, --flow-*) */
 .cp-check {
+  --blend: var(--fill, linear-gradient(105deg, var(--a) 30%, var(--b) 70%));
+  --flow-fill: var(--blend);
+  --flow-ink: #ffffff;
+  --flow-border: 3px;
+  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
+  --flow-edge: var(--edge-blend, linear-gradient(105deg, color-mix(in srgb, var(--a) 70%, var(--fg)) 30%,
+    color-mix(in srgb, var(--b) 70%, var(--fg)) 70%));
   min-width: 44px;
   min-height: 44px;
   padding: 0 0.85rem;
-  border: 3px solid;
-  /* towards the text colour, so that the border of a check that is off shows at 3:1 whatever its colour */
-  border-color: color-mix(in srgb, var(--a) 70%, var(--fg)) color-mix(in srgb, var(--b) 70%, var(--fg))
-    color-mix(in srgb, var(--b) 70%, var(--fg)) color-mix(in srgb, var(--a) 70%, var(--fg));
+  border: 3px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   color: var(--fg);
@@ -2514,9 +2621,7 @@ select {
 }
 
 .cp-check[aria-pressed="true"] {
-  border-color: transparent;
-  background: var(--fill, linear-gradient(105deg, var(--a) 0 50%, var(--b) 50%)) border-box;
-  color: #ffffff;
+  --flow-edge: var(--blend);
   text-shadow: 0 0 3px rgba(0, 0, 0, 0.7);
 }
 
@@ -2524,12 +2629,18 @@ select {
   --a: #b0382c;
   --b: #1f5cc0;
   --fill: linear-gradient(105deg, #b0382c, #85650a 33%, #3d7a28 55%, #1f5cc0 80%, #6a45c8);
+  --edge-blend: var(--fill);
 }
 
 .cp-check--status {
   --a: #157a3c;
   --b: #b81f1f;
-  --fill: linear-gradient(105deg, #157a3c 0 25%, #95520a 25% 50%, #b81f1f 50% 75%, #5b3fd6 75%);
+  --fill: linear-gradient(105deg, #157a3c 12%, #95520a 37%, #b81f1f 63%, #5b3fd6 88%);
+  --edge-blend: var(--fill);
+}
+
+.cp-check--others {
+  --edge-blend: var(--fill);
 }
 
 .cp-check--deutan {
@@ -2556,16 +2667,15 @@ select {
 .cp-check--contrast {
   --a: #6a45ef;
   --b: #000000;
-}
-
-.cp-check.cp-check--contrast[aria-pressed="false"] {
-  border-color: #7654ff;
+  --edge-blend: linear-gradient(105deg, #7654ff, #7654ff);
 }
 
 /* high contrast: the yellow and black such modes are known by. Off, the yellow edge with black beside it, which
    alone would be lost on a light page */
 .cp-check.cp-check--high {
-  border-color: #ffff00;
+  --flow-fill: #ffff00;
+  --flow-edge: linear-gradient(#ffff00, #ffff00);
+  --flow-ink: #000000;
 }
 
 .cp-check.cp-check--high[aria-pressed="false"] {
@@ -2574,8 +2684,6 @@ select {
 
 /* on: filled, like every other choice; the black edge keeps the yellow apart from a light page */
 .cp-check.cp-check--high[aria-pressed="true"] {
-  background: #ffff00;
-  color: #000000;
   text-shadow: none;
   box-shadow: 0 0 0 2px #000000;
 }
@@ -2638,6 +2746,13 @@ select {
   flex-wrap: wrap;
 }
 
+.attach {
+  position: absolute;
+  inset-inline-end: 1px;
+  bottom: 0;
+  display: flex;
+}
+
 .attach-button {
   display: inline-flex;
   align-items: center;
@@ -2655,18 +2770,30 @@ select {
   color: var(--p);
 }
 
+/* a drop of the project's colour, opened into a menu (menuFlow.ts moves it) */
 .attach-menu {
+  --drop: var(--p, var(--accent));
   position: fixed;
   inset: auto;
   z-index: 70;
   width: 13rem;
   margin: 0;
-  padding: 0.25rem 0;
+  padding: 3px;
+  list-style: none;
   overflow: visible;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border: 2px solid var(--drop);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--drop) 12%, var(--surface));
   color: var(--fg);
+}
+
+.attach-menu li {
+  margin: 0;
+  padding: 0;
+}
+
+.attach-menu li + li {
+  margin-top: 3px;
 }
 
 .attach-menu .tooltip {
@@ -2674,19 +2801,27 @@ select {
 }
 
 .attach-menu button {
+  --flow-fill: color-mix(in srgb, var(--drop) 45%, transparent);
   width: 100%;
   min-height: 36px;
   padding: 0 0.8rem;
   border: 0;
-  background: none;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--drop) 28%, var(--surface));
   color: var(--fg);
   font-size: 14px;
+  font-weight: 650;
   text-align: left;
 }
 
 .attach-menu button:hover,
-.attach-menu button:focus-visible {
-  background: var(--surface-2);
+.attach-menu button:focus-visible,
+.attach-menu button[data-chosen] {
+  background: color-mix(in srgb, var(--drop) 55%, var(--surface));
+}
+
+.attach-menu .attach-hint {
+  padding: 0.3rem 0.8rem;
 }
 
 .chosen {
@@ -2731,6 +2866,129 @@ select {
   font-size: 12px;
 }
 
+/* what stands at a box after a try, and the recorder, each on a line of its own above it */
+.attach-notice,
+.recorder {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--border);
+  font-size: 13.5px;
+}
+
+.attach-notice--warn {
+  border-color: var(--waiting);
+}
+
+.attach-said {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+}
+
+.attach-notice--warn .attach-said {
+  color: var(--waiting);
+  font-weight: 650;
+}
+
+.attach-notice > .tooltip:last-child {
+  margin-left: auto;
+}
+
+.attach-hint {
+  padding: 0.3rem 0.8rem;
+  color: var(--waiting);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.recorder {
+  border-color: var(--accent);
+}
+
+.themed .recorder {
+  border-color: var(--p);
+}
+
+.recorder-time {
+  min-width: 2.6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* the paint takes what the line has left */
+.recorder > canvas {
+  flex: 1 1 4rem;
+  min-width: 0;
+  width: 4rem;
+  height: 40px;
+  color: var(--accent);
+}
+
+.themed .recorder > canvas {
+  color: var(--p);
+}
+
+.listen {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.listen-button {
+  position: relative;
+  overflow: hidden;
+  min-width: 4rem;
+  min-height: 36px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.themed .listen-button {
+  border-color: var(--p);
+}
+
+.listen-paint {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  transform-origin: left;
+  animation: listen linear both;
+}
+
+.themed .listen-paint {
+  background: color-mix(in srgb, var(--p) 35%, transparent);
+}
+
+.listen-word {
+  position: relative;
+}
+
+@keyframes listen {
+  from { scale: 0 1; }
+}
+
+:root[data-motion="off"] .listen-paint {
+  display: none;
+}
+
+:root[data-motion="off"] .listen-paint {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .listen-button,
+  .attach-way {
+    min-height: 44px;
+  }
+}
+
 .bubble-files {
   margin: 0;
   padding: 0;
@@ -2751,6 +3009,11 @@ select {
     height: 44px;
   }
 
+  /* one line of text sits in the middle of the taller box */
+  .field textarea {
+    padding-block: 11px;
+  }
+
   .attach-menu button {
     min-height: 44px;
   }
@@ -2762,7 +3025,7 @@ select {
 }
 
 /* a menu or chosen files inside the waiting list are not lines of that list */
-.attach .attach-menu li,
+.queued-list .attach .attach-menu li,
 .queued-list .chosen li {
   padding: 0;
   border: 0;
@@ -2899,6 +3162,7 @@ select {
   padding-inline-start: 1.25rem;
   max-width: 34rem;
   text-align: start;
+}
 
 /* ---- the guide behind "?" (guide.ts) ---------------------------------------- */
 
@@ -2944,15 +3208,13 @@ select {
   border-radius: 46% 54% 50% 50%;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="off"]) .guide-ring::before,
-  :root:not([data-motion="off"]) .guide-ring::after {
-    animation: guide-ripple 1.6s ease-out infinite;
-  }
+:root:not([data-motion="off"]) .guide-ring::before,
+:root:not([data-motion="off"]) .guide-ring::after {
+  animation: guide-ripple 1.6s ease-out infinite;
+}
 
-  :root:not([data-motion="off"]) .guide-ring::after {
-    animation-delay: 0.8s;
-  }
+:root:not([data-motion="off"]) .guide-ring::after {
+  animation-delay: 0.8s;
 }
 
 @keyframes guide-ripple {
@@ -2979,9 +3241,123 @@ select {
   right: 0.5rem;
 }
 
-/* lifted, and not yet run (tipControl.ts): it keeps looking pressed */
-[data-pressing] {
-  filter: brightness(0.8);
+/* ---- flow ------------------------------------------------------------------
+   A button's fill is a liquid on its ::before (flow.ts moves it). At rest it is all there (on) or all gone, so
+   without movement nothing is missing. --flow-fill: the fill, any background; --flow-ink: the text on it;
+   --flow-border: the width of the border the fill also covers. Without --flow-fill a press washes the
+   button's own text colour over it, faintly. */
+
+button,
+summary,
+.flow,
+.nav-link,
+.subnav-link,
+.preview-link,
+:where(a[href],[role="button"]) {
+  position: relative;
+  isolation: isolate;
+}
+
+button::before,
+summary::before,
+.flow::before,
+.nav-link::before,
+.subnav-link::before,
+.preview-link::before,
+:where(a[href],[role="button"])::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 0px));
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--flow-fill, color-mix(in srgb, currentColor 24%, transparent));
+  pointer-events: none;
+  clip-path: inset(0 0 0 100%);
+}
+
+.link-button::before {
+  inset: 0 -0.3rem;
+  border-radius: 4px;
+}
+
+:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before {
+  clip-path: none;
+}
+
+/* two colours as the border too: a ring of --flow-edge over a border that only keeps the room */
+.flow--edged {
+  border-color: transparent;
+}
+
+.flow--edged::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--flow-border, 2px));
+  padding: var(--flow-border, 2px);
+  border-radius: inherit;
+  background: var(--flow-edge);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.flow:is([aria-pressed="true"],[aria-checked="true"],[data-on="true"]) {
+  color: var(--flow-ink, var(--on-accent));
+}
+
+.option {
+  --flow-fill: var(--accent);
+}
+
+.option--picked,
+.option--picked .option-key {
+  background: transparent;
+  color: var(--on-accent);
+}
+
+.verbose-toggle {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.verbose-toggle--on {
+  background: transparent;
+}
+
+.nav-link {
+  --flow-fill: var(--accent-soft);
+}
+
+.nav-link[aria-current] {
+  background: transparent;
+}
+
+.filetest-button {
+  --flow-fill: var(--accent);
+  --flow-border: 1px;
+}
+
+.filetest-button[aria-pressed="true"] {
+  background: transparent;
+}
+
+/* the colour of what has a state is the liquid's to change: no fading beside it */
+:root:not([data-motion="off"]) :is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button) {
+  transition-property: transform, box-shadow, border-color;
+}
+
+/* its own colour changes while the liquid passes it */
+:root:not([data-motion="off"]) .option-key {
+  transition: color 80ms 70ms;
+}
+
+/* A press shows at once, in the thing's own colour, also without movement: the browser's :active (it ends when a
+   scroll takes the finger), and data-pressing while tipControl.ts holds a tap back. The paint that washes over
+   it afterwards is flow.ts's. */
+:is(button,summary,a[href],[role="button"],.flow):not(:disabled,[aria-disabled="true"]):is(:active,[data-pressing])::before {
+  clip-path: none;
+  opacity: 0.65;
 }
 
 /* the preview's touch log */
@@ -3002,4 +3378,155 @@ select {
 .touch-log pre {
   margin: 0 0 6px;
   white-space: pre-wrap;
+}
+
+/* ---- sliding switches (components/slideSwitch.ts): On / Paused and dark mode. The track is the state's colour;
+   data-from is the one it had, under the new one while that floods over it. */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 700;
+  font-size: 13px;
+}
+
+button.pill {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+
+button.pill::before {
+  content: none;
+}
+
+/* not to be pressed: an outline in the state's colour, no knob */
+.pill--static {
+  height: 30px;
+  padding: 0 0.8rem;
+  border: 2px solid var(--status-ok);
+  border-radius: 999px;
+  cursor: default;
+}
+
+.pill--paused.pill--static {
+  border-color: var(--status-warn);
+}
+
+.pill--problem.pill--static {
+  border-color: var(--status-error);
+  border-style: dashed;
+}
+
+.sw-track {
+  --sw: var(--status-ok);
+  --sw-ink: #0c140e;
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  flex: none;
+  width: 100px;
+  height: 32px;
+  border-radius: 999px;
+  background: var(--sw);
+  color: var(--sw-ink);
+}
+
+:root[data-theme="light"] .sw-track {
+  --sw-ink: #fff;
+}
+
+.sw-track[data-level="warn"] { --sw: var(--status-warn); }
+.sw-track[data-level="error"] { --sw: var(--status-error); }
+.sw-track[data-level="dark"] { --sw: var(--accent); --sw-ink: #fff; }
+.sw-track[data-level="light"] { --sw: var(--neutral); --sw-ink: #16161f; }
+.sw-track[data-from="ok"] { background: var(--status-ok); }
+.sw-track[data-from="warn"] { background: var(--status-warn); }
+.sw-track[data-from="error"] { background: var(--status-error); }
+.sw-track[data-from="dark"] { background: var(--accent); }
+.sw-track[data-from="light"] { background: var(--neutral); }
+
+.sw-liquid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--sw);
+}
+
+.sw-word {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 32px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+}
+
+.sw-track[data-side="right"] .sw-word {
+  left: 6px;
+  right: 32px;
+}
+
+.sw-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--sw);
+}
+
+.sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 29px);
+}
+
+.sw-knob .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* the small one, in the menu */
+.nav-link .sw-track {
+  width: 34px;
+  height: 19px;
+}
+
+.nav-link .sw-knob {
+  width: 13px;
+  height: 13px;
+}
+
+.nav-link .sw-track[data-side="right"] .sw-knob {
+  left: calc(100% - 16px);
+}
+
+.sw:is(:active, [data-pressing]) .sw-knob {
+  scale: 1.14;
+}
+
+.sw:is(:active, [data-pressing]) .sw-liquid {
+  filter: brightness(0.85);
+}
+
+:root:not([data-motion="off"]) .sw-knob {
+  transition: left var(--m-soft) cubic-bezier(0.3, 1.3, 0.5, 1), scale var(--m-press) ease,
+    background-color var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .sw-knob {
+  transition: left var(--m-move) ease;
+}
+
+/* the theme switch is its track; the menu entry around it stays plain */
+.nav-link.sw::before {
+  content: none;
 }
