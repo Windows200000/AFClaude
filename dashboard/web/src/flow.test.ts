@@ -37,7 +37,8 @@ class Fake {
   }
   matches(selector: string): boolean {
     if (selector === "button") return this.classes.startsWith("button");
-    if (selector.startsWith(":disabled")) return false;
+    if (selector.startsWith(":disabled")) return this.getAttribute("aria-disabled") === "true" || this.hasAttribute("disabled");
+    if (selector.split(", ").includes("[aria-expanded]") && this.hasAttribute("aria-expanded")) return true;
     if (selector === ".toned") return false;
     return selector.split(", ").some((one) => this.classes.split(" ").some((name) =>
       one === name || one === `.${name}` || one.startsWith(`.${name}:`) || one.startsWith(`[${name}]`)));
@@ -86,23 +87,15 @@ function fresh(level: "vivid" | "minimal" | "off"): void {
   made.length = 0;
 }
 
+function toggle(classes = "button flow"): Fake {
+  const button = new Fake(classes);
+  button.setAttribute("aria-pressed", "false");
+  return button;
+}
+
 test("one movement from the touch: the click neither restarts nor changes it", async () => {
   fresh("vivid");
-  const button = new Fake("button");
-  fire("pointerdown", button);
-  assert.equal(made.length, 1);
-  fire("pointerup", button);
-  fire("click", button);
-  await tick();
-  assert.equal(made.length, 1);
-  assert.equal(made[0]!.cancelled, false);
-  assert.ok(made[0]!.options.duration >= 600 && made[0]!.options.duration <= 1400);
-});
-
-test("a change that was foreseen simply goes on; a press that comes to nothing recedes", async () => {
-  fresh("vivid");
-  const button = new Fake("button flow");
-  button.setAttribute("aria-pressed", "false");
+  const button = toggle();
   fire("pointerdown", button);
   fire("pointerup", button);
   fire("click", button);
@@ -111,17 +104,76 @@ test("a change that was foreseen simply goes on; a press that comes to nothing r
   await tick();
   assert.equal(shapesOf(button).length, 1);
   assert.equal(shapesOf(button)[0]!.cancelled, false);
+  assert.ok(made[0]!.options.duration >= 600 && made[0]!.options.duration <= 1400);
+});
 
+test("a press that comes to nothing recedes from where the paint was", () => {
   fresh("vivid");
-  const scrolled = new Fake("button");
+  const scrolled = toggle();
   fire("pointerdown", scrolled);
   made[0]!.currentTime = 200;
   fire("pointercancel", scrolled);
-  assert.equal(made.length, 2);
+  const [before, after] = shapesOf(scrolled).map((one) => one.frames);
   assert.ok(made[0]!.cancelled);
-  const [before, after] = made.map((one) => one.frames);
-  // it starts where the paint was and ends where nothing is
   assert.equal(after![0]!["clipPath"], before![12]!["clipPath"]);
+});
+
+test("a one-off press splats where it was pressed, only once it has happened, and soaks in quickly", () => {
+  fresh("vivid");
+  const button = new Fake("button");
+  fire("pointerdown", button);
+  assert.equal(made.length, 0, "nothing for a finger that may yet scroll");
+  fire("click", button);
+  const [splat] = made;
+  assert.ok(splat!.options.duration <= 400);
+  assert.ok(splat!.frames.every((frame) => String(frame["clipPath"]).startsWith('path("M ')));
+  assert.equal(splat!.frames.at(-1)!["opacity"], 0);
+  // blot and two or three drops, round where the finger was (10, 30)
+  const parts = String(splat!.frames[1]!["clipPath"]).match(/M [\d.-]+ [\d.-]+/g)!;
+  assert.ok(parts.length === 3 || parts.length === 4);
+  assert.ok(Math.abs(Number(parts[0]!.split(" ")[1]) - 10) < 22);
+});
+
+test("no splat on a button that the press switched off, opened or made unusable", () => {
+  fresh("vivid");
+  const send = new Fake("button");
+  fire("pointerdown", send);
+  send.setAttribute("aria-disabled", "true");
+  fire("click", send);
+  assert.equal(made.length, 0);
+});
+
+test("what opens something fills with the press, stays while open and drains when closed, however", () => {
+  fresh("vivid");
+  const opener = new Fake("button");
+  opener.setAttribute("aria-expanded", "false");
+  fire("pointerdown", opener);
+  fire("pointerup", opener);
+  fire("click", opener);
+  opener.setAttribute("aria-expanded", "true");
+  observe([{ target: opener, attributeName: "aria-expanded", oldValue: "false" }]);
+  assert.equal(shapesOf(opener).length, 1);
+  made.length = 0;
+  // closed by Escape: only the state says so
+  opener.setAttribute("aria-expanded", "false");
+  observe([{ target: opener, attributeName: "aria-expanded", oldValue: "true" }]);
+  const [drain] = shapesOf(opener);
+  assert.equal(drain!.pseudo, "::before");
+  assert.ok(drain!.options.duration > 600);
+});
+
+test("minimal is a short soft tint, off is nothing", () => {
+  fresh("minimal");
+  const button = new Fake("button");
+  fire("pointerdown", button);
+  fire("click", button);
+  assert.ok(made[0]!.options.duration < 200 && made[0]!.frames.every((frame) => frame["clipPath"] === "none"));
+  fresh("off");
+  const other = new Fake("button");
+  fire("pointerdown", other);
+  fire("click", other);
+  assert.equal(made.length, 0);
+  setMotion(null);
 });
 
 test("a choice: the old one leaves at once, the new one follows before it is done", () => {
@@ -139,75 +191,6 @@ test("a choice: the old one leaves at once, the new one follows before it is don
   assert.equal(entering.options.delay, FOLLOW_MS);
   assert.ok(FOLLOW_MS <= 100 && FOLLOW_MS < leaving.options.duration / 2);
   fire("pointercancel", next);
-});
-
-test("minimal is one short fade, off is at once", () => {
-  fresh("minimal");
-  const button = new Fake("button");
-  fire("pointerdown", button);
-  assert.ok(made[0]!.options.duration < 200 && made[0]!.frames.every((frame) => frame["clipPath"] === "none"));
-  fire("pointercancel", button);
-  fresh("off");
-  fire("pointerdown", new Fake("button"));
-  assert.equal(made.length, 0);
-  setMotion(null);
-});
-
-test("each button has its own spot, the same after the page is drawn again", () => {
-  const row = () => {
-    const group = new Fake("row");
-    const buttons = [0, 1, 2].map(() => new Fake("button"));
-    buttons.forEach((button, at) => {
-      button.parentElement = group;
-      button.previousElementSibling = buttons[at - 1] ?? null;
-    });
-    return buttons.map((button) => spotOf(button as unknown as Element));
-  };
-  const [first, again] = [row(), row()];
-  assert.deepEqual(again, first);
-  assert.equal(new Set(first.map((spot) => `${spot.x},${spot.y}`)).size, 3);
-});
-
-/** Sets or takes away an attribute that says whether `button` can be used, and tells the observer. */
-function use(button: Fake, name: string, value: string | null): void {
-  const oldValue = button.getAttribute(name);
-  if (value === null) button.removeAttribute(name);
-  else button.setAttribute(name, value);
-  observe([{ target: button, attributeName: name, oldValue }]);
-}
-
-test("a button fills as it becomes usable and drains as it stops, from the same spot, turning round", () => {
-  fresh("vivid");
-  const button = new Fake("button");
-  button.setAttribute("disabled", "");
-  use(button, "disabled", null);
-  const [paint] = shapesOf(button);
-  assert.equal(paint!.frames[0]!["backgroundColor"], "red");
-  const full = paint!.frames.at(-1)!["clipPath"];
-  paint!.currentTime = 250;
-  use(button, "disabled", "");
-  const back = shapesOf(button)[1]!;
-  assert.ok(paint!.cancelled);
-  assert.equal(back.frames[0]!["clipPath"], paint!.frames[15]!["clipPath"]);
-  assert.equal(back.frames[0]!["backgroundColor"], "red");
-  assert.notEqual(back.frames.at(-1)!["clipPath"], full);
-});
-
-test("busy and empty at once is one change; another page's buttons and off do nothing", () => {
-  fresh("vivid");
-  const button = new Fake("button");
-  button.setAttribute("aria-disabled", "true");
-  button.setAttribute("disabled", "");
-  use(button, "aria-disabled", null);
-  assert.equal(made.length, 0);
-  Object.assign(globalThis, { location: { href: "another" } });
-  use(button, "disabled", null);
-  assert.equal(made.length, 0);
-  Reflect.deleteProperty(globalThis, "location");
-  fresh("off");
-  use(button, "disabled", "");
-  assert.equal(made.length, 0);
-  setMotion(null);
 });
 
 test("aria-current counts as on whatever it names", () => {

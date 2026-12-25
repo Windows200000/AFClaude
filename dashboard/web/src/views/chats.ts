@@ -194,7 +194,7 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
     ...(direct ? { link: { href: url, external: true, onClick: () => {} } } : { onOpen: props.onToggle, open }),
     look: done || props.other ? "unchosen" : "full",
     status: direct ? "Open ↗" : url === null ? "No link" : undefined,
-    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More",
+    ...(direct ? { beside: h(BlockButton, { label: open ? "Less" : "More", open,
       tip: "What it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
     children: !open ? null : h("div", { className: "ch-more" }, [
       h(Notes, { handoff: session.handoff }),

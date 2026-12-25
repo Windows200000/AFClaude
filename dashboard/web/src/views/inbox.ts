@@ -182,16 +182,18 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
       onSuggest: (text) => actions.replyNotice(notice.id, text) }),
     replying
       ? h(Field, { placeholder: "Reply", button: "Send",
-        tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
+        tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => {
+          setReplying(false);
+          actions.replyNotice(notice.id, text, files);
+        } })
       : null,
     h("div", { className: "actions actions--quiet" }, [
-      replying
-        ? null
-        : h(Tooltip, {
-          text: say`Want something done? Opens a box whose text goes to the ${kw("taskManager", "task-manager")}.`,
-          control: true,
-          children: h("button", { type: "button", className: "link-button", onClick: () => setReplying(true) }, "Reply"),
-        }),
+      h(Tooltip, {
+        text: say`Want something done? Opens a box whose text goes to the ${kw("taskManager", "task-manager")}.`,
+        control: true,
+        children: h("button", { type: "button", className: "link-button", "aria-expanded": replying ? "true" : "false",
+          onClick: () => setReplying(!replying) }, "Reply"),
+      }),
       h(Tooltip, {
         text: "Puts this notice away. It leaves the list, nothing else changes.",
         control: true,

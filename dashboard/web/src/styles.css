@@ -3826,7 +3826,10 @@ summary::before,
   border-radius: 4px;
 }
 
-:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before {
+:is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before,
+/* filled while what it opens is open */
+[aria-expanded="true"]::before,
+details[open] > summary::before {
   clip-path: none;
 }
 
