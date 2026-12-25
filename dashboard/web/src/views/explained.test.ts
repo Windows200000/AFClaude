@@ -257,8 +257,10 @@ test("the other sign-in, setup, account and confirm screens explain everything t
   for (const more of [{}, { app: { step: "adding", app } }, { app: { step: "done" } },
     { codes: { step: "saving", codes: ["AAAA"], set_id: "a" } }, { passkeys: [], canPasskey: false },
     { sessions: [], devices: [], synced: { warning: "It can be copied." } }] as const) {
-    check(`account ${Object.keys(more).join()}`, h(Account, { data: { ...data, ...more },
-      actions: actions<AccountActions>() }));
+    for (const open of ["password", "app", "codes", "passkeys", "devices"] as const) {
+      check(`account ${open} ${Object.keys(more).join()}`, h(Account, { data: { ...data, ...more },
+        actions: actions<AccountActions>(), open }));
+    }
   }
   const view: StepUpView = { passkey: true, pairs: [{ password: true, kind: "totp", passkey: false },
     { password: true, kind: "recovery_code", passkey: false }], pair: 0, provider: { label: "SSO", state: "blocked" },

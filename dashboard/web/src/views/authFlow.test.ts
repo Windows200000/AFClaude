@@ -160,6 +160,7 @@ test("setup: the codes go on only after the saved tick, and busy steps send noth
 
 test("account: both password fields empty after every answer, the second change too", async () => {
   const page = account("works");
+  await page.press(page.block("Password"));
   for (const round of [1, 2]) {
     await page.send({ current: "old made up one", password: "new made up one" });
     assert.equal(page.field("current").value, "", `round ${round}`);
@@ -167,6 +168,7 @@ test("account: both password fields empty after every answer, the second change 
     assert.ok(page.text().includes("Password changed."));
   }
   const wrong = account("wrong");
+  await wrong.press(wrong.block("Password"));
   await wrong.send({ current: "not it at all", password: "new made up one" });
   assert.equal(wrong.field("current").value, "");
   assert.equal(wrong.document.activeElement, wrong.field("current"));
@@ -174,22 +176,26 @@ test("account: both password fields empty after every answer, the second change 
 
 test("account: replacing the app can be cancelled; new codes are gone once saved", async () => {
   const page = account("works");
+  await page.press(page.block("Second step"));
   await page.press(page.button("Replace"));
   assert.ok(page.text().includes("Scan this"));
   await page.press(page.button("Cancel"));
   assert.ok(!page.text().includes("Scan this") && page.text().includes("Replace"));
+  await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   assert.ok(page.text().includes("DEMO-AAAA"));
   await page.press(page.button("I saved them"));
   await settle();
   await page.press(page.button("Done"));
-  assert.ok(!page.text().includes("DEMO-AAAA") && page.text().includes("10 left"));
+  assert.ok(!page.text().includes("DEMO-AAAA") && page.text().includes("10 codes left"));
 });
 
 test("account: with the server away no button pretends to work", async () => {
   let out = 0;
   const page = account("away", () => { out += 1; });
-  for (const text of ["Replace", "Make new codes", "Forget", "Sign out"]) {
+  for (const [tile, text] of [["Second step", "Replace"], ["Recovery codes", "Make new codes"],
+    ["Devices", "Forget"], [null, "Sign out"]] as const) {
+    if (tile !== null) await page.press(page.block(tile));
     await page.press(page.button(text));
     assert.ok(page.alert()?.textContent.includes("reach AFClaude"), text);
   }
@@ -209,8 +215,12 @@ test("account: while busy no button acts", async () => {
     keepPasskey: note("keep-passkey"), dropPasskey: note("drop-passkey"), renamePasskey: note("rename"),
     removePasskey: note("remove-passkey"), timeZone: note("zone") };
   const page = mount(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), busy: true }, actions }));
-  for (const text of ["Replace", "Make new codes", "Forget", "Sign out"]) await page.press(page.button(text));
-  for (const text of ["Add a passkey", "Remove"]) await page.press(page.button(text));
+  for (const [tile, text] of [["Second step", "Replace"], ["Recovery codes", "Make new codes"], ["Devices", "Forget"],
+    [null, "Sign out"], ["Passkeys", "Add a passkey"], [null, "Remove"]] as const) {
+    if (tile !== null) await page.press(page.block(tile));
+    await page.press(page.button(text));
+  }
+  await page.press(page.block("Password"));
   await page.send({ current: "old made up one", password: "new made up one" });
   assert.deepEqual(pressed, []);
 });
@@ -230,12 +240,12 @@ test("the time-zone popup opens as a modal, says a failure and is closed when it
 test("account: passkeys show their kind, the note on its kinds and a synced one's warning", async () => {
   const data = sampleAccount("owner", NOW, "Europe/Berlin");
   const actions = new Proxy({}, { get: () => nothing }) as AccountActions;
-  const page = mount(h(Account, { data, actions }));
+  const page = mount(h(Account, { data, actions, open: "passkeys" }));
   for (const text of ["Hardware", "Synced", "On a phone or a security key?", "Add a passkey"]) assert.ok(page.text().includes(text), text);
-  await page.redraw(h(Account, { data: { ...data, synced: { warning: "made-up warning" } }, actions }));
+  await page.redraw(h(Account, { data: { ...data, synced: { warning: "made-up warning" } }, actions, open: "passkeys" }));
   assert.equal(page.root.querySelector("dialog")?.open, true);
   assert.ok(page.text().includes("made-up warning"));
-  await page.redraw(h(Account, { data: { ...data, canPasskey: false }, actions }));
+  await page.redraw(h(Account, { data: { ...data, canPasskey: false }, actions, open: "passkeys" }));
   assert.ok(page.text().includes("can't use passkeys") && !page.text().includes("Add a passkey"));
 });
 
