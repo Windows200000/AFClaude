@@ -263,7 +263,7 @@ class RefusedHostRecords(Marked):
                               if e.get("event") == "refused"]), 5)                # every refusal is still recorded
 
     def test_a_failed_push_is_reported_and_retried_by_the_next_refusal(self):
-        results = iter(["push failed: timeout", "push: no tool result (rc=1)", "notify failed: OSError: x", "sent"])
+        results = iter(["push failed: timeout", "push failed: no answer from the session within 300 s", "notify failed: OSError: x", "sent"])
         sent = []
         def fake(subject, body=""):
             sent.append(subject)

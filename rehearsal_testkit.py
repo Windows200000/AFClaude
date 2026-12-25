@@ -201,6 +201,7 @@ with open("/app/notify_real.py", encoding="utf-8") as _fh:
 def push(text, *a, **kw):
     with open("/rehearsal/pushes", "a", encoding="utf-8") as fh:
         fh.write(str(text).replace("\\n", " ") + "\\n")
+    return phone_push.SENT
 '''
 
 

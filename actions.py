@@ -1543,6 +1543,8 @@ SETTINGS: dict[str, Setting] = {
                                    "fails (D-234)", "automation"),
     "runner_timeout_inbox": _num(5, 0.5, 720, "Runner: minutes the inbox job (triage, then deliver \"now\" "
                                 "messages) may take before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_phone_push": _num(12, 8, 720, "Runner: minutes one try of a phone message (phone_push.py) may take "
+                                      "before it is killed and fails (D-234)", "automation"),
     "runner_timeout_inbox_verify": _num(0.5, 0.1, 720, "Runner: minutes the inbox_verify job (one check per "
                                         "pending post-send verification) may take before it is killed and fails "
                                         "(D-234)", "automation"),
@@ -6237,6 +6239,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # entry per pending message ({msg, path, offset, deadline}), so a restart resumes it from the
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
+    StateComponent("phone_push", "runner:phone_push", ("waiting",)),   # the phone pushes still to send, one entry each (phone_push.py)
     StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process

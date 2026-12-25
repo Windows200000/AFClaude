@@ -1616,6 +1616,12 @@ def run_notice(conn, args):
         for n in rows:
             print_notice(n)
         return None
+    if nc == "post" and bool(args.cutover) != bool(args.source):
+        raise ValueError("--cutover and --source go together")
+    if nc == "post" and args.cutover:
+        got = actions.perform(conn, "notice.post_once", {"title": args.title, "text": args.text, "source": args.source},
+                              actor=identity.cli_identity(conn, claim=identity.CUTOVER).actor, via="cli")
+        return print(f"notice #{got['notice']['id']}: {'posted' if got['posted'] else 'posted before'}")
     if nc == "post":
         text = sys.stdin.read() if args.text == "-" else args.text
         params = {"title": args.title, "text": text, **picture_params(args)}
@@ -1974,6 +1980,9 @@ def parser():
     q.add_argument("--text", required=True, help=f"the full content, at most {store.NOTICE_TEXT_MAX} "
                                                  "characters; - = stdin")
     q.add_argument("--project", help="name or directory of the project it is about (default: none)")
+    q.add_argument("--cutover", action="store_true",
+                   help="only for tools/cutover_5e.py's steps for the owner: written as runner:cutover, once per --source")
+    q.add_argument("--source", help="with --cutover: the notice's unique key")
     add_image_args(q)
     q = ns.add_parser("list", parents=[js], help="the notices still shown")
     q.add_argument("--all", action="store_true", help="also the dismissed ones")

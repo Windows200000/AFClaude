@@ -662,7 +662,7 @@ class SettingActions(Base):
                           "runner_timeout_deferred_start": 95.0, "runner_timeout_fillup": 90.0,
                           "runner_timeout_sprint": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
-                          "runner_timeout_inbox_verify": 0.5, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
+                          "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
                           "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
                           "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0,

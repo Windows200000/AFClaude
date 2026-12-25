@@ -521,9 +521,28 @@ class Cutover:
                 res = notify.push(text)  # type: ignore[no-untyped-call]  # notify.py is untyped legacy
         except Exception as e:  # noqa: BLE001 - noted loudly, the run goes on
             res = f"push failed: {type(e).__name__}: {e}"
-        if isinstance(res, str) and res.startswith("push failed"):
-            self.notes.append(res)
-            self.out(f"!! {res}")
+        import phone_push
+        if phone_push.delivered(res):
+            self.out(f"  {res}")
+        else:                          # an answer that does not say "sent" is a push that did not reach the owner
+            self.notes.append(f"the owner did NOT get this message on the phone ({res}): {text}")
+            self.out(f"!! the owner did NOT get this message on the phone: {res}")
+
+    def tell_on_page(self, key: str, title: str, text: str) -> None:
+        """A step the owner has to do, as a notice on the new install's dashboard page (D-306), once per `key`; a push alone may never reach
+        them. The page is written right here: the runner's own export waits until the setup is finished. Failing is said, not a reason to stop."""
+        if self.mode == "rehearse" or not self.apply:
+            return
+        try:
+            if self.new_db_facts() is None:
+                raise CutoverError("the new install has no database yet")
+            argv, env = self.oneoff(True, ["tasks.py", "notice", "post", "--cutover", "--source", f"cutover:{key}", "--title", title, "--text", text])
+            self.step(argv, "writing the notice into the new install", timeout=STEP_LIMIT, env=env)
+            argv, env = self.oneoff(True, ["export_quickview.py"])
+            self.step(argv, "showing the notice on the new dashboard page", timeout=STEP_LIMIT, env=env)
+        except Exception as e:  # noqa: BLE001 - said and kept in the notes; the push is the other way to the owner
+            self.notes.append(f"the dashboard does NOT show the owner's step '{title}' ({type(e).__name__}: {e})")
+            self.out(f"!! the dashboard does NOT show the owner's step '{title}': {type(e).__name__}: {e}")
 
     def missing_interfaces(self) -> List[str]:
         """The stubbed interfaces (PROBES): each real command is asked for its `--help` (rc 0 and the options it must show), so a word
@@ -1768,9 +1787,15 @@ class Cutover:
             if waited >= LOGIN_WAIT.total_seconds():
                 raise CutoverError("nobody signed in within 24 hours")
             if refused and asked:
+                self.tell_on_page(f"login-refused:{stamp(self.now())}", "Claude did not accept the sign-in of AFClaude's new copy",
+                                  f"Please sign in again in a terminal on the server with this line:\n\n{self.login_line()}")
                 self.push(f"Claude did not accept the sign-in of AFClaude's new copy ({refused}). Please sign in again on the server: " + self.login_line())
             elif not asked:
                 asked = True
+                self.tell_on_page(f"login:{stamp(self.now())}", "AFClaude's new copy needs you to sign in to Claude once",
+                                  "AFClaude is moving to its new folders and waits for you: its new copy may not use your Claude account until you "
+                                  f"sign in. In a terminal on the server, run this line and follow it:\n\n{self.login_line()}\n\nIt waits up to 24 "
+                                  "hours, paused, and goes on by itself after the sign-in. You can dismiss this message then.")
                 self.push("AFClaude's new copy needs you to sign in once so it can use your Claude account. On the server run: "
                           + self.login_line() + " (it waits up to 24 hours and stays paused meanwhile). A second message about an "
                           "expired Claude login may come from the new copy: this line is the answer to it, not `/login`.")
@@ -1804,6 +1829,9 @@ class Cutover:
         self.state["continue_line"] = line
 
     def do_ready(self) -> None:
+        self.tell_on_page(f"ready:{stamp(self.now())}", "AFClaude's new copy is ready: two steps for you",
+                          f"AFClaude has moved to its new folders and is paused.\n\n1) In a terminal on the server, run this line and answer its few "
+                          f"questions (no session starts before that):\n\n{SETUP_REST}\n\n2) Tap resume on this page.")
         self.push(f"AFClaude's new copy is ready and paused. 1) Finish its setup at a terminal: `{SETUP_REST}` (a few questions; without it "
                   "no session starts). 2) Tap resume on the quickview (or run `python3 tasks.py "
                   f"automation resume` in {self.new_checkout()}). To get the old copy back instead, run "
@@ -1866,6 +1894,9 @@ class Cutover:
                 self.out(f"!! the alert could not be written ({type(e).__name__}: {e}); it is in the state file, the log and the push")
             if self.state.get("fenced") and self.mode == "cutover":
                 self.alert_new_install(f"5e cut-over failed in {phase}", text)
+                self.tell_on_page(f"failed:{stamp(self.now())}", "AFClaude's move to its new folders stopped",
+                                  f"It stopped at this step: {PHASE_TEXT[phase]}. AFClaude does not work until this is solved. The window the move "
+                                  "was started in shows the cause and what to do next; the task-manager's alerts have the same text.")
         self.push(f"AFClaude's move to the new folders stopped at '{PHASE_TEXT[phase]}': {reason[:200]}. {where} What to do: {nxt}")
 
     def alert_new_install(self, subject: str, text: str) -> None:

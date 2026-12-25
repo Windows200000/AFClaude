@@ -233,6 +233,7 @@ JOBS = {
     "inbox": "the handling of your messages",
     "inbox_verify": "the check that your messages arrived",
     "request": "a run you asked for",
+    "phone_push": "the sending of messages to your phone",
 }
 JOB_SUBJECT = re.compile(r"^(?P<job>\w+) (?P<what>failed|timed out|interrupted by a runner restart)$")
 JOB_WHAT = {"failed": "failed", "timed out": "took too long and was stopped",
@@ -241,6 +242,18 @@ JOB_WHAT = {"failed": "failed", "timed out": "took too long and was stopped",
 STOPPED = re.compile(r"^AFClaude STOPPED(?: \((?P<project>[^)]*)\))?: (?P<subject>.*)$", re.S)
 # one entry of a pause reason failstop.fail stored: "<dd.mm. HH:MM> <component>: <subject>", several joined by " | also: "
 ENTRY = re.compile(r"(?:^|\| also: )\d\d\.\d\d\. \d\d:\d\d [\w.-]+: (.+?)(?= \| also: \d\d\.\d\d\. |$)", re.S)
+
+
+# alerts the dashboard shows already: a pause has its banner, the login its card, a stuck session its own notice, a failed
+# backup its banner, a host check its tile; the database working again takes its banner away
+ON_PAGE = re.compile(r"^Claude login expired|^a session stood still on a question|^host check |^the (?:daily|continuous) database backup|"
+                     r"^a database backup step run by hand failed|DB healthy again", re.I)
+
+
+def shown_on_page(subject: str) -> bool:
+    """Whether the dashboard shows this alert's cause without a notice of its own (notify.on_dashboard)."""
+    s = " ".join(subject.split())
+    return STOPPED.match(s) is not None or ON_PAGE.search(s) is not None
 
 
 def matched(subject: str) -> Optional[str]:
