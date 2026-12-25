@@ -159,7 +159,7 @@ const soft = (tongues: readonly Tongue[]): number => SOFT * Math.log(tongues.len
 /** The edges before the button and past it. */
 const before = (tongues: readonly Tongue[]): number[] => tongues.map(() => -soft(tongues) - 2);
 const past = (of: Liquid, tongues: readonly Tongue[]): number[] =>
-  tongues.map(() => of.length + of.reach + soft(tongues) + OVER);
+  tongues.map(() => of.length + of.reach * 0.55 + OVER);
 
 /** No paint yet, all of the button covered, and all of it gone out at the far side. */
 export const empty = (of: Liquid): Paint => ({ front: before(of.front), back: before(of.back).map((u) => u - 1) });
