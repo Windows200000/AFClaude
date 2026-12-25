@@ -14,7 +14,7 @@ import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { turnTheme } from "./themeTurn.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { storedTheme, type Theme } from "./theme.ts";
-import { note } from "./views/explain.ts";
+import { around, note } from "./views/explain.ts";
 import { SettingsBoard, type BoardData, type BoardPage, type TileName } from "./views/settingsBoard.ts";
 import { PageHead, SettingsBack } from "./views/shapes.ts";
 import type { Role } from "./views/types.ts";
@@ -216,7 +216,8 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     }),
     h(VerboseToggle, {}),
   ]);
-  return h(Fragment, null, [bar, unbuilt ? h("p", { className: "unbuilt", role: "status" }, UNBUILT) : null]);
+  return h(Fragment, null, [bar, unbuilt ? around("So you don't take the press for done: AFClaude goes on as before.",
+    h("p", { className: "unbuilt", role: "status" }, UNBUILT)) : null]);
 }
 
 /** Dark or light (D-443). themeBoot.ts has already shown the kept choice before this renders. */

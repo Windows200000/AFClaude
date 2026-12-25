@@ -529,8 +529,10 @@ class RoleMatrix(unittest.TestCase):
         self.who = None
 
         test = self
-        # the made-up principals have no rows: `me` names them anyway (what it says is RealRows' to check)
-        patched = mock.patch.object(store, "get_user", lambda conn, uid: {"label": "made up"})
+        # the made-up principals have no rows: `me` names them anyway (what it says is RealRows' to check), and a
+        # page that filters by the reader's projects finds a person with none
+        patched = mock.patch.object(store, "get_user",
+                                    lambda conn, uid: {"label": "made up", "kind": "person", "revoked_at": None})
         patched.start()
         self.addCleanup(patched.stop)
 
