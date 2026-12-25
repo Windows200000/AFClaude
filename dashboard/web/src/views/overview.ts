@@ -18,7 +18,7 @@ const PHASE_WORDS: Readonly<Record<PhaseState, string>> = {
   pending: "Not started",
 };
 
-function PhaseTile(props: { readonly phase: Phase; readonly number: number; readonly open: boolean;
+export function PhaseTile(props: { readonly phase: Phase; readonly number: number; readonly open: boolean;
   readonly panel: string; readonly onToggle: () => void }) {
   const { phase } = props;
   const eta = phase.state === "done" ? "✓" : formatEta(phase.etaMs);
@@ -29,7 +29,8 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number; read
       : ` Done in ${formatEta(phase.etaMs).replace("~", "about ")}.`;
   }
   const total = phase.subtasks.length;
-  const done = phase.subtasks.filter((subtask) => subtask.state === "done").length;
+  // finishing counts as done (D-395)
+  const done = phase.subtasks.filter((subtask) => subtask.state === "done" || subtask.state === "finishing").length;
   // a count only while it says something the colour doesn't (D-453)
   const partly = done > 0 && done < total;
   const className = `phase phase--${phase.state}`;
@@ -62,7 +63,7 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number; read
 }
 
 /** The opened phase's parts, right below the strip. */
-function Subtasks(props: { readonly id: string; readonly phase: Phase }) {
+export function Subtasks(props: { readonly id: string; readonly phase: Phase }) {
   const { phase } = props;
   return h("div", { id: props.id, className: "subtasks", role: "region", "aria-label": `Parts of ${phase.name}` }, [
     h("h3", null, h(Tooltip, {

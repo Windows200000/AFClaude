@@ -20,6 +20,10 @@ import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
 import { ProjectSettings } from "../views/projectSettings.ts";
+import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
+import { mayCreate } from "../views/projectTypes.ts";
+import { useProjectsPreview } from "./projectPreview.ts";
+import { EMPTY_ID, isProjectsState, PROJECT_STATES } from "./projectSamples.ts";
 import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
 import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
@@ -34,6 +38,7 @@ import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 
 const SCREENS = [
   { name: "inbox", label: "Home" },
+  { name: "queue", label: "Projects" },
   { name: "decisions", label: "Decisions" },
   { name: "docs", label: "Notes" },
   { name: "login", label: "Sign in" },
@@ -183,9 +188,9 @@ interface PreviewEnv extends NavigationEnv {
 }
 
 /** The env as the preview needs it: it hears every move, also the shell's own. */
-function watched(env: NavigationEnv, seen: (view: ViewName) => void): PreviewEnv {
+function watched(env: NavigationEnv, seen: (view: ViewName, path: string) => void): PreviewEnv {
   const listeners = new Set<() => void>();
-  const moved = (): void => seen(resolve(env.pathname()));
+  const moved = (): void => seen(resolve(env.pathname()), env.pathname());
   return {
     ...env,
     pushState: (path) => {
@@ -225,7 +230,12 @@ const browserZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZo
 
 export function PreviewApp(props: PreviewAppProps) {
   const [view, setView] = useState<ViewName>(() => resolve(props.env.pathname()));
-  const [env] = useState(() => watched(props.env, setView));
+  const [path, setPath] = useState(() => props.env.pathname());
+  const [env] = useState(() => watched(props.env, (next, at) => {
+    setView(next);
+    setPath(at);
+  }));
+  const projects = useProjectsPreview();
   const [scenario, setScenario] = useState<Scenario>(props.scenario ?? "typical");
   const [data, setData] = useState<HomeData>(() => sample(props.scenario ?? "typical"));
   const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
@@ -261,7 +271,18 @@ export function PreviewApp(props: PreviewAppProps) {
       projects: [...current.projects, { id, name, color, current: false, threads: [], canWrite: true }] }));
     setAsked(id);
   };
-  const askedProject = data.projects.find((project) => project.id === asked);
+  // a new project made on the Projects page asks for its colour too
+  const made = projects.data.projects.find((project) => project.id === asked);
+  const askedProject = data.projects.find((project) => project.id === asked) ?? made;
+  const openProject = path.startsWith(`${href("queue")}/`) ? path.slice(href("queue").length + 1) : null;
+  const linkTo = (to: string): LinkProps => ({
+    href: env.href === undefined ? to : env.href(to),
+    onClick: (event: MouseEvent) => {
+      if (event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      env.go(to);
+    },
+  });
   const show = (next: Scenario): void => {
     setScenario(next);
     setData(sample(next));
@@ -295,6 +316,13 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setDecisionState(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "docs" ? { value: notesState, options: NOTES_STATES,
       onChange: (next) => setNotesState(NOTES_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
+      onChange: (next) => {
+        if (!isProjectsState(next)) return;
+        projects.show(next);
+        // the empty state shows that project's page, the others the list
+        env.go(next === "empty" ? `${href("queue")}/${EMPTY_ID}` : href("queue"));
+      } }
     : view === "settings" ? { value: viewAs, options: VIEW_AS,
       onChange: (next) => setViewAs(VIEW_AS.find((item) => item.id === next)?.id ?? viewAs) }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
@@ -332,6 +360,20 @@ export function PreviewApp(props: PreviewAppProps) {
       setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer, onDone: () => env.go(href("login")) }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
+      projects: h(Projects, {
+        key: projects.state,
+        data: { ...projects.data, projects: projectsSeen(colors, projects.data.projects) as typeof projects.data.projects },
+        open: openProject,
+        link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`),
+        page: (name) => linkTo(href(name)),
+        onCreated: (id) => {
+          env.go(`${href("queue")}/${id}`);
+          // the shared colour it starts with: the furthest from the others (D-496)
+          projects.recolor(id, suggest(projects.data.projects, colors.checks, statusColors(colors.shared)));
+          if (mayCreate(projects.data)) setAsked(id);
+        },
+        actions: projects.actions,
+      }),
       settings: h(Fragment, null, [
         h(MotionSettingChoice, { value: motion, onChange: (next) => {
           // at once, before the redraw: the knob's own movement is already the chosen kind
@@ -345,10 +387,11 @@ export function PreviewApp(props: PreviewAppProps) {
     askedProject === undefined ? null : h(NewProjectColor, {
       key: askedProject.id,
       project: askedProject,
-      projects: data.projects,
+      projects: made === undefined ? data.projects : projects.data.projects,
       colors,
-      role: viewAs,
-      onShared: (color) => change({ kind: "color", project: askedProject.id, color }),
+      role: made === undefined ? viewAs : projects.data.role,
+      onShared: (color) => made === undefined ? change({ kind: "color", project: askedProject.id, color })
+        : projects.recolor(askedProject.id, color),
       onChecks: (checks, own) => setColors((current) => ({
         ...withChecks({ ...current, onlyMe: own }, checks), onlyMe: current.onlyMe })),
       onDone: (color) => {

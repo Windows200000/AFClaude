@@ -218,7 +218,8 @@ export function notesSample(state: NotesState): NotesData {
     past: empty ? [] : own([
       { id: "x1", project: "garden", at: at(3 * 24), title: "Sharing needs a decision",
         text: "A shared plan can be view-only or editable; view-only is built first.",
-        replies: [{ from: "you" as const, text: "View-only is right.", at: at(3 * 24 - 2) }] },
+        replies: [{ from: "you" as const, text: "View-only is right.", at: at(3 * 24 - 2) },
+          { from: "assistant" as const, text: "Good, view-only it is.", at: at(3 * 24 - 2.5) }] },
       { id: "x2", project: null, at: at(6 * 24), title: "A night without a run",
         text: "Your weekly usage was nearly full, so no work was done that night.", replies: [] },
       { id: "x3", project: "recipes", at: at(9 * 24), title: "Dark mode added",

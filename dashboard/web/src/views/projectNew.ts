@@ -1,0 +1,55 @@
+// A new project: its name, what it is for, and whether it is worked through or repeats in the background.
+// Its colour is asked for next, in the colour popup.
+import { h } from "preact";
+import { useState } from "preact/hooks";
+import { Tooltip } from "../components/tooltip.ts";
+import { note } from "./explain.ts";
+import type { LinkProps } from "./projects.ts";
+import type { NewProject } from "./projectTypes.ts";
+
+const KINDS = [
+  { background: false, label: "Normal", says: "Has a goal and is worked on until done",
+    tip: "For something to build or finish: AFClaude plans it in steps and works through them." },
+  { background: true, label: "Background", says: "Repeats the same steps, now and then",
+    tip: "For checks and chores. It runs when you press the button, until you give it a schedule." },
+] as const;
+
+export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void }) {
+  const [name, setName] = useState("");
+  const [about, setAbout] = useState("");
+  const [background, setBackground] = useState(false);
+  const ready = name.trim() !== "";
+  return h("form", {
+    className: "pj-new-form",
+    onSubmit: (event: Event) => {
+      event.preventDefault();
+      if (ready) props.onCreate({ name: name.trim(), about: about.trim(), background });
+    },
+  }, [
+    h(Tooltip, { text: "Back to all projects, without creating one.", control: true, className: "pj-back",
+      children: h("a", { className: "link-button", ...props.link }, "‹ All projects") }),
+    note("h1", "A project is one thing you want done. Its colour is asked for next.", {}, "New project"),
+    h("label", { className: "pj-label" }, [
+      note("span", "What you will know it by, everywhere.", {}, "Name"),
+      h(Tooltip, { text: "A short name. It can be changed later.", control: true, className: "pj-input",
+        children: h("input", { type: "text", maxLength: 60, value: name, autocomplete: "off",
+          onInput: (event: Event) => setName((event.target as HTMLInputElement).value) }) }),
+    ]),
+    h("label", { className: "pj-label" }, [
+      note("span", "The goal AFClaude works towards.", {}, "What is it for?"),
+      h(Tooltip, { text: "A few sentences. Details can follow later in its message box.", control: true,
+        className: "pj-input", children: h("textarea", { rows: 3, value: about,
+          onInput: (event: Event) => setAbout((event.target as HTMLTextAreaElement).value) }) }),
+    ]),
+    h("div", { className: "pj-kinds", role: "group", "aria-label": "Kind of project" }, KINDS.map((kind) =>
+      h(Tooltip, { key: kind.label, text: kind.tip, control: true, className: "pj-kind-wrap",
+        children: h("button", { type: "button", className: "pj-kind flow",
+          "aria-pressed": background === kind.background ? "true" : "false",
+          onClick: () => setBackground(kind.background) }, [
+          h("strong", null, kind.label), h("span", null, kind.says),
+        ]) }))),
+    h(Tooltip, { text: ready ? "Creates the project and asks for its colour." : "Give it a name first.",
+      control: true, children: h("button", { type: "submit", className: "button",
+        "aria-disabled": ready ? undefined : "true" }, "Create project") }),
+  ]);
+}
