@@ -478,6 +478,28 @@ def session_transcript(session_id: str) -> Optional[str]:
     return mirror(rel) if rel else None
 
 
+def new_session_text(session_id: str, config_dir: Optional[str]) -> Optional[str]:
+    """The main transcript so far of a session that was just started in `config_dir` (an absolute path; None = the default dir),
+    None while it does not exist: read straight from that dir, whether or not a session row names it, and without the database."""
+    ident = config_id()
+    if config_dir is not None:
+        run: Callable[..., Any] = getattr(host, "host_config")
+        ident = next((str(k) for k, v in (run().get("config_dirs") or {}).items() if v == config_dir), "")
+        if not ident:
+            raise TxError(f"host.json's config_dirs does not list {config_dir!r}")
+    got = _call(["transcripts", ident, "--changed-since", str(int(_now()) - 3600), "--head", "0", "--tail", "0"])
+    rel = next((str(f["path"]) for f in got["files"] if str(f["path"]).split("/")[1:] == [f"{session_id}.jsonl"]), None)
+    if rel is None:
+        return None
+    data = b""
+    while True:
+        out = _call(["transcript-read", ident, rel, str(len(data)), str(CHUNK)])
+        chunk = base64.b64decode(out["data"], validate=True)
+        data += chunk
+        if not chunk or len(data) >= int(out["size"]):
+            return data.decode("utf-8", errors="replace")
+
+
 def session_subagent_rels(session_id: str) -> list[str]:
     """Relative paths of every subagent transcript <project dir>/<session id>/subagents/<name>.jsonl of a session id
     (any project dir; the mount mode's glob `*/<id>/subagents/*.jsonl`, whose `*` skips a dot name), sorted."""

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,33 +60,33 @@ class Outcome(unittest.TestCase):
         self.assertTrue(pp.delivered(pp.SENT))
 
 
+REAL_PLACE = pp._place
+
+
 class Send(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.lines = [tool(True, "ok")]
-        self.path = os.path.join(testenv.DIR, "phone-push.jsonl")
-        self.addCleanup(lambda: os.path.exists(self.path) and os.unlink(self.path))
         clock = iter(range(0, 100000, 50))
         for p in (mock.patch.object(pp, "_place", lambda: workroot.LaunchPlan("/w", "/w/.claude-afclaude", "/w")),
                   mock.patch.object(pp.host, "run_on_host", side_effect=self.host),
                   mock.patch.object(pp, "_transcript", side_effect=self.transcript),
                   mock.patch.object(claude_auth, "is_expired", lambda: False),
-                  mock.patch.object(pp.time, "sleep"), mock.patch.object(pp.time, "monotonic", lambda: next(clock))):
+                  mock.patch.object(pp, "time", SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: next(clock)))):
             p.start()
             self.addCleanup(p.stop)
 
     rc = 0
+    kill_fails = False
 
     def host(self, argv, env=None, timeout=None):
         self.calls.append(argv)
+        if argv[0] == "tmux" and self.kill_fails:
+            raise subprocess.TimeoutExpired(argv, timeout)
         return subprocess.CompletedProcess(argv, self.rc, "", "no tmux" if self.rc else "")
 
     def transcript(self, session, place):
-        if self.lines is None:
-            return None
-        with open(self.path, "w") as fh:
-            fh.write("\n".join(self.lines))
-        return self.path
+        return None if self.lines is None else "\n".join(self.lines)
 
     def test_a_session_with_remote_control_sends_it_and_is_ended(self):
         self.assertEqual(pp.send("Hello\nowner"), pp.SENT)
@@ -113,6 +114,54 @@ class Send(unittest.TestCase):
         with mock.patch.object(claude_auth, "record_expired") as rec:
             self.assertIn(pp.FAILED, pp.send("x"))
         rec.assert_called_once()
+
+    def test_a_sent_push_stays_sent_when_the_session_can_not_be_ended(self):
+        self.kill_fails = True
+        self.assertEqual(pp.send("x", pp.TMUX), pp.SENT)       # else the next try sends it again
+
+    def test_its_prompt_is_recorded_as_afclaudes_own(self):
+        """Without the typed_messages row the usage split counts every alert as the owner's own chat."""
+        import usage_split
+        pp.send("x")
+        start = self.calls[0]
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        rows = store.typed_messages(conn, start[start.index("--session") + 1], "2000-01-01T00:00:00Z")
+        self.assertEqual([(w["driver"], w["text_sha256"]) for w in rows], [("auto", usage_split.text_hash(start[start.index("--message") + 1]))])
+
+    def test_a_broken_database_does_not_hold_the_push(self):
+        place = pp.workroot.LaunchPlan("/w", "/w/.claude-afclaude", "/w")
+        with mock.patch.object(store, "connect", side_effect=store.DBUnavailable("gone", "missing")), \
+                mock.patch.object(pp, "_place", REAL_PLACE), \
+                mock.patch.object(pp.host, "host_config", lambda: {"roots": ["/old", "/w"], "config_dirs": {"afc": "/w/.claude-afclaude", "x": "/w/y"}}), \
+                mock.patch.object(pp, "_transcript", side_effect=self.transcript) as read:
+            self.assertEqual(pp.send("the database is broken"), pp.SENT)
+            self.assertEqual(read.call_args.args[1], place)
+            with mock.patch.object(pp.host, "host_config", lambda: {"config_dirs": {}}):
+                self.assertIn(pp.FAILED, pp.send("x"))          # never a guessed folder
+
+    def test_over_the_bridge_the_sessions_own_folder_is_read(self):
+        """No session row names it (a new install, a broken database): the readers' listing would not see it."""
+        import base64
+        import txsource
+        sid = "11111111-2222-3333-4444-555555555555"
+        line = tool(True, "ok").encode() + b"\n"
+        asked = []
+
+        def call(argv):
+            asked.append(argv[:2])
+            if argv[0] == "transcripts":
+                return {"files": [{"path": f"-w/{sid}/subagents/agent-1.jsonl"}, {"path": f"-w/{sid}.jsonl"}]}
+            off, n = int(argv[3]), 40
+            return {"size": len(line), "data": base64.b64encode(line[off:off + n]).decode()}
+        with mock.patch.object(txsource, "_call", side_effect=call), \
+                mock.patch.object(txsource.host, "host_config", lambda: {"config_dirs": {"afc": "/w/c"}}), \
+                mock.patch.object(store, "connect", side_effect=store.DBUnavailable("gone", "missing")):
+            self.assertEqual(pp.outcome(txsource.new_session_text(sid, "/w/c").splitlines()), pp.SENT)
+            self.assertIsNone(txsource.new_session_text(sid[:-1] + "6", "/w/c"))
+            with self.assertRaises(txsource.TxError):
+                txsource.new_session_text(sid, "/other")
+        self.assertEqual({a[1] for a in asked}, {"afc"})
 
     def test_a_crash_is_a_failed_push(self):
         with mock.patch.object(pp, "_place", side_effect=workroot.WorkingRootUnset("no root")):
@@ -183,8 +232,18 @@ class Queue(unittest.TestCase):
         doc = pp._load()
         next(iter(doc["waiting"].values()))["tries"] = pp.TRIES
         runner_state.save(pp.COMPONENT, doc)
-        self.assertIn("cut off", pp.tick())
+        with mock.patch.object(pp, "_end_left_over") as end:
+            self.assertIn("cut off", pp.tick())
+        end.assert_called_once()                               # no further try ends the session the cut-off one left
         self.assertEqual(self.pushed, [])
+
+    def test_the_runners_own_start_queues_before_its_socket_is_there(self):
+        """A push takes a minute and a half: sent directly, two alerts of a boot would hold the start past the watchdog's limit."""
+        with mock.patch("runner.wake", lambda: False):
+            with pp.runner_boot():
+                self.assertEqual(notify.notify("the previous runner did not exit cleanly", "x"), pp.WAITING)
+            self.assertEqual((self.pushed, len(self.waiting())), ([], 1))
+            self.assertIsNone(pp.enqueue("later", "s"))
 
     def test_without_a_runner_it_is_sent_directly_after_the_alert_is_written(self):
         self.results = [pp.SENT]

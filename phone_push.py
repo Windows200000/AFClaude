@@ -16,10 +16,13 @@ An alert (notify.notify) does not wait for the minute and a half this takes: enq
 and the runner's `phone_push` job (tick) sends it, up to TRIES times, RETRY_AFTER apart. The end is written into the alerts
 doc; a push that never got out also gives one dashboard notice a week that phone messages don't arrive (D-306). Nothing here
 calls notify.notify, raises out of the job or pauses anything: a failed push never causes a push.
-Where the runner does not listen or the process may not write the database, enqueue() refuses and notify sends at once.
+Where the runner does not listen or the process may not write the database, enqueue() refuses and notify sends at once. The
+runner's own start is no such case (BOOTING): it queues before its socket is there, as a push would hold the start for minutes.
+A direct push needs no database: with a broken one, the alert that says so must still go out (D-171).
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -30,13 +33,14 @@ import sys
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import claude_auth  # noqa: E402
 import host  # noqa: E402
+import remote_control  # noqa: E402
 import runner_state  # noqa: E402
 import store  # noqa: E402
 import txsource  # noqa: E402
@@ -58,6 +62,7 @@ TRIES = 3
 RETRY_AFTER = (timedelta(minutes=10), timedelta(hours=1))     # after the first and the second failed try
 TOO_OLD = timedelta(hours=6)                 # a text that waited this long (the runner was down) is no news any more
 WAITING_MAX = 5                              # texts waiting at once: an alert storm must not start a session for each
+BOOTING = False                              # this process is the runner before its loop listens (runner_boot)
 NOTICE_TITLE = "Messages from AFClaude don't reach your phone"
 
 PROMPT = ("[AFClaude phone message] Send one phone notification for AFClaude and do nothing else. First run the Bash command "
@@ -108,19 +113,33 @@ def outcome(lines: Iterable[str]) -> Optional[str]:
 
 
 def _place() -> workroot.LaunchPlan:
-    conn = store.connect()
+    """The working root itself with AFClaude's Claude folder: from the settings, or, while the database can't be read, from the
+    kit's host.json (the one listed config dir with AFClaude's name)."""
     try:
-        return actions.launch_plan(conn, None, None)          # the working root itself, AFClaude's Claude folder
-    finally:
-        conn.close()
+        conn = store.connect()
+        try:
+            return actions.launch_plan(conn, None, None)
+        finally:
+            conn.close()
+    except (store.DBError, sqlite3.Error) as e:
+        sys.stderr.write(f"phone_push: the working folder is read from host.json, the database can't be read ({type(e).__name__}: {e})\n")
+        conf = host.host_config()  # type: ignore[no-untyped-call]  # host.py is untyped legacy
+        roots = [os.path.dirname(d) for d in (conf.get("config_dirs") or {}).values() if os.path.basename(d) == workroot.CONFIG_SUBDIR]
+        if len(roots) != 1:
+            raise RuntimeError(f"host.json names {len(roots)} Claude folders of AFClaude and the database can't be read") from e
+        return workroot.LaunchPlan(roots[0], workroot.afclaude_config_dir(roots[0]), roots[0])
 
 
 def _transcript(session: str, place: workroot.LaunchPlan) -> Optional[str]:
+    """The session's transcript so far, None before it exists. Over the bridge it is asked for in the session's own config dir: the
+    readers' listing knows only the dirs that session rows name, and needs the database."""
     if txsource.bridge_on():
-        txsource.drop_listing()
-        return txsource.session_transcript(session)
+        return txsource.new_session_text(session, place.config_arg)
     hits = glob.glob(os.path.join(place.config_arg or os.path.expanduser("~/.claude"), "projects", "*", f"{session}.jsonl"))
-    return hits[0] if hits else None
+    if not hits:
+        return None
+    with open(hits[0], encoding="utf-8", errors="replace") as fh:
+        return fh.read()
 
 
 def _host(argv: list[str], place: workroot.LaunchPlan, timeout: int) -> "subprocess.CompletedProcess[str]":
@@ -128,6 +147,30 @@ def _host(argv: list[str], place: workroot.LaunchPlan, timeout: int) -> "subproc
     env = dict(ka.SCRUBBED_ENV, KA_TRUST_ROOT=place.root)     # read only on the host itself: the kit sets its own
     r: "subprocess.CompletedProcess[str]" = host.run_on_host(argv, env=env, timeout=timeout)  # type: ignore[no-untyped-call]  # host.py is untyped legacy
     return r
+
+
+def _end(name: str, place: workroot.LaunchPlan) -> None:
+    """End the session. A failure is said, never raised: it does not change what became of the push (a sent one is not sent again)."""
+    try:
+        _host(["tmux", "kill-session", "-t", "=" + name], place, 30)
+    except Exception as e:  # noqa: BLE001 - see above
+        sys.stderr.write(f"phone_push: the session {name} may still run: {type(e).__name__}: {e}\n")
+
+
+def _record(session: str, prompt: str) -> None:
+    """The typed_messages row: without it the prompt counts as the owner's own chat (usage split). Failing is said and holds nothing
+    back: the message matters more than its bookkeeping."""
+    import keepalive as ka
+    try:
+        conn = store.connect()
+        try:
+            refused = _may_not_write(conn)
+        finally:
+            conn.close()
+        if not refused:
+            ka.record_typed(session, prompt, "auto", remote_control.TEST, "phone_message", ACTOR)  # type: ignore[no-untyped-call]  # untyped legacy
+    except Exception as e:  # noqa: BLE001 - see above
+        sys.stderr.write(f"phone_push: the usage split counts this session as the owner's: {type(e).__name__}: {e}\n")
 
 
 def send(text: str, tmux: Optional[str] = None) -> str:
@@ -138,10 +181,10 @@ def send(text: str, tmux: Optional[str] = None) -> str:
         if claude_auth.is_expired():
             return f"{FAILED}: {claude_auth.SHORT}"
         place = _place()
-        kill = ["tmux", "kill-session", "-t", "=" + name]
         if tmux:
-            _host(kill, place, 30)                            # what an interrupted run of the job left
+            _end(name, place)                                 # what an interrupted run of the job left
         prompt = PROMPT.format(quiet=QUIET, text=" ".join(text.split()))
+        _record(session, prompt)
         try:
             r = _host([os.path.join(host.repo_dir(), "ka_resume.sh"), "--session", session, "--tmux", name, "--message", prompt,
                        "--new", "--name", NAME, "--model", "haiku", "--effort", "low", "--cwd", place.cwd,
@@ -150,7 +193,7 @@ def send(text: str, tmux: Optional[str] = None) -> str:
                 return f"{FAILED}: the session did not start: {(r.stderr or r.stdout).strip()[:200]}"
             return _wait(session, place)
         finally:
-            _host(kill, place, 30)
+            _end(name, place)
     except Exception as e:  # noqa: BLE001 - every way to fail is a failed push with its reason, for the caller to record
         return f"{FAILED}: {type(e).__name__}: {e}"[:300]
 
@@ -159,10 +202,9 @@ def _wait(session: str, place: workroot.LaunchPlan) -> str:
     end = time.monotonic() + ANSWER_WITHIN
     while True:
         time.sleep(POLL)
-        path = _transcript(session, place)
-        if path:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                got = outcome(fh)
+        written = _transcript(session, place)
+        if written:
+            got = outcome(written.splitlines())
             if got is not None:
                 time.sleep(SETTLE)
                 found = None if got == SENT else claude_auth.detect(1, got.split("answer: ", 1)[-1], "")
@@ -186,11 +228,22 @@ def _may_not_write(conn: sqlite3.Connection) -> bool:
     return isinstance(conn, store.TimedConnection) and conn._refuse
 
 
+@contextlib.contextmanager
+def runner_boot() -> Iterator[None]:
+    """Around the runner's start: enqueue() queues although nothing listens yet (its first loop pass finds the push)."""
+    global BOOTING
+    BOOTING = True
+    try:
+        yield
+    finally:
+        BOOTING = False
+
+
 def enqueue(text: str, subject: str) -> Optional[str]:
     """Hand the push to the runner's job -> WAITING; None when it can't take it (no runner listens, this process may not write
     the database, it can't be read): the caller sends it itself."""
     import runner
-    if not runner.wake():
+    if not BOOTING and not runner.wake():
         return None
     try:
         conn = store.connect()
@@ -228,6 +281,14 @@ def pending(conn: Any = None, now: Optional[datetime] = None) -> bool:
     return _due(_load(), now or datetime.now(timezone.utc)) is not None
 
 
+def _end_left_over() -> None:
+    """End the job's session when no further try does it (send ends what the one before left)."""
+    try:
+        _end(TMUX, _place())
+    except Exception as e:  # noqa: BLE001 - said; the push's outcome is recorded either way
+        sys.stderr.write(f"phone_push: the session {TMUX} may still run: {type(e).__name__}: {e}\n")
+
+
 def tick(now: Optional[datetime] = None) -> str:
     """The `phone_push` job: one try of the push that waits longest. The try is counted before it starts, so a cut-off one can't
     repeat forever. -> the log line."""
@@ -238,9 +299,12 @@ def tick(now: Optional[datetime] = None) -> str:
     if key is None:
         return "nothing due"
     w = dict(doc["waiting"][key])
-    if w["tries"] >= TRIES:                                   # the last try was cut off (a runner restart)
+    if w["tries"] >= TRIES:                                   # the last try was cut off (a runner restart): its session may still run
+        _end_left_over()
         return _done(key, w, w["last"] or f"{FAILED}: the last try was cut off")
     if now - (store.parse_iso(w["at"]) or now) > TOO_OLD:
+        if w["tries"]:
+            _end_left_over()
         return _done(key, w, f"{FAILED}: it waited too long ({w['last'] or 'the runner did not get to it'})")
     w["tries"] += 1
     w["next_at"] = store.iso(now + RETRY_AFTER[min(w["tries"], len(RETRY_AFTER)) - 1])
@@ -266,7 +330,7 @@ def _done(key: str, w: Mapping[str, Any], result: str) -> str:
     project_docs.append_note("alerts", f"  _({line})_\n", ACTOR)
     if not delivered(result):
         week = datetime.now(timezone.utc).strftime("%G-W%V")
-        post_notice(NOTICE_TITLE, f"AFClaude tried {w['tries']} times to send you a message on your phone and it did not get out. "
+        post_notice(NOTICE_TITLE, "AFClaude could not send you a message on your phone. "
                     f"The message was: \"{w['text']}\"\n\nUntil this works, look at this page for news. To check your side: open the "
                     "Claude app on your phone with the same account and allow its notifications, then open a Claude session of AFClaude "
                     "in a terminal on the server, type /config and turn on \"Push when Claude decides\". If that is all in order, ask "

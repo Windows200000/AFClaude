@@ -1676,7 +1676,9 @@ def serve(owns: Optional[frozenset[str]] = None) -> int:
         before = {sig: signal.signal(sig, lambda signum, _frame: early.append(signum))
                   for sig in (signal.SIGTERM, signal.SIGINT)}
         try:
-            runner.boot()
+            import phone_push
+            with phone_push.runner_boot():     # an alert of the boot is queued: a push takes longer than the start may
+                runner.boot()
             return asyncio.run(runner.serve(early=early))
         finally:
             for sig, handler in before.items():
