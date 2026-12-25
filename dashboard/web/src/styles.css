@@ -5764,8 +5764,19 @@ a.pj-new {
   color: var(--muted);
 }
 
+/* room for the longest wording of each, so that "Check again" stays under the finger while it runs and after */
 .hl-when {
+  min-width: 9.5rem;
   font-size: 13px;
+}
+
+.hl-head button {
+  min-width: 7.2rem;
+}
+
+/* "Only Mon" to "Only Sun" differ in width: "Every day" beside it stays where it is */
+.hr-editor [aria-label="Which days change"] > :first-child button {
+  min-width: 6.5rem;
 }
 
 .hl-failed {
@@ -5999,7 +6010,7 @@ a.pj-new {
 }
 
 .pr-filled.themed {
-  border-left-color: var(--project);
+  border-left-color: var(--p);
 }
 
 .pr-var {
@@ -6017,7 +6028,7 @@ a.pj-new {
 }
 
 .pr-filled.themed .pr-value {
-  text-decoration-color: var(--project);
+  text-decoration-color: var(--p);
 }
 
 .pr-newer,
@@ -6061,13 +6072,20 @@ a.pj-new {
   cursor: pointer;
 }
 
-.pr-fold > summary::before {
+/* ::after set first: a summary's ::before is its press paint (flow.ts), which would clip the arrow away */
+.pr-fold > summary::after {
   content: "▸";
+  order: -1;
   color: var(--muted);
 }
 
-.pr-fold[open] > summary::before {
+.pr-fold[open] > summary::after {
   content: "▾";
+}
+
+/* a section starts with its heading only, a fold with a 44px line: the same air above both */
+.pr-one > section ~ section {
+  margin-top: 0.6rem;
 }
 
 .pr-sent .chips {

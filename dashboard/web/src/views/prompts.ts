@@ -134,7 +134,8 @@ function Editor(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
       key: name, label: `Put {${name}} back`, className: "link-button",
       tip: "Adds it on a new line at the end; move it where you want it.",
       onClick: () => setDraft(`${draft.replace(/\n$/, "")}\n{${name}}`) }))),
-    h(Problem, { data, prompt }),
+    // "try again" is no help while Save is off: the warnings above say what to do first
+    found.fits ? h(Problem, { data, prompt }) : null,
     h("div", { className: "actions" }, [
       h(Press, { label: busy ? "Saving…" : "Save", className: "button",
         disabled: busy || !found.fits || draft === sent(prompt),
