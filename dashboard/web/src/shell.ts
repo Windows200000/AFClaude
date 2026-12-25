@@ -3,7 +3,7 @@
 // bar on a phone; the less used pages are tiles on the Settings board, D-075/D-512; only the pages the
 // reader's role may open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
-import { h, type ComponentChildren } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
@@ -32,6 +32,9 @@ export interface ShellState {
   readonly canPause: boolean;
   /** How long ago the backup started failing ("2d"), or null. Shown to owners only (D-436). */
   readonly backupFailing: string | null;
+  /** Why it says "Problem", or why the bar shows no values, in words for the switch's hint; left out: nothing
+   * to add. */
+  readonly why?: string;
 }
 
 /** What the real build shows until 6c wires real data in (design §3.1). */
@@ -131,6 +134,10 @@ const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
 
 /** What the pill's tooltip says, for its three looks and for who can press it. */
 function automationNow(state: ShellState, canPause: boolean): string {
+  if (state.why !== undefined) {
+    const press = !canPause ? "" : state.paused ? " Press to let it work again." : " Press to pause AFClaude.";
+    return `${state.why}${state.paused ? " AFClaude is paused." : ""}${press}`;
+  }
   if (state.runner === "problem") {
     if (state.paused) {
       return `Something is wrong, and AFClaude is paused.${canPause ? " Press to let it work again." : ""}`;
@@ -179,10 +186,15 @@ interface LinkContext {
   readonly link: (name: KnownView) => { href: string; onClick: (event: MouseEvent) => void };
 }
 
+const UNBUILT = "Pausing and resuming from here isn't built yet. Nothing was changed.";
+
 function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   readonly onTogglePause: (() => void) | undefined }) {
   const { state, nav } = props;
-  return h("header", { className: "topbar" }, [
+  // until phase 7 writes the pause, a press says so (docs/phase6c_plan.md §0); pressed again, the words go
+  const [unbuilt, setUnbuilt] = useState(false);
+  const toggle = props.onTogglePause ?? (() => setUnbuilt((shown) => !shown));
+  const bar = h("header", { className: "topbar" }, [
     h(Tooltip, {
       text: say`Uses the Claude usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. Here you watch and steer it.`,
       children: h("span", { className: "brand" }, [
@@ -190,7 +202,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
         h("span", { className: "brand-name" }, "AFClaude"),
       ]),
     }),
-    state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
+    state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: toggle }) : null,
     h("span", { className: "spacer" }),
     h(Tooltip, {
       text: `So you don't miss what needs you: questions, changes to confirm and replies. ${!state.ready ? "Not loaded yet."
@@ -204,6 +216,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     }),
     h(VerboseToggle, {}),
   ]);
+  return h(Fragment, null, [bar, unbuilt ? h("p", { className: "unbuilt", role: "status" }, UNBUILT) : null]);
 }
 
 /** Dark or light (D-443). themeBoot.ts has already shown the kept choice before this renders. */

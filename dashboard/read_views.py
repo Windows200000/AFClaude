@@ -1,0 +1,431 @@
+"""The reads two or more dashboard pages share (docs/phase6c_plan.md §3.4, §3.5; step S3): project references,
+phases with subtasks and ETA, order and lineup, message threads, what waits "for you", and the problems (pause,
+Claude login, backup, runner) with the status snapshot's sections.
+
+Read only, and filtered by the reader's grants (§3.6): every function takes a `Reader` (routes.Visibility is one),
+a list holds what that reader may see, and one project asked for without a grant is a 404, never a hint that it
+exists. No writer, runner, keep-alive or model module is imported (design §4; test_dashboard_read_views walks the
+imports): what such a module computes comes from the status snapshot, and what one owns is read from its rows here,
+with a test that compares the two."""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol
+
+import permissions
+import roles
+import store
+from dashboard.errors import ApiError
+
+log = logging.getLogger("afclaude.web")
+
+
+class Reader(Protocol):
+    """Who reads: routes.Visibility."""
+
+    def role_on(self, project_id: int | None) -> roles.Role | None:
+        """None = no access; `project_id` None (no project): owners only."""
+
+
+def sees(reader: Reader, project_id: int | None) -> bool:
+    return reader.role_on(project_id) is not None
+
+
+def can_write(reader: Reader, project_id: int | None) -> bool:
+    """May answer and send messages there: editor and above; a viewer only reads (D-196)."""
+    role = reader.role_on(project_id)
+    return role is not None and roles.ROLE_RANK[role] >= roles.ROLE_RANK["editor"]
+
+
+def is_owner(reader: Reader) -> bool:
+    return reader.role_on(None) == "owner"
+
+
+def _not_found() -> ApiError:
+    return ApiError(404, "not_found", "not found")
+
+
+# ---- projects -----------------------------------------------------------------------------------
+
+# a project without a colour of its own (projects.color) gets one by its id
+PALETTE = ("#19838f", "#9c585f", "#8885e1", "#8a8b2d", "#c2568f", "#4a7fc1", "#b06a2f", "#4f8f5b")
+
+
+@dataclass(frozen=True)
+class ProjectRef:
+    id: int
+    name: str
+    color: str
+    highlighted: bool       # D-503; nothing stores a mark before 7a
+    can_write: bool
+
+
+def _ref(row: Mapping[str, Any], reader: Reader) -> ProjectRef:
+    pid = int(row["id"])
+    return ProjectRef(pid, str(row["name"]), row["color"] or PALETTE[pid % len(PALETTE)], False, can_write(reader, pid))
+
+
+def projects(conn: sqlite3.Connection, reader: Reader) -> list[ProjectRef]:
+    """The reader's projects by rank."""
+    return [_ref(row, reader) for row in store.list_projects(conn) if sees(reader, int(row["id"]))]
+
+
+def project_ref(conn: sqlite3.Connection, reader: Reader, project_id: int) -> ProjectRef:
+    """One project; 404 both for none and for one the reader has no grant on."""
+    found = next((p for p in projects(conn, reader) if p.id == project_id), None)
+    if found is None:
+        raise _not_found()
+    return found
+
+
+# ---- which project an item belongs to, so who may see it (§3.6) ---------------------------------
+# One place for the rule: the pictures, the threads and the "for you" count all go by it.
+
+def _one(conn: sqlite3.Connection, sql: str, key: object) -> sqlite3.Row:
+    row: sqlite3.Row | None = conn.execute(sql, (key,)).fetchone()
+    if row is None:
+        raise _not_found()
+    return row
+
+
+def question_project(conn: sqlite3.Connection, question_id: int) -> int | None:
+    """None (owners only) also for a question about a decision: a proposal to confirm is the owner's (§4.1)."""
+    q = _one(conn, "SELECT project_id, decision_id FROM tasks WHERE id=?", question_id)
+    return None if q["decision_id"] is not None else q["project_id"]
+
+
+def notice_project(conn: sqlite3.Connection, notice_id: int) -> int | None:
+    project: int | None = _one(conn, "SELECT project_id FROM notices WHERE id=?", notice_id)["project_id"]
+    return project
+
+
+def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
+    """The project whose readers may see a message, None: owners only. It goes by what its thread is about (a
+    notice, a question); one about neither is AFClaude's own project's (§1: a message has no project)."""
+    message = _one(conn, "SELECT id, parent_id, question_id FROM inbox_messages WHERE id=?", message_id)
+    root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
+                message["parent_id"] or message["id"])
+    if root["notice_id"] is not None:
+        return notice_project(conn, root["notice_id"])
+    question = message["question_id"] or root["question_id"]
+    if question is not None:
+        return question_project(conn, question)
+    return permissions.afclaude_project_id(conn)
+
+
+# ---- questions and message threads --------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Question:
+    """A task waiting for an answer: a question, or a stage blocked on one. `project_id` None: owners only."""
+    row: Mapping[str, Any]          # store's task row
+    project_id: int | None
+
+
+def open_questions(conn: sqlite3.Connection, reader: Reader) -> list[Question]:
+    """What waits for an answer and the reader may see, oldest first. One an agent blocked is not here until its
+    task-manager forwards it (phase 5a A4)."""
+    out: list[Question] = []
+    for row in store.list_tasks(conn, status="blocked"):
+        if row["blocked_by"] and not row["forwarded_at"]:
+            continue
+        project = None if row["decision_id"] is not None else row["project_id"]
+        if sees(reader, project):
+            out.append(Question(row, project))
+    return sorted(out, key=lambda q: int(q.row["id"]))
+
+
+@dataclass(frozen=True)
+class Thread:
+    """A message thread with a card of its own (store.inbox_threads; a reply thread on a notice that is still up
+    belongs under the notice instead)."""
+    root_id: int
+    project_id: int | None
+    messages: Sequence[Mapping[str, Any]]       # store's inbox rows, the first message first
+    needs_you: bool                             # the last reply asks for an answer (D-324)
+    can_write: bool
+
+
+def needs_answer(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """D-324, as inbox.thread_needs_input says it (a test compares them): the latest reply asks for input and
+    nothing was written since."""
+    replies = [m for m in messages if m["answered_at"]]
+    if not replies:
+        return False
+    last = max(replies, key=lambda m: str(m["answered_at"]))
+    return bool(last["needs_input"]) and all(m["created_at"] <= last["answered_at"] for m in messages if m is not last)
+
+
+def threads(conn: sqlite3.Connection, reader: Reader) -> list[Thread]:
+    """The threads the reader may see, oldest first. Every message of one must be theirs to see: an answer to
+    another project's question inside a thread hides the thread from who can't see that project."""
+    under_notice = {root["id"] for n in store.list_notices(conn)
+                    if (root := store.inbox_notice_root(conn, n["id"])) is not None}
+    out: list[Thread] = []
+    for rows in store.inbox_threads(conn):
+        root = rows[0]
+        if root["id"] in under_notice or root["origin"] == store.PROPOSAL_ORIGIN:
+            continue
+        owners = [message_project(conn, m["id"]) for m in rows]
+        if not all(sees(reader, p) for p in owners):
+            continue
+        out.append(Thread(int(root["id"]), owners[0], rows, needs_answer(rows),
+                          all(can_write(reader, p) for p in owners)))
+    return out
+
+
+def for_you(conn: sqlite3.Connection, reader: Reader) -> int:
+    """The inbox badge (views/types.ts inboxCount): the questions and proposals the reader may settle and the
+    threads waiting for their reply. Notices need nothing and don't count."""
+    return (sum(can_write(reader, q.project_id) for q in open_questions(conn, reader))
+            + sum(t.needs_you and t.can_write for t in threads(conn, reader)))
+
+
+# ---- the status snapshot (§3.3) ------------------------------------------------------------------
+
+SNAPSHOT_STALE = timedelta(minutes=3)       # three times its job's cadence (§0)
+
+
+@dataclass(frozen=True)
+class Section:
+    """One section of the status snapshot: only `ok` has a payload, an older or failed value is never passed
+    off (D-235)."""
+    state: Literal["ok", "missing", "failed", "stale"]
+    payload: Mapping[str, Any] | None = None
+    computed_at: str | None = None
+    error: str | None = None            # the builder's words, for owners
+
+
+def section(conn: sqlite3.Connection, name: str, now: datetime) -> Section:
+    row = store.snapshot_rows(conn).get(name)
+    if row is None:
+        return Section("missing")
+    at = str(row["computed_at"])
+    if row["state"] != "ok":
+        return Section("failed", computed_at=at, error=row["error"])
+    computed = store.parse_iso(at)
+    if computed is None or now - computed > SNAPSHOT_STALE:
+        return Section("stale", computed_at=at)
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        payload = None
+    if not isinstance(payload, dict):
+        log.error("status snapshot: the %s section's payload is no JSON object", name)
+        return Section("failed", computed_at=at, error="its payload can't be read")
+    return Section("ok", payload, at)
+
+
+# ---- phases, order and lineup (§3.5) -------------------------------------------------------------
+
+DAY_MS = 86_400_000
+LINEUP_MAX = 10
+PhaseState = Literal["done", "doing", "finishing", "blocked", "pending"]
+_STEP_STATE: Mapping[str, PhaseState] = {"done": "done", "in_progress": "doing", "finishing": "finishing",
+                                         "blocked": "blocked", "pending": "pending"}
+_BUILT: tuple[PhaseState, ...] = ("done", "finishing")       # D-395: finishing counts as done
+
+
+@dataclass(frozen=True)
+class Subtask:
+    id: str
+    title: str
+    state: PhaseState
+
+
+@dataclass(frozen=True)
+class Phase:
+    id: str
+    project_id: int | None
+    name: str
+    state: PhaseState
+    eta_ms: int | None                  # cumulative (D-213); None: no date yet
+    subtasks: tuple[Subtask, ...]       # D-453; empty: nothing to open
+    task_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Etas:
+    """Milliseconds from now until each open stage is done, from the snapshot's `eta` section; `source.state`
+    says why there are none."""
+    source: Section
+    by_task: Mapping[int, int]
+
+
+def etas(conn: sqlite3.Connection, now: datetime) -> Etas:
+    found = section(conn, "eta", now)
+    by_task: dict[int, int] = {}
+    stages = found.payload.get("stages") if found.payload is not None else None
+    for stage in stages if isinstance(stages, list) else []:
+        done = store.parse_iso(stage.get("done_at"))
+        if done is not None:
+            by_task[int(stage["id"])] = max(0, int((done - now).total_seconds() * 1000))
+        elif stage.get("eta_days") is not None:
+            by_task[int(stage["id"])] = int(float(stage["eta_days"]) * DAY_MS)
+    return Etas(found, by_task)
+
+
+def _phase_state(states: Sequence[PhaseState]) -> PhaseState:
+    """export_quickview._phase_status in the views' words (a test compares them)."""
+    if all(s == "done" for s in states):
+        return "done"
+    if all(s in _BUILT for s in states):
+        return "finishing"
+    if "blocked" in states:
+        return "blocked"
+    if "doing" in states or any(s in _BUILT for s in states):
+        return "doing"
+    return "pending"
+
+
+def phases(tasks: Iterable[Mapping[str, Any]], eta: Etas) -> list[Phase]:
+    """One project's stages (store's task rows) as phases in stage order: titles "Dashboard 6a: ..." with the same
+    number are one phase with subtasks, any other stage is a phase of its own without. Questions and cancelled
+    stages are not phases."""
+    groups: dict[str, list[tuple[str, Mapping[str, Any]]]] = {}
+    names: dict[str, str] = {}
+    for task in tasks:
+        if task["kind"] == store.QUESTION_KIND or task["status"] == "cancelled":
+            continue
+        found = store.PHASE_RE.match(task["title"] or "")
+        if found:
+            key = f"{task['project_id']}-{int(found.group(1))}"
+            names[key] = f"Dashboard {int(found.group(1))}"
+            step, title = found.group(2).lower(), found.group(3) or task["title"]
+        else:
+            key, step, title = str(task["id"]), "", task["title"]
+            names[key] = title
+        groups.setdefault(key, []).append((step, {**task, "short_title": title}))
+    out: list[tuple[int, Phase]] = []
+    for key, steps in groups.items():
+        steps.sort(key=lambda s: (s[0], s[1]["stage_seq"] or 0, s[1]["id"]))
+        rows = [row for _, row in steps]
+        subtasks = tuple(Subtask(str(r["id"]), r["short_title"], _STEP_STATE[r["status"]]) for r in rows)
+        state = _phase_state([s.state for s in subtasks])
+        open_ids = [int(r["id"]) for r in rows if r["status"] != "done"]
+        known = [eta.by_task[i] for i in open_ids if i in eta.by_task]
+        grouped = "-" in key
+        out.append((min(r["stage_seq"] or 0 for r in rows), Phase(
+            f"p{key}" if grouped else key, rows[0]["project_id"], names[key], state,
+            max(known) if known and len(known) == len(open_ids) else None,
+            subtasks if grouped else (), tuple(int(r["id"]) for r in rows))))
+    return [phase for _, phase in sorted(out, key=lambda item: item[0])]
+
+
+def project_phases(conn: sqlite3.Connection, reader: Reader, project_id: int, eta: Etas) -> list[Phase]:
+    project_ref(conn, reader, project_id)
+    return phases(store.list_tasks(conn, project=project_id), eta)
+
+
+def order(conn: sqlite3.Connection, reader: Reader, eta: Etas) -> list[Phase]:
+    """The open phases the reader may see, in the order AFClaude takes them (store's: high, medium, low by project
+    rank, D-064, until 7a stores the list of D-502): a phase stands where its first open step does."""
+    tasks = store.list_tasks(conn)          # in execution order
+    of_project: dict[int | None, list[Mapping[str, Any]]] = {}
+    for task in tasks:
+        if sees(reader, task["project_id"]):
+            of_project.setdefault(task["project_id"], []).append(task)
+    at = {int(task["id"]): position for position, task in enumerate(tasks)
+          if task["status"] in store.OPEN_STATUSES}
+    found = [phase for rows in of_project.values() for phase in phases(rows, eta) if phase.state != "done"]
+    return sorted(found, key=lambda phase: min(at[i] for i in phase.task_ids if i in at))
+
+
+def current_project(conn: sqlite3.Connection, running: bool) -> int | None:
+    """The project of the run that is going (the newest run-log line of a session that drives a project);
+    otherwise, or when no line says, the next pick's."""
+    if running:
+        row = conn.execute("SELECT d.project_id FROM run_log r JOIN driven_sessions d ON d.session_id = r.session_id "
+                           "WHERE d.project_id IS NOT NULL AND d.ended_at IS NULL ORDER BY r.id DESC LIMIT 1").fetchone()
+        if row is not None:
+            return int(row["project_id"])
+    ready = store.execution_order(conn, limit=1)
+    return ready[0]["project_id"] if ready else None
+
+
+def lineup(ordered: Sequence[Phase], project_id: int | None) -> tuple[Phase | None, list[Phase]]:
+    """(the current phase, what comes after it: at most LINEUP_MAX) of `order`'s phases. A built phase
+    (finishing) waits on something else and is in neither."""
+    left = [phase for phase in ordered if phase.state not in _BUILT]
+    current = next((phase for phase in left if phase.project_id == project_id), None)
+    return current, [phase for phase in left if phase is not current][:LINEUP_MAX]
+
+
+# ---- problems: the pause, the Claude login, the backup, the runner ------------------------------
+
+LOGIN_COMPONENT, LOGIN_KEY = "keepalive.usage_refresh", "auth"       # claude_auth's (a test compares)
+RUNNER_ROW = "runner"                                                # actions.RUNNER_ROW (a test compares)
+HEARTBEAT_STALE = timedelta(minutes=3)                               # runner.HEALTH_STALE (a test compares)
+
+
+@dataclass(frozen=True)
+class Pause:
+    since: str | None
+    reason: str
+    by_error: bool          # AFClaude stopped itself, so the reason is news
+
+
+def pause(conn: sqlite3.Connection) -> Pause | None:
+    """The install-wide pause (D-234); a project's own pause is that project's. A saved value that is no
+    true/false counts as paused, as for the runners (afclaude_config._install_pause)."""
+    row = store.get_setting_row(conn, "automation_paused")
+    if row is None or row["value"] is None or row["value"] is False:
+        return None
+    why = store.get_setting_row(conn, "automation_paused_reason")
+    return Pause(row["updated_at"], str((why or {}).get("value") or ""),
+                 str(row["updated_by"] or "").startswith("runner:"))
+
+
+def login_expired_since(conn: sqlite3.Connection) -> str | None:
+    """D-320: when the Claude login was first found expired, while it still is."""
+    payload = store.state_rows(conn, LOGIN_COMPONENT).get(json.dumps([LOGIN_KEY]))
+    state = json.loads(payload) if payload else None
+    if not isinstance(state, dict) or not state.get("expired"):
+        return None
+    return str(state["since"])
+
+
+def backup_failing_since(conn: sqlite3.Connection, reader: Reader) -> str | None:
+    """D-350, shown to owners only (D-436)."""
+    rows = store.backup_problem_rows(conn) if is_owner(reader) else []
+    return str(rows[0]["since"]) if rows else None
+
+
+def runner_alive(conn: sqlite3.Connection, now: datetime) -> bool:
+    beat = store.parse_iso((store.get_runner_job(conn, RUNNER_ROW) or {}).get("heartbeat_at"))
+    return beat is not None and now - beat <= HEARTBEAT_STALE
+
+
+Why = Literal["signed_out", "runner_silent", "state_unread", "stopped_on_error"]
+
+
+@dataclass(frozen=True)
+class RunnerState:
+    state: Literal["working", "idle", "problem"]
+    why: Why | None             # with a problem
+    state_at: str | None        # when the snapshot it is read from was built
+
+
+def runner_state(conn: sqlite3.Connection, paused: Pause | None, now: datetime) -> RunnerState:
+    """"working" only while a run goes (D-224: the snapshot's next_run says "now", or a sprint is open, D-403).
+    A problem goes before that: what can't be read is never shown as idle or working (D-235)."""
+    found = section(conn, "next_run", now)
+    kind = found.payload.get("kind") if found.payload is not None else None
+    why: Why | None = None
+    if login_expired_since(conn) is not None:
+        why = "signed_out"
+    elif paused is not None and paused.by_error:
+        why = "stopped_on_error"
+    elif not runner_alive(conn, now):
+        why = "runner_silent"
+    elif not isinstance(kind, str):
+        why = "state_unread"
+    if why is not None:
+        return RunnerState("problem", why, found.computed_at)
+    working = paused is None and kind in ("now", "sprint")
+    return RunnerState("working" if working else "idle", None, found.computed_at)

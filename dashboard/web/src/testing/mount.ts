@@ -17,6 +17,14 @@ export function browser(start: string): { readonly env: NavigationEnv; path: () 
   };
 }
 
+// a page that reads again every minute (data/load.ts) must not keep a finished test running
+const interval = globalThis.setInterval;
+globalThis.setInterval = ((run: () => void, ms?: number) => {
+  const timer = interval(run, ms);
+  timer.unref();
+  return timer;
+}) as typeof globalThis.setInterval;
+
 export function mount(node: unknown) {
   const dom = fakeDom();
   render(node as VNode, dom.container);
