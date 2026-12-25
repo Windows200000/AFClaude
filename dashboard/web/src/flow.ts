@@ -247,8 +247,11 @@ export function splash(element: Element, at: Spot | null): void {
     ? { x: clamp(own.x * box.width, 12, box.width - 12), y: clamp(own.y * box.height, 10, box.height - 10) }
     : { x: at.x - box.left, y: at.y - box.top }, seed + Math.floor(performance.now()));
   // it lands, spreads a little and soaks in
-  const frames = paths.map((clipPath, index) => ({ clipPath, opacity: [1, 1, 0.7, 0][index]!,
-    offset: [0, 0.2, 0.55, 1][index]! }));
+  // in the button's own colour; its faint press tint would hardly be seen on a phone
+  const tint = getComputedStyle(element).getPropertyValue("--flow-fill").trim() === ""
+    ? { backgroundColor: "color-mix(in srgb, currentColor 55%, transparent)" } : {};
+  const frames = paths.map((clipPath, index) => ({ clipPath, ...tint, opacity: [1, 1, 0.85, 0][index]!,
+    offset: [0, 0.15, 0.65, 1][index]! }));
   splats.set(element, element.animate(frames, { duration: SPLAT_MS, id: "flow", pseudoElement: "::before" }));
 }
 
@@ -361,7 +364,11 @@ function usability(element: Element, old: ReadonlyMap<string, string | null>, wa
     look = looks(element as HTMLElement, old, usable, watch) ?? undefined;
   }
   if (look === undefined) {
-    wash(element);
+    // a one-off press that puts its own button out of use is answered by the splat, not by paint over and
+    // back (D-597); nor is its coming back, unless something was typed meanwhile
+    if (element !== mine && quiet.get(element) !== typed) wash(element);
+    else if (usable) quiet.delete(element);
+    else quiet.set(element, typed);
     return;
   }
   const full = usable === look.painted;
@@ -395,9 +402,6 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
     if (held === undefined || held.attributeName === "data-pressing") first.set(record.target, record);
   }
   if (motionLevel() !== "vivid") return;
-  if (address() === seen) {
-    for (const [element, old] of unusable) if (element.matches("button")) usability(element, old, watch);
-  }
   const turned: { readonly element: Element; readonly name: string; readonly old: string | null;
     readonly on: boolean }[] = [];
   for (const [element, record] of first) {
@@ -411,6 +415,12 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
     const value = stateOf(element, name);
     if (name === "data-tone" ? old === value : isOn(old) === isOn(value) || !element.matches(FILLED)) continue;
     turned.push({ element, name, old, on: name !== "data-tone" && isOn(value) });
+  }
+  // one whose state turned as it went out of use (Run while it runs) says so with that paint, not twice
+  if (address() === seen) {
+    for (const [element, old] of unusable) {
+      if (element.matches("button") && !turned.some((one) => one.element === element)) usability(element, old, watch);
+    }
   }
   // the change the press was waiting for: what the finger started simply goes on
   const foreseen = new Set<Element>();
@@ -473,6 +483,18 @@ interface Press {
 /** The press under way. */
 let press: Press | null = null;
 let watching: MutationObserver | null = null;
+
+/** The button last pressed, by finger, mouse or key, and the movement it had then. */
+let mine: Element | null = null;
+let held: Flowing | undefined;
+/** Buttons their own press put out of use, with the count of inputs at that time. */
+const quiet = new WeakMap<Element, number>();
+let typed = 0;
+
+function pressed(element: Element | null): void {
+  mine = element;
+  held = element === null ? undefined : under(element)?.running;
+}
 
 const pressable = (target: unknown): Element | null => {
   const element = target instanceof Element ? target.closest(PRESSED) : null;
@@ -554,11 +576,11 @@ let touched: (Spot & { readonly on: Element }) | null = null;
 
 /** After a click without a state: the splat, unless the press turns out to have filled or drained the button. */
 function oneOff(element: Element, at: Spot | null): void {
-  const paint = under(element)?.running;
+  const paint = element === mine ? held : under(element)?.running;
   const show = (): void => {
     // it opened something, was switched on, or cannot be used now: that movement is the answer
-    if (under(element)?.running !== paint || pressable(element) === null || onNow(element)
-      || element.isConnected === false) return;
+    if (under(element)?.running !== paint || onNow(element) || element.isConnected === false
+      || element !== mine && pressable(element) === null) return;
     splash(element, at);
   };
   // once the page has drawn what the press did; the action itself has started already
@@ -569,6 +591,7 @@ function oneOff(element: Element, at: Spot | null): void {
 function onDown(event: PointerEvent): void {
   seen = address();
   const element = pressable(event.target);
+  pressed(element);
   touched = element === null ? null : { x: event.clientX, y: event.clientY, on: element };
   if (press !== null) {
     if (press.element !== element) press.down = false;
@@ -596,11 +619,17 @@ function onCancel(): void {
 /** Typing or a key: what changes now changes on this page. */
 function onInput(event: Event): void {
   seen = address();
-  if (event.type === "keydown") touched = null;
+  if (event.type === "keydown") {
+    touched = null;
+    const { key } = event as KeyboardEvent;
+    if (key === "Enter" || key === " ") pressed(pressable(event.target));
+  } else typed += 1;
 }
 
 function onClick(event: Event): void {
-  const element = pressable(event.target);
+  // (what the press did may have put the button out of use before the click gets here)
+  const element = pressable(event.target)
+    ?? (mine !== null && mine.contains?.(event.target as Node) === true ? mine : null);
   if (element === null || motionLevel() !== "vivid") return;
   const own = press?.element === element ? press : null;
   // (a held-back tap is passed on without its place: the finger's counts)

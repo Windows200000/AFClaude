@@ -70,7 +70,9 @@ function Head(props: PageProps) {
       onPress: () => actions.setPaused(project.id, !project.paused),
     }) : undefined,
     buttons: manage && !isEmpty(project) ? h(BlockButton, {
-      label: "Run",
+      label: running ? "Running" : "Run",
+      spot: "run",
+      lasting: running,
       tip: project.paused ? "It is paused: switch it on first."
         : running ? "It is being worked on already."
           : "Starts it straight away, ahead of its turn and outside the set hours. It uses your Claude usage.",

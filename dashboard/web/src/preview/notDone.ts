@@ -9,8 +9,6 @@ export const NOT_DONE: readonly string[] = [
   "History: only what you could have seen yourself",
   "Computers on the Server page, with a short setup guide",
   "No cards on the other pages",
-  "Typo fixes: take, rewrite or dismiss each one",
-  "Run on a repeating project no longer fills and drains",
   "The postbox opens a list of what others decided or answered; swipe each one away",
   "Notices: dismissed only for yourself, others' replies visible, a new reply brings one back",
   "Each project's own clearing point, its context colour and what a fresh start costs",

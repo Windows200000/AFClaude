@@ -82,7 +82,7 @@ function nextRun(project: ProjectInfo, data: ProjectsData) {
 
 function RepeatingBlock(props: ItemProps) {
   const { project, data, actions } = props;
-  const running = project.activity === "working";
+  const running = project.activity === "working" && !project.paused;
   return h(Block, {
     project,
     name: project.name,
@@ -93,7 +93,9 @@ function RepeatingBlock(props: ItemProps) {
     status: forYou(project) === 0 ? undefined : h(Chip, { tone: "wait", children: `${forYou(project)} for you` }),
     foot: nextRun(project, data),
     buttons: mayManage(data, project) ? h(BlockButton, {
-      label: "Run",
+      label: running ? "Running" : "Run",
+      spot: "run",
+      lasting: running,
       tip: project.paused ? "It is paused: switch it on in its page first."
         : running ? "It is running already."
           : "Starts it straight away, outside the set hours. It uses your Claude usage.",

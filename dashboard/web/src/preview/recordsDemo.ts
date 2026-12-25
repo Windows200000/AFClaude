@@ -2,7 +2,8 @@
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
-import { BARE, headline, inForce, inScope, mayAdd, mayEdit, running } from "../views/decisionModel.ts";
+import { BARE, headline, inForce, inScope, mayAdd, mayEdit, running, dismissKey, type Settled } from "../views/decisionModel.ts";
+import { compose, typoParts } from "../views/typoModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
 import { decisionSample, typoFix, type DecisionState } from "./recordSamples.ts";
@@ -18,6 +19,8 @@ export type RecordAction =
   | { readonly kind: "talk"; readonly id: number; readonly text: string }
   | { readonly kind: "answer"; readonly id: number }
   | { readonly kind: "revert" | "close" | "retry" | "take" | "keep"; readonly id: number }
+  | { readonly kind: "word"; readonly id: number; readonly at: number; readonly how: Settled["how"];
+    readonly word?: string }
   | { readonly kind: "settle"; readonly change: string; readonly accept: boolean }
   | { readonly kind: "confirm"; readonly id: number; readonly accept: boolean }
   | { readonly kind: "fix"; readonly project?: string | null }
@@ -47,20 +50,53 @@ const rewritten = (data: DecisionsData, old: Decision, next: Partial<Decision>):
   decisions: data.decisions.map((item) => item === old
     ? { ...old, changed: { at: data.now, by: "you" }, ...next } : item) });
 
-function fixed(data: DecisionsData, id: number): DecisionsData {
-  const words = data.fixes[id]?.words;
+/** Settles fixes of one decision: `how` says what becomes of each still open (nothing: it stays open). The
+ * words change at once; the fix goes when none is left open. */
+function settled(data: DecisionsData, id: number,
+  how: (at: number, to: string) => Settled | undefined): DecisionsData {
+  const fix = data.fixes[id];
   const old = data.decisions.find((item) => item.id === id);
+  if (old === undefined || typeof fix?.words !== "string") return data;
+  const from = fix.from ?? old.words;
+  const parts = typoParts(from, fix.words);
+  const done: Record<number, Settled> = { ...fix.settled };
+  const dismissed = [...data.dismissed ?? []];
+  let open = 0;
+  let at = -1;
+  for (const part of parts) {
+    if (part.to === undefined) continue;
+    at += 1;
+    if (done[at] !== undefined) continue;
+    const next = how(at, part.to);
+    if (next === undefined) open += 1;
+    else done[at] = next;
+    if (next?.how === "dismissed") dismissed.push(dismissKey(id, part.from, part.to));
+  }
+  const words = compose(parts, (index) => done[index]?.word);
   const fixes = { ...data.fixes };
-  delete fixes[id];
-  if (old === undefined || typeof words !== "string") return data;
-  return { ...rewritten(data, old, { words, before: old.words }), fixes };
+  if (open === 0) delete fixes[id];
+  else fixes[id] = { words: fix.words, from, settled: done };
+  // "How it read before" is the text before the first fix
+  const next = words === old.words ? data : rewritten(data, old, { words, before: from });
+  return { ...next, fixes, dismissed };
 }
+
+/** Takes every fix of one decision that is still open. */
+const fixed = (data: DecisionsData, id: number): DecisionsData =>
+  settled(data, id, (_, to) => ({ how: "taken", word: to }));
 
 /** Looks one decision over: a fix, a failure (the first time only) or nothing. */
 function checked(data: DecisionsData, id: number, again: boolean): DecisionsData {
   const old = data.decisions.find((item) => item.id === id);
   if (old === undefined) return data;
-  const found = typoFix(old.words, again);
+  let found = typoFix(old.words, again);
+  // what was dismissed is not proposed again
+  if (typeof found === "string") {
+    const parts = typoParts(old.words, found);
+    const left = compose(parts, (_, part) =>
+      data.dismissed?.includes(dismissKey(id, part.from, part.to!)) === true ? undefined : part.to);
+    found = left === old.words ? undefined : left;
+  }
   const fixes = { ...data.fixes };
   if (found === undefined) delete fixes[id];
   else fixes[id] = { words: found };
@@ -152,6 +188,18 @@ export function applyRecord(held: Held, action: RecordAction): Held {
       return undoable({ ...next, done: { what: "taken",
         decision: next.decisions.find((item) => item.id === old.id)! } });
     }
+    case "word": {
+      const fix = data.fixes[old.id];
+      if (typeof fix?.words !== "string") return held;
+      const part = typoParts(fix.from ?? old.words, fix.words).filter((one) => one.to !== undefined)[action.at];
+      if (part === undefined) return held;
+      const word = action.how === "taken" ? part.to! : action.how === "dismissed" ? part.from
+        : (action.word ?? "").trim();
+      if (action.how === "written" && word === "") return held;
+      const next = settled(data, old.id, (at) => at === action.at ? { how: action.how, word } : undefined);
+      return undoable({ ...next, done: { what: action.how,
+        decision: next.decisions.find((item) => item.id === old.id)! } });
+    }
     case "keep": {
       const fixes = { ...data.fixes };
       delete fixes[old.id];
@@ -186,6 +234,7 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
     fix: (project) => act(project === undefined ? { kind: "fix" } : { kind: "fix", project }),
     retry: (id) => act({ kind: "retry", id }),
     take: (id) => act({ kind: "take", id }),
+    word: (id, at, how, word) => act({ kind: "word", id, at, how, ...(word === undefined ? {} : { word }) }),
     keep: (id) => act({ kind: "keep", id }),
     takeAll: () => act({ kind: "takeAll" }),
     undo: () => act({ kind: "undo" }),

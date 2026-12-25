@@ -11,11 +11,11 @@ import {
   type Decision, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Decisions, PAGE } from "./decisions.ts";
-import { diffWords } from "./typoModel.ts";
+import { compose, diffWords, typoParts } from "./typoModel.ts";
 
 const nothing = (): void => {};
 const ACTIONS: DecisionsActions = { add: nothing, talk: nothing, revert: nothing, close: nothing, settle: nothing,
-  confirm: nothing, fix: nothing, retry: nothing, take: nothing, keep: nothing, takeAll: nothing, undo: nothing };
+  confirm: nothing, fix: nothing, retry: nothing, take: nothing, word: nothing, keep: nothing, takeAll: nothing, undo: nothing };
 const drawn = (data: DecisionsData, start?: string, startAt?: number): string =>
   render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }),
     ...(startAt === undefined ? {} : { startAt }) }) as VNode);
@@ -137,7 +137,7 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   assert.ok(done.fixes[frost.id]!.words!.includes("about frost the evening"));
   assert.equal(frost.words, of(data, frost.title).words, "nothing changes by itself");
   const html = drawn(done, "garden");
-  assert.ok(html.includes("<rt>about</rt>") && html.includes("Take it") && html.includes("Keep mine"));
+  assert.ok(html.includes("<rt>about</rt>") && html.includes("Take all") && html.includes("Keep mine"));
   assert.equal(html.match(/data-decision=/g)!.length, 1, "the others step aside");
   const taken = after(done, { kind: "take", id: frost.id });
   assert.equal(of(taken.data, frost.title).words, done.fixes[frost.id]!.words);
@@ -151,6 +151,41 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   const all = after(done, { kind: "takeAll" });
   assert.ok(Object.values(all.data.fixes).every((fix) => fix.words === null));
   assert.equal(typoFix("Nothing wrong here.", false), undefined);
+});
+
+test("each fix is taken, rewritten or dismissed on its own; a dismissed one is not proposed again", () => {
+  const done = finished(decisionSample("normal"));
+  const frost = of(done, "Frost warnings by evening");
+  const id = frost.id;
+  const open = drawn(done, "garden");
+  assert.equal(open.match(/class="typo-word"/g)!.length, 4);
+  const taken = after(done, { kind: "word", id, at: 0, how: "taken" });
+  assert.ok(of(taken.data, frost.title).words.startsWith("Tell me about frost the evning"));
+  const written = after(taken.data, { kind: "word", id, at: 1, how: "written", word: " night " });
+  assert.ok(of(written.data, frost.title).words.includes("the night before, not on teh"));
+  const dismissed = after(written.data, { kind: "word", id, at: 2, how: "dismissed" });
+  assert.equal(of(dismissed.data, frost.title).words, of(written.data, frost.title).words);
+  const html = drawn(dismissed.data, "garden");
+  for (const look of ["typo-set--taken", "typo-set--written", "typo-set--dismissed", "Take the rest"]) {
+    assert.ok(html.includes(look), look);
+  }
+  assert.equal(html.match(/class="typo-word"/g)!.length, 1);
+  assert.equal(of(dismissed.data, frost.title).before, frost.words, "how it read before the first of them");
+  // each step can be taken back
+  assert.equal(applyRecord(dismissed, { kind: "undo" }).data.fixes[id]!.settled![2], undefined);
+  const last = after(dismissed.data, { kind: "word", id, at: 3, how: "taken" });
+  assert.equal(last.data.fixes[id], undefined);
+  assert.ok(of(last.data, frost.title).words.endsWith("not on teh morning when it's too late."));
+  // a second run leaves "teh" alone
+  const again = finished(last.data);
+  assert.equal(again.fixes[id], undefined);
+  assert.equal(after(done, { kind: "word", id, at: 0, how: "written", word: "  " }).data, done);
+});
+
+test("a run of mistyped words is one fix per word", () => {
+  const parts = typoParts("see teh abotu it", "see the about it");
+  assert.deepEqual(parts.filter((part) => part.to !== undefined).map((part) => part.to), ["the", "about"]);
+  assert.equal(compose(parts, (at, part) => at === 1 ? part.to : undefined), "see teh about it");
 });
 
 /** A page one can press, with the ways to find what is on it. */
