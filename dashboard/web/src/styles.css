@@ -3380,3 +3380,24 @@ summary::before,
 :root:not([data-motion="off"]) .option-key {
   transition: color 80ms 70ms;
 }
+
+/* ---- words explained further (glossary.ts, D-465) ------------------------- */
+
+/* a chip of the page's own ground: the word's colour stays readable on any bubble's paint */
+.kw {
+  --kw: var(--fg);
+  padding: 0 0.2em;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--kw);
+  font-weight: 650;
+  text-decoration: underline 2px color-mix(in srgb, var(--kw) 55%, transparent);
+  text-underline-offset: 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.kw--app { --kw: var(--accent-text); }
+.kw--ok { --kw: var(--status-ok); }
+.kw--warn { --kw: var(--status-warn); }
+.kw--info { --kw: var(--status-info); }

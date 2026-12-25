@@ -1,7 +1,8 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
-import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
+import { cloneElement, createContext, h, isValidElement, render, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { plain, renderText, type Text } from "../glossary.ts";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
@@ -46,8 +47,7 @@ export function VerboseToggle() {
     Tooltip,
     {
       control: true,
-      short: "Shows how to get an explanation of anything here.",
-      verbose: "A short guide: open an explanation, move on to the next one, pop it. Press again to end it.",
+      text: "Shows you how to get an explanation of anything here, in a few seconds. Press again to end it.",
       children: h(
         "button",
         {
@@ -113,7 +113,7 @@ function areaHandle(node: unknown): TipHandle | null {
 }
 
 /** A tooltip for a part that is no component: its bubble is made when it shows and removed after. */
-function standing(page: Document, element: Element, text: string, bare: boolean): TipHandle {
+function standing(page: Document, element: Element, text: Text, bare: boolean): TipHandle {
   let handle: TipHandle;
   let shown: HTMLElement | null = null;
   let by: OpenedBy = "mouse";
@@ -145,7 +145,8 @@ function standing(page: Document, element: Element, text: string, bare: boolean)
       const bubble = page.createElement("span");
       bubble.className = "tooltip-bubble";
       bubble.setAttribute("role", "tooltip");
-      bubble.textContent = words ?? text;
+      if (words !== null || typeof text === "string") bubble.textContent = words ?? plain(text);
+      else render(renderText(text), bubble);
       shown.append(bubble);
       (element.closest?.("dialog") ?? page.body).append(shown);
       const held = how === "touch" && at !== null;
@@ -358,10 +359,10 @@ export interface TooltipProps {
   readonly focusable?: boolean;
   /** Further attributes of that element. */
   readonly attrs?: Readonly<Record<string, unknown>> | undefined;
-  /** The bubble's words; elements too, where a word in them is to be explained itself. */
-  readonly short: ComponentChildren;
-  /** What the "?" switch shows instead. */
-  readonly verbose: ComponentChildren;
+  /** The bubble's words, the ones explained further marked (glossary.ts). */
+  readonly text?: Text;
+  readonly short?: ComponentChildren;
+  readonly verbose?: ComponentChildren;
   readonly children: ComponentChildren;
   /** The child is a button or link: the wrapper takes no tab stop, and on a touch screen a tap
    * presses it at once (with the "?" switch on, the first tap explains and the second presses). */
@@ -493,7 +494,7 @@ function fullText(short: ComponentChildren, verbose: ComponentChildren): Compone
 export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
   const verbose = useVerboseTooltips();
-  const text = fullText(props.short, props.verbose);
+  const text: ComponentChildren = props.text === undefined ? fullText(props.short, props.verbose) : renderText(props.text);
   const ref = useRef<HTMLElement | null>(null);
   const control = props.control === true;
   const content = props.content === true;
@@ -579,7 +580,7 @@ export function Tooltip(props: TooltipProps) {
       bubble?.removeAttribute("data-held");
     };
     // elements are new at every redraw: only other words place it anew
-  }, [open, typeof text === "string" ? text : verbose]);
+  }, [open, typeof text === "string" ? text : JSON.stringify(props.text) ?? verbose]);
 
   return h(
     props.as ?? "span",
