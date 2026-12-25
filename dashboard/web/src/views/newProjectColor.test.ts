@@ -8,7 +8,7 @@ import { PreviewApp } from "../preview/previewApp.ts";
 import { sample } from "../preview/samples.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { browser, mount } from "../testing/mount.ts";
-import { NewProjectColor } from "./newProjectColor.ts";
+import { busy, CALM_MS, NewProjectColor, unasked } from "./newProjectColor.ts";
 import type { Role } from "./types.ts";
 
 const OTHERS = sample("typical").projects;
@@ -64,35 +64,34 @@ test("an owner with own colours takes two steps, each said plainly, with the swa
   await press("Next: yours");
   assert.deepEqual(shared, [NEW]);
   has(view, /2 of 2Only for you/);
-  has(view, /Preselected: the colour for everyone[.,] /);
-  assert.doesNotMatch(view.text(), /furthest from yours/);
-  assert.equal(code(), NEW);
+  has(view, /Preselected: the colour furthest from /);
+  const mine = OTHERS.map((other) => ({ name: other.name, color: other.color }));
+  assert.equal(code(), suggest(mine, DEFAULT_PALETTE.checks, statusColors({})));
   assert.equal(swatch("everyone")!.getAttribute("data-on"), "true");
   assert.equal(swatch("me")!.getAttribute("data-current"), "true");
   await press("Use for me");
-  assert.deepEqual(done, [undefined], "the same colour: theirs goes on following everyone's");
+  assert.equal(done.length, 1);
 });
 
-test("the colour of step 2 is the furthest from one's own where everyone's clashes there", async () => {
-  const taken = NEW;
-  const { view, press, code, done } = popup("owner", { onlyMe: true,
-    own: { roles: {}, projects: { [OTHERS[0]!.id]: taken } } });
+test("step 2 starts with the colour furthest from one's own, by one's own checks, not with everyone's", async () => {
+  const { press, code, done } = popup("owner", { onlyMe: true,
+    own: { roles: {}, projects: { [OTHERS[0]!.id]: NEW }, checks: ["others"] } });
   await press("Next: yours");
-  has(view, /Preselected: the colour furthest from yours, as the one for everyone clashes here: /);
-  assert.notEqual(code(), taken);
-  const others = OTHERS.map((other, at) => ({ name: other.name, color: at === 0 ? taken : other.color }));
-  assert.equal(code(), suggest(others, DEFAULT_PALETTE.checks, statusColors({})));
+  const others = OTHERS.map((other, at) => ({ name: other.name, color: at === 0 ? NEW : other.color }));
+  assert.equal(code(), suggest(others, ["others"], statusColors({})));
+  assert.notEqual(code(), NEW);
   const own = code();
   await press("Use for me");
   assert.deepEqual(done, [own]);
 });
 
-test("a colour for everyone that clashes with nothing of one's own is taken, and that is said", async () => {
-  const { press, code, check, view } = popup("owner", { onlyMe: true });
-  await view.press(check("all"));
-  await press("Next: yours");
-  has(view, /Preselected: the colour for everyone\. It does not clash among yours\./);
-  assert.equal(code(), NEW);
+test("the popup has the Colours tab's list: another colour can be hidden from the comparison", async () => {
+  const { view, check } = popup("owner", {});
+  const hide = view.root.all().find((node) => node.getAttribute("aria-label") === `Hide ${OTHERS[0]!.name}`)!;
+  assert.equal(hide.getAttribute("aria-pressed"), "false");
+  await view.press(hide);
+  assert.equal(hide.getAttribute("aria-pressed"), "true");
+  assert.ok(check("all") !== undefined);
 });
 
 test("going back and on again keeps what was chosen, and a new colour for everyone is taken up", async () => {
@@ -103,13 +102,13 @@ test("going back and on again keeps what was chosen, and a new colour for everyo
   assert.equal(code(), NEW);
   assert.equal(swatch("everyone")!.getAttribute("data-on"), "true", "still chosen");
   await press("Next: yours");
-  assert.equal(code(), "#2a8fa8", "the same colour for everyone: one's own pick stays");
+  assert.equal(code(), "#2a8fa8", "one's own pick stays");
   await press("Back");
   await type("#b5651d");
   assert.equal(swatch("everyone")!.getAttribute("data-on"), "false");
   await press("Next: yours");
   assert.deepEqual(shared, [NEW, NEW, "#b5651d"]);
-  assert.notEqual(code(), "#2a8fa8", "preselected anew for the new colour");
+  assert.equal(code(), "#2a8fa8", "it does not depend on the colour for everyone");
 });
 
 test("closing halfway: the colour for everyone chosen so far stays, one's own falls back to it", async () => {
@@ -143,9 +142,9 @@ test("without the right to set the shared colour there is only one's own, and th
   has(view, /Only for youThe colour for everyone was chosen already/);
   assert.doesNotMatch(view.text(), /of 2|Back|Use for everyone/);
   assert.equal(swatch("everyone")!.getAttribute("data-on"), "true");
-  assert.equal(code(), NEW);
+  const own = code();
   await press("Use for me");
-  assert.deepEqual([shared, done], [[], [undefined]]);
+  assert.deepEqual([shared, done], [[], [own === NEW ? undefined : own]]);
 });
 
 test("each step changes its own checks", async () => {
@@ -175,9 +174,32 @@ test("the preview's \"New project\" shows each of the three cases, chosen in its
     select.dispatch("change");
     await new Promise((done) => setTimeout(done, 20));
     await press("New project");
+    // somebody else's project comes by itself, at a calm moment
+    if (id === "own") await new Promise((done) => setTimeout(done, CALM_MS + 100));
     has(view, words);
     if (id !== "both") assert.doesNotMatch(view.text(), /of 2/);
     await press("Close");
     assert.ok(!all().some((node) => node.localName === "dialog"), id);
   }
+});
+
+test("a reader with own colours is asked about every new project, one after the other (D-557)", () => {
+  const list = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  const known = new Set(["a"]);
+  const mine = { ...DEFAULT_PALETTE, onlyMe: true };
+  assert.equal(unasked(mine, list, known)!.id, "b");
+  assert.equal(unasked(mine, list, new Set([...known, "b"]))!.id, "c");
+  assert.equal(unasked(mine, list, new Set(["a", "b", "c"])), undefined);
+  assert.equal(unasked(DEFAULT_PALETTE, list, known), undefined, "without own colours there is nothing to ask");
+});
+
+test("such a popup waits while something is typed or another popup is open", () => {
+  const doc = (activeElement: object | null, dialog: object | null) =>
+    ({ activeElement, querySelector: () => dialog }) as unknown as Document;
+  assert.equal(busy(doc(null, null)), false);
+  assert.equal(busy(doc({ localName: "button" }, null)), false);
+  assert.equal(busy(doc({ localName: "input", type: "checkbox" }, null)), false);
+  assert.equal(busy(doc({ localName: "input", type: "text" }, null)), true);
+  assert.equal(busy(doc({ localName: "textarea" }, null)), true);
+  assert.equal(busy(doc(null, {})), true);
 });

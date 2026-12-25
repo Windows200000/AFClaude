@@ -13,7 +13,7 @@ import { progress, type ProjectsActions } from "./projectTypes.ts";
 const nothing = (): void => {};
 const ACTIONS: ProjectsActions = {
   send: nothing, followUp: nothing, dismissThread: nothing, retry: nothing, rename: nothing, describe: nothing,
-  setPaused: nothing, runNow: nothing, decideSuggestion: nothing, create: () => "new-1",
+  setPaused: nothing, runNow: nothing, setSchedule: nothing, setSteps: nothing, decideSuggestion: nothing, create: () => "new-1",
 };
 const link = (to: string | null) => ({ href: `#/queue${to === null ? "" : `/${to}`}`, onClick: nothing });
 const page = (state: ProjectsState, open: string | null = null): string => render(h(Projects, {

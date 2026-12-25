@@ -56,9 +56,11 @@ export const MOVED: Readonly<Record<string, string>> = {
   "/stalled": "/chats", "/driven": "/chats", "/status": "/host", "/docs": "/", "/colours": "/settings/colours",
 };
 
-/** A project's own page hangs under the projects' address: "/queue/<id>". */
+/** A project's own page hangs under the projects' address ("/queue/<id>"), its opened decisions under the
+ * decisions' ("/decisions/<id>"). */
 export function resolve(pathname: string): ViewName {
   if (pathname.startsWith("/queue/")) return "queue";
+  if (pathname.startsWith("/decisions/")) return "decisions";
   return BY_PATH.get(MOVED[pathname] ?? pathname) ?? "not_found";
 }
 

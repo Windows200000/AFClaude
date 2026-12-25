@@ -4,26 +4,30 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { note } from "./explain.ts";
+import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
 import type { LinkProps } from "./projects.ts";
-import type { NewProject } from "./projectTypes.ts";
+import type { NewProject, Schedule } from "./projectTypes.ts";
 
 const KINDS = [
   { background: false, label: "Normal", says: "Has a goal and is worked on until done",
     tip: "For something to build or finish: AFClaude plans it in steps and works through them." },
   { background: true, label: "Background", says: "Repeats the same steps, now and then",
-    tip: "For checks and chores. It runs when you press the button, until you give it a schedule." },
+    tip: "For checks and chores. You choose its steps and whether it starts by itself." },
 ] as const;
 
 export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void }) {
   const [name, setName] = useState("");
   const [about, setAbout] = useState("");
   const [background, setBackground] = useState(false);
+  const [steps, setSteps] = useState<readonly string[]>([]);
+  const [schedule, setSchedule] = useState<Schedule | null>(null);
   const ready = name.trim() !== "";
   return h("form", {
     className: "pj-new-form",
     onSubmit: (event: Event) => {
       event.preventDefault();
-      if (ready) props.onCreate({ name: name.trim(), about: about.trim(), background });
+      if (ready) props.onCreate({ name: name.trim(), about: about.trim(), background,
+        ...(background ? { steps, schedule } : {}) });
     },
   }, [
     h(Tooltip, { text: "Back to all projects, without creating one.", control: true, className: "pj-back",
@@ -48,7 +52,14 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
           onClick: () => setBackground(kind.background) }, [
           h("strong", null, kind.label), h("span", null, kind.says),
         ]) }))),
-    h(Tooltip, { text: ready ? "Creates the project and asks for its colour." : "Give it a name first.",
+    !background ? null : h("div", { key: "flow", className: "pj-flow" }, [
+      note("h2", "When it starts, and what it does each time.", {}, "When it runs"),
+      h(WhenItRuns, { value: schedule, onChange: setSchedule }),
+      note("h2", "What it does each time, in this order. Without any, they are planned after your first message.",
+        {}, "Steps"),
+      h(StepsEditor, { steps, onChange: setSteps }),
+    ]),
+    h(Tooltip, { key: "create", text: ready ? "Creates the project and asks for its colour." : "Give it a name first.",
       control: true, children: h("button", { type: "submit", className: "button",
         "aria-disabled": ready ? undefined : "true" }, "Create project") }),
   ]);
