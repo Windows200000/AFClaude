@@ -22,7 +22,7 @@ const frames: ((time: number) => void)[] = [];
 Object.assign(globalThis, { cancelAnimationFrame: () => {},
   requestAnimationFrame: (frame: (time: number) => void) => frames.push(frame) });
 
-test("one that takes over from another is not poured out of a drop again", () => {
+test("D-542: one that takes over from another is not poured out of a drop again", () => {
   const bubble = fake(60);
   comeOut(bubble.element, box, { left: 500, top: 200, width: 200, height: 60 } as DOMRect);
   assert.deepEqual(bubble.calls, []);
@@ -31,7 +31,7 @@ test("one that takes over from another is not poured out of a drop again", () =>
   endDrop();
 });
 
-test("a held hint is only moved and stretched, never shrunk, and even a little stirring shows", (t) => {
+test("D-542: a held hint is only moved and stretched, never shrunk, and even a little stirring shows", (t) => {
   Object.assign(globalThis, { document: { querySelector: () => null, documentElement: { clientWidth: 390 } },
     window: { innerHeight: 800, scrollX: 0, scrollY: 0 } });
   t.after(() => {

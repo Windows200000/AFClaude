@@ -125,7 +125,7 @@ page for, never from the fields the server has.
 - E5. At most 5 marked words show at once, the text's own and those their explanations use. Every chain ends and
   nothing is cut off; a text that is too long with its explanations is written again. `npm test` checks all of this.
 - E6. The explanations of the marked words are always there, under the text in the same bubble, each word in its
-  colour; nothing opens by tapping. A hint closes the moment the finger lifts, with no exception; a mouse's when the
+  colour; nothing opens by tapping. A hint closes the moment the finger lifts, with no exception, popping with its splatter as on a shake; a mouse's when the
   pointer leaves; either on a shake (D-552).
 - E7. The bubble wears the colour of what it explains and comes out of it as a drop; under a finger a magnifier
   shows what is beneath.
