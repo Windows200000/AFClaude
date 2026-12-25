@@ -4233,11 +4233,6 @@ button.pill .icon {
   --flow-border: 1.5px;
 }
 
-.chip--topic {
-  --edge: var(--field-border);
-}
-
-
 .chip:disabled {
   opacity: 0.5;
 }

@@ -24,6 +24,11 @@ const projectOf = (data: DecisionsData, id: string | null): Project | null =>
   findProject(data as unknown as HomeData, id);
 const projectName = (project: Project | null): string => project === null ? "For all projects" : project.name;
 
+const ago = (at: string, now: string): string => {
+  const age = formatAge(at, now);
+  return age === "now" ? "just now" : `${age} ago`;
+};
+
 /** One wording against another: what goes is crossed out; the new word stands above it ("typo") or beside it,
  * filled ("change"). */
 function Words(props: { readonly text: string; readonly next?: string; readonly look?: "typo" | "change" }) {
@@ -85,7 +90,7 @@ function Bubble(props: Entry & { readonly decision: Decision }) {
   const bubble = h("div", { className: `bubble dec-bubble ${own ? "bubble--you" : "bubble--assistant"}${
     open ? " dec-bubble--open" : ""}` }, [
     h(Tooltip, {
-      text: `${own ? "You" : decision.by.name} decided this ${age} ago. ${
+      text: `${own ? "You" : decision.by.name} decided this ${ago(decision.at, data.now)}. ${
         open ? "Press to close it." : edits ? "Press to write about it, or to read why." : "Press to read why."}`,
       control: true,
       className: "dec-wrap",
@@ -119,7 +124,7 @@ function Bubble(props: Entry & { readonly decision: Decision }) {
     !open ? null : h("dl", { className: "dec-facts" }, [
       decision.reason === null ? null : h("div", null, [h("dt", null, "Why"), h("dd", null, decision.reason)]),
       decision.changed === null ? null : h("div", null, [h("dt", null, "Changed"), h("dd", null,
-        `${formatAge(decision.changed.at, data.now)} ago by ${decision.changed.by}`)]),
+        `${ago(decision.changed.at, data.now)} by ${decision.changed.by}`)]),
       decision.replaces === null ? null : h("div", null, [h("dt", null, "Before"),
         h("dd", { className: "dec-before" }, decision.replaces)]),
       links.length === 0 ? null : h("div", null, [h("dt", null, "Linked"), h("dd", { className: "dec-links" },
