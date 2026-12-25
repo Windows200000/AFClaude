@@ -31,6 +31,7 @@
   --tip-mix: 28%;
   /* motion.ts MS */
   --m-press: 120ms;
+  --m-quick: 160ms;
   --m-move: 200ms;
   --m-soft: 240ms;
   --m-wave: 600ms;
@@ -8831,12 +8832,12 @@ span.pr-chip[data-marked="true"] {
 
 /* a shade under the pointer and under the press */
 @media (hover: hover) {
-  :root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):hover::before {
+  :root:root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):hover::before {
     opacity: 0.25;
   }
 }
 
-:root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):where(:active,[data-pressing])::before {
+:root:root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):where(:active,[data-pressing])::before {
   opacity: 0.55;
 }
 
@@ -8902,7 +8903,7 @@ span.pr-chip[data-marked="true"] {
   animation: none;
 }
 
-:root[data-motion="minimal"] .subtasks li {
+:root:root:root[data-motion="minimal"] .subtasks li:nth-child(n) {
   animation-delay: 0s;
 }
 

@@ -493,6 +493,12 @@ const PLAIN_ANYWAY = new Set([
   "listen", // how far a recording has played
 ]);
 
+test("the style sheet: every duration and keyframe it names is there", async () => {
+  const css = await readFile(new URL("styles.css", src), "utf8");
+  // a custom property that is not there takes the whole transition with it
+  for (const [, name] of css.matchAll(/var\((--m-[a-z]+)\)/g)) assert.ok(css.includes(`${name}:`), name);
+});
+
 test("the style sheet: nothing outside vivid wipes, grows or springs, or minimal says otherwise", async () => {
   const css = (await readFile(new URL("styles.css", src), "utf8")).replaceAll(/\/\*[\s\S]*?\*\//g, "");
   const { cssRules } = await import("./testing/css.ts");
