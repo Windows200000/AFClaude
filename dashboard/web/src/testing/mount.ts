@@ -31,6 +31,8 @@ export function mount(node: unknown) {
     field,
     text: (): string => dom.root.textContent,
     button: (text: string): FakeElement => find("button", (button) => button.textContent === text),
+    /** A block that opens in place, by its name (views/shapes.ts). */
+    block: (name: string): FakeElement => find("button", (button) => button.getAttribute("aria-label") === name),
     alert: (): FakeElement | undefined =>
       dom.root.all().find((element) => element.getAttribute("role") === "alert"),
     /** Fills the named fields of the form that has the first of them, and sends it. */

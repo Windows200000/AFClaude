@@ -2074,14 +2074,51 @@ select {
   max-width: var(--column);
 }
 
-.account-part {
-  padding: 1rem 0;
-  border-top: 1px solid var(--border);
+/* who you are, beside the heading */
+.account-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.account-you {
-  padding-top: 0;
-  border-top: 0;
+/* a tile per thing that keeps the sign-in safe; the open one's form stands under its row */
+.account .account-tiles {
+  grid-auto-flow: row dense;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.account-tiles .age {
+  color: inherit;
+  font-size: inherit;
+}
+
+.account-tiles > .account-tile {
+  min-height: 92px;
+}
+
+/* a missing second step, or the odd last tile, takes the whole row */
+.account-tiles > .account-tile--wide {
+  grid-column: 1 / -1;
+}
+
+.account-panel {
+  --c: var(--accent);
+  grid-column: 1 / -1;
+  padding: 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c) 12%, var(--bg));
+}
+
+.account-panel--ok { --c: var(--status-ok); }
+.account-panel--warn { --c: #f59e0b; }
+
+.account-panel > h2:not(:first-child) {
+  margin-top: 1rem;
+}
+
+.account-zone {
+  margin-top: 1.25rem;
 }
 
 .account h2 {
@@ -2121,7 +2158,6 @@ select {
   border-color: var(--border);
 }
 
-.account-you,
 .account-row,
 .devices li {
   display: flex;

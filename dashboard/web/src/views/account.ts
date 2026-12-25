@@ -1,7 +1,9 @@
-// The account page (design F11): your own sign-in. Linking an outside sign-in comes later in phase
-// 6b. A function of its props; accountPage.ts holds the state and talks to the server.
+// The account page (design F11, 16_pages.md "Account"): your own sign-in. One tile per thing that keeps it
+// safe, green when it is good and amber with its reason when not; a tile opens its form in place, one at a
+// time. Linking an outside sign-in comes later in phase 6b. A function of its props (the open tile is the
+// view's); accountPage.ts holds the state and talks to the server.
 import { kw, say, type Text } from "../glossary.ts";
-import { h, type ComponentChildren } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { AppChange, CodesChange, NewPasswordValues } from "../accountPage.ts";
 import type { PasskeyView } from "../api/types.gen.ts";
@@ -12,6 +14,7 @@ import { AppStep, RecoveryCodes, ZoneSelect } from "./auth.ts";
 import { Button, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, NewPassword,
   Submit, type Failure, type Refused, type Reply } from "./forms.ts";
 import { Age, type Clock } from "./parts.ts";
+import { Block, Blocks, Chip, PageHead, type Tone } from "./shapes.ts";
 import { KindNote, SyncedWarning } from "./passkeys.ts";
 import type { Role } from "./types.ts";
 
@@ -83,11 +86,6 @@ export interface AccountActions {
 
 const ROLE_NAMES: Readonly<Record<Role, string>> = { owner: "Owner", manager: "Manager", editor: "Editor",
   viewer: "Viewer" };
-
-function Part(props: { readonly title: string; readonly tip: Text; readonly children: ComponentChildren }) {
-  return note("section", props.tip, { className: "account-part", "aria-label": props.title },
-    [h("h2", null, props.title), props.children]);
-}
 
 interface Row {
   readonly id: number;
@@ -180,7 +178,58 @@ export function AccountLoading(props: { readonly problem: Failure | Refused | nu
   ]);
 }
 
-export function Account(props: { readonly data: AccountData; readonly actions: AccountActions }) {
+export type AccountTile = "password" | "app" | "codes" | "passkeys" | "devices";
+
+/** As few codes as this and the tile says so. */
+export const FEW_CODES = 3;
+
+interface TileState {
+  readonly id: AccountTile;
+  readonly name: string;
+  /** Green "ok", amber "warn", or neither (only the edge): nothing wrong, nothing there. */
+  readonly tone?: "ok" | "warn";
+  /** The one value, or the reason it is amber. */
+  readonly line: ComponentChildren;
+  readonly tip: Text;
+}
+
+const SIGN: Readonly<Record<"ok" | "warn", { readonly mark: string; readonly word: string }>> = {
+  ok: { mark: "\u2713", word: "good" }, warn: { mark: "!", word: "needs a look" } };
+
+/** The tiles that apply to this account, a missing second step first (16_pages.md "Trouble"). */
+export function accountTiles(data: AccountData, clock: Clock): readonly TileState[] {
+  const waiting = data.passkeys.filter((key) => key.pending_until !== null || key.disabled_at !== null).length;
+  const keys = data.passkeys.length;
+  const bare = data.hasPassword && data.appSince === null;
+  const app: TileState = { id: "app", name: "Second step", ...(data.appSince === null
+    ? (bare ? { tone: "warn" as const, line: "Not set up" } : { line: "None" })
+    : { tone: "ok" as const, line: ["App added ", h(Age, { at: data.appSince, clock }), " ago"] }),
+    tip: say`Keeps others out even with your password: your authenticator app gives the codes for the ${kw("secondStep", "second step")}.` };
+  const tiles: TileState[] = [
+    ...(data.hasPassword ? [{ id: "password" as const, name: "Password", tone: "ok" as const, line: "Set",
+      tip: "What you sign in with. Open it to change it; that signs your other devices out." }] : []),
+    { id: "codes", name: "Recovery codes", tone: data.codesLeft <= FEW_CODES ? "warn" : "ok",
+      line: data.codesLeft === 1 ? "1 code left" : `${data.codesLeft} codes left`,
+      tip: say`Gets you back in without your app: each ${kw("recoveryCode", "recovery code")} works once.` },
+    { id: "passkeys", name: "Passkeys", ...(waiting > 0
+      ? { tone: "warn" as const, line: `${waiting} to look at` }
+      : keys === 0 ? { line: "None" } : { tone: "ok" as const, line: keys === 1 ? "1 passkey" : `${keys} passkeys` }),
+      tip: say`So you never type a password: a ${kw("passkey", "passkey")} on your phone, computer or security key.` },
+    { id: "devices", name: "Devices", tone: "ok", line: `${data.sessions.length} signed in`,
+      tip: "So you can spot a stranger: where you are signed in, and which devices skip the code." },
+  ];
+  // the second step: right after the password, or first and the whole row when it is missing
+  tiles.splice(bare ? 0 : data.hasPassword ? 1 : 0, 0, app);
+  return tiles;
+}
+
+/** The tile whose change is under way or just ended, which is open from the start. */
+const busyTile = (data: AccountData): AccountTile | null =>
+  data.password !== undefined ? "password" : data.app !== undefined ? "app"
+    : data.codes !== undefined ? "codes" : null;
+
+export function Account(props: { readonly data: AccountData; readonly actions: AccountActions;
+  readonly open?: AccountTile }) {
   const { data, actions } = props;
   const clock: Clock = { now: data.now, timeZone: data.timeZone };
   const password = data.password ?? null;
@@ -188,18 +237,10 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
   const busy = data.busy;
   const app = data.app;
   const codes = data.codes;
-  return h("div", { className: "account" }, [
-    // stays in sight wherever on the page the button was
-    h("div", { className: "account-problem" }, h(ErrorText, { of: problem,
-      text: problem === null ? null : failureText(problem, "That didn't work.") })),
-    note("section", "Who is signed in here and what you may do; an owner sets your role.",
-    { className: "account-part account-you" }, [
-      h("strong", null, data.name),
-      h("span", { className: "tag" }, ROLE_NAMES[data.role]),
-      h("span", { className: "spacer" }),
-      h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so nobody else here can act as you.", busy, onClick: actions.signOut }),
-    ]),
-    data.hasPassword ? h(Part, { title: "Password", tip: "What you sign in with. Changing it signs your other devices out.", children: h(Form, {
+  const [open, setOpen] = useState<AccountTile | null>(() => props.open ?? busyTile(data));
+
+  const panel = (id: AccountTile): ComponentChildren => {
+    if (id === "password") return h(Form, {
       answer: password,
       busy,
       label: "Change password",
@@ -215,34 +256,31 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
           : failureText(password, "The current password is wrong.") }),
         password?.kind === "changed" ? h(Done, { text: "Password changed." }) : null,
         h(Submit, { text: "Change password", tip: "Saves the new password; your other devices have to sign in again.", busy }),
-        h("p", { className: "entry-hint" }, "Your other devices have to sign in again."),
       ],
-    }) }) : null,
-    h(Part, { title: "Authenticator app", tip: say`Keeps others out even with your password: the app gives the codes for the ${kw("secondStep", "second step")}.`, children: app?.step === "adding"
+    });
+    if (id === "app") return app?.step === "adding"
       ? h(AppStep, { app: app.app, button: "Use this app", busy, onCode: actions.confirmApp,
         back: { text: "Cancel", onClick: actions.cancelApp },
         ...(app.error === undefined ? {} : { error: app.error }) })
       : h("div", null, [
-        h("div", { className: "account-row" }, [
-          h("span", null, data.appSince === null ? "None" : ["Added ", h(Age, { at: data.appSince, clock }), " ago"]),
-          h(Button, { text: "Replace", tip: "Moves to another app. The old one works until the new one has shown a right code.", busy, onClick: actions.replaceApp }),
-        ]),
+        h("div", { className: "account-row" }, h(Button, { text: data.appSince === null ? "Set up" : "Replace",
+          tip: "Moves to an app you scan now. An old one works until the new one has shown a right code.",
+          quiet: data.appSince !== null, busy, onClick: actions.replaceApp })),
         app?.step === "done" ? h(Done, { text: "New app in use." }) : null,
         app?.step === "failed" ? h(ErrorText, { of: app.error, text: failureText(app.error, "") }) : null,
-      ]) }),
-    h(Part, { title: "Recovery codes", tip: say`Gets you back in without your app: each ${kw("recoveryCode", "recovery code")} works once.`, children: codes?.step === "saving"
+      ]);
+    if (id === "codes") return codes?.step === "saving"
       ? h(RecoveryCodes, { codes: codes.codes, busy, note: "Your old codes work until you press Done.",
         onDone: actions.codesSaved, onCancel: actions.cancelCodes,
         ...(codes.error === undefined ? {} : { error: codes.error }) })
       : h("div", null, [
-        h("div", { className: "account-row" }, [
-          h("span", null, `${data.codesLeft} left`),
-          h(Button, { text: "Make new codes", tip: "Gets you fresh codes; the old ones stop working once you confirm.", busy, onClick: actions.newCodes }),
-        ]),
+        h("div", { className: "account-row" }, h(Button, { text: "Make new codes",
+          tip: "Gets you fresh codes; the old ones stop working once you confirm.", busy,
+          quiet: data.codesLeft > FEW_CODES, onClick: actions.newCodes })),
         codes?.step === "done" ? h(Done, { text: "New codes in use." }) : null,
         codes?.step === "failed" ? h(ErrorText, { of: codes.error, text: failureText(codes.error, "") }) : null,
-      ]) }),
-    h(Part, { title: "Passkeys", tip: say`So you never type a password: a ${kw("passkey", "passkey")} on your phone, computer or security key.`, children: h("div", null, [
+      ]);
+    if (id === "passkeys") return h("div", null, [
       data.passkeys.length === 0 ? note("p", say`Add one with the button below to sign in without typing.`,
         { className: "empty" }, "No passkey yet.")
         : h("ul", { className: "devices" }, data.passkeys.map((passkey) =>
@@ -251,26 +289,60 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         onClick: actions.addPasskey })) : note("p", "This browser can't make one. Another browser or device may be able to.",
         { className: "empty" }, UNSUPPORTED),
       data.canPasskey ? h(KindNote, {}) : null,
-    ]) }),
-    data.synced === undefined ? null : h(SyncedWarning, { warning: data.synced.warning, keep: "Keep it",
-      drop: "Remove it", busy, onKeep: actions.keepPasskey, onDrop: actions.dropPasskey }),
-    h(Part, { title: "Signed in", tip: "So you can spot a stranger: the browsers signed in as you. Sign out any you don't know.", children: h(Devices, {
+    ]);
+    return h(Fragment, null, [
+      note("h2", "So you can spot a stranger: the browsers signed in as you. Sign out any you don't know.", {}, "Signed in"),
+      h(Devices, {
       rows: data.sessions.map((item) => ({ id: item.id, label: item.label,
         detail: item.current ? null : h(Age, { at: item.lastSeen, clock }) })),
       action: "Sign out", all: "Sign out all others", empty: "Nowhere else.", busy,
       row: "A browser signed in as you, with when it was last used.",
       one: "Signs that browser out; it has to sign in again.",
       every: "Signs out everywhere but here.",
-      onRemove: actions.endSession, onRemoveAll: actions.endOtherSessions }) }),
-    h(Part, { title: "Devices that skip the code", tip: "Saves typing: devices not asked for a code at sign-in. They still need the password.", children: h(Devices, {
+      onRemove: actions.endSession, onRemoveAll: actions.endOtherSessions }),
+      note("h2", "Saves typing: devices not asked for a code at sign-in. They still need the password.", {}, "Skip the code"),
+      h(Devices, {
       rows: data.devices.map((item) => ({ id: item.id, label: item.label,
         detail: ["added ", h(Age, { at: item.added, clock }), " ago"] })),
       action: "Forget", all: "Forget all", empty: "Every device is asked for a code.", busy,
       row: "A device that skips the code, with when you allowed it.",
       one: "Asks this device for a code again at its next sign-in.",
       every: "Asks every device for a code again at their next sign-in.",
-      onRemove: actions.forgetDevice, onRemoveAll: actions.forgetAllDevices }) }),
-    h(Part, { title: "Time zone", tip: "So times read right where you are. It changes only how they look, unless you are the first owner.", children: h(ZoneSelect, { label: "Show times in", value: data.timeZone,
-      onChange: actions.timeZone }) }),
+      onRemove: actions.forgetDevice, onRemoveAll: actions.forgetAllDevices }),
+    ]);
+  };
+
+  const tiles = accountTiles(data, clock);
+  // a missing second step takes the whole row; else the odd last one does, so that no hole is left
+  const bare = tiles[0]?.id === "app" && tiles[0].tone === "warn";
+  const wide = (at: number): boolean => bare ? at === 0 || (tiles.length % 2 === 0 && at === tiles.length - 1)
+    : tiles.length % 2 === 1 && at === tiles.length - 1;
+  return h("div", { className: "account" }, [
+    h(PageHead, { title: "Account" }, [
+      note("span", "Who is signed in here and what you may do; an owner sets your role.", { className: "account-who" },
+        [h("strong", null, data.name), h(Chip, { tone: "plain", children: ROLE_NAMES[data.role] })]),
+      h("span", { className: "spacer" }),
+      h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so nobody else here can act as you.", busy, onClick: actions.signOut }),
+    ]),
+    // stays in sight wherever on the page the button was
+    h("div", { className: "account-problem" }, h(ErrorText, { of: problem,
+      text: problem === null ? null : failureText(problem, "That didn't work.") })),
+    h(Blocks, { kind: "pairs", choice: true, className: "account-tiles" }, tiles.flatMap((tile, at) => [
+      h(Block, { key: tile.id, project: null, name: tile.name, tip: tile.tip, line: tile.line,
+        ...(tile.tone === undefined ? {} : { tone: tile.tone as Tone }),
+        look: open !== null && open !== tile.id ? "unchosen" : tile.tone === undefined && open !== tile.id ? "drained" : "full",
+        // the word of the state, never the colour alone
+        ...(tile.tone === undefined ? {} : { status: h("span", { role: "img", "aria-label": SIGN[tile.tone].word },
+          SIGN[tile.tone].mark) }),
+        className: wide(at) ? "account-tile account-tile--wide" : "account-tile",
+        open: open === tile.id, onOpen: () => setOpen(open === tile.id ? null : tile.id) }),
+      open !== tile.id ? null : h("section", { key: `${tile.id} open`, "aria-label": tile.name,
+        className: `account-panel account-panel--${tile.tone ?? "plain"}` }, panel(tile.id)),
+    ])),
+    data.synced === undefined ? null : h(SyncedWarning, { warning: data.synced.warning, keep: "Keep it",
+      drop: "Remove it", busy, onKeep: actions.keepPasskey, onDrop: actions.dropPasskey }),
+    note("section", "So times read right where you are. It changes only how they look, unless you are the first owner.",
+      { className: "account-zone", "aria-label": "Time zone" },
+      h(ZoneSelect, { label: "Show times in", value: data.timeZone, onChange: actions.timeZone })),
   ]);
 }
