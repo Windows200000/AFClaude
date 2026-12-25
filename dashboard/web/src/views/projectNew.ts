@@ -5,6 +5,7 @@ import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { note } from "./explain.ts";
 import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
+import { hasChoice, PlaceChoice, type Place, type Places } from "./places.ts";
 import type { LinkProps } from "./projects.ts";
 import type { NewProject, Schedule } from "./projectTypes.ts";
 
@@ -15,19 +16,24 @@ const KINDS = [
     tip: "For checks and chores. You choose its steps and whether it starts by itself." },
 ] as const;
 
-export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void }) {
+export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void;
+  /** Given where the reader may choose where its chats run. */
+  readonly places?: Places | undefined }) {
   const [name, setName] = useState("");
   const [about, setAbout] = useState("");
   const [background, setBackground] = useState(false);
   const [steps, setSteps] = useState<readonly string[]>([]);
   const [schedule, setSchedule] = useState<Schedule | null>(null);
   const ready = name.trim() !== "";
+  const places = props.places !== undefined && hasChoice(props.places) ? props.places : undefined;
+  const [place, setPlace] = useState<Place | null>(null);
   return h("form", {
     className: "pj-new-form",
     onSubmit: (event: Event) => {
       event.preventDefault();
       if (ready) props.onCreate({ name: name.trim(), about: about.trim(), background,
-        ...(background ? { steps, schedule } : {}) });
+        ...(background ? { steps, schedule } : {}),
+        ...(places === undefined ? {} : { place: place ?? places.usual }) });
     },
   }, [
     h(Tooltip, { text: "Back to all projects, without creating one.", control: true, className: "pj-back",
@@ -52,6 +58,10 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
           onClick: () => setBackground(kind.background) }, [
           h("strong", null, kind.label), h("span", null, kind.says),
         ]) }))),
+    places === undefined ? null : h("div", { key: "where", className: "pj-where" }, [
+      note("h2", "The server itself, or a space only this project has.", {}, "Where its chats run"),
+      h(PlaceChoice, { value: place ?? places.usual, onChoose: setPlace }),
+    ]),
     !background ? null : h("div", { key: "flow", className: "pj-flow" }, [
       note("h2", "When it starts, and what it does each time.", {}, "When it runs"),
       h(WhenItRuns, { value: schedule, onChange: setSchedule }),

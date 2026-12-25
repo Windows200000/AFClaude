@@ -76,7 +76,9 @@ export function peopleSample(state: PeopleDemoState, now: string, projects: read
     : state === "invited" ? { change: { kind: "invite", name: "Jo", owner: false, grants: [grant(0, "viewer")] },
       state: "done", secret: secretFor("invite", now) }
     : null;
-  return { load: "ok", job, you: "you", people: state === "alone" ? [you] : team, invites, computers, projects,
+  return { load: "ok", job, you: "you", people: state === "alone" ? [you] : team, invites, computers,
+    places: { offered: "both", usual: "server" },
+    projects: projects.map((project, at) => at === 1 ? { ...project, place: "own" as const } : project),
     address: "https://afclaude.example.com" };
 }
 

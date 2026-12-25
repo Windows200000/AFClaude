@@ -60,6 +60,7 @@ export function useProjectsPreview() {
         background: project.background === null ? null : { ...project.background,
           last: { at: data.now, ok: true, text: "Ran at your press: all steps done." } } })), RUN_MS);
     },
+    setPlace: (id, place) => set(id, (project) => ({ ...project, place })),
     setSchedule: (id, schedule) => set(id, (project) => ({ ...project, background: project.background === null
       ? null : { ...project.background, schedule, nextAt: nextNight(data.now, schedule) } })),
     setSteps: (id, steps) => set(id, (project) => ({ ...project,
@@ -70,6 +71,7 @@ export function useProjectsPreview() {
       const id = `new-${data.projects.length}`;
       const project: ProjectInfo = {
         id, name: made.name, about: made.about, color: "#7c8894", current: false, threads: [], canWrite: true,
+        ...(made.place === undefined ? {} : { place: made.place }),
         activity: "idle", paused: false, builtIn: false, phases: [], decisions: 0, highlighted: false, lately: [], goals: [], reports: [], suggestions: [],
         background: made.background ? { steps: made.steps?.length ? made.steps : ["Planned after your first message"],
           schedule: made.schedule ?? null, last: null, nextAt: nextNight(data.now, made.schedule ?? null),

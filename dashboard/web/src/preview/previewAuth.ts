@@ -12,6 +12,7 @@ import { SessionScreen, StepUpLayer, useSession } from "../app.ts";
 import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
+import { PlacesSetup } from "../views/placesSetup.ts";
 import { WhatsNext, type WhatsNextProps } from "../views/whatsNext.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";
@@ -177,6 +178,7 @@ export function SetupDemo(props: { readonly answer: Answer;
   /** Where the things offered at the end lead. */
   readonly next: WhatsNextProps }) {
   const [next, setNext] = useState(props.answer === "next");
+  const [asked, setAsked] = useState(false);
   const name = props.answer === "reset" ? { name: "sam", reset: true } : { reset: false };
   const offer: SetupState = { step: "offer", ...name };
   const account: SetupState = { step: "account", ...name, passkey: true };
@@ -198,6 +200,7 @@ export function SetupDemo(props: { readonly answer: Answer;
   if (next) {
     return h(WhatsNext, props.next);
   }
+  if (asked) return h(PlacesSetup, { onDone: () => setNext(true) });
   return h(Setup, {
     state,
     onAccount: () => setState(props.answer === "away" && state.step === "account"
@@ -210,7 +213,8 @@ export function SetupDemo(props: { readonly answer: Answer;
     onStartOver: () => setState(offer),
     onSignOut: () => setState(offer),
     // the real dashboard asks for a sign-in in between
-    onDone: () => setNext(true),
+    // only the first owner is asked; a reset link just leads in
+    onDone: () => props.answer === "reset" ? setNext(true) : setAsked(true),
   });
 }
 

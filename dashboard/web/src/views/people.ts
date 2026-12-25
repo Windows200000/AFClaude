@@ -12,7 +12,8 @@ import { themed, type Clock } from "./parts.ts";
 import { Chip, PageHead } from "./shapes.ts";
 import { describe, grantBlock, isComputer, lacking, offered, ownerBlock, readerOf, removeBlock, ROLE_LETTER, ROLE_MEANS,
   ROLE_WORDS, roleIn, STEERS, steers, visiblePeople, visibleProjects, waiting, type Change, type Grant, type Invite,
-  type Member, type PeopleProject, type PeopleState, type ProjectRole, type Secret } from "./peopleModel.ts";
+  type Member, type PeopleProject, type PeopleState, type ProjectRole, type Secret, intoServerBy, movable, onServer, projectName, STEERS_OWN } from "./peopleModel.ts";
+import { intoServer, listed, PLACE_MEANS } from "./places.ts";
 
 /** The one change under way or just made. */
 export interface Job {
@@ -174,6 +175,11 @@ function toggle(ctx: Ctx, id: string, spot: string): void {
   ctx.show(shown ? null : { id, spot });
 }
 
+/** Said before somebody gets a way into the server through a project's chats (D-455). */
+const IntoServer = (props: { readonly who: readonly string[]; readonly projects: string }) =>
+  note("p", PLACE_MEANS.server, { className: "pl-warn pl-into", role: "alert" },
+    intoServer(props.who, `Chats of ${props.projects} run on the server itself, so what is written there can reach everything on it.`));
+
 /** The question before a change, or what became of one. */
 function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: string }) {
   const { ctx, id, spot } = props;
@@ -182,12 +188,21 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: s
   if (asking !== null && toldAt(asking, id, spot)) {
     const { says, go } = describe(data, asking);
     const warn = (asking.kind === "grant" && steers(asking.to)) || (asking.kind === "owner" && asking.to);
+    const into = intoServerBy(data, asking);
+    const names = into === null ? "" : listed(into.projects.map((project) => projectName(data, project)));
+    const move = into !== null && asking.kind === "grant" && movable(data, into.projects);
     return h("div", { key: "ask", className: "pl-ask", "data-part": "" }, [
       // one sentence where the change hands out steering
-      warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" }, STEERS)
-        : h("p", { className: "pl-strong" }, says),
+      into !== null ? h(IntoServer, { who: [into.name], projects: names })
+        : warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
+          asking.kind === "grant" && !onServer(data, asking.project) ? STEERS_OWN : STEERS)
+          : h("p", { className: "pl-strong" }, says),
       h("div", { className: "pl-buttons" }, [
-        h(Press, { label: go, quiet: false, tip: `${says} Checks that it is you, then makes the change.`,
+        !move ? null : h(Press, { label: `${go}, and give ${names} its own space`, quiet: false,
+          tip: `${says} ${PLACE_MEANS.own} Checks that it is you, then makes both changes.`,
+          onPress: () => { ask(null); actions.act({ ...asking, ownSpace: true }); } }),
+        h(Press, { label: into === null ? go : `${go} anyway`, quiet: move,
+          tip: `${says} Checks that it is you, then makes the change.`,
           onPress: () => { ask(null); actions.act(asking); } }),
         h(Press, { label: "Keep as it is", tip: "Closes this and changes nothing.", onPress: () => ask(null) }),
       ]),
@@ -400,6 +415,10 @@ function InviteForm(props: { readonly ctx: Ctx }) {
     return role === undefined ? [] : [{ project: project.id, role, group: null }];
   });
   const ready = name.trim() !== "";
+  const invite = { kind: "invite", name: name.trim(), owner, grants } as const;
+  const into = intoServerBy(data, { ...invite, name: name.trim() === "" ? "This person" : name.trim() });
+  const intoNames = into === null ? "" : listed(into.projects.map((project) => projectName(data, project)));
+  const move = into !== null && movable(data, into.projects);
   const patches: ComponentChildren[] = [];
   if (!owner) {
     for (const project of data.projects) {
@@ -432,12 +451,19 @@ function InviteForm(props: { readonly ctx: Ctx }) {
       ]),
     ]),
     owner ? null : h("div", { className: "pl-patches" }, patches),
-    owner || grants.some((grant) => steers(grant.role))
-      ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" }, STEERS)
-      : null,
-    h("div", { className: "pl-buttons" }, h(Press, { label: "Make the link", quiet: false, busy: !ready,
-      tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
-      onPress: () => actions.act({ kind: "invite", name: name.trim(), owner, grants }) })),
+    into !== null ? h(IntoServer, { who: [into.name], projects: intoNames })
+      : owner || grants.some((grant) => steers(grant.role))
+        ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
+          owner || grants.some((grant) => steers(grant.role) && onServer(data, grant.project)) ? STEERS : STEERS_OWN)
+        : null,
+    h("div", { className: "pl-buttons" }, [
+      !move ? null : h(Press, { label: `Make the link, and give ${intoNames} its own space`, quiet: false, busy: !ready,
+        tip: ready ? `${PLACE_MEANS.own} Checks that it is you, then shows the link once.` : "Give a name first.",
+        onPress: () => actions.act({ ...invite, ownSpace: true }) }),
+      h(Press, { label: into === null ? "Make the link" : "Make the link anyway", quiet: move, busy: !ready,
+        tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
+        onPress: () => actions.act(invite) }),
+    ]),
   ]);
 }
 

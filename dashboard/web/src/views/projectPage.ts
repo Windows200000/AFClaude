@@ -14,6 +14,7 @@ import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts"
 import { PhaseTile, Subtasks } from "./overview.ts";
 import { Age, Field, themed, WhenText, type Clock } from "./parts.ts";
 import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
+import { hasChoice, intoServer, PLACE_MEANS, PlaceChoice, placeOf } from "./places.ts";
 import { Editable } from "./projectEdit.ts";
 import { standing, workingLine } from "./projectParts.ts";
 import { mayManage, scheduleWords, type Background, type ProjectInfo, type ProjectsActions, type ProjectsData,
@@ -291,6 +292,36 @@ function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
   ]);
 }
 
+/** Where the project's chats run; a move to the server that hands somebody a way into it is asked first. */
+function Where(props: PageProps) {
+  const { project, data, actions } = props;
+  const [asking, setAsking] = useState(false);
+  const newcomers = project.newcomers ?? [];
+  const place = placeOf(data.places, project.place);
+  const press = (label: string, tip: string, quiet: boolean, onPress: () => void) => h(Tooltip, { text: tip,
+    control: true, children: h("button", { type: "button", className: quiet ? "button button--quiet" : "button",
+      onClick: onPress }, label) });
+  return h("div", { className: "pp-where" }, [
+    note("h3", "The server itself, or a space only this project has.", {}, "Where its chats run"),
+    h(PlaceChoice, { value: place, onChoose: (next) => {
+      if (next === "server" && newcomers.length > 0) return setAsking(true);
+      setAsking(false);
+      actions.setPlace(project.id, next);
+    } }),
+    !asking || place === "server" ? null : h("div", { className: "pp-into" }, [
+      note("p", PLACE_MEANS.server, { className: "pl-warn pl-into", role: "alert" }, intoServer(newcomers,
+        `On the server, what they write to ${project.name}'s chats can reach everything on it.`)),
+      h("div", { className: "pl-buttons" }, [
+        press("Keep its own space", "Changes nothing.", false, () => setAsking(false)),
+        press("Move it to the server anyway", PLACE_MEANS.server, true, () => {
+          setAsking(false);
+          actions.setPlace(project.id, "server");
+        }),
+      ]),
+    ]),
+  ]);
+}
+
 /** The last line: what rarely changes, opened in place. */
 function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   const { project, data, actions, page } = props;
@@ -299,8 +330,11 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
   const manage = mayManage(data, project);
   const fixed = !manage || project.builtIn;
   const flow = manage && project.background !== null ? project.background : null;
-  const line = !manage ? "Purpose and colour"
-    : flow === null ? "Name, purpose, colour, people" : "When it runs, steps, name, colour, people";
+  // only owners say where chats run: a move to the server hands out a way into it; AFClaude's own stays there
+  const places = data.role === "owner" && manage && !project.builtIn && hasChoice(data.places);
+  const line = !manage ? "Purpose and colour" : `${
+    flow === null ? "Name, purpose, colour, people" : "When it runs, steps, name, colour, people"}${
+    places ? ", where chats run" : ""}`;
   const link = (to: "colors" | "people", label: string, tip: string): ComponentChildren => h(Tooltip, {
     text: tip, control: true, children: h("a", { className: "button button--quiet", ...page(to) }, label),
   });
@@ -326,6 +360,7 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
           multiline: true, tip: "The goal AFClaude works towards. A change is told to Claude once.",
           button: "Edit", placeholder: "What is it for?", onSave: (about) => actions.describe(project.id, about),
         }),
+      places ? h(Where, { key: "where", project, data, actions }) : null,
       flow === null ? null : h(WhenItRuns, { key: "when", value: flow.schedule,
         onChange: (schedule) => actions.setSchedule(project.id, schedule) }),
       flow === null ? null : h(StepsEditor, { key: "steps", steps: flow.steps, keep: 1,

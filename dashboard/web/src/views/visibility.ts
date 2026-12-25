@@ -38,7 +38,11 @@ const OWN_FOLDER = need([{ key: "claude_config_mode", is: "separate" }], "claude
 const PROVIDER = need([{ key: "auth_oidc_enabled", is: true }], "auth_oidc_enabled",
   "Sign-in with your provider is off: it is switched on at the server.");
 
+const BOTH_PLACES = need([{ key: "chat_places", is: "both" }], "chat_places",
+  "There is nothing to choose with one place set up: choose “Both” under “Where chats may run”.");
+
 export const CONDITIONS: Readonly<Record<string, readonly Need[]>> = {
+  chat_place_default: [BOTH_PLACES],
   reserve_threshold: [FORECAST],
   pacing_session_cap: [FORECAST],
   pacing_idle_min: [WAITS],
