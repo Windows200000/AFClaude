@@ -4512,7 +4512,7 @@ def _decision_view(d: Mapping[str, Any]) -> dict[str, Any]:
             "keywords": d["effective_keywords"],
             "topics": d["topics"], "links": [store.link_text(x) for x in d["links"]], "body": d["body"],
             "confirmed_at": d.get("confirmed_at"), "confirmed_by": d.get("confirmed_by"),
-            "version": d["version"]}
+            "firmness": d.get("firmness"), "version": d["version"]}
 
 
 def _decision_row(conn: sqlite3.Connection, decision: Any) -> store.Row:
@@ -4849,6 +4849,55 @@ def _settle(conn: sqlite3.Connection, ctx: Ctx, c: Mapping[str, Any], keep: str,
     return {"newer": newer, "older": older, "kept": keep, "resolution": res}
 
 
+def _open_conflict(conn: sqlite3.Connection, decision: Any, other: Any) -> store.Row:
+    a, b = store.decision_id(decision), store.decision_id(other)
+    c = next((x for x in store.decision_conflicts(conn, [a])
+              if {x["newer"], x["older"]} == {a, b} and not x["resolved_at"]), None)
+    if c is None:
+        raise store.NotFound(f"no open conflict between {a} and {b}")
+    return c
+
+
+def _answer_evidence(conn: sqlite3.Connection, ctx: Ctx, c: Mapping[str, Any], text: str, session: Any,
+                     ref: str | None) -> owner_words.Evidence | None:
+    """The owner's typed answer to the conflict's question, quoted whole: evidence however short it is
+    ("older"). Only in the session it was delivered to. None: the usual lookup decides."""
+    sid = ctx.session or store._text(session, "session")
+    if not sid:
+        return None
+    for s in store.session_family(conn, sid):
+        for m in owner_words.inbox_messages(conn, s):
+            row = conn.execute("SELECT question_id FROM inbox_messages WHERE id = ?",
+                               (int(m.ref.split(":")[1]),)).fetchone()
+            if (row[0] == c["question_id"] and (ref is None or ref == m.ref)
+                    and owner_words.normalise(text) == owner_words.normalise(m.text)):
+                return m
+    return None
+
+
+@action("decision.ask", "decision")
+def decision_ask(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any, note: Any = None) -> Result:
+    """Ask the owner again about an open conflict whose question was answered without settling it (D-588):
+    the same two entries, what they answered, and `note` (what was unclear)."""
+    c = _open_conflict(conn, decision, other)
+    q = None if c["question_id"] is None else store.get_task(conn, c["question_id"])
+    if q is not None and q["status"] not in ("done", "cancelled"):
+        raise store.InvalidTransition(f"question #{q['id']} about these two is still open")
+    newer, older = _decision_row(conn, c["newer"]), _decision_row(conn, c["older"])
+    title, text, choices = decisions.conflict_text(dict(newer), dict(older))
+    more = [f'You answered before: "{q["answer"]}"'] if q is not None and q["answer"] else []
+    why = store._text(note, "note")
+    if why:
+        more.append(why)
+    if more:
+        text = "\n".join([*more, "", text])
+    asked = store.ask_question(conn, text, _question_project(conn, newer if newer["project_id"] is not None
+                                                           else older), ctx.session, title, choices)
+    store.set_decision_conflict_question(conn, c["newer"], c["older"], int(asked["id"]))
+    out = {"newer": c["newer"], "older": c["older"], "question_id": int(asked["id"])}
+    return Result(out, c["newer"], {"question_id": c["question_id"]}, out)
+
+
 @action("decision.resolve", "decision")
 def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any, keep: Any, words: Any = None,
                      ref: Any = None, session: Any = None) -> Result:
@@ -4856,10 +4905,7 @@ def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: A
     or "both" with `words` saying how they go together. An autonomous session only with the owner's own words
     (D-104, D-588)."""
     a, b = store.decision_id(decision), store.decision_id(other)
-    c = next((x for x in store.decision_conflicts(conn, [a])
-              if {x["newer"], x["older"]} == {a, b} and not x["resolved_at"]), None)
-    if c is None:
-        raise store.NotFound(f"no open conflict between {a} and {b}")
+    c = _open_conflict(conn, a, b)
     text = store._text(words, "words")
     both = str(keep).strip().lower() == "both"
     kept = None if both else store.decision_id(keep)
@@ -4871,8 +4917,9 @@ def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: A
     if decision_autonomous(conn, ctx):
         if not text:
             raise Forbidden("decision.resolve by an autonomous AFClaude session needs the owner's words")
-        ev = _owner_evidence(conn, ctx, "decision.resolve", [text], session, ref,
-                             since=store.parse_iso(c["opened_at"]))
+        ev = (_answer_evidence(conn, ctx, c, text, session, store._text(ref, "from"))
+              or _owner_evidence(conn, ctx, "decision.resolve", [text], session, ref,
+                                 since=store.parse_iso(c["opened_at"])))
     out = _settle(conn, ctx, c, "both" if both else "newer" if kept == c["newer"] else "older", text, None)
     if ev is not None:
         out["evidence"] = ev.ref
@@ -5091,16 +5138,19 @@ def _decision_rerender(cur: Mapping[str, Any], **changes: Any) -> dict[str, Any]
 
 
 @action("decision.edit", "decision", extra=DECISION_EDIT_FIELDS + ("slug",))
-def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, **fields: Any) -> Result:
+def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, maybe: Any = None,
+                  **fields: Any) -> Result:
     """Overwrite fields of a native decision (D-158: the old text is in the audit row): title, date, status,
     summary, words, source, scope, interpretation, slug (None clears an optional field; title can't be
-    empty). An owner's decision can't be edited by an autonomous session (D-104), and nobody edits its
+    empty); maybe: mark it a maybe (True) or firm (False), never touching the words. An owner's decision can't be edited by an autonomous session (D-104), and nobody edits its
     words or summary (a rewording is a proposal, D-285); the state changes through decision.confirm /
     expire / delete."""
     cur = _decision_row(conn, decision)
     _check_version(cur, version, f"decision {cur['id']}")
     _decision_owner_guard(conn, ctx, cur, "edit")
-    if not fields:
+    if maybe not in (None, True, False):
+        raise ValueError("maybe must be true or false")
+    if not fields and maybe is None:
         raise ValueError("decision.edit: nothing to change")
     changes: dict[str, Any] = {}
     for k, v in fields.items():
@@ -5115,7 +5165,9 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
                          "delete + add")
     new = _decision_rerender(cur, **{k: v for k, v in changes.items() if k in DECISION_EDIT_FIELDS})
     new.update({k: v for k, v in changes.items() if k == "slug"})
-    if all(cur[k] == new[k] for k in changes):
+    if maybe is not None:
+        changes["firmness"] = new["firmness"] = "maybe" if maybe else None
+    if all(cur.get(k) == new[k] for k in changes):
         return Result(_decision_view(cur), cur["id"], None, None, changed=False)
     after = store.update_decision_entry(conn, cur["id"], new, ctx.actor)
     qid = _reword_decision_question(conn, after)
@@ -5395,8 +5447,8 @@ def question_answer(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, answer: An
     m = _answer_message(conn, ctx, t, answer, origin)
     for c in store.decision_conflicts(conn):
         if c["question_id"] == t["id"] and not c["resolved_at"]:
-            keep = "both" if option is None else ("newer", "older")[option]
-            _settle(conn, ctx, c, keep, after["answer"], t["id"])
+            if option is not None:      # only a click settles it at once (D-588); typed words are read by the
+                _settle(conn, ctx, c, ("newer", "older")[option], None, t["id"])      # task-manager first
     return Result({**after, "inbox": m["id"]}, task_id, t, after)
 
 

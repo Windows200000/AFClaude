@@ -6034,6 +6034,11 @@ def add_decision_conflict(conn: sqlite3.Connection, newer: str, older: str, ques
                  "VALUES (?, ?, ?, ?, ?)", (newer, older, question_id, now_iso(), by))
 
 
+def set_decision_conflict_question(conn: sqlite3.Connection, newer: str, older: str, question_id: int) -> None:
+    conn.execute("UPDATE decision_conflicts SET question_id = ? WHERE newer = ? AND older = ?",
+                 (question_id, newer, older))
+
+
 def resolve_decision_conflict(conn: sqlite3.Connection, newer: str, older: str, resolution: str) -> None:
     conn.execute("UPDATE decision_conflicts SET resolved_at = ?, resolution = ? WHERE newer = ? AND older = ?",
                  (now_iso(), resolution, newer, older))
@@ -6066,7 +6071,7 @@ def decision_marks(d: Mapping[str, Any]) -> list[str]:
         if c["resolved_at"]:
             out.append(f"conflict with {other} settled: {c['resolution']}")
         else:
-            out.append(f"OPEN CONFLICT with {other}: neither holds until the owner answers"
+            out.append(f"OPEN CONFLICT with {other}: neither holds until the owner's word settles it"
                        + (f" (question #{c['question_id']})" if c["question_id"] else "")
                        + "; work on this point waits")
     return out
@@ -6389,7 +6394,7 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     cur = get_decision_entry(conn, decision)
     if cur is None:
         raise NotFound(f"no decision {decision}")
-    cols = [k for k in fields if k in DECISION_FIELDS or k == "slug"]
+    cols = [k for k in fields if k in DECISION_FIELDS or k in ("slug", "firmness")]
     sets = ", ".join(f"{k} = ?" for k in cols)
     extra = ", body_sha256 = ?" if "body" in cols else ""
     args: list[Any] = [fields[k] for k in cols]

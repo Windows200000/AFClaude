@@ -140,6 +140,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
     tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
+    tasks.py decision ask ID ID2 [--note T]   ask again about one the answer didn't settle
     tasks.py decision uncovered --since "YYYY-MM-DD [HH:MM]"   owner messages with parts no entry quotes
     tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]   mark such a part (D-588)
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
@@ -1044,10 +1045,15 @@ def decision_write(conn, args):
         if args.json:
             return dump(r)
         return print(f"{r['newer']} / {r['older']} settled: {r['resolution']}")
+    elif dc == "ask":
+        r = act(conn, "decision.ask", decision=args.id, other=args.other, note=args.note)
+        if args.json:
+            return dump(r)
+        return print(f"asked again about {r['newer']} / {r['older']}: question #{r['question_id']}")
     elif dc == "edit":
         fields = {k: getattr(args, k) for k in ("title", "date", "status", "summary", "words", "source", "scope",
                                                 "interpretation", "slug") if getattr(args, k) is not None}
-        r = act(conn, "decision.edit", decision=args.id, version=args.version, **fields)
+        r = act(conn, "decision.edit", decision=args.id, version=args.version, maybe=args.maybe, **fields)
     elif dc == "expire":
         r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version)
     elif dc == "delete":
@@ -1127,7 +1133,7 @@ def run_decision(conn, args):
             return dump(r)
         return print(f"{r['ref']}: {', '.join(r['marked'])} marked "
                      + (f"as stored in {r['decision']}" if r["decision"] else f"as nothing to store: {r['nothing']}"))
-    if dc in ("edit", "expire", "delete", "confirm", "resolve", "link", "topics"):
+    if dc in ("edit", "expire", "delete", "confirm", "resolve", "ask", "link", "topics"):
         return decision_write(conn, args)
     hits = store.find_decision_entries(conn, args.keywords, None if args.all else decisions.CURRENT)
     shown = hits if args.limit == 0 else hits[:args.limit]
@@ -2108,6 +2114,11 @@ def parser():
     q.add_argument("--keep", required=True, help="the id that holds, or both")
     q.add_argument("--words", help="the owner's words (required for both, and for an autonomous session)")
     q.add_argument("--from", dest="ref", metavar="inbox:N|chat:SESSION:UUID")
+    q = dcs.add_parser("ask", parents=[js], help="ask the owner again about a conflict still open after their "
+                       "answer (audited)")
+    q.add_argument("id", metavar="ID")
+    q.add_argument("other", metavar="ID2")
+    q.add_argument("--note", help="what is still unclear, shown in the question")
     q = dcs.add_parser("uncovered", parents=[js], help="owner messages with parts no entry quotes (Berlin time)")
     q.add_argument("--since", required=True, metavar="YYYY-MM-DD[ HH:MM]")
     q.add_argument("--until", metavar="YYYY-MM-DD[ HH:MM]")
@@ -2131,6 +2142,9 @@ def parser():
     for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--version", type=int, help="the version you read (refuse if it changed)")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--maybe", dest="maybe", action="store_const", const=True, help="the owner was not sure")
+    g.add_argument("--firm", dest="maybe", action="store_const", const=False, help="settled")
     q = dcs.add_parser("expire", parents=[js], help="an expired one-off leaves the list for the change history")
     q.add_argument("id")
     q.add_argument("--reason", help="added to 'expired' in the audit row")

@@ -264,6 +264,13 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
     if q is None:
         return f"answer to your question #{qid}"
     about = f"answer to your question #{qid} {one_line(q['title'])}"
+    open_c = next((c for c in store.decision_conflicts(conn) if c["question_id"] == qid and not c["resolved_at"]), None)
+    if open_c is not None and m.get("origin") != "option":
+        a, b = open_c["newer"], open_c["older"]
+        about += (f" (typed, so the conflict between {a} (newer) and {b} (older) is STILL OPEN: if their words "
+                  f"settle it, python3 tasks.py decision resolve {a} {b} --keep {a}|{b}|both --words \"their exact "
+                  f"words\" --from inbox:{m['id']}; if unclear or they ask something back, answer them and "
+                  f"python3 tasks.py decision ask {a} {b} --note \"what is open\")")
     if q.get("decision_id") and q.get("answer"):
         about += f" (the owner chose: {q['answer']})"
     elif m.get("origin") == "option":       # the text is one of the question's own options: say so

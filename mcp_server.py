@@ -736,7 +736,7 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
       "decisions when they aren't judged yet: repeat with judged={id: fits|refines|replaces[:quote]|conflicts}, or "
       "none_touch=why plus shown=[ids]. resolve (id, other, keep = id or both, words = the owner's): settle an open "
       "conflict.")
-async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve"],
+async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "ask"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,
                              title: Optional[str] = None, topics: Optional[list[str]] = None,
@@ -745,7 +745,8 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
                              supersedes: Optional[list[str]] = None, ref: Optional[str] = None,
                              judged: Optional[dict[str, str]] = None, none_touch: Optional[str] = None,
                              shown: Optional[list[str]] = None, maybe: Optional[bool] = None,
-                             other: Optional[str] = None, keep: Optional[str] = None) -> str:
+                             other: Optional[str] = None, keep: Optional[str] = None,
+                             note: Optional[str] = None) -> str:
     conn = db()
     try:
         judging: dict[str, Any] = {"judged": judged, "none_touch": none_touch, "shown": shown, "maybe": maybe}
@@ -753,6 +754,10 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not id or not other or not keep:
                 raise ValueError("resolve needs id, other and keep")
             return out(act(conn, "decision.resolve", decision=id, other=other, keep=keep, words=words, ref=ref))
+        if action == "ask":
+            if not id or not other:
+                raise ValueError("ask needs id and other")
+            return out(act(conn, "decision.ask", decision=id, other=other, note=note))
         if action == "propose":
             if not title:
                 raise ValueError("propose needs title")

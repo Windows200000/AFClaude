@@ -401,21 +401,33 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
 
 
 def _whose(d: dict[str, Any]) -> list[str]:
-    out = [f"{d['id']} ({d.get('date') or 'no date'}): {d['title']}"
-           + (" [a maybe]" if d.get("firmness") == "maybe" else "")]
+    out = [f"\"{d['title']}\"" + (" [a maybe]" if d.get("firmness") == "maybe" else "")]
     out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
                else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
                                                                            else "."))
+    out.append(f"({d['id']})")
     return out
 
 
+def _from(d: dict[str, Any], with_time: bool) -> str:
+    """"from 25.12." (with the time when both are of one day) of an entry's date."""
+    day = str(d.get("date") or "")
+    m = re.match(r"\d{4}-(\d\d)-(\d\d)(?:[ T](\d\d:\d\d))?", day)
+    if m is None:
+        return "with no date"
+    return f"from {m[2]}.{m[1]}." + (f" {m[3]}" if with_time and m[3] else "")
+
+
 def conflict_text(new: dict[str, Any], old: dict[str, Any]) -> tuple[str, str, list[str]]:
-    """(title, text, choices) of the question about two entries that contradict each other (D-263)."""
-    title = f"Which holds: {new['id']} or {old['id']}?"
-    lines = ["Two decisions contradict each other. Neither is followed until you answer.", "", "The newer one:",
-             *_whose(new), "", "The older one:", *_whose(old), "",
-             "Pick the one that holds (the other one is removed), or write how both go together."]
-    return title, "\n".join(lines), [f"{new['id']} holds (the newer one)", f"{old['id']} holds (the older one)"]
+    """(title, text, choices) of the question about two entries that contradict each other (D-263): plain
+    words, the ids only small in the text."""
+    same = str(new.get("date"))[:10] == str(old.get("date"))[:10]
+    title = "Two decisions contradict each other: which one holds?"
+    lines = ["Two decisions contradict each other. Neither is followed until this is settled.", "",
+             f"The newer one, {_from(new, same)}:", *_whose(new), "",
+             f"The older one, {_from(old, same)}:", *_whose(old), "",
+             "Pick the one that holds (the other one is removed), or write how it should be."]
+    return title, "\n".join(lines), [f"The newer one, {_from(new, same)}", f"The older one, {_from(old, same)}"]
 
 
 # ---------------------------------------------------------------- the seeding (Q2)

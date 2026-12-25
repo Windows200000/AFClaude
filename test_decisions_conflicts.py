@@ -20,6 +20,7 @@ import decision_near
 import decisions as dec
 import host
 import identity_hook
+import inbox
 import store
 import tasks
 from testenv import SID
@@ -143,13 +144,51 @@ class Conflicts(Env):
         self.assertEqual(store.decision_open_conflicts(self.get("D-001")), [])
         self.assertNotIn("CONFLICT", "\n".join(dec.tldr_lines(self.conn)))
 
-    def test_the_answer_says_how_both_go_together(self):
+    def test_a_typed_answer_leaves_it_open_and_resolve_settles_it_with_those_words(self):
+        for keep, words, gone in (("newer", "older", "D-001"), ("older", "the older one", "D-002"),
+                                  ("both", "green in the list, red on the page", None)):
+            with self.subTest(keep):
+                self.setUp()
+                qid = self.open_conflict()
+                r = self.do("question.answer", task_id=qid, answer=words, actor="owner")
+                for did in ("D-001", "D-002"):
+                    self.assertTrue(store.decision_open_conflicts(self.get(did)), did)
+                self.assertIn("OPEN CONFLICT", "\n".join(dec.tldr_lines(self.conn)))
+                m = dict(self.conn.execute("SELECT * FROM inbox_messages WHERE id = ?", (r["inbox"],)).fetchone())
+                about = inbox.question_about(self.conn, m)
+                self.assertIn("STILL OPEN", about)
+                self.assertIn(f"decision resolve D-002 D-001 --keep D-002|D-001|both", about)
+                self.assertIn(f"--from inbox:{r['inbox']}", about)
+                pick = {"newer": "D-002", "older": "D-001", "both": "both"}[keep]
+                self.do("decision.resolve", decision="D-001", other="D-002", keep=pick, words=words, **MCP)
+                for did in ("D-001", "D-002"):
+                    if did == gone:
+                        self.assertIsNone(self.get(did))
+                    else:
+                        self.assertEqual(store.decision_open_conflicts(self.get(did)), [])
+
+    def test_an_answered_question_can_be_asked_again(self):
         qid = self.open_conflict()
-        self.do("question.answer", task_id=qid, answer="green in the list, red on the page")
-        for did in ("D-001", "D-002"):
-            d = self.get(did)
-            self.assertEqual((d["state"], store.decision_open_conflicts(d)), ("active", []))
-            self.assertIn("red on the page", "\n".join(store.decision_marks(d)))
+        with self.assertRaisesRegex(store.InvalidTransition, "still open"):
+            self.do("decision.ask", decision="D-001", other="D-002", **MCP)
+        self.do("question.answer", task_id=qid, answer="what do you mean?")
+        r = self.do("decision.ask", decision="D-001", other="D-002", note="I mean the button on the list", **MCP)
+        q = store.get_task(self.conn, r["question_id"])
+        self.assertIn("what do you mean?", q["blocked_question"])
+        self.assertIn("button on the list", q["blocked_question"])
+        self.do("question.answer", task_id=q["id"], option=0)
+        self.assertEqual((self.get("D-001"), store.decision_open_conflicts(self.get("D-002"))), (None, []))
+
+    def test_the_question_is_in_plain_words(self):
+        qid = self.open_conflict()
+        q = store.get_task(self.conn, qid)
+        self.assertNotRegex(q["title"] + " ".join(q["options"]), r"[DM]-\d")
+        self.assertRegex(q["options"][0], r"^The newer one, from \d\d\.\d\d\. \d\d:\d\d$")
+        self.assertIn("(D-002)", q["blocked_question"])
+        self.assertIn("write how it should be", q["blocked_question"])
+        self.assertEqual(dec.conflict_text({"id": "D-002", "title": "b", "author": "owner", "date": "2026-12-25 10:00"},
+                                           {"id": "D-001", "title": "a", "author": "owner", "date": "2026-12-07 10:00"}
+                                           )[2], ["The newer one, from 25.12.", "The older one, from 07.12."])
 
     def test_resolve_and_delete_close_the_question(self):
         qid = self.open_conflict()
@@ -206,6 +245,18 @@ class Conflicts(Env):
 
 
 class Maybe(Env):
+    def test_an_existing_entry_is_marked_and_unmarked_and_the_words_stay(self):
+        self.add()
+        self.do("decision.edit", decision="D-001", maybe=True)
+        d = self.get("D-001")
+        self.assertEqual((d["firmness"], d["words"]), ("maybe", OLD))
+        self.assertIn("[maybe]", "\n".join(dec.tldr_lines(self.conn)))
+        self.assertIn("maybe", [(a["after"] or {}).get("firmness") for a in store.audit_log(self.conn, 10)])
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.edit", decision="D-001", maybe=False, **MCP)     # an owner's entry (D-104)
+        self.do("decision.edit", decision="D-001", maybe=False)
+        self.assertIsNone(self.get("D-001")["firmness"])
+
     def test_a_hedged_quote_asks_and_the_maybe_is_shown(self):
         with self.assertRaises(dec.Unjudged) as cm:
             self.add(words="maybe make the export button green")
@@ -297,6 +348,14 @@ class Cli(Env):
         self.assertIn("OPEN CONFLICT with D-001", out)
         self.assertIn("(OPEN CONFLICT with D-001", self.cli("show", "D-002")[1])
         self.assertIn("[OPEN CONFLICT with D-002]", self.cli("tldr")[1])
+        qid = store.decision_conflicts(self.conn)[0]["question_id"]
+        self.assertEqual(self.cli("ask", "D-001", "D-002")[0], 1)
+        self.do("question.answer", task_id=qid, answer="what do you mean?")
+        code, out, _ = self.cli("ask", "D-001", "D-002", "--note", "the list button")
+        self.assertEqual(code, 0)
+        self.assertIn("asked again", out)
+        self.assertEqual(self.cli("edit", "D-001", "--maybe")[0], 0)
+        self.assertIn("[maybe]", self.cli("tldr")[1])
         code, out, _ = self.cli("resolve", "D-001", "D-002", "--keep", "D-002")
         self.assertEqual((code, self.get("D-001")), (0, None))
 
@@ -361,6 +420,9 @@ class Mcp(Env):
         self.assertTrue(json.loads(out)["proposed"], out)
         self.assertEqual(len(store.list_decision_entries(self.conn)), 1)
 
+    def add_answer(self, qid, text):
+        self.do("question.answer", task_id=qid, answer=text)
+
     def test_record_refusal_conflict_and_marks(self):
         import asyncio
         import mcp_server as ms
@@ -374,6 +436,10 @@ class Mcp(Env):
                 call("propose", **kw)
             r = call("propose", judged={"D-001": "conflicts"}, **kw)
             self.assertIn("D-001", r["conflict_questions"])
+            qid = store.decision_conflicts(self.conn)[0]["question_id"]
+            self.add_answer(qid, "older")
+            self.assertIn("OPEN CONFLICT", call("show", id="D-001")["title"])
+            self.assertTrue(call("ask", id="D-001", other="D-002")["question_id"])
             shown = call("show", id="D-001")
             self.assertIn("[maybe] [OPEN CONFLICT with D-002]", shown["title"])
             self.assertEqual(len(shown["marks"]), 2)
