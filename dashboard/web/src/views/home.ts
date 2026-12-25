@@ -3,6 +3,7 @@
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
+import { note, tip } from "./explain.ts";
 import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
@@ -38,7 +39,9 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
     ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
-  return h("article", themed("project", project), [
+  return note("article", tip(`Everything about ${project.name}: its message box and its conversations.`,
+    project.canWrite ? "Write in the box; the newest conversation comes first below it."
+      : "You can read it here; writing is for those who run the project."), themed("project", project), [
     h("header", { className: "item-head" }, [
       h("h3", null, h(Tooltip, {
         short: `Project ${project.name}, colour ${colorName(project.color)}.`,
@@ -91,7 +94,9 @@ function Projects(props: { readonly data: HomeData; readonly actions: HomeAction
       tip: "Your projects. Write to one in its box.",
       verbose: "Write to a project in its box: a question is answered right away, the rest waits for its next run.",
     }),
-    data.projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
+    data.projects.length === 0 ? note("p", tip("There is no project here yet.",
+      "Once AFClaude works on one, it gets its own block with a message box."), { className: "empty" },
+    "No projects yet.") : null,
     ...data.projects.map((project) => h(ProjectBlock, { key: project.id, project, data, clock, actions })),
   ]);
 }
@@ -114,7 +119,9 @@ function Past(props: { readonly data: HomeData }) {
     })),
     h("ul", null, data.past.map((item) => {
       const project = projectOf(data, item.project);
-      return h("li", { key: item.id, ...themed("past-item", project) }, [
+      return note("li", tip("Settled: what it was about and how it ended.",
+        "Kept so that you can look it up. Nothing here is waiting for anyone."),
+      { key: item.id, ...themed("past-item", project) }, [
         h(ProjectTag, { project }),
         h("span", { className: "past-text" }, item.text),
         h("span", { className: "past-outcome" }, item.outcome),
@@ -128,7 +135,8 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   const { data, actions } = props;
   if (data.load === "loading") {
     return h("div", { className: "home-state", "aria-busy": "true" }, [
-      h("p", { className: "empty" }, "Loading…"),
+      note("p", tip("The page is fetching its data.", "It shows nothing until that is here."),
+        { className: "empty" }, "Loading…"),
     ]);
   }
   if (data.load === "unreachable") {
@@ -138,7 +146,8 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
         verbose: "The server that AFClaude runs on did not answer. It may be restarting, or your connection is down.",
         children: h("strong", null, "Can't reach AFClaude"),
       }),
-      h("p", null, "Nothing on this page could be loaded."),
+      note("p", tip("What that means for this page.", "Nothing old is shown as if it were current."), {},
+        "Nothing on this page could be loaded."),
       h(Tooltip, {
         short: "Load the page's data again.",
         verbose: "Asks the server once more. Nothing else changes.",
@@ -151,7 +160,8 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   return h("div", { className: "home" }, [
     h("div", { className: "home-top" }, [
       ...data.problems.filter((problem) => problem.kind === "login").map((problem) =>
-        h("div", { key: problem.kind, className: "problem", role: "alert" }, [
+        note("div", tip("Why nothing is running.", "It stays here until the sign-in works again."),
+          { key: problem.kind, className: "problem", role: "alert" }, [
           h(Tooltip, {
             short: "AFClaude can't use Claude right now.",
             verbose: "The sign-in of the Claude app on the server ran out. Until it is renewed there, no work starts.",
@@ -164,7 +174,8 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
       // the bar and the tile already say "Paused": a box only when AFClaude stopped itself, with why
       data.paused === null || !data.paused.byError
         ? null
-        : h("div", { className: "stopped" }, [
+        : note("div", tip("Why AFClaude stopped itself, and when.",
+          "Fix the cause, then press the button at the top to let it work again."), { className: "stopped" }, [
           h(Tooltip, {
             short: "AFClaude paused itself.",
             verbose: "Something went wrong, so it starts nothing new until you resume it with the button at the top.",

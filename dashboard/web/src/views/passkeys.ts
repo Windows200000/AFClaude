@@ -2,6 +2,7 @@
 import { h } from "preact";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { note, tip } from "./explain.ts";
 import { Button } from "./forms.ts";
 
 /** Before a passkey is made: which kind each place gives (D-159). Shown everywhere, not only on phones: at a
@@ -21,10 +22,10 @@ export function KindNote() {
 export function SyncedWarning(props: { readonly warning: string; readonly keep: string; readonly drop: string;
   readonly busy?: boolean | undefined; readonly onKeep: () => void; readonly onDrop: () => void }) {
   return h(Dialog, { title: "This passkey can be copied", onClose: props.onDrop, children: [
-    h("p", null, props.warning),
+    note("p", tip("Why this needs your yes.", "Read it before you choose below."), {}, props.warning),
     h("div", { className: "actions" }, [
-      h(Button, { text: props.keep, quiet: false, busy: props.busy, onClick: props.onKeep }),
-      h(Button, { text: props.drop, busy: props.busy, onClick: props.onDrop }),
+      h(Button, { text: props.keep, tip: tip("Use this passkey as it is.", "You have read what it means."), quiet: false, busy: props.busy, onClick: props.onKeep }),
+      h(Button, { text: props.drop, tip: tip("Do not use this passkey.", "Nothing is kept."), busy: props.busy, onClick: props.onDrop }),
     ]),
   ] });
 }

@@ -2,6 +2,7 @@
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
 import type { MotionSetting } from "../motion.ts";
+import { note, tip } from "./explain.ts";
 
 const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; readonly help: string }[] = [
   { id: "on", label: "On", help: "Movement, and now and then a splash of a project's colour." },
@@ -13,7 +14,7 @@ const CHOICES: readonly { readonly id: MotionSetting; readonly label: string; re
 export function MotionSettingChoice(props: { readonly value: MotionSetting;
   readonly onChange: (next: MotionSetting) => void }) {
   return h("fieldset", { className: "motion-setting" },
-    h("legend", null, "Animations"),
+    note("legend", tip("How much the dashboard moves.", "This browser remembers the choice."), {}, "Animations"),
     CHOICES.map((choice) => h(Tooltip, { key: choice.id, control: true, short: choice.help,
       verbose: `${choice.help} If your phone or computer is set to reduce motion, nothing moves either way.`,
       children: h("label", { className: "motion-choice" },

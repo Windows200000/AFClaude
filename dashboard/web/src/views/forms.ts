@@ -3,6 +3,8 @@
 // kept nowhere else.
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Tooltip } from "../components/tooltip.ts";
+import { around, note, tip, type Tip } from "./explain.ts";
 
 /** The password rule the server enforces (dashboard/auth/passwords.py). */
 export const MIN_PASSWORD = 12;
@@ -58,8 +60,10 @@ export function ErrorText(props: { readonly text: string | null; readonly of?: o
   if (of !== seen.current.of) seen.current = { of, count: seen.current.count + 1 };
   if (props.text === null) return null;
   const calm = of !== null && "calm" in of;
-  return h("p", { key: seen.current.count, className: calm ? "form-note" : "form-error",
-    role: calm ? "status" : "alert" }, props.text);
+  return around(tip(calm ? "What happened with your last step." : "Why your last step did not work.",
+    "It goes away with your next try."),
+  h("p", { className: calm ? "form-note" : "form-error", role: calm ? "status" : "alert" }, props.text),
+  seen.current.count);
 }
 
 export type FormValues = (name: string) => string;
@@ -118,12 +122,14 @@ export interface InputProps {
   readonly value?: string;
   readonly readOnly?: boolean;
   readonly hint?: string;
+  /** What to type here (D-458). */
+  readonly tip: Tip;
 }
 
 export function Input(props: InputProps) {
   const id = useId();
   const hintId = `${id}-hint`;
-  return h("div", { className: "entry" }, [
+  return note("div", props.tip, { className: "entry" }, [
     h("label", { for: id }, props.label),
     h("input", {
       id,
@@ -157,9 +163,11 @@ export function NewPassword(props: { readonly label: string }) {
   const [shown, setShown] = useState(false);
   return h("div", { className: "new-password" }, [
     h(Input, { label: props.label, name: "password", type: shown ? "text" : "password", autocomplete: "new-password",
-      minlength: MIN_PASSWORD, maxlength: MAX_PASSWORD_INPUT, hint: `At least ${MIN_PASSWORD} characters` }),
-    h("button", { type: "button", className: "link-button", "aria-pressed": shown ? "true" : "false",
-      onClick: () => setShown(!shown) }, "Show password"),
+      minlength: MIN_PASSWORD, maxlength: MAX_PASSWORD_INPUT, hint: `At least ${MIN_PASSWORD} characters`,
+      tip: tip("The password you choose.", "A long one you use nowhere else. A password manager can make it.") }),
+    h(Tooltip, { ...tip("Show what you typed.", "Press again to hide it."), control: true,
+      children: h("button", { type: "button", className: "link-button", "aria-pressed": shown ? "true" : "false",
+        onClick: () => setShown(!shown) }, "Show password") }),
   ]);
 }
 
@@ -171,33 +179,35 @@ export const RECOVERY_CODE_PATTERN = "(?:[\\- ]*[A-Za-z0-7]){16}[\\- ]*";
 
 export function CodeInput() {
   return h(Input, { label: "6-digit code", name: "code", autocomplete: "one-time-code", inputmode: "numeric",
-    pattern: APP_CODE_PATTERN, maxlength: MAX_CODE });
+    pattern: APP_CODE_PATTERN, maxlength: MAX_CODE,
+    tip: tip("The code your authenticator app shows now.", "It changes every half minute.") });
 }
 
 export function RecoveryInput() {
   return h(Input, { label: "Recovery code", name: "code", autocomplete: "off", pattern: RECOVERY_CODE_PATTERN,
-    maxlength: MAX_CODE });
+    maxlength: MAX_CODE, tip: tip("One of the codes you saved.", "Each works once, when you don't have your app.") });
 }
 
-export function Check(props: { readonly name: string; readonly label: string;
+export function Check(props: { readonly name: string; readonly label: string; readonly tip: Tip;
   readonly onChange?: (checked: boolean) => void }) {
-  return h("label", { className: "check" }, [
-    h("input", {
-      type: "checkbox",
-      name: props.name,
-      onChange: (event: Event) => {
-        if (event.target instanceof HTMLInputElement) props.onChange?.(event.target.checked);
-      },
-    }),
-    h("span", null, props.label),
-  ]);
+  return h(Tooltip, { ...props.tip, control: true, className: "tip-button", children: h("label",
+    { className: "check" }, [
+      h("input", {
+        type: "checkbox",
+        name: props.name,
+        onChange: (event: Event) => {
+          if (event.target instanceof HTMLInputElement) props.onChange?.(event.target.checked);
+        },
+      }),
+      h("span", null, props.label),
+    ]) });
 }
 
 /** A button that waits while something is being sent. It stays focusable (`disabled` would drop the
  * keyboard focus to the page) and does nothing meanwhile. */
 export function Button(props: { readonly text: string; readonly onClick: () => void; readonly busy?: boolean | undefined;
-  readonly quiet?: boolean; readonly label?: string }) {
-  return h("button", {
+  readonly quiet?: boolean; readonly label?: string; readonly tip: Tip }) {
+  return h(Tooltip, { ...props.tip, control: true, className: "tip-button", children: h("button", {
     type: "button",
     className: props.quiet === false ? "button" : "button button--quiet",
     "aria-label": props.label,
@@ -205,10 +215,10 @@ export function Button(props: { readonly text: string; readonly onClick: () => v
     onClick: () => {
       if (props.busy !== true) props.onClick();
     },
-  }, props.text);
+  }, props.text) });
 }
 
-export function Submit(props: { readonly text: string; readonly busy?: boolean | undefined }) {
-  return h("button", { type: "submit", className: "button",
-    "aria-disabled": props.busy === true ? "true" : undefined }, props.text);
+export function Submit(props: { readonly text: string; readonly busy?: boolean | undefined; readonly tip: Tip }) {
+  return h(Tooltip, { ...props.tip, control: true, className: "tip-button", children: h("button",
+    { type: "submit", className: "button", "aria-disabled": props.busy === true ? "true" : undefined }, props.text) });
 }

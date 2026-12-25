@@ -5,6 +5,8 @@ import type { FactorPair, FactorValues, StepUpView } from "../auth/stepup.ts";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { Dialog } from "../components/dialog.ts";
 import { providerRefusal } from "../session.ts";
+import { Tooltip } from "../components/tooltip.ts";
+import { note, tip } from "./explain.ts";
 import { Button, CodeInput, ErrorText, failureText, Form, Input, MAX_PASSWORD_INPUT, RecoveryInput,
   Submit } from "./forms.ts";
 
@@ -18,6 +20,8 @@ export interface StepUpActions {
   readonly fullPage: () => void;
   readonly cancel: () => void;
 }
+
+const WHAT_NOW = tip("Where the check stands, and what to do.", "Nothing changes until it has worked.");
 
 function pairName(pair: FactorPair): string {
   if (pair.kind === null) return "password and passkey";
@@ -38,16 +42,17 @@ function Factors(props: { readonly view: StepUpView; readonly name: string; read
       children: [
         h("input", { type: "text", name: "username", autocomplete: "username", defaultValue: props.name,
           readOnly: true, className: "unseen", tabIndex: -1, "aria-hidden": "true" }),
-        pair.password ? h(Input, { key: "password", label: "Password", name: "current", type: "password",
+        pair.password ? h(Input, { key: "password", label: "Password", tip: tip("Your password.", "One of the two checks."), name: "current", type: "password",
           autocomplete: "current-password", maxlength: MAX_PASSWORD_INPUT }) : null,
         pair.kind === "totp" ? h(CodeInput, { key: "app" }) : null,
         pair.kind === "recovery_code" ? h(RecoveryInput, { key: "recovery" }) : null,
-        h(Submit, { key: "send", text: pair.passkey ? "Confirm with passkey" : "Confirm", busy: view.busy }),
+        h(Submit, { key: "send", text: pair.passkey ? "Confirm with passkey" : "Confirm", tip: tip("Send both checks.", "The change goes on once they are right."), busy: view.busy }),
       ],
     }),
     view.pairs.length < 2 ? null : h("p", { className: "auth-links" }, view.pairs.map((other, at) =>
-      at === view.pair ? null : h("button", { key: at, type: "button", className: "link-button",
-        onClick: () => actions.choosePair(at) }, `Use ${pairName(other)}`))),
+      at === view.pair ? null : h(Tooltip, { key: at, ...tip("Check it is you another way.", "Any of these is enough."),
+        control: true, children: h("button", { type: "button", className: "link-button",
+          onClick: () => actions.choosePair(at) }, `Use ${pairName(other)}`) }))),
   ]);
 }
 
@@ -59,15 +64,15 @@ function Provider(props: { readonly view: StepUpView; readonly actions: StepUpAc
   const open = state === "idle" ? `Confirm with ${label}` : state === "waiting" ? "Open the window again"
     : "Try again";
   return h("div", { className: "stepup-way" }, [
-    state === "waiting" ? h("p", { role: "status" }, "Finish signing in in the other window.") : null,
-    state === "silent" ? h("p", { className: "form-error", role: "alert" },
+    state === "waiting" ? note("p", WHAT_NOW, { role: "status" }, "Finish signing in in the other window.") : null,
+    state === "silent" ? note("p", WHAT_NOW, { className: "form-error", role: "alert" },
       "Nothing came back from the sign-in window. If you closed it, try again.") : null,
-    state === "blocked" ? h("p", { className: "form-error", role: "alert" },
+    state === "blocked" ? note("p", WHAT_NOW, { className: "form-error", role: "alert" },
       "Your browser blocked the sign-in window.") : null,
-    h(Button, { text: open, quiet: state === "waiting", busy: view.busy, onClick: actions.provider }),
+    h(Button, { text: open, tip: tip("Check it is you through that service.", "A small window opens for it."), quiet: state === "waiting", busy: view.busy, onClick: actions.provider }),
     state === "blocked" ? h(Fragment, null, [
-      h(Button, { text: "Sign in on this page instead", busy: view.busy, onClick: actions.fullPage }),
-      h("p", { className: "entry-hint" }, "You leave this page. Make the change again afterwards."),
+      h(Button, { text: "Sign in on this page instead", tip: tip("Do it without a second window.", "You come back here afterwards."), busy: view.busy, onClick: actions.fullPage }),
+      note("p", WHAT_NOW, { className: "entry-hint" }, "You leave this page. Make the change again afterwards."),
     ]) : null,
   ]);
 }
@@ -78,19 +83,20 @@ export function StepUpDialog(props: { readonly view: StepUpView; readonly name: 
   const none = !view.passkey && view.pairs.length === 0 && view.provider === null;
   const error = view.error;
   return h(Dialog, { title: "Confirm it's you", onClose: actions.cancel, children: [
-    h("p", null, "This change needs a fresh check that it's you."),
-    none && !view.unsupported ? h("p", { role: "alert", className: "form-error" },
+    note("p", tip("Why you are asked again.", "Changes to your sign-in need a recent check."), {},
+      "This change needs a fresh check that it's you."),
+    none && !view.unsupported ? note("p", WHAT_NOW, { role: "alert", className: "form-error" },
       "There's no way to confirm it's you right now. Ask an owner. If that's you, reset your sign-in on the server.")
       : null,
-    view.unsupported ? h("p", { className: "empty" }, UNSUPPORTED) : null,
+    view.unsupported ? note("p", WHAT_NOW, { className: "empty" }, UNSUPPORTED) : null,
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't match. Try again.") }),
-    view.asking ? h("p", { role: "status" }, "Waiting for your passkey…") : null,
-    view.passkey ? h("div", { className: "stepup-way" }, h(Button, { text: "Use a passkey", quiet: false,
+    view.asking ? note("p", WHAT_NOW, { role: "status" }, "Waiting for your passkey…") : null,
+    view.passkey ? h("div", { className: "stepup-way" }, h(Button, { text: "Use a passkey", tip: tip("Check it is you with a passkey.", "Your browser asks for it."), quiet: false,
       busy: view.busy, onClick: actions.passkey })) : null,
     h(Factors, { view, name, actions }),
     h(Provider, { view, actions }),
-    h("p", { className: "auth-links" }, h("button", { type: "button", className: "link-button",
-      onClick: actions.cancel }, "Cancel")),
+    h("p", { className: "auth-links" }, h(Tooltip, { ...tip("Close this.", "The change is not made."), control: true,
+      children: h("button", { type: "button", className: "link-button", onClick: actions.cancel }, "Cancel") })),
   ] });
 }
 
@@ -102,9 +108,11 @@ export function StepUpDone(props: { readonly error: string; readonly heard: bool
     : "Close this window and try again.")
     : why === null ? "Go back and tap the action again." : "Go back and try the action again.";
   return h("div", { className: "auth" }, [
-    h("h1", null, why === null ? "Confirmed" : "Not confirmed"),
-    why === null ? null : h("p", { className: "form-error", role: "alert" }, why),
-    h("p", { role: "status" }, heard === null ? "One moment…" : next),
-    heard === false ? h("p", null, h("a", { href: "/" }, "Back to AFClaude")) : null,
+    note("h1", tip("Whether the check worked.", "This window belongs to the sign-in service."), {},
+      why === null ? "Confirmed" : "Not confirmed"),
+    why === null ? null : note("p", WHAT_NOW, { className: "form-error", role: "alert" }, why),
+    note("p", WHAT_NOW, { role: "status" }, heard === null ? "One moment…" : next),
+    heard === false ? h("p", null, h(Tooltip, { ...tip("Open the dashboard.", "Your change still has to be made."),
+      control: true, children: h("a", { href: "/" }, "Back to AFClaude") })) : null,
   ]);
 }

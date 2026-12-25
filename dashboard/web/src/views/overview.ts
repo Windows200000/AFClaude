@@ -3,6 +3,7 @@
 import { h } from "preact";
 import { useId, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { note, tip } from "./explain.ts";
 import { formatEta } from "../format.ts";
 import { Heading, ProjectTag, themed } from "./parts.ts";
 import { UsageTiles } from "./tiles.ts";
@@ -116,7 +117,8 @@ function Phases(props: { readonly data: HomeData }) {
         }),
         h("ol", null, lineup.map((item, index) => {
           const project = projectOf(props.data, item.project);
-          return h("li", { key: index, ...themed("lineup-item", project) }, [
+          return note("li", tip(`Number ${index + 1} of what comes next.`, "The list is worked through from the top."),
+            { key: index, ...themed("lineup-item", project) }, [
             h("span", { className: "lineup-position" }, String(index + 1)),
             h("span", { className: "lineup-name" }, [
               h(Tooltip, {

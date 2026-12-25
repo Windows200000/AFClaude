@@ -4,6 +4,7 @@
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { messageTip, note, threadTip, tip } from "./explain.ts";
 import { formatAge } from "../format.ts";
 import { Age, Field, themed, ProjectTag, WhenText, type Clock } from "./parts.ts";
 import { saying, type Message, type Project, type Thread } from "./types.ts";
@@ -53,14 +54,15 @@ function MessageState(props: { readonly message: Message; readonly clock: Clock 
 }
 
 export function Bubbles(props: { readonly messages: readonly Message[]; readonly clock: Clock;
-  readonly onRetry?: () => void }) {
+  readonly onRetry?: () => void; readonly canWrite?: boolean }) {
   const unanswered = firstUnanswered(props.messages);
   return h("div", { className: "bubbles" }, props.messages.map((message, index) => {
     const open = message.from === "you" && index >= unanswered;
     // one kept for the next run still waits for the task-manager, so it is yellow like the others (D-378)
     let className = `bubble bubble--${message.from}`;
     if (open) className += message.failed === true ? " bubble--failed" : " bubble--waiting";
-    return h("div", { key: index, className }, [
+    return note("div", messageTip(props.messages, index, props.clock, props.canWrite !== false),
+    { key: index, className }, [
       message.text === "" ? null : h("p", null, message.text),
       message.files === undefined ? null
         : h("ul", { className: "bubble-files", "aria-label": "Files" },
@@ -98,9 +100,7 @@ export function isQueued(thread: Thread): boolean {
  * field. What was typed is the caller's, so that closing a list loses nothing. */
 function FollowUp(props: { readonly about: string; readonly open: boolean; readonly text: string;
   readonly files: readonly File[]; readonly onChange: (open: boolean, text: string, files?: readonly File[]) => void;
-  readonly onSend: (text: string, files: readonly File[]) => void;
-  /** No explanation: in a list that scrolls, which would cut it off. */
-  readonly plain?: boolean }) {
+  readonly onSend: (text: string, files: readonly File[]) => void }) {
   const root = useRef<HTMLDivElement | null>(null);
   const pressed = useRef(false);
   useLayoutEffect(() => {
@@ -117,7 +117,7 @@ function FollowUp(props: { readonly about: string; readonly open: boolean; reado
     },
   }, "Follow up");
   return h("div", { ref: root, className: "follow-up" }, [
-    props.plain === true ? button : h(Tooltip, {
+    h(Tooltip, {
       short: "Add to this message.",
       verbose: "Opens a box to add something before the reply is here.",
       control: true,
@@ -127,6 +127,7 @@ function FollowUp(props: { readonly about: string; readonly open: boolean; reado
       ? h(Field, {
         placeholder: "Follow up",
         label: `Follow up on: ${props.about}`,
+        tip: tip("Something to add to this message.", "It goes along with it to AFClaude."),
         button: "Send",
         value: props.text,
         onValue: (text) => props.onChange(true, text),
@@ -220,15 +221,15 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
       ? h("ul", { id, className: "queued-list", tabIndex: 0, "aria-label": "Waiting for the next run" },
         props.threads.map((thread) => {
           const draft = drafts[thread.id] ?? NO_DRAFT;
-          return h("li", { key: thread.id }, [
-            ...thread.messages.map((message, index) => h("div", { key: index, className: "queued-line" }, [
+          return note("li", tip("A conversation that waits for the next run.",
+            "It is picked up when work on this project next starts. You can still add to it."), { key: thread.id }, [
+            ...thread.messages.map((message, index) => note("div", messageTip(thread.messages, index, props.clock, true),
+              { key: index, className: "queued-line" }, [
               h("span", { className: "queued-text" }, saying(message)),
-              // plain text: the list scrolls, which would cut an explanation off
               h("span", { className: "age" }, message.sorting === true ? "Sending…"
                 : formatAge(message.at, props.clock.now)),
             ])),
             h(FollowUp, {
-              plain: true,
               about: saying(thread.messages[0]),
               open: draft.open,
               text: draft.text,
@@ -315,7 +316,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     });
   }
   // in the inbox it stands on its own, so it carries its project's colour and line itself
-  return h("article", props.showProject === true ? themed(className, project) : { className }, [
+  return note("article", threadTip(thread, clock), props.showProject === true ? themed(className, project)
+    : { className }, [
     props.showProject === true || answered
       ? h("header", { className: "item-head" }, [
         props.showProject === true ? h(ProjectTag, { project }) : null,
@@ -334,11 +336,13 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
           : null,
       ])
       : null,
-    h(Bubbles, { messages: thread.messages, clock, onRetry: () => actions.retry(project.id, thread.id) }),
+    h(Bubbles, { messages: thread.messages, clock, canWrite: project.canWrite,
+      onRetry: () => actions.retry(project.id, thread.id) }),
     // an answered message keeps its own reply field (D-324); anything new goes into the project's one box (D-444)
     project.canWrite && answered
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
+        tip: tip("Write on in this conversation.", "For something new use the project's own box above."),
         button: "Send",
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
@@ -354,7 +358,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
       })
       : null,
-  ]);
+  ], true);
 }
 
 function formatShort(at: string, clock: Clock): string {

@@ -1,0 +1,174 @@
+// Everything on screen explains itself (D-458): walks the rendered pages and fails on a text or a control
+// that sits in no explanation, so that new things can't be added without one.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { h, type VNode } from "preact";
+import render from "preact-render-to-string";
+import { PreviewApp } from "../preview/previewApp.ts";
+import { sample, SCENARIOS } from "../preview/samples.ts";
+import { sampleAccount } from "../preview/previewAuth.ts";
+import type { StepUpView } from "../auth/stepup.ts";
+import type { FakeElement } from "../testing/dom.ts";
+import { mount } from "../testing/mount.ts";
+import { Account, AccountLoading, type AccountActions } from "./account.ts";
+import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
+import { messageTip, threadTip } from "./explain.ts";
+import { Queued } from "./messages.ts";
+import { StepUpDialog, StepUpDone, type StepUpActions } from "./stepUp.ts";
+import type { Message } from "./types.ts";
+
+interface Node {
+  readonly tag: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly children: (Node | string)[];
+}
+
+const VOID = new Set(["input", "br", "hr", "img", "meta", "link"]);
+
+/** A tree of render-to-string's own, well-formed output. */
+function parse(html: string): Node {
+  const root: Node = { tag: "root", attributes: {}, children: [] };
+  const open = [root];
+  for (const [token, close, tag, attributes] of html.matchAll(/<(\/?)([a-zA-Z0-9]+)((?:[^>"]|"[^"]*")*)>|[^<]+/g)) {
+    if (tag === undefined) open.at(-1)?.children.push(token);
+    else if (close === "/") open.pop();
+    else {
+      const found: Record<string, string> = {};
+      for (const [, name, value] of (attributes ?? "").matchAll(/([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:="([^"]*)")?/g)) {
+        found[name ?? ""] = value ?? "";
+      }
+      const node: Node = { tag, attributes: found, children: [] };
+      open.at(-1)?.children.push(node);
+      if (!VOID.has(tag) && attributes?.endsWith("/") !== true) open.push(node);
+    }
+  }
+  return root;
+}
+
+const classes = (node: Node): string[] => (node.attributes["class"] ?? "").split(" ");
+const explains = (node: Node): boolean =>
+  classes(node).includes("tooltip") || classes(node).includes("tooltip--content");
+const CONTROLS = ["button", "a", "input", "select", "textarea", "summary", "img"];
+const all = (node: Node): Node[] =>
+  node.children.flatMap((child) => (typeof child === "string" ? [] : [child, ...all(child)]));
+
+/** Left out on purpose: what a screen reader alone gets or is told to skip (icons, arrows, the colour
+ * stripes), the explanations themselves, the choices inside a list box, and the project colours page, which
+ * is being rebuilt. */
+const skipped = (node: Node): boolean => node.attributes["role"] === "tooltip" || "hidden" in node.attributes
+  || node.attributes["aria-hidden"] === "true" || node.tag === "option"
+  || classes(node).some((name) => name === "unseen" || name === "project-setting");
+
+function unexplained(node: Node, inside: Node | null = null): string[] {
+  const own = explains(node) ? node : inside;
+  const found: string[] = [];
+  if (CONTROLS.includes(node.tag)) {
+    // its own explanation, not only that of a whole block around it
+    const near = own !== null && all(own).filter((other) => CONTROLS.includes(other.tag)
+      && !skipped(other)).length <= 1;
+    if (!near && !all(node).some(explains)) found.push(`${node.tag}.${node.attributes["class"] ?? ""}`);
+  }
+  for (const child of node.children) {
+    if (typeof child === "string") {
+      if (own === null && child.trim() !== "") found.push(`text "${child.trim()}" in ${node.tag}`);
+    } else if (!skipped(child)) found.push(...unexplained(child, own));
+  }
+  return found;
+}
+
+const nothing = (): void => {};
+const actions = <T>(): T => new Proxy({}, { get: () => nothing }) as T;
+const check = (name: string, node: unknown): void => {
+  assert.deepEqual(unexplained(parse(render(node as VNode))), [], name);
+};
+
+test("the check sees what has no explanation", () => {
+  assert.deepEqual(unexplained(parse('<div><p>Hi</p><button>Go</button></div>')),
+    ['text "Hi" in p', "button.", 'text "Go" in button']);
+  assert.deepEqual(unexplained(parse('<div class="tooltip--content"><button>a</button><button>b</button></div>')),
+    ["button.", "button."], "a block's explanation is not a button's");
+});
+
+test("every page of the preview explains everything on it", () => {
+  for (const scenario of SCENARIOS.map((item) => item.id)) {
+    for (const path of ["/", "/login", "/setup", "/account", "/settings", "/queue", "/nope"]) {
+      const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
+      check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));
+    }
+  }
+});
+
+test("the other sign-in, setup, account and confirm screens explain everything too", () => {
+  const app = { qr: "data:image/svg+xml,x", secret: "ABCD" };
+  const states: SetupState[] = [{ step: "checking" }, { step: "checking", error: { kind: "away" } },
+    { step: "dead" }, { step: "dead", expired: true }, { step: "closed", link: true }, { step: "no_link" },
+    { step: "signed_in" }, { step: "offer", reset: false }, { step: "account", reset: true, passkey: true },
+    { step: "app", app, warning: "It can be copied." }, { step: "done" }, { step: "done", unsure: true },
+    { step: "codes", codes: ["AAAA"] }];
+  for (const state of states) {
+    check(`setup ${state.step}`, h(Setup, { state, onAccount: nothing, onPasskey: nothing, onChoose: nothing,
+      onCode: nothing, onRetry: nothing, onStartOver: nothing, onSignOut: nothing, onDone: nothing }));
+  }
+  for (const second_factors of [["totp", "recovery_code"], []] as const) {
+    check("second step", h(SecondStep, { second_factors, remember_days: 30, error: { kind: "wrong" },
+      onCode: nothing, onPasskey: nothing, onStartOver: nothing }));
+  }
+  check("no access", h(NoAccess, { onSignOut: nothing }));
+  check("time zone", h(TimeZonePopup, { browser: "UTC", current: "Europe/Berlin", movesRunHours: true,
+    onSave: nothing, onKeep: nothing }));
+  check("loading account", h(AccountLoading, { problem: null, busy: true, onRetry: nothing, onSignOut: nothing }));
+  const data = sampleAccount("owner", sample("typical").now, "Europe/Berlin");
+  for (const more of [{}, { app: { step: "adding", app } }, { app: { step: "done" } },
+    { codes: { step: "saving", codes: ["AAAA"], set_id: "a" } }, { passkeys: [], canPasskey: false },
+    { sessions: [], devices: [], synced: { warning: "It can be copied." } }] as const) {
+    check(`account ${Object.keys(more).join()}`, h(Account, { data: { ...data, ...more },
+      actions: actions<AccountActions>() }));
+  }
+  const view: StepUpView = { passkey: true, pairs: [{ password: true, kind: "totp", passkey: false },
+    { password: true, kind: "recovery_code", passkey: false }], pair: 0, provider: { label: "SSO", state: "blocked" },
+    unsupported: false, busy: false, asking: true, error: { kind: "wrong" } };
+  check("confirm", h(StepUpDialog, { view, name: "alex", actions: actions<StepUpActions>() }));
+  check("confirmed", h(StepUpDone, { error: "", heard: false }));
+});
+
+test("the opened waiting list and the file menu explain everything", async () => {
+  const data = sample("typical");
+  const threads = data.projects[0]?.threads.filter((thread) => thread.id.startsWith("th-") && !thread.needsYou) ?? [];
+  const view = mount(h(Queued, { threads, clock: data, onFollowUp: nothing }));
+  const press = async (node: FakeElement | undefined) => {
+    node?.dispatch("click");
+    await new Promise((done) => setTimeout(done, 60));
+  };
+  const button = (start: string) => view.root.all().find((node) => node.localName === "button"
+    && (node.getAttribute("aria-label") ?? node.textContent).startsWith(start));
+  await press(button(`${threads.length} waiting`));
+  await press(button("Follow up"));
+  await press(button("Add files"));
+  const drawn = (element: FakeElement): Node => ({
+    tag: element.localName,
+    attributes: { ...Object.fromEntries(element.attrs), ...(element.className === "" ? {}
+      : { class: element.className }) },
+    children: element.childNodes.map((child) => "localName" in child ? drawn(child as FakeElement)
+      : child.textContent),
+  });
+  assert.ok(view.text().includes("Photos and videos"));
+  assert.deepEqual(unexplained(drawn(view.root)), []);
+});
+
+test("a message's explanation says whose it is and where it stands", () => {
+  const clock = { now: "2027-03-17T12:00:00+01:00", timeZone: "Europe/Berlin" };
+  const at = "2027-03-17T11:12:00+01:00";
+  const you: Message = { from: "you", text: "x", at };
+  const says = (messages: readonly Message[], index = 0) => messageTip(messages, index, clock, true).short;
+  assert.equal(says([you, { from: "assistant", text: "y", at }]),
+    "Your message. AFClaude answered it 48 minutes ago; write below to go on with this topic.");
+  assert.equal(says([you, { from: "assistant", text: "y", at }], 1), "AFClaude's reply, 48 minutes ago. Write below to go on with this topic.");
+  assert.equal(says([{ ...you, noted: true }]), 
+    "Your message, kept for the next run. It is handed over when work on this project next starts.");
+  assert.equal(says([{ ...you, failed: true }]), "Your message. It did not arrive.");
+  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way.");
+  assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]), "Your message, held until today at 23:00.");
+  assert.equal(says([you]), "Your message, sent 48 minutes ago. No reply yet.");
+  assert.ok(threadTip({ id: "t", needsYou: false, quiet: false, messages: [you] }, clock).short
+    .includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
+});

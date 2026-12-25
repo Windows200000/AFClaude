@@ -3,6 +3,7 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { ago, note, tip } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
@@ -14,7 +15,9 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
-  return h("article", themed("item question", props.project), [
+  return note("article", tip(`A question for you, asked ${ago(question.at, props.clock.now)}.`,
+    question.blocking ? "A task waits for your answer; the rest carries on." : "Nothing is stopped while it waits."),
+  themed("item question", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       question.blocking
@@ -27,14 +30,16 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       h("span", { className: "spacer" }),
       h(Age, { at: question.at, clock: props.clock }),
     ]),
-    h("p", { className: "item-text" }, question.text),
+    note("p", tip("What AFClaude wants to know.", props.canAnswer ? "Pick an answer below or write your own."
+      : "Those who run the project answer it."), { className: "item-text" }, question.text),
     question.options.length === 0
       ? null
       : h("div", { className: "options" }, question.options.map((option) => {
         const value = `${option.key}) ${option.text}`;
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
         return !props.canAnswer
-          ? h("div", { key: option.key, className: "option option--static" }, label)
+          ? note("div", tip("One of the possible answers.", "Those who run the project pick one."),
+            { key: option.key, className: "option option--static" }, label)
           : h(Tooltip, {
             key: option.key,
             short: "Puts this answer in the box.",
@@ -52,6 +57,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       ? null
       : h(Field, {
         placeholder: "Your answer",
+        tip: tip("Your answer to this question.", "Pick an option above to fill it in, or write your own."),
         button: "Answer",
         buttonTip: { short: "Send your answer.", verbose: "It goes to the project's task-manager, and work that waited "
           + "for it can go on. The question moves to Past." },
@@ -65,7 +71,8 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
 function ProposalCard(props: { readonly proposal: Proposal; readonly project: Project | null; readonly clock: Clock;
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { proposal, actions } = props;
-  return h("article", themed("item proposal", props.project), [
+  return note("article", tip("A change to one of your decisions, waiting for your yes or no.",
+    "Until you press one of the two, your decision stays as it is."), themed("item proposal", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h(Tooltip, {
@@ -76,7 +83,8 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
       h("span", { className: "spacer" }),
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
-    h("p", { className: "item-text" }, proposal.text),
+    note("p", tip("What Claude suggests to change, and why.", "Nothing changes before you confirm."),
+      { className: "item-text" }, proposal.text),
     !props.canAnswer ? null : h("div", { className: "actions" }, [
       h(Tooltip, {
         short: "Make the change.",
@@ -111,7 +119,9 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
         ? "You can read them; the people who run these projects answer them."
         : "Work that depends on an answer waits; everything else carries on without you.",
     }),
-    count === 0 ? h("p", { className: "empty" }, viewer ? "No open questions." : "Nothing needs you.") : null,
+    count === 0 ? note("p", tip("Nothing is waiting here right now.",
+      "New questions and decisions to confirm show up in this place."), { className: "empty" },
+    viewer ? "No open questions." : "Nothing needs you.") : null,
     ...data.questions.map((question) => h(QuestionCard, {
       key: question.id, question, project: projectOf(data, question.project), clock,
       canAnswer: mayAnswer(data, question.project), actions,
@@ -122,7 +132,7 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     })),
     replies.length === 0
       ? null
-      : h("div", { className: "replies" }, [
+      : note("div", tip("Conversations that wait for your reply.", "Newest first."), { className: "replies" }, [
         h("h3", null, h(Tooltip, {
           short: "Conversations where Claude asked you something back.",
           verbose: "Answer in the box under each one, or dismiss it once nothing more is needed.",
@@ -139,7 +149,8 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
   readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
-  return h("article", themed("item notice", props.project), [
+  return note("article", tip(`A notice from AFClaude, ${ago(notice.at, props.clock.now)}.`,
+    "News only: nothing waits on it. Dismiss it once you have seen it."), themed("item notice", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h("span", { className: "spacer" }),
@@ -151,10 +162,12 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
       className: "notice-title",
       children: h("strong", null, notice.title),
     }),
-    h("p", { className: "item-text" }, notice.text),
+    note("p", tip("What happened.", "Reply below if you want something done about it."), { className: "item-text" },
+      notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
-      ? h(Field, { placeholder: "Reply", button: "Send", onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
+      ? h(Field, { placeholder: "Reply", button: "Send",
+        tip: tip("Your reply to this notice.", "It goes to the task-manager."), onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
       : null,
     h("div", { className: "actions actions--quiet" }, [
       replying

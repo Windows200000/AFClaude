@@ -2,6 +2,7 @@
 // dropping and pasting. Nothing is uploaded here; a field hands the chosen files to its onSend.
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { note, tip } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
 import { Tooltip } from "./tooltip.ts";
 
@@ -200,7 +201,8 @@ function Thumbnail(props: { readonly file: File }) {
 export function Chosen(props: { readonly files: readonly File[]; readonly onRemove: (file: File) => void }) {
   if (props.files.length === 0) return null;
   return h("div", { className: "chosen" }, [
-    h("ul", null, props.files.map((file, index) => h("li", { key: `${index} ${file.name} ${file.size}` }, [
+    h("ul", null, props.files.map((file, index) => note("li", tip("A file that goes with your message.",
+      `${file.name}, ${formatSize(file.size)}.`), { key: `${index} ${file.name} ${file.size}` }, [
       file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
       h("span", { className: "chosen-name" }, shortName(file.name)),
       h("span", { className: "age" }, formatSize(file.size)),
@@ -216,7 +218,8 @@ export function Chosen(props: { readonly files: readonly File[]; readonly onRemo
         }, "✕"),
       }),
     ]))),
-    h("p", { className: "chosen-note" }, "Preview: files are not sent yet."),
+    note("p", tip("This preview uploads nothing.", "Your files stay on your device; a message only shows their names."),
+      { className: "chosen-note" }, "Preview: files are not sent yet."),
   ]);
 }
 

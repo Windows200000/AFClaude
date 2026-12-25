@@ -147,6 +147,10 @@ export function Field(props: FieldProps) {
     short: `${props.button} with what is in the box.`,
     verbose: "Enter does the same on a keyboard; Shift and Enter make a new line. Greyed out while the box is empty.",
   };
+  const boxTip = props.tip ?? {
+    short: "Write your message here.",
+    verbose: "Write your message here. Enter sends it; Shift and Enter make a new line.",
+  };
   return h("form", {
     ref: form,
     className: "field",
@@ -158,8 +162,7 @@ export function Field(props: FieldProps) {
   }, [
     h(Chosen, { files, onRemove: (file) => setFiles(files.filter((other) => other !== file)) }),
     h(Attach, { onFiles: addFiles }),
-    props.tip === undefined ? box
-      : h(Tooltip, { ...props.tip, control: true, className: "field-box", children: box }),
+    h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
     props.hint ?? null,
     h(Tooltip, { ...buttonTip, control: true, children: button }),
   ]);

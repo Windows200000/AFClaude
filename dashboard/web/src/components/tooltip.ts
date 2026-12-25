@@ -120,7 +120,29 @@ export class LongPress {
   }
 }
 
+/** How long the pointer rests on a text before it is explained: passing over it or starting to select must
+ * not bring anything up. */
+export const REST_MS = 600;
+
+/** Only one explanation is open at a time. */
+let closeOpen: (() => void) | null = null;
+
+/** Whether an event happened in this explanation itself and not in one inside it: the innermost one wins. */
+function isOwn(anchor: HTMLElement | null, event: Event): boolean {
+  const target = event.target as { closest?: (selector: string) => unknown } | null;
+  return anchor === null || target?.closest === undefined || target.closest(".tooltip, .tooltip--content") === anchor;
+}
+
 export interface TooltipProps {
+  /** The element that is explained, by default a span around the children. */
+  readonly as?: string;
+  /** What is read and not pressed (a message, a whole conversation): hover explains only after a rest, a tap
+   * does nothing, selecting stays the browser's, and the explanation is drawn over everything. */
+  readonly content?: boolean;
+  /** A content explanation that takes a tab stop. */
+  readonly focusable?: boolean;
+  /** Further attributes of that element. */
+  readonly attrs?: Readonly<Record<string, unknown>> | undefined;
   readonly short: string;
   /** What the "?" switch shows instead. */
   readonly verbose: string;
@@ -204,6 +226,37 @@ function place(anchor: HTMLElement): void {
   if (tile && picked.scroll !== 0 && !hasHover()) window.scrollBy(0, picked.scroll);
 }
 
+/** For an explanation that must not be cut off (a text, or one in a list that scrolls or in a dialog): in the
+ * browser's top layer, above what is explained, else below it, and for something taller than the screen next to
+ * where the pointer is. A finger gets it below, where the browser's own selection menu is not. */
+function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: number; readonly y: number }
+  | null): void {
+  bubble.setAttribute("data-float", "true");
+  bubble.setAttribute("popover", "manual");
+  if (bubble.matches(":popover-open") === false) bubble.showPopover?.();
+  const rect = anchor.getBoundingClientRect();
+  const size = bubble.getBoundingClientRect();
+  const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
+  const ceiling = (bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
+  const floor = (bar?.contains(anchor) === true ? window.innerHeight : floorOf()) - EDGE;
+  const above = rect.top - 6 - size.height;
+  const below = rect.bottom + 6;
+  const fitsAbove = above >= ceiling;
+  const fitsBelow = below + size.height <= floor;
+  let top: number;
+  if (fitsBelow && (!hasHover() || !fitsAbove)) top = below;
+  else if (fitsAbove) top = above;
+  else {
+    const y = at?.y ?? Math.max(rect.top, ceiling);
+    top = y - 24 - size.height >= ceiling ? y - 24 - size.height : Math.min(y + 24, floor - size.height);
+  }
+  const width = document.documentElement.clientWidth;
+  const middle = at !== null && rect.width > size.width ? at.x : rect.left + rect.width / 2;
+  bubble.style.setProperty("top", `${Math.round(Math.max(ceiling, top))}px`);
+  bubble.style.setProperty("left",
+    `${Math.round(Math.max(EDGE, Math.min(middle - size.width / 2, width - EDGE - size.width)))}px`);
+}
+
 /**
  * Instant, custom hover/focus/tap/long-press tooltip (D-230, D-458): no show delay; the short fade/scale on the
  * way in is CSS only (`prefers-reduced-motion` drops it there, not here, styles.css). The "?"
@@ -214,18 +267,57 @@ export function Tooltip(props: TooltipProps) {
   const [open, setOpen] = useState(false);
   const verbose = useVerboseTooltips();
   const text = verbose ? props.verbose : props.short;
-  const ref = useRef<HTMLSpanElement | null>(null);
+  const ref = useRef<HTMLElement | null>(null);
   const control = props.control === true;
+  const content = props.content === true;
   const id = useId();
   const [press] = useState(() => new LongPress(() => setOpen(true)));
-  useEffect(() => () => press.reset(), [press]);
+  /** The wait before a resting pointer is answered; `held`: a mouse button went down on the text. */
+  const rest = useRef<{ timer: ReturnType<typeof setTimeout> | null; held: boolean;
+    at: { x: number; y: number } | null }>({ timer: null, held: false, at: null });
+  const calm = (): void => {
+    if (rest.current.timer !== null) clearTimeout(rest.current.timer);
+    rest.current.timer = null;
+  };
+  const resting = (event: MouseEvent): void => {
+    rest.current.at = { x: event.clientX, y: event.clientY };
+    if (rest.current.held || open) return;
+    calm();
+    rest.current.timer = setTimeout(() => {
+      rest.current.timer = null;
+      // what is being read or copied is not covered
+      if (typeof window === "undefined" || (window.getSelection?.()?.toString() ?? "") === "") setOpen(true);
+    }, REST_MS);
+  };
+  useEffect(() => () => {
+    press.reset();
+    calm();
+  }, [press]);
   // a screen reader reads the text along with whatever takes the focus: the button, or the wrapper
   const children = control && isValidElement(props.children)
     ? cloneElement(props.children, { "aria-describedby": id })
     : props.children;
 
   useLayoutEffect(() => {
-    if (open && ref.current !== null) place(ref.current);
+    const anchor = ref.current;
+    if (!open || anchor === null) return undefined;
+    const close = (): void => setOpen(false);
+    if (closeOpen !== null && closeOpen !== close) closeOpen();
+    closeOpen = close;
+    const float = content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null;
+    const bubble = float ? anchor.querySelector<HTMLElement>(":scope > .tooltip-bubble") : null;
+    const move = (): void => {
+      if (bubble !== null) placeFloat(anchor, bubble, rest.current.at);
+    };
+    if (float) {
+      move();
+      document.addEventListener("scroll", move, true);
+    } else place(anchor);
+    return () => {
+      if (closeOpen === close) closeOpen = null;
+      if (float) document.removeEventListener("scroll", move, true);
+      if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
+    };
   }, [open, text]);
 
   useEffect(() => {
@@ -248,17 +340,56 @@ export function Tooltip(props: TooltipProps) {
     return () => document.removeEventListener("pointerdown", onOutside);
   }, [open]);
 
+  const hover = content ? {
+    // mouseover, not mouseenter: moving on to an explanation inside this one has to be noticed
+    onMouseOver: (event: MouseEvent) => {
+      if (!hasHover()) return;
+      if (isOwn(ref.current, event)) resting(event);
+      else {
+        calm();
+        setOpen(false);
+      }
+    },
+    onMouseMove: (event: MouseEvent) => {
+      if (hasHover() && isOwn(ref.current, event)) resting(event);
+    },
+    onMouseLeave: () => {
+      calm();
+      rest.current.held = false;
+      if (hasHover()) setOpen(false);
+    },
+    // selecting with the mouse
+    onMouseDown: (event: MouseEvent) => {
+      if (!hasHover() || !isOwn(ref.current, event)) return;
+      calm();
+      rest.current.held = true;
+      setOpen(false);
+    },
+  } : {
+    onMouseEnter: () => { if (hasHover()) setOpen(true); },
+    onMouseLeave: () => { if (hasHover()) setOpen(false); },
+  };
+
   return h(
-    "span",
+    props.as ?? "span",
     {
+      ...props.attrs,
       ref,
-      className: props.className === undefined ? "tooltip" : `tooltip ${props.className}`,
+      // a text is no inline box like the anchor of a button: its own class keeps it laid out as it is
+      className: [content ? "tooltip--content" : "tooltip", props.className ?? ""]
+        .filter((name) => name !== "").join(" "),
       "data-tooltip-open": open ? "true" : undefined,
-      onMouseEnter: () => { if (hasHover()) setOpen(true); },
-      onMouseLeave: () => { if (hasHover()) setOpen(false); },
+      ...hover,
       // keyboard focus only: a mouse click or a tap is handled above and below. A tapped text box counts as
       // ":focus-visible" too, so there the tap decides, as for a button.
       onFocusIn: (event: FocusEvent) => {
+        if (!isOwn(ref.current, event)) {
+          if (content) setOpen(false);
+          return;
+        }
+        // a text takes the keyboard's explanation only where it has the tab stop, or for a field inside it
+        if (content && props.focusable !== true
+          && !["INPUT", "SELECT", "TEXTAREA"].includes((event.target as { tagName?: string }).tagName ?? "")) return;
         if (event.target instanceof Element && event.target.matches(":focus-visible")
           && (hasHover() || event.target.tagName !== "TEXTAREA")) setOpen(true);
       },
@@ -266,15 +397,18 @@ export function Tooltip(props: TooltipProps) {
       onPointerDown: (event: PointerEvent) => {
         // in a text box a held finger pastes and selects: that stays the browser's
         if ((event.target as { localName?: string }).localName === "textarea") return;
+        if (!isOwn(ref.current, event)) return;
+        rest.current.at = { x: event.clientX, y: event.clientY };
         press.down(event.clientX, event.clientY, event.pointerType);
       },
       onPointerMove: (event: PointerEvent) => press.move(event.clientX, event.clientY),
       onPointerUp: () => press.end(),
+      // a browser that starts selecting takes the touch over: an explanation already up stays
       onPointerCancel: () => press.reset(),
       onKeyDownCapture: () => press.reset(),
-      // the browser's own menu for a held link or button would cover the explanation
+      // the browser's own menu for a held link or button would cover the explanation; for a text it is wanted
       onContextMenu: (event: Event) => {
-        if (press.active) event.preventDefault();
+        if (press.active && !content) event.preventDefault();
       },
       // typing in an explained box: the explanation is out of the way
       onInputCapture: () => setOpen(false),
@@ -282,6 +416,10 @@ export function Tooltip(props: TooltipProps) {
         if (press.takeClick()) {
           event.preventDefault();
           event.stopPropagation();
+        } else if (!isOwn(ref.current, event)) {
+          return;
+        } else if (content) {
+          if (!hasHover()) setOpen(false);
         } else if (hasHover()) {
           if (control) setOpen(false);
         } else if (!control) {
@@ -294,7 +432,7 @@ export function Tooltip(props: TooltipProps) {
           setOpen(false);
         }
       },
-      tabIndex: control ? undefined : 0,
+      tabIndex: content ? (props.focusable === true ? 0 : undefined) : control ? undefined : 0,
       "aria-describedby": control ? undefined : id,
     },
     [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)],

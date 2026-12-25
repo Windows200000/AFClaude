@@ -255,7 +255,8 @@ test("the cost beside \"Send\" says it is only if answered now, and the box expl
   assert.ok(html.includes("If this needs an answer now, it costs about 2.1% of a session extra"));
   assert.ok(html.includes("+2.1% if now"));
   assert.ok(!html.includes("sending now costs"));
-  const boxes = all(parse(html)).filter((element) => classes(element).includes("field-box"));
+  const boxes = all(parse(html)).filter((element) => classes(element).includes("field-box")
+    && all(element).some((field) => field.attributes["aria-label"]?.startsWith("Message to ") === true));
   assert.equal(boxes.length, cold.projects.length);
   for (const box of boxes) {
     assert.ok(all(box).some((element) => element.tag === "textarea" && element.attributes["aria-describedby"] !== undefined));
@@ -330,10 +331,8 @@ test("each message in the waiting list can be followed up, and the typed text su
     };
     const line = () => buttons("2 waiting")[0];
     await press(line());
-    // the age is plain text there: an explanation would be cut off by the scrolling list
     const list = root.all().find((node) => node.localName === "ul");
     assert.ok(list?.textContent.includes("Add a search2h"));
-    assert.ok(!list?.all().some((node) => node.className.split(" ").includes("tooltip")));
     assert.equal(buttons("Follow up").length, 2);
     assert.equal(field(), undefined, "closed until pressed");
     await press(buttons("Follow up")[1]);

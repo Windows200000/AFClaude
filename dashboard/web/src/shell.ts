@@ -10,6 +10,7 @@ import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { chooseTheme, statusClass, storedTheme, type Theme } from "./theme.ts";
+import { around, note, tip, type Tip } from "./views/explain.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -180,6 +181,13 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
   });
 }
 
+const NOT_READY = tip("This part of the dashboard is still being built.", "It will appear here once it is done.");
+const PAGE_HEAD = tip("The page you are on.", "The menu takes you to the others.");
+
+function empty(text: Tip, words: string) {
+  return note("p", text, { className: "empty" }, words);
+}
+
 interface LinkContext {
   readonly role: Role | null;
   readonly view: ViewName;
@@ -286,7 +294,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
     : view === "settings" && mayOpen(props.nav.role, view) ? props.settings : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
-      h("h1", null, VIEW_LABELS.settings),
+      around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
       h(SettingsNav, { nav: props.nav }),
       page,
     ]);
@@ -299,14 +307,15 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   if (view === "not_found" || !allowed) {
     const unknown = !allowed && props.nav.role === null;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
-      h("p", { className: "empty" }, unknown ? "Not loaded yet." : "No such page."));
+      unknown ? empty(tip("The page is fetching its data.", "It shows nothing until that is here."), "Not loaded yet.")
+        : empty(tip("There is nothing at this address.", "Use the menu to get to a page."), "No such page."));
   }
   const inSettings = SETTINGS_PAGES.includes(view);
   // every other view is a placeholder route until 6c and phase 7 build it
   return h("main", { className: "view", "data-view": view }, [
-    h("h1", null, VIEW_LABELS[inSettings ? "settings" : view]),
+    around(PAGE_HEAD, h("h1", null, VIEW_LABELS[inSettings ? "settings" : view])),
     inSettings ? h(SettingsNav, { nav: props.nav }) : null,
-    h("p", { className: "empty" }, "This page isn't ready yet."),
+    empty(NOT_READY, "This page isn't ready yet."),
   ]);
 }
 
@@ -349,11 +358,12 @@ export function Shell(props: ShellProps) {
   // BARE_PAGES: nobody is signed in there, so no menu and nothing of the install
   if (view === "login" || view === "setup") {
     return h("main", { className: "bare", "data-view": view },
-      props[view] ?? h("p", { className: "empty" }, "This page isn't ready yet."));
+      props[view] ?? empty(NOT_READY, "This page isn't ready yet."));
   }
   return h("div", { className: "shell" }, [
     state.backupFailing === null || state.role !== "owner" ? null
-      : h("div", { className: "banner banner--backup", role: "alert" }, [
+      : note("div", tip("A warning about the daily safety copy.", "It stays until a copy works again."),
+        { className: "banner banner--backup", role: "alert" }, [
         h(Tooltip, {
           short: "No new safety copy.",
           verbose: "A copy of AFClaude's data is normally made every day. The server checks show why it stopped.",

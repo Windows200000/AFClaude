@@ -2,6 +2,7 @@
 // it back afterwards, and Escape closes it.
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
+import { around, tip } from "../views/explain.ts";
 
 export interface DialogProps {
   readonly title: string;
@@ -27,5 +28,6 @@ export function Dialog(props: DialogProps) {
       event.preventDefault();
       props.onClose();
     },
-  }, [h("h2", { id }, props.title), props.children]);
+  }, [around(tip("A question that has to be answered before you go on.", "Escape closes it without a change."),
+    h("h2", { id }, props.title)), props.children]);
 }

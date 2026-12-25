@@ -1377,14 +1377,16 @@ h3 {
   pointer-events: none;
 }
 
-.tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+.tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
   display: block;
   animation: tip-in var(--tooltip-duration) ease;
 }
 
 /* on a touch screen a tap on the bubble is a tap on its own anchor: it closes it, nothing underneath */
 @media (hover: none) {
-  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
     pointer-events: auto;
   }
 }
@@ -1418,7 +1420,8 @@ h3 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+  .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
     animation: none;
   }
 }
@@ -1620,7 +1623,8 @@ h3 {
     transition: opacity var(--m-press) ease, display var(--m-press) allow-discrete;
   }
 
-  :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+  :root:not([data-motion="off"]) .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
     opacity: 1;
   }
 
@@ -1632,7 +1636,8 @@ h3 {
   }
 }
 
-:root[data-motion="off"] .tooltip[data-tooltip-open="true"] > .tooltip-bubble {
+:root[data-motion="off"] .tooltip[data-tooltip-open="true"] > .tooltip-bubble,
+.tooltip--content[data-tooltip-open="true"] > .tooltip-bubble {
   animation: none;
 }
 
@@ -2432,4 +2437,28 @@ select {
 .queued-list .chosen li {
   padding: 0;
   border: 0;
+}
+
+/* ---- explanations on everything (D-458) ----------------------------------- */
+
+/* drawn in the top layer: no list that scrolls and no dialog cuts it off */
+.tooltip-bubble[data-float] {
+  position: fixed;
+  inset: auto;
+  z-index: 80;
+  margin: 0;
+  overflow: visible;
+  transform: none;
+}
+
+/* what is only read can always be selected, also with a finger */
+.tooltip--content {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* a button in its explanation fills the place the button alone had */
+.tip-button > .button,
+.tip-button > .check {
+  flex: 1 1 auto;
 }

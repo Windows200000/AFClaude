@@ -2,13 +2,15 @@
 // screens over made-up data, under one line that says so, links to them and switches their states.
 // Split from preview/main.ts (mirroring shell.ts/main.ts) so it can be rendered with
 // preact-render-to-string in a test, never touching the real DOM.
-import { Fragment, h } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { DEFAULT_CHECKS, type CheckId } from "../colorMath.ts";
 import { formatAge } from "../format.ts";
 import { recolored, setMotion, showSmear, showSplat, type MotionSetting } from "../motion.ts";
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
+import { Tooltip } from "../components/tooltip.ts";
+import { note, tip } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
@@ -27,6 +29,11 @@ const SCREENS = [
   { name: "settings", label: "Project colours" },
 ] as const;
 
+/** Something to press in the preview's own line, with its explanation. */
+function explained(short: string, more: string, children: ComponentChildren, key?: string) {
+  return h(Tooltip, { ...(key === undefined ? {} : { key }), ...tip(short, more), control: true, children });
+}
+
 /** The states one screen can be shown in. */
 export interface Choice {
   readonly value: string;
@@ -44,16 +51,19 @@ export interface Play {
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
   readonly choice: Choice; readonly play?: Play }) {
   const { choice } = props;
-  return h("div", { className: "preview-banner", role: "note" }, [
+  return note("div", tip("This line belongs to the preview, not to the dashboard.",
+    "Everything below is made up: nothing you do here is sent anywhere."),
+  { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
-    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => h("a", {
-      key: screen.name,
+    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => explained(`Show the screen "${screen.label}".`,
+      "Only the preview has these links.", h("a", {
       className: "preview-link",
       "aria-current": props.view === screen.name ? "page" : undefined,
       // a plain link: following it changes the fragment, which the router hears
       href: props.linkTo(href(screen.name)),
-    }, screen.label))),
-    h("label", null, [
+    }, screen.label), screen.name))),
+    explained("Show this screen in another situation.", "A normal day, something wrong, a guest, and so on.",
+      h("label", null, [
       "Show: ",
       h("select", {
         // a new list per screen
@@ -63,12 +73,15 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         },
       }, choice.options.map((item) =>
         h("option", { key: item.id, value: item.id, selected: item.id === choice.value }, item.label))),
-    ]),
+    ])),
     props.play === undefined ? null : h("span", { className: "preview-play" }, ["Play:",
-      h("button", { type: "button", className: "link-button", onClick: props.play.splat }, "Splat"),
-      h("button", { type: "button", className: "link-button", onClick: props.play.smear }, "Smear"),
+      explained("Play the splat of paint.", "It comes when a question is answered or a step is finished.",
+        h("button", { type: "button", className: "link-button", onClick: props.play.splat }, "Splat")),
+      explained("Play the smear of paint.", "It comes when you move to another project.",
+        h("button", { type: "button", className: "link-button", onClick: props.play.smear }, "Smear")),
       props.view === "inbox"
-        ? h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step")
+        ? explained("Mark one step of the plan as done.", "To see what happens then.",
+          h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
         : null,
     ]),
   ]);
