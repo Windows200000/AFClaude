@@ -64,9 +64,11 @@ function Press(props: { readonly label: string; readonly tip: Text; readonly dis
 }
 
 /** A placeholder's hint: what stands there, who fills it, and an example. */
-export const placeholderTip = (variable: Variable, own: boolean): Text => marked(`${variable.what}. ${
+export const placeholderTip = (variable: Variable, own: boolean): Text => join([marked(`${variable.what}. ${
   own ? "Each project's settings say what goes here." : "AFClaude fills it in when it sends the text."
-} For example: “${variable.example ?? variable.sample}”`, ["run", "session", "review", "taskManager", "phase"]);
+}`, ["run", "session", "review", "taskManager", "phase"]),
+// quoted and unmarked: what stands in the example is not a term of the page
+[`For example: “${variable.example ?? variable.sample}”`]], " ");
 
 /** A placeholder as a marked word, saying what is filled in. */
 function Mark(props: { readonly name: string; readonly prompt: Prompt;

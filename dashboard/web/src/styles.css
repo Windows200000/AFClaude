@@ -2150,11 +2150,16 @@ select {
   overflow-x: hidden;
 }
 
+/* the head's wrapper (its hint) reaches the frame on both sides */
+.dialog--danger > :first-child {
+  margin: 0 -1.25rem;
+}
+
 .dialog--danger h2 {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  margin: 0 -1.25rem;
+  margin: 0;
   padding: 1rem 1.25rem;
   background: var(--danger);
   color: #fff;
