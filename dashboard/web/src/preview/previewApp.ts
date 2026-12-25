@@ -441,7 +441,7 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
-      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
+      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState, marked: marks }),
       chats,
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
