@@ -72,15 +72,15 @@ export function passkeyRefusal(failed: Extract<Ceremony<never>, { readonly ok: f
 // why the provider sent the browser back to /login?error= (dashboard/oidc_login.py ERROR_CODES)
 const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
   oidc_expired: "the sign-in took too long, or another tab took it over: try again",
-  oidc_provider: "the sign-in provider didn't answer: try again",
-  oidc_rejected: "the sign-in provider's answer couldn't be accepted: try again",
-  oidc_groups: "the sign-in provider didn't say which groups you are in: the owner has to check its settings",
+  oidc_provider: "the sign-in service didn't answer: try again",
+  oidc_rejected: "the sign-in service's answer couldn't be accepted: try again",
+  oidc_groups: "the sign-in service didn't say which groups you are in: the owner has to check its settings",
   oidc_revoked: "your access here was removed: ask the owner",
   oidc_setup: "AFClaude isn't set up yet: open the setup link first",
-  oidc_disabled: "signing in with a provider is switched off",
+  oidc_disabled: "signing in with a sign-in service is switched off",
   oidc_rate_limited: "too many tries: try again later",
   // the step-up's own (`/auth/done`)
-  oidc_not_fresh: "the sign-in provider didn't ask you to sign in again, so it doesn't confirm it's you: "
+  oidc_not_fresh: "the sign-in service didn't ask you to sign in again, so it doesn't confirm it's you: "
     + "try again, or use another way",
   oidc_other_account: "you signed in there with a different account than the one linked here: "
     + "use the linked one",
@@ -89,7 +89,7 @@ const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
 export function providerRefusal(code: string): Refused {
   // own names only: the code comes from the address, where anyone can write "constructor"
   const known = Object.hasOwn(PROVIDER_ERRORS, code) ? PROVIDER_ERRORS[code] : undefined;
-  const message = known ?? "signing in with the provider didn't work: try again";
+  const message = known ?? "signing in with the sign-in service didn't work: try again";
   return { kind: "refused", message };
 }
 

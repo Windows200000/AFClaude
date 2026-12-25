@@ -52,7 +52,7 @@ export const PROMPTS: readonly Prompt[] = [
   make("continue", "go_on", "Carry on", "Sends Claude back to work when there is room again.",
     [RUN, STALL], ["reason", "progress"], [],
     "Carry on with your work: {reason}.\nLast time you got this far:\n{progress}\nCheck it still holds before you build on it."),
-  make("fillup", "go_on", "Use what is left", "Asks for small work when a session still has room.",
+  make("fillup", "go_on", "One more go before the session end reset", "Asks for small work when a session still has room.",
     [RUN], ["reason", "progress", "remaining", "reset"], [],
     "You go on because {reason}.\n{remaining} of this session is left, until {reset}.\nPick small work that can be finished by then.\n{progress}"),
   make("compact_resume", "go_on", "After a cleared chat", "Hands the notes back to a fresh chat.",

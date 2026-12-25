@@ -84,7 +84,7 @@ function Part(props: { readonly label: string; readonly className?: string; read
 
 function Affects(props: { readonly data: DecisionsData; readonly lines: readonly Related[];
   readonly onGo: (id: number) => void }) {
-  return h(Part, { label: "What touches it", children: h("ul", { className: "dec-affects" }, props.lines.map((line) =>
+  return h(Part, { label: "Decisions linked to it", children: h("ul", { className: "dec-affects" }, props.lines.map((line) =>
     h("li", { key: `${line.how} ${line.id}` }, [
       h("span", { className: "dec-how" }, line.how),
       line.other === null ? h("span", null, `${numberOf(line.id)}, no longer kept`)
@@ -187,7 +187,7 @@ function Open(props: Listing & { readonly decision: Decision }) {
     decision.supersedes === null ? null : h(Part, { key: "supersedes", label: "It also replaced",
       children: h("p", null, decision.supersedes) }),
     rule === null ? null : h(Part, { key: "rule", label: "What holds, in full", children: rule }),
-    decision.reading === null ? null : h(Part, { key: "reading", label: "How AFClaude reads it (not binding)",
+    decision.reading === null ? null : h(Part, { key: "reading", label: "AFClaude's reading (not a rule)",
       children: h("p", null, decision.reading) }),
     decision.scope === null ? null : h(Part, { key: "scope", label: "Applies to", children: h("p", null, decision.scope) }),
     h(Tags, { key: "tags", data, decision, onGo: props.onGo }),
@@ -227,7 +227,7 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
     ...themed("dec", projectOf(data, decision.project)) }, [
     h(Tooltip, { control: true, className: "dec-row-box",
       text: open ? "Closes it again." : `Decided by ${by} ${ago(decision.at, data.now)}. Press for everything about `
-        + "it: the words, what touches it, and the box to change it.",
+        + "it: the words, the decisions linked to it, and the box to change it.",
       children: h("button", { type: "button", className: "dec-row", "aria-expanded": open ? "true" : "false",
         onClick: () => props.onToggle(decision.id) }, [
         h("span", { className: "dec-title" }, found(decision.title, typed)),

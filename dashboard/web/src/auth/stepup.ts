@@ -438,7 +438,7 @@ export class StepUp {
     });
     const round: Round = {
       view: { passkey: ways.passkey, pairs: ways.pairs, pair: 0, unsupported: ways.unsupported,
-        provider: ways.provider ? { label: "your sign-in provider", state: "idle" } : null,
+        provider: ways.provider ? { label: "your sign-in service", state: "idle" } : null,
         busy: false, asking: false, error: null },
       waiting: 0, token: this.client.csrfToken(), answer, settle,
     };

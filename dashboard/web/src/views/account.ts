@@ -201,16 +201,16 @@ export function accountTiles(data: AccountData, clock: Clock): readonly TileStat
   const waiting = data.passkeys.filter((key) => key.pending_until !== null || key.disabled_at !== null).length;
   const keys = data.passkeys.length;
   const bare = data.hasPassword && data.appSince === null;
-  const app: TileState = { id: "app", name: "Second step", ...(data.appSince === null
+  const app: TileState = { id: "app", name: "Second sign-in step", ...(data.appSince === null
     ? (bare ? { tone: "warn" as const, line: "Not set up" } : { line: "None" })
     : { tone: "ok" as const, line: ["App added ", h(Age, { at: data.appSince, clock }), " ago"] }),
-    tip: say`Keeps others out even with your password: your authenticator app gives the codes for the ${kw("secondStep", "second step")}.` };
+    tip: "Keeps others out even with your password: your authenticator app gives the codes of the second sign-in step." };
   const tiles: TileState[] = [
     ...(data.hasPassword ? [{ id: "password" as const, name: "Password", tone: "ok" as const, line: "Set",
       tip: "What you sign in with. Open it to change it; that signs your other devices out." }] : []),
     { id: "codes", name: "Recovery codes", tone: data.codesLeft <= FEW_CODES ? "warn" : "ok",
       line: data.codesLeft === 1 ? "1 code left" : `${data.codesLeft} codes left`,
-      tip: say`Gets you back in without your app: each ${kw("recoveryCode", "recovery code")} works once.` },
+      tip: "Gets you back in when your app is gone: each recovery code is a spare and works once." },
     { id: "passkeys", name: "Passkeys", ...(waiting > 0
       ? { tone: "warn" as const, line: `${waiting} to look at` }
       : keys === 0 ? { line: "None" } : { tone: "ok" as const, line: keys === 1 ? "1 passkey" : `${keys} passkeys` }),

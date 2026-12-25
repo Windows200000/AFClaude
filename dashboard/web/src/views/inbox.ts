@@ -23,9 +23,9 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   const paired = pairs(question.options, pictures);
   const loose = pictures.filter((picture) => ![...paired.values()].includes(picture));
   const thumb = useViewer(pictures);
-  return note("article", say`A ${kw("question", "question")} ${
+  return note("article", `A question ${
     props.canAnswer ? "for you" : "to those who run the project"}, asked ${ago(question.at, props.clock.now)}. ${
-    question.blocking ? "Work waits for the answer; the rest carries on." : "Nothing is stopped while it waits."}`,
+    question.blocking ? "Claude asks, and only that work waits." : "No work waits for it."}`,
   { ...themed(`item question${paintedClass(props.project)}`, props.project), "data-part": "" }, [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
@@ -33,7 +33,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       question.blocking
         ? h(Tooltip, {
           text: say`A ${kw("task", "task")} is stopped until this is answered. Everything else in the project carries on.`,
-          children: h("span", { className: "tag tag--blocked" }, "Blocking"),
+          children: h("span", { className: "tag tag--blocked" }, "Work waits"),
         })
         : null,
       h("span", { className: "spacer" }),
@@ -75,8 +75,7 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
         placeholder: "Your answer",
         tip: "Your answer to this question: pick an option above to fill it in, or write your own.",
         button: "Answer",
-        buttonTip: say`Sends your answer to the ${kw("taskManager", "task-manager")}, so waiting work can go on. The ${
-          kw("question", "question")} moves to Past.`,
+        buttonTip: say`Sends your answer to the ${kw("taskManager", "task-manager")}, so waiting work can go on. The question moves to Past.`,
         value: text,
         onValue: setText,
         onSend: (answer, files) => actions.answer(question.id, answer, files),
@@ -134,8 +133,8 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     h(Heading, {
       text: viewer ? "Open questions" : "Needs your input",
       count,
-      tip: viewer ? say`Each open ${kw("question", "question")}: you can read it, those who run the project answer.`
-        : say`Only what you can settle. Just the work behind a ${kw("question", "question")} waits for you.`,
+      tip: viewer ? "So you know what is open. Those who run the project answer; you can read along."
+        : "Only what you can settle, so you miss nothing. Behind a question for you, only that work waits.",
     }),
     count === 0 && data.proposals.length === 0 ? note("p", "Nothing is waiting. New questions and changes to confirm show up here.",
       { className: "empty" },
@@ -166,7 +165,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
   readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
-  return note("article", say`A ${kw("notice", "notice")} from AFClaude, ${ago(notice.at, props.clock.now)}. Dismiss it once you have seen it.`,
+  return note("article", `News for you from AFClaude, ${ago(notice.at, props.clock.now)}. Nothing waits on it; dismiss it once seen.`,
     { ...themed(`item notice${paintedClass(props.project)}`, props.project), "data-part": "" }, [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
@@ -175,7 +174,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
       h(Age, { at: notice.at, clock: props.clock }),
     ]),
     h(Tooltip, {
-      text: say`News about something that happened: a ${kw("notice", "notice")}. Reply if you want something done.`,
+      text: "News for you, nothing waits on it. Reply if you want something done.",
       className: "notice-title",
       children: h("strong", null, notice.title),
     }),
@@ -216,7 +215,7 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
     h(Heading, {
       text: "Notices",
       count: data.notices.length,
-      tip: say`Keeps you informed without holding anything up: each is a ${kw("notice", "notice")}.`,
+      tip: "Keeps you informed without holding anything up: news for you, nothing waits on it.",
     }),
     ...newestFirst(data.notices, (notice) => [notice.at, ...notice.replies.map((reply) => reply.at)])
       .map((notice) => h(NoticeCard, {

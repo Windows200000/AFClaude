@@ -54,7 +54,7 @@ const STATE_TIPS: Readonly<Record<SessionState, string>> = {
 
 const KIND_TIPS: Readonly<Record<SessionKind, Text>> = {
   manager: say`It is this project's ${kw("taskManager", "task-manager")}.`,
-  stall: say`A ${kw("stalled", "stopped chat")} of yours that AFClaude continued.`,
+  stall: "A chat of yours stopped at a limit, which AFClaude continued.",
   review: say`A ${kw("review", "usage review")}: how your usage went.`,
 };
 
@@ -135,7 +135,7 @@ function Always(props: { readonly chat: Stopped; readonly actions: ChatsActions 
     ]),
     h("div", { className: "ch-row" }, [
       h(BlockButton, { label: "Always continue",
-        tip: `From now on ${where} continues at its reset without asking.`,
+        tip: say`From now on ${where} continues at its ${kw("session", "session")} end reset without asking.`,
         onPress: () => actions.addRule(scope, match, "continue") }),
       h(BlockButton, { label: "Always leave", tip: `From now on ${where} stays stopped, without asking.`,
         onPress: () => actions.addRule(scope, match, "ignore") }),
@@ -151,7 +151,7 @@ function Stop(props: StopProps) {
   const press = (answer: Verdict): void => actions.decide([chat.id], chat.decision === answer ? null : answer);
   const answers = chat.remote ? null : [
     h(BlockButton, { key: "go", label: "Continue", on: verdict === "continue", onPress: () => press("continue"),
-      tip: say`Continues this ${kw("stalled", "stopped chat")} at its ${kw("reset", "reset")}, at any hour. Press again to take it back.` }),
+      tip: say`So it goes on by itself: AFClaude continues it at the ${kw("session", "session")} end reset, at any hour. Press again to take it back.` }),
     h(BlockButton, { key: "leave", label: "Leave", on: verdict === "ignore", onPress: () => press("ignore"),
       tip: "Leaves it stopped. Press again to take it back." }),
   ];
@@ -178,7 +178,7 @@ function Stop(props: StopProps) {
         chat.remote ? null : h("div", { className: "ch-row" }, [
           upper ? null : answers,
           verdict === "ignore" || props.paused ? null : h(BlockButton, { label: "Run now",
-            tip: "Continues it at once, without waiting for the reset.", onPress: () => actions.runNow(chat.id) }),
+            tip: say`Continues it at once, without waiting for the ${kw("session", "session")} end reset.`, onPress: () => actions.runNow(chat.id) }),
         ]),
         chat.remote ? null : h(Always, { chat, actions }),
       ]),
@@ -319,7 +319,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
   return h("div", { className: "chats", ref: root }, [
     h(PageHead, {
       title: "Chats",
-      ...(owner ? { tip: say`Your ${kw("stalled", "stopped chats")} to decide on, and the chats AFClaude is in.` } : {}),
+      ...(owner ? { tip: "Your chats stopped at a limit to decide on, and the chats AFClaude is in." } : {}),
       ...(waiting.length > 1 ? { action: { label: "Continue all",
         tip: "Continues every chat that waits for your answer.",
         onPress: () => actions.decide(waiting, "continue") } } : {}),
@@ -342,7 +342,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
     ]),
     done.length === 0 ? null : h(Fold, { title: "Finished", count: done.length,
       tip: "The chats whose work is over, the latest first.", children: chats(done) }),
-    rules.length === 0 && (!owner || data.removed === null) ? null : h(Fold, { title: "Rules", count: rules.length,
+    rules.length === 0 && (!owner || data.removed === null) ? null : h(Fold, { title: "Standing answers", count: rules.length,
       tip: "Your standing answers: they hold for every later stop, without asking.",
       children: h(Blocks, { kind: "column" }, [
         ...rules.map((rule) => {
@@ -358,8 +358,8 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
               onPress: () => actions.removeRule(rule.id) }) }));
         }),
         data.removed === null ? null : h("div", { key: "undo", className: "ch-undo", role: "status", "data-part": "" }, [
-          h("span", null, "Rule removed."),
-          h(Tooltip, { control: true, text: "Puts the rule back.", children: h("button", { type: "button",
+          h("span", null, "Answer removed."),
+          h(Tooltip, { control: true, text: "Brings your standing answer back.", children: h("button", { type: "button",
             className: "button button--quiet", onClick: actions.restoreRule }, "Undo") }),
         ]),
       ]) }),

@@ -48,7 +48,7 @@ test("working first, finished apart; only an owner sees chats outside their proj
   assert.deepEqual(done.map((session) => session.id), ["manager-old", "review-1"]);
   assert.ok(visible(sample().sessions, "viewer", ["a"]).every((session) => session.project?.id === "a"));
   const viewer = drawn("viewer");
-  for (const words of ["holiday", "Rules", "Continue", "Fixing the photo", "Beta"]) {
+  for (const words of ["holiday", "Standing answers", "Continue", "Fixing the photo", "Beta"]) {
     assert.ok(!viewer.includes(words), words);
   }
   assert.ok(viewer.includes("Alpha"));
@@ -57,7 +57,7 @@ test("working first, finished apart; only an owner sees chats outside their proj
 test("every state draws and says what it is", () => {
   for (const { id } of CHATS_STATES) assert.ok(drawn(id).includes("Chats"), id);
   const normal = drawn("normal");
-  for (const words of ["Continue all", "Running", "Finished 2", "Rules 1", "Open ↗", "target=\"_blank\""]) {
+  for (const words of ["Continue all", "Running", "Finished 2", "Standing answers 1", "Open ↗", "target=\"_blank\""]) {
     assert.ok(normal.includes(words), words);
   }
   assert.ok(!drawn("one").includes("Continue all"));

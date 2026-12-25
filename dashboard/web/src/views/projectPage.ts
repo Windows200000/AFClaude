@@ -2,7 +2,7 @@
 // its message box and conversations as on Home (D-461), its plan as Home's step tiles (D-453), then a row of
 // tiles that open in place (lately, goals, reports, proposals) or lead on (decisions), and last its settings.
 // A repeating project shows its steps, when it runs next and how the last run went instead of a plan.
-import { kw, say } from "../glossary.ts";
+import { join, kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
@@ -54,7 +54,7 @@ function Head(props: PageProps) {
   return h(Blocks, { kind: "column", className: "pp-head" }, h(Block, {
     project,
     name: project.name,
-    tip: `${project.name}, known by its colour, ${colorName(project.color)}. ${standing(project)}`,
+    tip: join([`${project.name}, known by its colour, ${colorName(project.color)}.`, standing(project)]),
     size: "large",
     look: project.paused ? "drained" : "full",
     marked: project.highlighted === true,
@@ -113,7 +113,7 @@ function Conversation(props: PageProps) {
         placeholder: isEmpty(project) ? "Say what it should do first" : "Message…",
         label: `Message to ${project.name}`,
         button: "Send",
-        tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
+        tip: say`Just write. It is answered now, or read with the ${kw("run", "next run")}, so no usage is spent for nothing.`,
         onSend: (text, files) => actions.send(project.id, text, files),
       }),
       h(SendState, { threads: project.threads }),
@@ -275,8 +275,8 @@ function Tiles(props: PageProps & { readonly decisions: LinkProps }) {
         "What the project is meant to reach, and how much of it is."),
       project.reports.length === 0 ? null : drawer("reports", "Reports", String(project.reports.length),
         "Longer write-ups and the project's other documents."),
-      project.suggestions.length === 0 ? null : drawer("suggestions", "Proposed",
-        String(project.suggestions.length), "What AFClaude's workers propose. Nothing happens until you answer."),
+      project.suggestions.length === 0 ? null : drawer("suggestions", "Suggested by Claude",
+        String(project.suggestions.length), "What Claude's helper chats suggest. Nothing happens until you answer."),
       h(Tooltip, {
         key: "decisions", text: "Opens what was decided for this project, in the words used.", control: true,
         className: "pp-tile-wrap",

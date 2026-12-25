@@ -111,7 +111,7 @@ export function keyed(hours: DayHours, key: string): DayHours | null | undefined
 
 const busyWords = (usual: Usual | null, day: Day): string => usual === null ? ""
   : usual[day].length === 0 ? ` You usually don't use Claude on ${DAY_NAMES[day]}s.`
-    : ` Hatched: you usually use Claude ${usual[day].map(([from, to]) => `${short(from)} to ${short(to)}`).join(" and ")}.`;
+    : ` Striped: you usually use Claude ${usual[day].map(([from, to]) => `${short(from)} to ${short(to)}`).join(" and ")}.`;
 
 interface RowProps {
   readonly day: Day;
@@ -410,12 +410,12 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
     data.past[day] === undefined ? null : h("p", { className: "hr-past" }, data.past[day]),
     !visible("reserve_threshold", { usage_model: data.usageModel }) ? null
       : h(Choice, { key: "kept", name: "Kept for you", unit: "%", value: data.kept, auto: data.figures.kept, min: 1, max: 50,
-      tip: say`How much of your ${kw("week", "week")} AFClaude leaves you: work starts only if the week is expected to keep this much.`,
+      tip: "How much of your weekly limit AFClaude leaves you: work starts only if this much is expected to stay free.",
       figures: `Automatic keeps room for one more full session. ${data.figures.session} ${data.figures.miss}`,
       warn: null, onChange: (value) => actions.keep("kept", value) }),
-    h(Choice, { key: "last", name: "Last hours before the week resets", unit: "h", value: data.lastHours,
+    h(Choice, { key: "last", name: "Last hours before the weekly usage reset", unit: "h", value: data.lastHours,
       auto: data.figures.lastHours, min: 0, max: 168,
-      tip: say`So nothing is lost: this long before your week's ${kw("reset", "reset")}, AFClaude fills what is left, also outside your hours. 0 is off.`,
+      tip: "So nothing is lost: this long before your weekly usage reset, AFClaude fills what is left, also outside your hours. 0 is off.",
       figures: `Automatic takes what it needs to use up the rest, at most two sessions. ${data.figures.session}`,
       warn: data.lastHours !== "auto" && lastOff.test(data.lastHours, {}) ? lastOff.why : null,
       onChange: (value) => actions.keep("lastHours", value) }),

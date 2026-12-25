@@ -8,7 +8,7 @@ import { areaOf, NOTHING } from "./areas.ts";
 import { inputKind, watchInput } from "./input.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, onGuideEnd, startGuide } from "./guide.ts";
 import { endDrop, glassBox, holdDrop, stirDrop, swingDrop } from "./lens.ts";
-import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
+import { blobsFor, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { type Box, flowBack, stopPour } from "./liquid.ts";
 import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
@@ -338,6 +338,9 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   bubble.style.setProperty("--tip", color);
   bubble.style.setProperty("--tip-ink", inkFor(color, root.getPropertyValue("--bg").trim(),
     root.getPropertyValue("--fg").trim()));
+  const blobs = blobsFor(color, document.documentElement.dataset["theme"] === "light" ? "light" : "dark");
+  blobs.fills.forEach((fill, index) => bubble.style.setProperty(`--kw${index}`, fill));
+  bubble.style.setProperty("--kw-on", blobs.words);
   bubble.setAttribute("data-by", by);
   bubble.removeAttribute("data-pop");
   const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;

@@ -193,7 +193,7 @@ test("a project opens into titles; a title opens into everything, with the box t
     && node.getAttribute("aria-label") === "A new decision, garden planner"));
 });
 
-const PARTS = ["What holds, in full", "How AFClaude reads it", "Applies to", "Keywords", "Topics", "What touches it",
+const PARTS = ["What holds, in full", "AFClaude's reading", "Applies to", "Keywords", "Topics", "Decisions linked to it",
   "It also replaced", "How it read before", "Changed by", "Confirmed by"];
 
 test("everything a decision carries is shown, and nothing it does not have", () => {
@@ -206,8 +206,8 @@ test("everything a decision carries is shown, and nothing it does not have", () 
     "Bed sizes may be typed", "Decided by you", "D-024"]) {
     assert.ok(html.includes(word), `${word} is shown`);
   }
-  assert.ok(html.indexOf("Your words") < html.indexOf("What touches it")
-    && html.indexOf("What touches it") < html.indexOf("What holds, in full"), "the most telling first");
+  assert.ok(html.indexOf("Your words") < html.indexOf("Decisions linked to it")
+    && html.indexOf("Decisions linked to it") < html.indexOf("What holds, in full"), "the most telling first");
   assert.ok(opened(data, of(data, "A copy before every import")).includes("Confirmed by you"));
   const bare: Decision = { ...BARE, id: 900, title: "Bare", words: "Only words.", by: { name: "Sam", you: false },
     project: "garden", at: data.now };
@@ -231,7 +231,7 @@ test("what touches a decision shows from both ends, and what its text names", ()
     && title === "Nothing loud before nine"));
   assert.ok(lines("Deleted recipes stay 30 days").some(([how, title]) => how === "Needed by"
     && title === "Photos are stored twice"));
-  assert.ok(lines("Centimetres everywhere").some(([how]) => how === "Sharpened by"));
+  assert.ok(lines("Centimetres everywhere").some(([how]) => how === "Made more exact by"));
   assert.ok(drawn(data, FOR_ALL).includes("Partly replaced"), "the title says it already");
   assert.ok(opened(data, of(data, "Short answers first")).includes("No longer holds here: that a warning"));
   // one that is gone is said to be gone

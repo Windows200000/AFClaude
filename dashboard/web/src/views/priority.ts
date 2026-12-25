@@ -126,8 +126,8 @@ function MarkButton(props: { readonly project: ProjectInfo; readonly on: boolean
   readonly onPress: (event: Event) => void }) {
   const { project, on } = props;
   return h(Tooltip, {
-    text: on ? `Ends the highlight of ${project.name}. It goes back to exactly its place in the list.`
-      : `Highlights ${project.name}: it then runs in full before anything else, as long as it is highlighted. Its place in the list stays as it is.`,
+    text: on ? say`Ends the ${kw("highlight", "highlight")} of ${project.name}. It goes back to exactly its place in the list.`
+      : say`${kw("highlight", "Highlights")} ${project.name}, so you get it first. Its place in your list stays.`,
     control: true,
     className: "pr-mark-wrap",
     children: h("button", {
@@ -150,7 +150,7 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
   const card = (project: ProjectInfo, key: string, part: number, sub: string | null) => h("li", { key,
     "data-key": `now:${key}`, "data-part": "", ...themed(`pr-card ${MARKED_HOST}`, project) }, [
     h(Splatter, { on: true, seed: `${project.name} ${part}`, fresh: props.fresh === project.id }),
-    note("span", `${project.name} is highlighted, so it runs before everything that is not.`, { className: "pr-words" },
+    note("span", say`${project.name} is ${kw("highlight", "highlighted")}, so you get it first.`, { className: "pr-words" },
       [h("span", { className: "pr-name" }, project.name),
         sub === null ? null : h("span", { className: "pr-sub" }, sub)]),
     props.may ? h(MarkButton, { project, on: true, onPress: (event) => props.onMark(project.id, false, event) })
@@ -158,7 +158,7 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
   ]);
   return h("section", { className: "pr-now" }, [
     h("h2", null, h(Tooltip, {
-      text: "What is highlighted runs first, in this order. It is only for now: end the highlights and the list is as before.",
+      text: say`What you ${kw("highlight", "highlighted")}, so you get it first. Only for now: end the highlights and the list is as before.`,
       children: "First, for now",
     })),
     first.together.length === 0 ? null : h("ul", { className: "pr-together", "data-many": String(first.together.length) },
@@ -453,20 +453,20 @@ export function PriorityPage(props: PriorityProps) {
         control: true, children: h("a", { className: "button button--quiet", ...props.link(NEW_PATH) },
           "New project") }) : null,
     ]),
-    may ? null : note("p", "Only owners and managers change the order or mark a project.", { className: "pr-note" },
+    may ? null : note("p", say`Only owners and managers change the order or ${kw("highlight", "highlight")} a project.`, { className: "pr-note" },
       "You can look, not change."),
     waiting.length === 0 ? null : h(Waiting, { key: "wait", projects: waiting.map(of), marked: data.marked }),
     h(Now, { data, may, fresh, of, onMark: mark }),
     repeating.length === 0 ? null : h("section", { className: "pr-repeating", "data-key": "repeating" }, [
-      note("p", "Repeating projects have their own times, so they are not in the list. When one is due it goes before everything here.",
+      note("p", say`Repeating projects have their own times, so they are not in the list. A due one goes before the list, but after ${kw("highlight", "highlighted")} projects.`,
         { className: "pr-note" }, "Repeating ones run before the list whenever they are due."),
       h("ul", { className: "pr-chips" }, repeating.map((project) => {
         const on = data.marked.has(project.id);
         const inner = [h("span", null, project.name), may ? h(Icon, { name: "drop" }) : null];
         return h("li", { key: project.id }, h(Tooltip, {
-          text: !may ? `${project.name} repeats${on ? " and is highlighted, so it runs first" : ""}.`
-            : on ? `Ends the highlight of ${project.name}: it runs at its own times again.`
-              : `Highlights ${project.name}: it then runs first, with the other highlighted repeating ones.`,
+          text: !may ? (on ? say`${project.name} repeats and is ${kw("highlight", "highlighted")}, so you get it first.` : `${project.name} repeats.`)
+            : on ? say`Ends the ${kw("highlight", "highlight")} of ${project.name}: it runs at its own times again.`
+              : say`${kw("highlight", "Highlights")} it, so you get it first: together with the other highlighted repeating ones.`,
           control: may,
           children: may ? h("button", { type: "button", ...themed("pr-chip", project),
             "aria-pressed": on ? "true" : "false", "aria-label": `Highlight ${project.name}`,

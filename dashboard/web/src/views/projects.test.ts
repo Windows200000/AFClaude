@@ -21,8 +21,17 @@ const page = (state: ProjectsState, open: string | null = null): string => rende
   onCreated: nothing, actions: ACTIONS,
 }));
 /** What a reader sees: without the explanations. */
-const seen = (html: string): string => html.replace(/<span[^>]*role="tooltip"[\s\S]*?<\/span>/g, "")
-  .replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+/** What is on screen: without the bubbles, whose marked words are spans inside them. */
+function seen(html: string): string {
+  let depth = 0;
+  let out = "";
+  for (const [part] of html.matchAll(/<[^>]*>|[^<]+/g)) {
+    if (depth > 0) depth += part.startsWith("<span") ? 1 : part === "</span>" ? -1 : 0;
+    else if (part.startsWith("<span") && part.includes('role="tooltip"')) depth = 1;
+    else out += part.startsWith("<") ? " " : part;
+  }
+  return out.replace(/\s+/g, " ");
+}
 
 test("highlighted projects come first, repeating ones in their own section below", () => {
   const text = seen(page("typical"));
@@ -62,7 +71,7 @@ test("a repeating project shows its steps, the next time and the last result", (
 
 test("a project's tiles say what is in them", () => {
   const text = seen(page("typical", "recipes"));
-  for (const words of ["Lately", "Goals", "Reports", "Proposed", "Decisions", "Name, purpose, colour, people"]) {
+  for (const words of ["Lately", "Goals", "Reports", "Suggested by Claude", "Decisions", "Name, purpose, colour, people"]) {
     assert.ok(text.includes(words), words);
   }
 });

@@ -32,7 +32,7 @@ export interface PromptsActions {
   reload(): void;
 }
 
-const MARKED: readonly KeywordId[] = ["run", "session", "reset"];
+const MARKED: readonly KeywordId[] = ["run", "session"];
 
 /** A sentence that comes with the data, its words that have an explanation of their own marked (D-465). */
 function marked(text: string, ids: readonly KeywordId[] = MARKED): Text {

@@ -178,7 +178,7 @@ test("account: both password fields empty after every answer, the second change 
 
 test("account: replacing the app can be cancelled; new codes are gone once saved", async () => {
   const page = account("works");
-  await page.press(page.block("Second step"));
+  await page.press(page.block("Second sign-in step"));
   await page.press(page.button("Replace"));
   assert.ok(page.text().includes("Scan this"));
   await page.press(page.button("Cancel"));
@@ -195,7 +195,7 @@ test("account: replacing the app can be cancelled; new codes are gone once saved
 test("account: with the server away no button pretends to work", async () => {
   let out = 0;
   const page = account("away", () => { out += 1; });
-  for (const [tile, text] of [["Second step", "Replace"], ["Recovery codes", "Make new codes"],
+  for (const [tile, text] of [["Second sign-in step", "Replace"], ["Recovery codes", "Make new codes"],
     ["Devices", "Forget"], [null, "Sign out"]] as const) {
     if (tile !== null) await page.press(page.block(tile));
     await page.press(page.button(text));
@@ -217,7 +217,7 @@ test("account: while busy no button acts", async () => {
     keepPasskey: note("keep-passkey"), dropPasskey: note("drop-passkey"), renamePasskey: note("rename"),
     removePasskey: note("remove-passkey"), timeZone: note("zone") };
   const page = mount(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), busy: true }, actions }));
-  for (const [tile, text] of [["Second step", "Replace"], ["Recovery codes", "Make new codes"], ["Devices", "Forget"],
+  for (const [tile, text] of [["Second sign-in step", "Replace"], ["Recovery codes", "Make new codes"], ["Devices", "Forget"],
     [null, "Sign out"], ["Passkeys", "Add a passkey"], [null, "Remove"]] as const) {
     if (tile !== null) await page.press(page.block(tile));
     await page.press(page.button(text));

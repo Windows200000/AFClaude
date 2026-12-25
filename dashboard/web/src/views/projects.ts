@@ -2,6 +2,7 @@
 // Priority (highlighted ones on top, D-503), the repeating ones two abreast below (D-506), New beside the
 // heading (D-507); and the way to one project's page.
 import { h } from "preact";
+import { join, kw, say } from "../glossary.ts";
 import { forYou, nextText, standing, steps, workingLine } from "./projectParts.ts";
 import { NewProjectForm } from "./projectNew.ts";
 import { ProjectPage } from "./projectPage.ts";
@@ -56,7 +57,7 @@ function ProjectBlock(props: ItemProps) {
   return h(Block, {
     project,
     name: project.name,
-    tip: `Opens ${project.name}. ${standing(project)}`,
+    tip: join([`Opens ${project.name}.`, standing(project)]),
     link: props.link,
     look: project.paused ? "drained" : "full",
     size: working ? "large" : "plain",
@@ -85,7 +86,7 @@ function RepeatingBlock(props: ItemProps) {
   return h(Block, {
     project,
     name: project.name,
-    tip: `Opens ${project.name}, which repeats the same steps. ${standing(project)}`,
+    tip: join([`Opens ${project.name}, which repeats the same steps.`, standing(project)]),
     link: props.link,
     look: project.paused ? "drained" : "full",
     marked: project.highlighted === true,
@@ -117,7 +118,7 @@ function List(props: ProjectsProps) {
   return h("div", { className: "pl" }, [
     h(PageHead, {
       title: "Projects",
-      tip: "Your projects, in the order they are worked on. Highlighted ones are on top.",
+      tip: say`Your projects, in the order they are worked on. What you ${kw("highlight", "highlighted")} is on top.`,
       ...(mayCreate(data) ? { action: { label: "New",
         tip: "Gives AFClaude something new to work on: a name, what it is for, and a colour.",
         link: props.link(NEW_PATH) } } : {}),

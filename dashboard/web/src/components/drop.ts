@@ -135,6 +135,10 @@ export const FINGER = 64;
 export const LENS = { width: 206, height: 88 } as const;
 /** Between magnifier and bubble: room for the hint. */
 const BETWEEN = 24;
+/** The highest a bubble may be so that the magnifier stays free at every place of the finger (D-572): on a phone
+ * 390 px wide and 844 high, with 70 px of top bar and 64 px of tab bar, half of what is left holds the finger's
+ * gap, the glass, the hint and the bubble. */
+export const LENS_ROOM = (780 - 70) / 2 - FINGER - LENS.height - BETWEEN;
 /** Above again only with this much to spare, so that it does not flip to and fro. */
 const AGAIN = 40;
 

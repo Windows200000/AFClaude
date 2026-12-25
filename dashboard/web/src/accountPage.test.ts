@@ -369,7 +369,7 @@ test("leaving the page takes new codes and the new app's key out of the document
   await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   await page.until(() => page.text().includes("NEW1-NEW1"));
-  await page.press(page.block("Second step"));
+  await page.press(page.block("Second sign-in step"));
   await page.press(page.button("Replace"));
   await page.until(() => page.text().includes("NEWA PPKE"));
   // another tab signed another person in: the next call finds out
