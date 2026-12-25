@@ -685,7 +685,8 @@ test("a phase tile opens only with parts, and counts them only while some are do
     const count = all(tile).find((element) => classes(element).includes("phase-count"));
     return count === undefined ? null : textOf(count);
   });
-  assert.deepEqual(counts, [null, null, "2/3", "1/4", null, "1/3", null]);
+  // the third is finishing: it counts as done (D-395), so all of it does
+  assert.deepEqual(counts, [null, null, null, "1/4", null, "1/3", null]);
   for (const tile of tiles.filter((found) => found.tag === "button")) {
     assert.equal(tile.attributes["aria-expanded"], "false");
   }
@@ -716,7 +717,7 @@ test("pressing a phase shows its parts below the strip, one at a time, and again
 });
 
 test("a page that is not built yet, and an unknown one, say so in plain words", () => {
-  assert.ok(page("typical", "/queue").includes("This page isn"));
+  assert.ok(page("typical", "/prompts").includes("This page isn"));
   assert.ok(page("typical", "/nope").includes("No such page."));
 });
 

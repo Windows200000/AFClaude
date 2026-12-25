@@ -4278,3 +4278,519 @@ button.pill::before {
 :where([data-finger]) .notes .button {
   min-height: 44px;
 }
+
+/* ---- Projects: the list and a project's page -------------------------------- */
+
+.pj {
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.pj-list-view,
+.pj-new-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.pj-first {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.pj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+/* no box: a line in the project's colour holds what is its own */
+.pj-item {
+  border-left: 4px solid var(--edge);
+}
+
+.tooltip.pj-row-wrap {
+  display: flex;
+}
+
+.pj-row {
+  display: flex;
+  flex: 1;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.3rem 0.5rem 0.35rem 0.4rem;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.pj-position {
+  width: 1.3rem;
+  flex: none;
+  color: var(--muted);
+  font-weight: 750;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pj-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.pj-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.5rem;
+}
+
+.pj-name {
+  color: var(--accent-text);
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.pj-top .pj-state {
+  margin-left: auto;
+}
+
+.pj-about {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13.5px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.pj-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.6rem;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pj-count {
+  color: var(--fg);
+  font-weight: 650;
+}
+
+.pj-next {
+  margin-left: auto;
+}
+
+/* a shape per state, so that it is told without the colour too */
+.pj-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.pj-mark {
+  width: 10px;
+  height: 10px;
+  flex: none;
+}
+
+.pj-state--working .pj-mark {
+  border-radius: 58% 42% 52% 48% / 46% 55% 45% 54%;
+  background: var(--status-ok);
+}
+
+.pj-state--you .pj-mark {
+  background: var(--waiting);
+  transform: rotate(45deg) scale(0.85);
+}
+
+.pj-state--turn .pj-mark {
+  border: 2px solid var(--status-info);
+  border-radius: 50%;
+}
+
+.pj-state--paused .pj-mark {
+  border: solid var(--status-warn);
+  border-width: 0 3px;
+}
+
+.pj-state--idle .pj-mark {
+  height: 2px;
+  background: var(--muted);
+}
+
+.pj-state--idle {
+  color: var(--muted);
+}
+
+/* one stroke of paint per phase */
+.pj-strip {
+  display: flex;
+  flex: 1 1 9rem;
+  gap: 2px;
+  max-width: 15rem;
+  height: 9px;
+}
+
+.pj-stroke {
+  flex: 1;
+  min-width: 4px;
+  border: 1px solid var(--track);
+  border-radius: 6px 3px 5px 3px / 4px 6px 3px 5px;
+}
+
+.pj-stroke:nth-child(even) {
+  border-radius: 3px 6px 3px 5px / 6px 4px 5px 3px;
+}
+
+.pj-stroke--done {
+  border-color: var(--status-ok);
+  background: var(--status-ok);
+}
+
+.pj-stroke--finishing {
+  border-color: var(--status-info);
+  background: var(--status-info);
+}
+
+/* half poured */
+.pj-stroke--doing {
+  border-color: var(--status-warn);
+  background: linear-gradient(105deg, var(--status-warn) 55%, transparent 57%);
+}
+
+/* barred, not only red */
+.pj-stroke--blocked {
+  border-color: var(--status-error);
+  background: repeating-linear-gradient(115deg, var(--status-error) 0 3px, transparent 3px 6px);
+}
+
+.tooltip.pj-new-wrap {
+  align-self: flex-start;
+}
+
+a.pj-new {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-decoration: none;
+}
+
+/* one project's page */
+
+.pj-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.tooltip.pj-back {
+  align-self: flex-start;
+}
+
+.pj-back .link-button,
+.pj-links .pj-link,
+.pj-colour .link-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  text-decoration: none;
+}
+
+.pj-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 4px solid var(--edge);
+}
+
+.pj-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.8rem;
+}
+
+.pj-title,
+.pj-edit.pj-title h1,
+.view .pj-head h1 {
+  margin: 0;
+  color: var(--accent-text);
+  font-size: 24px;
+  min-height: 34px;
+  min-width: 0;
+}
+
+.pj-edit.pj-description p {
+  max-width: 62ch;
+}
+
+.pj-edit-box {
+  flex: 1 1 100%;
+}
+
+.tooltip.pj-edit-box > input,
+.tooltip.pj-edit-box > textarea,
+.tooltip.pj-input > input,
+.tooltip.pj-input > textarea {
+  width: 100%;
+  min-height: 34px;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.pj-edit.pj-title input {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.pj-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+}
+
+.button.pj-run {
+  min-height: 44px;
+}
+
+.pj-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 1.6rem;
+}
+
+.pj-talk,
+.pj-side {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.pj-side {
+  gap: 1.5rem;
+}
+
+@media (min-width: 900px) {
+  .pj-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 2rem;
+  }
+}
+
+.pj-section h2 {
+  margin-bottom: 0.6rem;
+}
+
+.pj-aside {
+  margin-left: 0.5rem;
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pj-plan.phases {
+  padding-left: 0;
+  border-left: 0;
+}
+
+/* the steps of a run, strung on one line in the project's colour */
+.pj-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-bottom: 1rem;
+  counter-reset: step;
+}
+
+.pj-steps li {
+  position: relative;
+  padding-left: 2rem;
+  counter-increment: step;
+}
+
+.pj-steps li::before {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  width: 1.35rem;
+  border-radius: 55% 45% 50% 50% / 48% 55% 45% 52%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.35rem;
+  text-align: center;
+  content: counter(step);
+}
+
+.pj-steps li:not(:last-child)::after {
+  position: absolute;
+  top: 1.2rem;
+  bottom: -0.7rem;
+  left: 0.6rem;
+  width: 3px;
+  background: var(--edge);
+  content: "";
+}
+
+.pj-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0 0 1rem;
+}
+
+.pj-fact {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 0.6rem;
+}
+
+.pj-fact dt {
+  color: var(--muted);
+}
+
+.pj-fact dd {
+  margin: 0;
+}
+
+.pj-last {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.6rem;
+  align-items: baseline;
+}
+
+.pj-last .pj-found {
+  flex-basis: 100%;
+}
+
+.pj-links {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.pj-link {
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.pj-colour {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+.pj-swatch-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* the colour as it is, with a hard edge */
+.pj-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--p-fill);
+}
+
+/* new project */
+
+.pj-label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+}
+
+.tooltip.pj-input {
+  display: flex;
+  align-self: stretch;
+}
+
+.pj-kinds {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.tooltip.pj-kind-wrap {
+  display: flex;
+  flex: 1;
+}
+
+.pj-kind {
+  --flow-fill: var(--accent);
+  --flow-ink: var(--on-accent);
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  min-height: 44px;
+  padding: 0.6rem 0.7rem;
+  border: 2px solid var(--edge);
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+}
+
+.pj-kind span {
+  font-size: 13px;
+}
+
+.pj-new-form .button {
+  align-self: flex-start;
+  min-height: 44px;
+}
+
+/* the paint carried from the tapped row to the head of the page (projectFlow.ts) */
+.pj-carry {
+  --p-fill: var(--p-fill-dark);
+  position: fixed;
+  z-index: 40;
+  inset: 0;
+  background: var(--p-fill);
+  pointer-events: none;
+}
+
+:root[data-theme="light"] .pj-carry {
+  --p-fill: var(--p-fill-light);
+}
+
+:root[data-input="touch"] .pj-back .link-button,
+:root[data-input="touch"] .pj-links .pj-link,
+:root[data-input="touch"] .pj-colour .link-button,
+:root[data-input="touch"] .pj-edit .link-button,
+:root[data-input="touch"] .button.pj-new {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
