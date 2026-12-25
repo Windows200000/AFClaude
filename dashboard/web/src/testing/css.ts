@@ -126,15 +126,27 @@ const weight = once((selector: string): number =>
 
 const unseen = (value: string): boolean => /^(none|transparent|0|inherit|initial|unset)\b/.test(value);
 
+/** All that `drawsBox` reads: a rule without one of these can't change its answer. */
+const DRAWS = ["background", "background-color", "border", "border-color", "box-shadow"];
+const prepared = new WeakMap<readonly Rule[], Map<string, readonly Rule[]>>();
+
+/** The rules that can draw a box under these media queries, the weaker first: worked out once, as every
+ * element of every page asks. */
+function drawing(rules: readonly Rule[], media: readonly string[]): readonly Rule[] {
+  const known = prepared.get(rules) ?? new Map<string, readonly Rule[]>();
+  prepared.set(rules, known);
+  const key = media.join("\n");
+  const list = known.get(key) ?? rules.filter((rule) => (rule.media === "" || media.includes(rule.media))
+    && !passing(rule.selector) && rule.declarations.some(([name]) => DRAWS.includes(name)))
+    .sort((one, other) => weight(one.selector) - weight(other.selector));
+  known.set(key, list);
+  return list;
+}
+
 /** Whether the style sheet draws a box for it under these media queries: a filled background, a border all
  * round or a shadow. A line at one side is no box. */
 export function drawsBox(element: Styled, rules: readonly Rule[], media: readonly string[] = []): boolean {
-  const applying = rules.filter((rule) => (rule.media === "" || media.includes(rule.media))
-    && !passing(rule.selector)
-    // a rule about movement alone draws nothing
-    && !rule.declarations.every(([name]) => /^(animation|transition)/.test(name))
-    && matches(element, split(rule.selector)));
-  applying.sort((one, other) => weight(one.selector) - weight(other.selector));
+  const applying = drawing(rules, media).filter((rule) => matches(element, split(rule.selector)));
   let fill = false;
   let border = false;
   let coloured = true;
