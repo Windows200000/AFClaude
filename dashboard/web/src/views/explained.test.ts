@@ -4,6 +4,8 @@ import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.t
 import { HealthPage } from "./health.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
+import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
+import { SessionsPage } from "./sessions.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -134,6 +136,14 @@ test("the Prompts page explains everything: the list and each text, in each stat
     for (const prompt of data.load === "ok" ? data.prompts : []) {
       check(`prompts ${id} ${prompt.key}`, h(PromptsPage, { data, actions, open: prompt.key }));
     }
+  }
+});
+
+test("the Sessions page explains everything in each of its states", () => {
+  const { now, projects } = sample("typical");
+  for (const { id } of SESSION_STATES) {
+    check(`sessions ${id}`, h(SessionsPage, { data: sessionsSample(id, now, projects), actions: { reload: nothing },
+      clock: { now, timeZone: "Europe/Berlin" }, role: sessionsRole(id), projects: viewerProjects(projects) }));
   }
 });
 
