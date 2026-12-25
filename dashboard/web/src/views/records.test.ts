@@ -137,7 +137,7 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   assert.ok(done.fixes[frost.id]!.words!.includes("about frost the evening"));
   assert.equal(frost.words, of(data, frost.title).words, "nothing changes by itself");
   const html = drawn(done, "garden");
-  assert.ok(html.includes("<rt>about</rt>") && html.includes("Take it") && html.includes("Keep mine"));
+  assert.ok(html.includes("<rt>about</rt>") && html.includes("Take all") && html.includes("Keep mine"));
   assert.equal(html.match(/data-decision=/g)!.length, 1, "the others step aside");
   const taken = after(done, { kind: "take", id: frost.id });
   assert.equal(of(taken.data, frost.title).words, done.fixes[frost.id]!.words);

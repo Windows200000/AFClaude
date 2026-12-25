@@ -322,7 +322,7 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
     typeof fix?.words !== "string" ? null : h("div", { key: "fix", className: "dec-fix", "data-part": "" }, [
       h(TypoFix, { decision, fix, actions }),
       h("div", { className: "dec-buttons" }, [
-        h(Button, { label: fix.settled === undefined ? "Take it" : "Take the rest",
+        h(Button, { label: fix.settled === undefined ? "Take all" : "Take the rest",
           tip: "Takes every correction still open. It can be undone.", onClick: () => actions.take(decision.id) }),
         h(Button, { label: fix.settled === undefined ? "Keep mine" : "Keep the rest", quiet: true,
           tip: "Leaves the words still open as you wrote them.", onClick: () => actions.keep(decision.id) }),
