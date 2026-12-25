@@ -3069,36 +3069,68 @@ body:has(.welcome-pool) .preview-banner,
   margin-right: auto;
 }
 
-/* filled while on, only the border while off (the flow): --fill is flat blocks side by side, in the same
-   places in both. The label sits on a plate, so that no colour is changed for it to be read */
+/* filled while on (the flow), a weaker wash of the same colours while off: --fill, --off and --rim are set by
+   the button. Nothing lies between the words and the colours (D-510) */
 .cp-check {
   --flow-fill: var(--fill);
-  --flow-edge: var(--fill);
+  --flow-edge: var(--rim);
   --flow-border: 4px;
   min-width: 44px;
   min-height: 48px;
   padding: 7px 14px;
   border: 4px solid transparent;
   border-radius: var(--radius);
-  background: transparent;
+  background: var(--off);
+  color: var(--fg);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-/* white blocks are kept apart from a light page */
+/* off, the contrast ones still stand as far from their button as they are about: as little as may be, or all */
+.cp-check--contrast[aria-pressed="false"] {
+  color: var(--muted);
+}
+
+/* white is kept apart from a light page */
 .cp-check--mono,
 .cp-check--contrast,
 .cp-check--high {
   box-shadow: 0 0 0 1px var(--field-border);
 }
 
+/* the label is as large as the button, rim and all, so that its ink's blocks lie where the fill's do */
 .cp-check-label {
-  display: block;
-  padding: 0.1rem 0.45rem;
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: calc(-7px - var(--flow-border)) calc(-14px - var(--flow-border));
+  min-height: 48px;
+  padding: calc(7px + var(--flow-border)) calc(14px + var(--flow-border));
+  padding-left: calc(8px + var(--flow-border));
+}
+
+/* on and off are not told by colour alone: a tick while on, its room kept while off */
+.cp-check-label::before {
+  content: "\2713";
+  width: 1.15em;
+  margin-right: 0.15em;
+  visibility: hidden;
+}
+
+.cp-check[aria-pressed="true"] .cp-check-label::before {
+  visibility: visible;
+}
+
+.cp-check--mono .cp-check-label {
+  padding-right: calc(2.5rem + var(--flow-border));
+}
+
+.cp-check--inked[aria-pressed="true"] .cp-check-label {
+  background-image: var(--over);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 .cp-example {

@@ -2,7 +2,7 @@
 // knows what is missing and what is a mistake. Edited with every published version; empty = no list.
 export const NOT_DONE: readonly string[] = [
   "Priority screen (one list to drag, marking): being built right now",
-  "Colour check buttons (fade, contrast between text and button) and Colours as its own tab: being fixed right now",
+  "Colours as its own tab in the settings: being built right now",
   "Decisions by project, and fixing typos: next",
   "Projects: the repeating ones in their own section, the New button at the top: next",
   "Tooltips that say nothing: being removed right now",
