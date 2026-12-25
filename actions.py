@@ -1543,6 +1543,8 @@ SETTINGS: dict[str, Setting] = {
                                    "fails (D-234)", "automation"),
     "runner_timeout_inbox": _num(5, 0.5, 720, "Runner: minutes the inbox job (triage, then deliver \"now\" "
                                 "messages) may take before it is killed and fails (D-234)", "automation"),
+    "runner_timeout_phone_push": _num(12, 8, 720, "Runner: minutes one try of a phone message (phone_push.py) may take "
+                                      "before it is killed and fails (D-234)", "automation"),
     "runner_timeout_inbox_verify": _num(0.5, 0.1, 720, "Runner: minutes the inbox_verify job (one check per "
                                         "pending post-send verification) may take before it is killed and fails "
                                         "(D-234)", "automation"),
@@ -1749,7 +1751,8 @@ def _write_setting(conn: sqlite3.Connection, ctx: Ctx, key: str, value: Any, ver
     if old == value:
         return Result(_setting_view(conn, key), key, {"value": old}, {"value": value}, changed=False)
     if key == "automation_paused" and not (value if value is not None else spec.default()):
-        _require_setup_for_resume(conn)       # a resume by any path (automation.set holds the validation's check too)
+        _require_setup_for_resume(conn)       # a resume by any path passes both checks; only automation.set takes `force`
+        _require_validation_for_resume(conn)
     store.put_setting(conn, key, value, ctx.actor)
     if key == "working_root":                 # the setup's choice (a restore or the legacy step writes its own origin)
         store.put_setting(conn, "working_root_origin", workroot.ORIGIN_SETUP, ctx.actor)
@@ -1829,22 +1832,9 @@ def automation_set(conn: sqlite3.Connection, ctx: Ctx, paused: Any, reason: Any 
     override: str | None = None            # what a person's `force` lifted: the audit row says so
     if not p:
         _require_setup_for_resume(conn)
-    if not p and store.get_meta(conn, RESTORE_RECORD_META) is not None and _bool(get_setting(conn, "automation_paused")):
         # `force` counts for a person (the host owner, a user, a machine user), never for an agent: the actor's principal decides
         forced = _bool(force) and not ctx.autonomous and roles.parse_actor(ctx.actor).kind in ("host", "user", "machine")
-        try:
-            pending = validation_pending(conn)
-        except ValueError as e:            # a damaged record: the plain resume stops on it (D-235), the owner's override is let through
-            if not forced:
-                raise ValueError(f"automation stays paused: {e}. The owner can lift it anyway with "
-                                 "`tasks.py automation resume --force-unvalidated`") from e
-            pending = f"the restore or validation record is damaged ({e})"
-        if pending is not None:
-            if not forced:
-                raise ValueError(f"automation stays paused: {pending}. The owner can lift it anyway with "
-                                 "`tasks.py automation resume --force-unvalidated`")
-            override = pending
-            logging.getLogger(__name__).warning("automation resumed with --force-unvalidated: %s", pending)
+        override = _require_validation_for_resume(conn, forced)
     r = (_reason(reason) if reason is not None else None) if p else ""
     keys = ("automation_paused", "automation_paused_reason")
     rows = {k: store.get_setting_row(conn, k) for k in keys}
@@ -2068,6 +2058,25 @@ def _require_setup_for_resume(conn: sqlite3.Connection) -> None:
         raise ValueError(f"automation stays paused: {why}")
 
 
+def _require_validation_for_resume(conn: sqlite3.Connection, forced: bool = False) -> str | None:
+    """Refuse to lift the pause of a restored install while validation_pending says why (or its record is damaged, D-235). `forced`
+    (a person's --force-unvalidated) lets it through. -> what was forced (for the audit row), None when nothing was pending."""
+    if store.get_meta(conn, RESTORE_RECORD_META) is None or not _bool(get_setting(conn, "automation_paused")):
+        return None
+    damage: ValueError | None = None
+    try:
+        pending = validation_pending(conn)
+    except ValueError as e:
+        damage, pending = e, f"the restore or validation record is damaged ({e})"
+    if pending is None:
+        return None
+    if not forced:
+        raise ValueError(f"automation stays paused: {damage or pending}. The owner can lift it anyway with "
+                         "`tasks.py automation resume --force-unvalidated`") from damage
+    logging.getLogger(__name__).warning("automation resumed with --force-unvalidated: %s", pending)
+    return pending
+
+
 @action("install.setup_step", "install")
 def install_setup_step(conn: sqlite3.Connection, ctx: Ctx, step: Any, detail: Any = None) -> Result:
     """Record one step of the setup as done (docs/phase5d_plan.md §3.3; the CLI and the wizard call it after the work
@@ -2150,9 +2159,26 @@ def restore_record(conn: sqlite3.Connection) -> dict[str, Any] | None:
     return rec
 
 
+def _map_sampler_offsets(conn: sqlite3.Connection, ctx: Ctx, transcripts: Mapping[str, Any]) -> int:
+    """The usage sampler's byte offsets (runner_state sampler, by path) for the transcripts a restore copied under another
+    project dir: the copy goes on where the old file's count ended, so nothing in it is counted again. The old file (still
+    listed when the old install is on this host) counts as read up to the copy's size: what it held then and was not counted
+    yet is counted in the copy only. -> the offsets carried over."""
+    marker, n = "/.claude/projects/", 0             # usage_sampler.PROJECTS
+    old = {json.loads(p)[1]: int(v) for p, v in store.state_rows(conn, "sampler").items() if json.loads(p)[0] == "offsets"}
+    for base in sorted({p.partition(marker)[0] + marker for p in old}):
+        for rel, (new, size) in transcripts.items():
+            off = old.get(base + rel)
+            for p, v in ((base + new, None if off is None else min(off, size)), (base + rel, max(off or 0, size))):
+                if v is not None:
+                    store.state_set(conn, "sampler", _state_json(["offsets", p]), _state_json(v), ctx.actor, ctx.via)
+            n += off is not None
+    return n
+
+
 @action("install.path_map", "install")
 def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any, new_root: Any, new_config_dir: Any,
-                     claude: Any = None, same_host: Any = True, files: Any = None) -> Result:
+                     claude: Any = None, same_host: Any = True, files: Any = None, transcripts: Any = None) -> Result:
     """The DB side of a restore into a new working root (phase 5d X5, docs/phase5d_plan.md §3.5; D-187, D-165): `map`
     (pathmap.PathMap.to_json) is applied to projects.path, driven_sessions.cwd, the prompt variables' values and the settings'
     values; the config dir of AFClaude's own session kinds becomes `new_config_dir` (a `stall` row, the owner's, keeps its own);
@@ -2164,6 +2190,8 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     (the transcript index), `scheduled_jobs.cmd` and `standing_rules.match` that name an old path are listed in `kept` (derived or
     the owner's own); `scheduled_jobs.cwd` is mapped. `files` ({kit member name: sha256}: every file the restore wrote under
     the new config dir and root) is kept in meta.restore_files for the post-restore validation (X6, the kit's `claude-verify`).
+    `transcripts` ({path under projects/: [its new path there, size]}, the renamed ones) carries the usage sampler's offsets
+    over (_map_sampler_offsets).
     -> {mapped, unmapped, kept, working_root}."""
     for k, v in (("old_root", old_root), ("new_root", new_root), ("new_config_dir", new_config_dir)):
         if not isinstance(v, str) or not v.startswith("/"):
@@ -2182,6 +2210,9 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
     if files is not None and (not isinstance(files, dict) or not all(
             isinstance(k, str) and isinstance(v, str) and _SHA256.match(v) for k, v in files.items())):
         raise ValueError("files must be an object of member name -> sha256")
+    if transcripts is not None and (not isinstance(transcripts, dict) or not all(
+            isinstance(v, (list, tuple)) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], int) for v in transcripts.values())):
+        raise ValueError("transcripts must be an object of path -> [new path, size]")
     before = {k: get_setting(conn, k) for k in ("working_root", "working_root_origin", "claude_config_mode")}
     unmapped: list[str] = []
     kept: list[str] = []
@@ -2211,6 +2242,7 @@ def install_path_map(conn: sqlite3.Connection, ctx: Ctx, map: Any, old_root: Any
         if new != r["cwd"]:
             conn.execute("UPDATE scheduled_jobs SET cwd=? WHERE id=?", (new, r["id"]))
             mapped["scheduled_jobs"] = mapped.get("scheduled_jobs", 0) + 1
+    mapped["sampler_offsets"] = _map_sampler_offsets(conn, ctx, transcripts or {})
     olds = pm.olds()
     for table, cols, why_kept in (("sessions", ("path", "project_dir", "cwd"), "the transcript index: rebuilt by the scan of the new config dir"),
                                   ("scheduled_jobs", ("cmd",), "a pending job's command line is not rewritten: look at it"),
@@ -6191,6 +6223,45 @@ def cost_model_set(conn: sqlite3.Connection, ctx: Ctx, doc: Any) -> Result:
     return Result({"status": r, "doc": new}, "model", {"doc": before}, {"doc": new}, changed=r != "same")
 
 
+# The fields of a telemetry row that come from counting transcripts; its meters are never corrected
+USAGE_COUNTED = {"usage.sample": ("activity", "split", "own_w_tokens", "other_w_tokens", "own_cache_read", "own_cache_write",
+                                  "other_cache_read", "other_cache_write"),
+                 "usage.series": ("own_w_tokens", "other_w_tokens", "human_prompts"),
+                 "usage.session_window": ("own_w_tokens", "other_w_tokens", "own_share", "other_share", "split")}
+
+
+@action("usage.correct", "usage_correction")
+def usage_correct(conn: sqlite3.Connection, ctx: Ctx, rows: Any, reason: Any) -> Result:
+    """Correct the counted fields (USAGE_COUNTED) of stored telemetry rows that counted transcripts twice (tasks.py
+    usage-recount). `rows`: [{kind, old: the stored payload, new: {field: value}}]. The stored row is never changed (immutable
+    by trigger): the corrected one is kept in meta.usage_corrections, marked `corrected`, and every reader gets it instead
+    (store.corrected_payloads). A row is corrected once. -> {corrected: [{kind, ts, before, after}]}."""
+    reason = store._text(reason, "reason", required=True)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("rows must be a non-empty list")
+    doc = store.usage_corrections(conn)
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, Mapping) or set(r) != {"kind", "old", "new"} or r["kind"] not in USAGE_COUNTED:
+            raise ValueError(f"every row needs kind ({', '.join(USAGE_COUNTED)}), old and new")
+        new, a = r["new"], _appender(r["kind"], record=False)
+        if not isinstance(new, Mapping) or not new or set(new) - set(USAGE_COUNTED[r["kind"]]):
+            raise ValueError(f"only the counted fields of a {r['kind']} row can be corrected: {', '.join(USAGE_COUNTED[r['kind']])}")
+        text, old = _parse_line(r["old"])
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if key in doc.get(a.table, {}):
+            raise Conflict(f"the {r['kind']} row of {a.ts(old)} is corrected already", current=key)
+        if conn.execute(f"SELECT 1 FROM {a.table} WHERE account_id=? AND row_key=?", (store.DEFAULT_ACCOUNT, key)).fetchone() is None:
+            raise store.NotFound(f"no such {r['kind']} row ({a.ts(old)})")
+        before = {k: old.get(k) for k in new if k not in ("activity", "split")}
+        doc.setdefault(a.table, {})[key] = json.dumps(
+            {**old, **new, "corrected": {"at": store.now_iso(), "by": ctx.actor, "reason": reason, "was": before}}, ensure_ascii=False)
+        out.append({"kind": r["kind"], "ts": a.ts(old), "before": before, "after": {k: new[k] for k in before}})
+    store.set_meta(conn, store.USAGE_CORRECTIONS_META, json.dumps(doc, ensure_ascii=False))
+    return Result({"corrected": out}, out[0]["ts"], {"rows": [{k: x[k] for k in ("kind", "ts", "before")} for x in out]},
+                  {"rows": [{k: x[k] for k in ("kind", "ts", "after")} for x in out], "reason": reason})
+
+
 # ---------------------------------------------------------------- runner state (§7.2/§7.3, phase 2d, D-161)
 #
 # The runners' state files (runner_state.py maps them) are written through state_save: one
@@ -6237,6 +6308,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # entry per pending message ({msg, path, offset, deadline}), so a restart resumes it from the
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
+    StateComponent("phone_push", "runner:phone_push", ("waiting",)),   # the phone pushes still to send, one entry each (phone_push.py)
     StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process

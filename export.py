@@ -1514,9 +1514,9 @@ def guide(manifest: dict[str, Any]) -> str:
     lines += ["",
               "8. **Post-restore validation**: every manifest item present with its checksum, plus all host checks including the "
               "end-to-end session.",
-              "9. **The install starts paused** with a banner \"restored from <backup time>: check and resume\". One tap resumes; "
-              "the task-managers `--resume` their session where the transcript is present, otherwise they start fresh from "
-              "the latest hand-off.", "",
+              "9. **The install starts paused** with a banner \"restored from <backup time>: check and resume\". Resume it with "
+              "`python3 tasks.py automation resume` in AFClaude's checkout; the task-managers then `--resume` their session "
+              "where the transcript is present, otherwise they start fresh from the latest hand-off.", "",
               f"Left out on purpose ({len(c['excluded'])} rule(s)): " + (", ".join(f"`{e['path']}` ({e['reason'].split(':')[0]})"
                                                                               for e in c["excluded"]) or "nothing") + ".", ""]
     return "\n".join(lines)

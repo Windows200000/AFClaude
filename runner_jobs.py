@@ -262,6 +262,17 @@ def inbox_verify_tick() -> str:
 FUNCTIONS["inbox"] = (INBOX_LOG, inbox_tick)
 FUNCTIONS["inbox_verify"] = (INBOX_LOG, inbox_verify_tick)
 
+
+def phone_push_tick() -> str:
+    """The `phone_push` job: one try of the phone message that waits longest (phone_push.tick)."""
+    import phone_push
+    line = phone_push.tick()
+    print(line)
+    return line
+
+
+FUNCTIONS["phone_push"] = ("phone_push.log", phone_push_tick)
+
 # ---- the window start's inner timeouts (docs/phase3a_plan.md §3.2: outer = their sum + a margin)
 #
 # keepalive.py --window-start, worst case: the usage refresh (/usage, the token-refresh request,

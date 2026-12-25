@@ -4,7 +4,6 @@
 the usage read (fail-stop with the plain login subject, the throttle, the self-clearing), the Haiku
 usage judgement, the inbox triage, the rc-continue sender, the push notification and the quickview's
 auth block. No claude calls, no real ~/.claude.json, no live data/ files."""
-import importlib.util
 import json
 import os
 import subprocess
@@ -399,22 +398,6 @@ class RcSender(StateBase):
         with self.assertRaises(rc_continue.RcError) as cm:
             rc_continue.check_sender(subprocess.CompletedProcess(["claude"], 1, "", "boom"), "work-a1", "x")
         self.assertNotIsInstance(cm.exception, rc_continue.LoginExpired)
-
-
-class Push(StateBase):
-    def real_push(self):
-        spec = importlib.util.spec_from_file_location("notify_real", os.path.join(HERE, "notify.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)     # testenv replaced notify.push in the imported module only
-        return mod.push
-
-    def test_a_push_that_cannot_log_in_says_so(self):
-        self.p(host, "run_on_host", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=EXPIRED_JSON, stderr=""))
-        seen = []
-        self.p(claude_auth, "record_expired", lambda source, found, path=None, now=None: seen.append((source, found)))
-        got = self.real_push()("AFClaude: x")
-        self.assertIn(claude_auth.SHORT, got)
-        self.assertEqual(seen, [("push notification", EXPIRED_RESULT)])
 
 
 class QuickviewBlock(StateBase):

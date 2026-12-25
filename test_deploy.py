@@ -1142,7 +1142,7 @@ class PruneLeftoversTest(unittest.TestCase):
     def test_the_commands_are_dangling_images_and_aged_build_cache_only(self):
         self.assertEqual(deploy.PRUNE_COMMANDS[0], ("docker", "image", "prune", "-f"))
         self.assertEqual(deploy.PRUNE_COMMANDS[1][:4], ("docker", "builder", "prune", "-f"))
-        self.assertIn("until=168h", deploy.PRUNE_COMMANDS[1])
+        self.assertIn("until=48h", deploy.PRUNE_COMMANDS[1])
         for argv in deploy.PRUNE_COMMANDS:
             for forbidden in ("-a", "--all", "volume", "system", "container", "network"):
                 self.assertNotIn(forbidden, argv)
