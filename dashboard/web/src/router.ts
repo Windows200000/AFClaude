@@ -7,7 +7,7 @@
 export type ViewName =
   | "inbox"       // F1 (home)
   | "stalled"     // F2
-  | "queue"       // F3
+  | "queue" | "priority"       // F3
   | "window"      // F4
   | "status"      // F5
   | "driven"      // F6
@@ -34,6 +34,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "inbox", path: "/" },
   { name: "stalled", path: "/stalled" },
   { name: "queue", path: "/queue" },
+  { name: "priority", path: "/priority" },
   { name: "window", path: "/window" },
   { name: "status", path: "/status" },
   { name: "driven", path: "/driven" },

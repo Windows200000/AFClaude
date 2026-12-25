@@ -27,7 +27,7 @@ export interface ProjectsProps {
   /** A link to a project (by id), to the new form (`NEW_PATH`) or to the list (null). */
   readonly link: (to: string | null) => LinkProps;
   /** A link to another page of the app. */
-  readonly page: (name: "settings" | "decisions" | "docs") => LinkProps;
+  readonly page: (name: "settings" | "decisions" | "docs" | "priority") => LinkProps;
   /** Goes to the new project's page. */
   readonly onCreated: (id: string) => void;
   readonly actions: ProjectsActions;
@@ -107,8 +107,13 @@ function List(props: ProjectsProps & { readonly onCarry: (id: string, from: Carr
     })
     : null;
   return h("div", { className: "pj-list-view" }, [
-    note("h1", "Every project with what it is doing now. The order is the one they are worked on in today.", {},
-      "Projects"),
+    h("div", { className: "pr-head" }, [
+      note("h1", "Every project with what it is doing now. The order is the one they are worked on in today.", {},
+        "Projects"),
+      h(Tooltip, { text: "Opens the order your projects are worked in: move them, or mark what comes first.",
+        control: true, children: h("a", { className: "button button--quiet", ...props.page("priority") },
+          "Priority") }),
+    ]),
     own.length === 0 ? h("div", { className: "pj-first" }, [
       note("p", "A project is one thing you want done. AFClaude keeps at it over as many nights as it takes.", {},
         "Name something you want done, and AFClaude works on it while you are away."),

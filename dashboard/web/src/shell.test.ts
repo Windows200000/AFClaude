@@ -7,6 +7,8 @@ import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LAB
 import type { Role } from "./views/types.ts";
 import { LONG_PRESS_MS, LongPress, tabStops, Tooltip } from "./components/tooltip.ts";
 
+/** Reached by a button on another page, not by the menu. */
+const INNER = ["/priority"];
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
 test("sign-in and setup are shown without the frame", () => {
@@ -50,7 +52,7 @@ test("the menu holds the main pages, the others sit under Settings", () => {
   // every route is reachable from one of the two
   const settings = shell("/settings");
   const reachable = [...links(settings, "Pages"), ...links(settings, "Settings pages")].map(([path]) => path);
-  for (const route of APP_ROUTES) {
+  for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
     assert.ok(reachable.includes(route.path), `no link to ${route.name}`);
   }
 });
@@ -79,7 +81,7 @@ test("nobody but an owner gets the pages about the whole install, in the menu or
     assert.deepEqual(main, ["/", "/queue", "/decisions", "/docs", first], role);
     const under = links(shell(first, role), "Settings pages").map(([path]) => path);
     assert.ok(under.includes(first), role);
-    for (const route of APP_ROUTES) {
+    for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
       const isHidden = hidden.some((path) => path === route.path);
       assert.equal(!main.includes(route.path) && !under.includes(route.path), isHidden, `${role}: ${route.name}`);
       const page = shell(route.path, role);
