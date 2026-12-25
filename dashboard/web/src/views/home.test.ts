@@ -721,7 +721,10 @@ test("pressing a phase shows its parts below the strip, one at a time, and again
 });
 
 test("a page that is not built yet, and an unknown one, say so in plain words", () => {
-  assert.ok(page("typical", "/audit").includes("This page isn"));
+  // the preview has every page by now: a frame that was given none for this path
+  const bare = render(h(Shell, { env: env("/host"), state: shellState(sample("typical")) }));
+  assert.ok(bare.includes("This page isn"));
+  assert.ok(!page("typical", "/host").includes("This page isn"));
   assert.ok(page("typical", "/nope").includes("No such page."));
 });
 
