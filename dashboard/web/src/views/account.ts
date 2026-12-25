@@ -263,7 +263,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         back: { text: "Cancel", onClick: actions.cancelApp },
         ...(app.error === undefined ? {} : { error: app.error }) })
       : h("div", null, [
-        h("div", { className: "account-row" }, h(Button, { text: data.appSince === null ? "Set up" : "Replace",
+        h("div", { className: "account-row" }, h(Button, { text: data.appSince === null ? "Set up" : "Replace", spot: "app",
           tip: "Moves to an app you scan now. An old one works until the new one has shown a right code.",
           quiet: data.appSince !== null, busy, onClick: actions.replaceApp })),
         app?.step === "done" ? h(Done, { text: "New app in use." }) : null,

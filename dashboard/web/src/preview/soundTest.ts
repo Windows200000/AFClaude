@@ -77,7 +77,7 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
     h(Tooltip, { control: true, text: state === "recording" ? "Ends the recording. The sound stays on your phone."
         : "Starts the microphone; the browser asks first. The sound stays on your phone.",
       children: h("button", {
-        type: "button", className: "filetest-button", "aria-pressed": state === "recording" ? "true" : "false",
+        type: "button", className: "filetest-button", "data-spot": "record", "aria-pressed": state === "recording" ? "true" : "false",
         disabled: state === "starting",
         onClick: () => {
           if (state === "recording") recorder.current?.stop();

@@ -62,7 +62,7 @@ const sessions = (n: number): string => `${n} session${n === 1 ? "" : "s"}`;
 const clamp = (value: number, from: number, to: number): number => Math.min(to, Math.max(from, value));
 
 function Button(props: { readonly label: ComponentChildren; readonly tip: Text; readonly className?: string;
-  readonly on?: boolean; readonly disabled?: boolean; readonly name?: string; readonly onClick: () => void }) {
+  readonly on?: boolean; readonly disabled?: boolean; readonly name?: string; readonly onClick: () => void; readonly spot?: string }) {
   return h(Tooltip, {
     text: props.tip,
     control: true,
@@ -72,6 +72,7 @@ function Button(props: { readonly label: ComponentChildren; readonly tip: Text; 
       disabled: props.disabled === true,
       ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
       ...(props.name === undefined ? {} : { "aria-label": props.name }),
+      "data-spot": props.spot,
       onClick: props.onClick,
     }, props.label),
   });
@@ -165,7 +166,7 @@ function Row(props: RowProps) {
   for (let minute = Math.ceil(axis[0] / 360) * 360; minute < axis[1]; minute += 360) marks.push(minute);
   return h("li", { className: ["hr-row", props.reached ? "hr-row--reached" : "", props.tonight ? "hr-row--tonight" : "",
     drag !== null && drag.moved ? "hr-row--dragging" : ""].filter((name) => name !== "").join(" ") }, [
-    h(Button, { label: shortDay(day), className: "hr-day", on: props.chosen,
+    h(Button, { label: shortDay(day), className: "hr-day", spot: DAY_NAMES[day], on: props.chosen,
       name: `${DAY_NAMES[day]}${props.chosen ? ", chosen" : ""}`,
       tip: `${props.tonight ? "Today. " : ""}Chooses ${DAY_NAMES[day]} for the buttons below.${busyWords(data.usual, day)}`,
       onClick: props.onSelect }),
@@ -214,7 +215,7 @@ function Row(props: RowProps) {
       ...hatch.map(([from, to]) => h("span", { key: `b${from}`, className: "hr-busy", "aria-hidden": "true",
         style: { "--at": at(Math.max(from, axis[0])), "--len": wide(Math.min(to, axis[1]) - Math.max(from, axis[0])) } })),
     ]),
-    h(Button, { label: String(hours?.n ?? 0), className: "hr-count",
+    h(Button, { label: String(hours?.n ?? 0), className: "hr-count", spot: DAY_NAMES[day],
       name: `${DAY_NAMES[day]}: ${hours === null ? "off" : sessions(hours.n)}. Press to change.`,
       tip: say`How often AFClaude works on ${DAY_NAMES[day]}, 5 hours each time. A press adds one; after ${String(MAX_SESSIONS)} the day is off.`,
       onClick: props.onCount }),

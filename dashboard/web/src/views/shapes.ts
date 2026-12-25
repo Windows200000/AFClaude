@@ -35,6 +35,8 @@ export interface Step {
   readonly state: StepState;
   /** Named under the bar in a large block on a wide screen. */
   readonly name?: string;
+  /** Its subtasks, and how many are done: how far one being worked on is painted (D-638). */
+  readonly parts?: { readonly done: number; readonly total: number };
 }
 
 export type Tone = "wait" | "error" | "ok" | "warn";
@@ -44,19 +46,30 @@ const STEP_WORDS: Readonly<Record<StepState, string>> = {
   done: "done", finishing: "nearly done", doing: "being worked on", blocked: "stuck", open: "not started",
 };
 
+const partsWords = ({ state, parts }: Step): string =>
+  state !== "doing" || parts === undefined || parts.total === 0 ? "" : ` (${parts.done} of ${parts.total} done)`;
+
+/** The paint in a step being worked on: without a subtask done only a blot, which claims no progress. */
+function paint({ parts }: Step) {
+  const share = parts === undefined || parts.total === 0 ? 0 : parts.done / parts.total;
+  return h("b", { className: share === 0 ? "step-paint step-paint--blot" : "step-paint",
+    style: `--share:${Math.round(share * 1000) / 10}%` });
+}
+
 /** One bar per step in the colour of its status, never by colour alone: full = done (green) or nearly done
- * (blue), half = being worked on, barred = stuck, edge = not started. `after` stands behind the bars: the
+ * (blue), painted as far as its subtasks are done (at least a blot) = being worked on, barred = stuck,
+ * edge = not started. `after` stands behind the bars: the
  * count and what comes next. */
 export function StepMarks(props: { readonly steps: readonly Step[]; readonly after?: ComponentChildren;
   /** What the pieces are called; a project's are its phases. */
   readonly unit?: string }) {
   const done = props.steps.filter((step) => step.state === "done" || step.state === "finishing").length;
   const label = `${done} of ${props.steps.length} ${props.unit ?? "steps"} done: ${props.steps.map((step, at) =>
-    `${step.name ?? `step ${at + 1}`} ${STEP_WORDS[step.state]}`).join(", ")}`;
+    `${step.name ?? `step ${at + 1}`} ${STEP_WORDS[step.state]}${partsWords(step)}`).join(", ")}`;
   return h("span", { className: "steps-row" }, [
     h("span", { key: "bars", className: "steps", role: "img", "aria-label": label },
       props.steps.map((step, at) => h("span", { key: at, className: "step" }, [
-        h("i", { className: `step-bar step-bar--${step.state}` }),
+        h("i", { className: `step-bar step-bar--${step.state}` }, step.state !== "doing" ? null : paint(step)),
         step.name === undefined ? null : h("span", { className: "step-name" }, step.name),
       ]))),
     props.after === undefined ? null : h("span", { key: "after", className: "steps-after" }, props.after),
@@ -75,13 +88,17 @@ export function Chip(props: { readonly tone: Tone | "plain"; readonly tip?: Text
 export function BlockButton(props: { readonly label: string; readonly tip: Text;
   readonly onPress: (event: MouseEvent) => void; readonly on?: boolean; readonly disabled?: boolean;
   /** For one that opens something: whether that is open. */
-  readonly open?: boolean }) {
+  readonly open?: boolean;
+  /** For its paint (flow.ts): a fixed name where the label changes with its state, or the side it comes from. */
+  readonly spot?: string; readonly side?: "left" }) {
   return h(Tooltip, { text: props.tip, control: true, children: h("button", {
     type: "button",
     className: props.on === undefined ? "block-button" : "block-button flow",
     ...(props.on === undefined ? {} : { "aria-pressed": props.on ? "true" : "false" }),
     ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }),
     disabled: props.disabled === true,
+    "data-spot": props.spot,
+    "data-side": props.side,
     onClick: props.onPress,
   }, props.label) });
 }
@@ -139,7 +156,7 @@ export function Block(props: BlockProps) {
   return note("div", props.tip, attrs, [
     // the colour is a layer of its own, so that flow.ts pours it and drains it when the look changes
     h("span", { key: "paint", className: "block-paint flow", "data-on": look === "full" ? "true" : "false",
-      "aria-hidden": "true" }),
+      "data-spot": props.project?.id ?? props.name, "aria-hidden": "true" }),
     props.marked === undefined ? null
       : h(Splatter, { key: "mark", on: marked, seed: `block ${props.project?.id ?? props.name}` }),
     cover,

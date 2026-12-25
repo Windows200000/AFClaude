@@ -228,7 +228,7 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
     h(Tooltip, { control: true, className: "dec-row-box",
       text: open ? "Closes it again." : `Decided by ${by} ${ago(decision.at, data.now)}. Press for everything about `
         + "it: the words, what touches it, and the box to change it.",
-      children: h("button", { type: "button", className: "dec-row", "aria-expanded": open ? "true" : "false",
+      children: h("button", { type: "button", className: "dec-row", "data-spot": decision.id, "aria-expanded": open ? "true" : "false",
         onClick: () => props.onToggle(decision.id) }, [
         h("span", { className: "dec-title" }, found(decision.title, typed)),
         waiting ? h(Chip, { tone: "wait", children: "To confirm" }) : null,

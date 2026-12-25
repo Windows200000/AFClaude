@@ -17,8 +17,15 @@ const STEP_STATES: Readonly<Record<PhaseState, StepState>> = {
   done: "done", finishing: "finishing", doing: "doing", blocked: "blocked", pending: "open",
 };
 
+/** A step's x of y: its subtasks done, finishing counted (D-395, D-453). */
+export const partsOf = (phase: Phase): { readonly done: number; readonly total: number } => ({
+  done: phase.subtasks.filter((subtask) => subtask.state === "done" || subtask.state === "finishing").length,
+  total: phase.subtasks.length,
+});
+
 export function steps(phases: readonly Phase[], named: boolean): readonly Step[] {
-  return phases.map((phase) => ({ state: STEP_STATES[phase.state], ...(named ? { name: phase.name } : {}) }));
+  return phases.map((phase) => ({ state: STEP_STATES[phase.state], parts: partsOf(phase),
+    ...(named ? { name: phase.name } : {}) }));
 }
 
 /** "Sharing tomorrow", "Printing 25 Mar": which step ends next and when; null without an estimate. */
@@ -45,5 +52,8 @@ export function standing(project: ProjectInfo): string {
   const { done, total } = progress(project.phases);
   const plan = project.background !== null || total === 0 ? "" : ` Its plan: ${done} of ${total} done.`;
   const first = project.highlighted ? " Highlighted: it goes before everything else." : "";
-  return `${STATE_TIPS[stateOf(project)]}${plan}${first}`;
+  const inHand = project.background !== null ? "" : project.phases.filter((phase) => phase.state === "doing"
+    && phase.subtasks.length > 0).map((phase) => ` ${phase.name}: ${partsOf(phase).done} of ${phase.subtasks.length} done.`)
+    .join("");
+  return `${STATE_TIPS[stateOf(project)]}${plan}${inHand}${first}`;
 }

@@ -7387,7 +7387,7 @@ a.block-button {
 }
 
 /* step marks: one piece per step in its status colour, each with a rim of the page's background, so that it
-   reads on every project's colour; half = being worked on, barred = stuck, hollow = not started */
+   reads on every project's colour; painted part of the way = being worked on, barred = stuck, hollow = not started */
 .steps-row {
   display: flex;
   flex-wrap: wrap;
@@ -7430,7 +7430,37 @@ a.block-button {
 
 .step-bar--doing {
   --c: var(--status-warn);
-  background: linear-gradient(105deg, var(--c) 55%, var(--bg) 57%);
+  position: relative;
+  overflow: hidden;
+}
+
+/* as far as its subtasks are done, its front the edge of thick paint (D-638) */
+.step-paint {
+  /* never the whole of a narrow piece */
+  --front: min(7px, 100%);
+  --edge: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 7 10' preserveAspectRatio='none'%3E%3Cpath d='M0 0H1C3 0 3.3 1.4 3.9 2.6C4.6 4 7 3.9 7 6.1C7 8.3 4.5 8 3.5 8.8C2.8 9.5 2.5 10 1 10H0Z'/%3E%3C/svg%3E");
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: max(var(--share), min(10px, 60%));
+  background: var(--c);
+  -webkit-mask: linear-gradient(#000 0 0) left / calc(100% - var(--front) + 0.5px) 100% no-repeat,
+    var(--edge) right / var(--front) 100% no-repeat;
+  mask: linear-gradient(#000 0 0) left / calc(100% - var(--front) + 0.5px) 100% no-repeat,
+    var(--edge) right / var(--front) 100% no-repeat;
+}
+
+/* nothing done yet: a blot where it starts */
+.step-paint--blot {
+  width: min(7px, 40%);
+}
+
+/* it flows on to its new place: creeping out in Vivid, plainly in Minimal, at once when Off */
+:root:not([data-motion="off"]) .step-paint {
+  transition: width calc(700ms * var(--paint-pace, 0.6)) cubic-bezier(0.2, 0.7, 0.25, 1);
+}
+
+:root[data-motion="minimal"] .step-paint {
+  transition: width 160ms ease;
 }
 
 .step-bar--blocked {

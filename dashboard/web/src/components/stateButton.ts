@@ -14,6 +14,8 @@ export function StateButton(props: { readonly tone: Tone; readonly word: typeof 
     type: "button",
     className: `${props.className} toned flow`,
     "data-tone": tone,
+    // the green fills from the left and drains back there (D-641)
+    "data-side": "left",
     // where a press leads, so that the paint can start with the touch; a problem's outcome isn't known
     "data-next": tone === "error" ? undefined : tone === "ok" ? "warn" : "ok",
     "aria-label": props.label,
