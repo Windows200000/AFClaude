@@ -6,11 +6,11 @@
 // live above the paint, so that its knob answers at once. Without View Transitions the colours fade into each
 // other (motion.ts); "minimal" crossfades; "off" changes at once.
 import { motionLevel, recolor } from "./motion.ts";
-import { empty, flowWay, full, liquid, shapes, STEP_MS } from "./ooze.ts";
+import { empty, flowWay, full, liquid, paintMs, shapes, STEP_MS } from "./ooze.ts";
 import { keepTheme, showTheme, type Theme } from "./theme.ts";
 
 /** How long the liquid's whole way takes; what of it changes nothing on the page is cut off. */
-export const TURN_MS = 1100;
+export const TURN_MS = paintMs(1100);
 const FADE_MS = 200;
 /** How much larger than a button's the tongues of a page's paint are. */
 const SCALE = 4;

@@ -16,7 +16,7 @@
 // watched.
 import { installLeave } from "./leave.ts";
 import { motionLevel } from "./motion.ts";
-import { duration, empty, flowWay, full, gone, holeShapes, liquid, overMiddle, shapes, sideFacing, SPOTS, STEP_MS, washWay,
+import { duration, empty, flowWay, full, gone, holeShapes, liquid, overMiddle, PAINT_PACE, paintMs, shapes, sideFacing, SPOTS, STEP_MS, washWay,
   type Liquid, type Origin, type Paint, type Spot } from "./ooze.ts";
 import { splat, SPLAT_MS } from "./splat.ts";
 
@@ -26,9 +26,9 @@ const HOLD_MS = 420;
 const CHANGE_MS = 500;
 /** The calm version: a short fade. */
 const FADE_MS = 160;
-const WASH_LONGEST = 1400;
+const WASH_LONGEST = paintMs(1400);
 /** The new choice starts this long after the old one begins to leave. */
-export const FOLLOW_MS = 60;
+export const FOLLOW_MS = paintMs(60);
 
 const clamp = (value: number, least: number, most: number): number => Math.max(least, Math.min(most, value));
 
@@ -652,6 +652,8 @@ export function installFlow(): void {
   document.addEventListener("pointercancel", onCancel, true);
   document.addEventListener("keydown", onInput, true);
   document.addEventListener("input", onInput, true);
+  // the style sheet's own fills keep the same pace
+  document.documentElement?.style.setProperty("--paint-pace", String(PAINT_PACE));
   seen = address();
   // not while capturing: a tap that tipControl.ts holds back or swallows stops there, and only the press that
   // really happens counts

@@ -328,7 +328,8 @@ test("in the app: closing the browser's passkey prompt is said, but not as an er
   const key = new FakeAuthenticator();
   key.refuse = "NotAllowedError";
   const page = mount(h(App, { env: browser("/account").env, client: server.client(), credentials: key }));
-  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.until(() => page.text().includes("Recovery codes"));
+  await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   await page.until(() => page.text().includes("Confirm it"));
   const dialog = page.root.querySelector("dialog");
@@ -459,7 +460,8 @@ test("in the app: the dialog offers the server's ways, and cancel leaves the inp
   const env = fakeEnv(true);
   const page = mount(h(App, { env: browser("/account").env, client: server.client(),
     credentials: new FakeAuthenticator(), stepUpEnv: env.env }));
-  await page.until(() => page.text().includes("Safari on iPhone"));
+  await page.until(() => page.text().includes("Recovery codes"));
+  await page.press(page.block("Password"));
   page.field("current").value = PASSWORD;
   await page.send({ password: "another made up one" });
   await page.until(() => page.text().includes("Confirm with Company sign-in"));
@@ -475,6 +477,7 @@ test("in the app: the dialog offers the server's ways, and cancel leaves the inp
   assert.equal(server.count("POST /api/v1/account/password"), 1);
 
   server.ways = { methods: [], factors: [] };
+  await page.press(page.block("Recovery codes"));
   await page.press(page.button("Make new codes"));
   await page.until(() => page.text().includes("no way to confirm it's you right now. Ask an owner."));
 });
@@ -483,6 +486,7 @@ test("preview: every step-up state is reached by a press on the sample account p
   const open = async (answer: Parameters<typeof AccountDemo>[0]["answer"]) => {
     const page = mount(h(AccountDemo, { answer, role: "owner", now: "2026-10-01T10:00:00Z", timeZone: "Europe/Berlin",
       onSignOut: () => {}, onTimeZone: () => {} }));
+    await page.press(page.block("Recovery codes"));
     await page.press(page.button("Make new codes"));
     await page.until(() => page.text().includes("Confirm it"));
     return page;
