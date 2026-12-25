@@ -3,7 +3,7 @@
 import { cloneElement, createContext, Fragment, h, isValidElement, render, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { plain, renderBubble, type Text } from "../glossary.ts";
-import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
+import { motionLevel, tipFlowOut, tipFade, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
 import { inputKind, watchInput } from "./input.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, onGuideEnd, startGuide } from "./guide.ts";
@@ -181,13 +181,15 @@ export function leave(bubble: HTMLElement, why: ClosedBy): void {
   // only one that makes way for another is travelled from
   trail = why === "moved" ? { box, color, time: Date.now() } : null;
   const popped = why === "pop" || why === "burst";
+  // "minimal" has no pop (D-628): what would go at once fades
+  if (why !== "moved" && (popped || bubble.hasAttribute("data-held"))) tipFade(bubble, box);
   if (popped) {
-    stopPour();
+    if (motionLevel() !== "minimal") stopPour();
     bubble.setAttribute("data-pop", "true");
     tipPop(box, color, true, glassBox());
   } else if (why !== "moved") {
     if (motionLevel() === "vivid" && source !== null) flowBack(bubble, source);
-    else stopPour();
+    else if (motionLevel() !== "minimal") stopPour();
   }
   // Gone at once, not faded: a held one loses its place below and would be seen at the top of the screen for
   // the length of the fade.
@@ -361,8 +363,9 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
  * last stood. */
 export function comeOut(bubble: HTMLElement, from: Box, last: DOMRect | null): void {
   const level = motionLevel();
-  if (!bubble.hasAttribute("data-held") && level !== "off") {
-    if (last === null || level !== "vivid") swingDrop(bubble);
+  if (!bubble.hasAttribute("data-held") && level === "minimal") endDrop();
+  if (!bubble.hasAttribute("data-held") && level === "vivid") {
+    if (last === null) swingDrop(bubble);
     else {
       const box = bubble.getBoundingClientRect();
       swingDrop(bubble, { x: last.left + last.width / 2 - box.left - box.width / 2,
