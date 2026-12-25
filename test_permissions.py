@@ -72,7 +72,7 @@ CLASSES = [
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
-      "decision.link decision.resolve decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
+      "decision.link decision.resolve decision.judge decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
     (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],

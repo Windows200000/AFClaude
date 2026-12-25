@@ -4970,6 +4970,55 @@ def decision_covered(conn: sqlite3.Connection, ctx: Ctx, ref: Any, decision: Any
     return Result(out, m.ref, None, out)
 
 
+@action("decision.judge", "decision")
+def decision_judge(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any, verdict: Any) -> Result:
+    """Judge two saved entries: `decision` (the newer one) against `other`, by the rules of decision.add:
+    fits | refines (linked) | replaces:QUOTE (QUOTE from the newer entry's words, not older than `other`,
+    which goes to the history) | conflicts (both marked, the owner is asked). Neither entry's state changes:
+    an open conflict already keeps both from being followed. A pair with a conflict on record is settled by the
+    owner alone (D-588)."""
+    new, old = _decision_row(conn, decision), _decision_row(conn, other)
+    if new["id"] == old["id"]:
+        raise ValueError("judge needs two different entries")
+    seen = read_filter(conn, ctx.actor, ctx.actor_session, "decisions",
+                       store.list_decision_entries(conn, ("active", "partial", "proposed")),
+                       lambda d: d["project_id"], public_global=True)
+    hidden = [d["id"] for d in (new, old) if d["id"] not in {x["id"] for x in seen}]
+    if hidden:
+        raise store.NotFound(f"no current decision {', '.join(hidden)}")
+    past = next((c for c in store.decision_conflicts(conn, [new["id"]])
+                 if {c["newer"], c["older"]} == {new["id"], old["id"]}), None)
+    if past is not None:
+        raise store.InvalidTransition(
+            f"{new['id']} and {old['id']} " + (f"were settled: {past['resolution']}" if past["resolved_at"] else
+                                               "are in an open conflict: only the owner settles it (decision "
+                                               "resolve / ask)"))
+    verdicts = _judgements({old["id"]: verdict})
+    said = verdicts[old["id"]][0]
+    if said == "replaces" and (old["date"] or _protected(old)) and _older(new["date"], old["date"]):
+        raise ValueError(f"{new['id']} ({new['date']}) is older than {old['id']} ({old['date']}): it can't "
+                         "replace it (the newer entry goes first)")
+    sup: list[str] = []
+    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, new["author"], new["words"], sup)
+    if sup:
+        raise ValueError(f"{old['id']} is the owner's (or confirmed by them): a task-manager entry can't replace "
+                         f"it. Judge conflicts, or add an entry that supersedes it")
+    out: dict[str, Any] = {"id": new["id"], "other": old["id"], "verdict": said,
+                           **_apply_verdicts(conn, ctx, new, verdicts, replaced, conflicting)}
+    return Result(out, new["id"], None, out)
+
+
+def _older(a: Any, b: Any) -> bool:
+    """Whether date `a` is before date `b`: by day, by time too when both carry one. A missing date counts
+    as before (nothing shows that entry is the newer one)."""
+    x, y = (re.match(r"(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d))?", str(d or "")) for d in (a, b))
+    if x is None or y is None:
+        return True
+    if x[2] and y[2]:
+        return (x[1], x[2]) < (y[1], y[2])
+    return x[1] < y[1]
+
+
 @action("decision.add", "decision")
 def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, author: Any,
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,

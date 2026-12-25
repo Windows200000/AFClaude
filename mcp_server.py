@@ -734,8 +734,8 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
       "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
       "owner's. Close entries not judged are listed: repeat with judged={id: verdict}, or none_touch=why plus "
       "shown=[ids]; maybe=true/false for hedged words. resolve (id, other, keep = id|both, words = the owner's), "
-      "ask (id, other, note): a conflict still open. " + decisions.HOW_FULL)
-async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "ask", "area"],
+      "ask (id, other, note): a conflict still open. judge (id newer, judged={older: verdict}): two saved. " + decisions.HOW_FULL)
+async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "judge", "ask", "area"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,
                              title: Optional[str] = None, topics: Optional[list[str]] = None,
@@ -753,6 +753,11 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not id or not other or not keep:
                 raise ValueError("resolve needs id, other and keep")
             return out(act(conn, "decision.resolve", decision=id, other=other, keep=keep, words=words, ref=ref))
+        if action == "judge":
+            if not id or not judged or len(judged) != 1:
+                raise ValueError("judge needs id (the newer entry) and judged={older id: verdict}, one pair")
+            (old, verdict), = judged.items()
+            return out(act(conn, "decision.judge", decision=id, other=old, verdict=verdict))
         if action == "ask":
             if not id or not other:
                 raise ValueError("ask needs id and other")
