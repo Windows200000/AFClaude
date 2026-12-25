@@ -10,9 +10,9 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 6. [x] Phase 5d, export of the Claude data: done, used for the move on 24.12.
 7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
 8. [x] After the move: first night and daily backup went well, and the old folder is gone with the owner's yes
-9. [~] UI, phase 6a, the new dashboard's first pages: sign-in and set-up redone with flowing paint; the owner tries the preview
-10. [~] UI, phases 6b, 6c: every page is in the preview; the frame for the real pages is built, now they get real data one by one
-11. [ ] UI, phases 7a, 7b: changing work and settings from the new dashboard
+9. [~] UI, the look of all pages: built and in the preview; the last 21 wishes of 25.12. are left, then it is final
+10. [~] Backend of the new dashboard: sign-in works; showing real data has 4 of 18 steps done, Home is next
+11. [ ] Backend for changing things from the new dashboard: tasks, answers, settings
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
 13. [~] Usage split between AFClaude and the owner: first two steps live, the finer split per request is next (after the dashboard)
 14. [ ] Usage optimisation: use the full limits with the measured session/week ratios
