@@ -87,13 +87,16 @@ export const TEXT_CONTRAST = 4.5;
 export const LINE_CONTRAST = 3;
 export const HIGH_CONTRAST = 7;
 
+/** The linear value of each of the screen's 256 steps. */
+const LINEAR = Float64Array.from({ length: 256 }, (_, byte) => {
+  const value = byte / 255;
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+});
+
 export function hexToRgb(hex: string): Rgb {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
   if (match === null) throw new Error(`not a #rrggbb colour: ${hex}`);
-  const channel = (part: string | undefined): number => {
-    const value = parseInt(part ?? "", 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
+  const channel = (part: string | undefined): number => LINEAR[parseInt(part ?? "", 16)]!;
   return [channel(match[1]), channel(match[2]), channel(match[3])];
 }
 
@@ -147,8 +150,18 @@ export function inGamut(rgb: Rgb): boolean {
     && rgb[2] >= -EDGE && rgb[2] <= 1 + EDGE;
 }
 
+/** The last hue's answers: a slice of the picker asks for the same few lightnesses again and again. */
+const edges = new Map<number, number>();
+let edgeHue = NaN;
+
 /** The most colourful an sRGB screen shows at this lightness and hue. */
 export function maxChroma(l: number, h: number): number {
+  if (h !== edgeHue || edges.size > 4000) {
+    edges.clear();
+    edgeHue = h;
+  }
+  const known = edges.get(l);
+  if (known !== undefined) return known;
   let low = 0;
   let high = 0.4;
   for (let step = 0; step < 16; step += 1) {
@@ -156,6 +169,7 @@ export function maxChroma(l: number, h: number): number {
     if (inGamut(lchToRgb({ l, c: mid, h }))) low = mid;
     else high = mid;
   }
+  edges.set(l, low);
   return low;
 }
 
@@ -222,11 +236,16 @@ export function adjustedL(l: number, mode: Mode): number {
   return Math.min(1, Math.max(0, l)) ** adjustExponent(mode);
 }
 
+const BACKS: Readonly<Record<Mode, readonly Rgb[]>> = {
+  dark: [hexToRgb(BACKGROUNDS.dark), hexToRgb(SURFACES.dark)],
+  light: [hexToRgb(BACKGROUNDS.light), hexToRgb(SURFACES.light)],
+};
+
 /** A picked colour as a look shows it: the one place every screen and every check gets it from. */
 export function shades(lch: Lch, mode: Mode): Shades {
   const start = adjustedL(lch.l, mode);
   const fill = reachable(start, lch.c, lch.h);
-  const backs = [hexToRgb(BACKGROUNDS[mode]), hexToRgb(SURFACES[mode])];
+  const backs = BACKS[mode];
   const reads = (rgb: Rgb): boolean => backs.every((back) => contrast(rgb, back) >= LINE_CONTRAST);
   let line = fill;
   const way = mode === "dark" ? 1 : -1;
@@ -265,10 +284,6 @@ export function simulate(rgb: Rgb, vision: Vision): Rgb {
   return [row(0), row(3), row(6)];
 }
 
-function apart(one: Lab, other: Lab, lightnessWeight: number): number {
-  return Math.hypot(lightnessWeight * (one[0] - other[0]), one[1] - other[1], one[2] - other[2]);
-}
-
 const BLIND: readonly { readonly id: Vision; readonly words: string }[] = [
   { id: "deutan", words: "with red-green colour blindness, weak green" },
   { id: "protan", words: "with red-green colour blindness, weak red" },
@@ -282,6 +297,118 @@ function listed(names: readonly string[]): string {
 }
 
 export const MODES: readonly Mode[] = ["dark", "light"];
+
+/** What is known about colours before anything is compared with them, `count` spots side by side, so that
+ * the picker can work it out once per hue: per spot the colours the looks draw (dark fill, dark line, light
+ * fill, light line; 8 bits, as the screen gets them) and the best contrast on each background. */
+export interface Samples {
+  readonly rgb: Uint8Array;
+  readonly best: Float32Array;
+}
+
+const DRAWN = 4;
+
+export function samples(count: number): Samples {
+  return { rgb: new Uint8Array(count * DRAWN * 3), best: new Float32Array(count * 2) };
+}
+
+export function sample(lch: Lch, into: Samples, at: number): void {
+  let to = at * DRAWN * 3;
+  for (let mode = 0; mode < 2; mode += 1) {
+    const look = MODES[mode]!;
+    const { fill, line } = shades(lch, look);
+    for (const rgb of [fill, line]) {
+      into.rgb[to] = toByte(rgb[0]);
+      into.rgb[to + 1] = toByte(rgb[1]);
+      into.rgb[to + 2] = toByte(rgb[2]);
+      to += 3;
+    }
+    const l = Math.min(1, Math.max(0, lch.l + (mode === 0 ? TINT_MAX_SHIFT : -TINT_MAX_SHIFT)));
+    into.best[at * 2 + mode] = contrast(reachable(l, lch.c, lch.h), BACKS[look][0]!);
+  }
+}
+
+/** The ways a colour is seen: with full colour vision, then as BLIND lists them. */
+const SEEN = BLIND.length + 1;
+const MATRICES = BLIND.map(({ id }) => id === "mono" ? null : MACHADO[id]);
+
+/** Writes the OKLab of a linear colour as seen in way `seen` (0: full vision) to `out` at `to`. */
+function see(r: number, g: number, b: number, seen: number, out: Float64Array, to: number): void {
+  if (seen > 0) {
+    const m = MATRICES[seen - 1];
+    if (m === null || m === undefined) {
+      const y = Math.min(1, Math.max(0, 0.2126 * r + 0.7152 * g + 0.0722 * b));
+      r = g = b = y;
+    } else {
+      const x = m[0] * r + m[1] * g + m[2] * b;
+      const y = m[3] * r + m[4] * g + m[5] * b;
+      const z = m[6] * r + m[7] * g + m[8] * b;
+      r = x < 0 ? 0 : x > 1 ? 1 : x;
+      g = y < 0 ? 0 : y > 1 ? 1 : y;
+      b = z < 0 ? 0 : z > 1 ? 1 : z;
+    }
+  }
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  out[to] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  out[to + 1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  out[to + 2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+}
+
+/** A colour as both looks draw it, ready to be compared: per look one or two drawn colours (fill and line),
+ * each in every way of seeing, worked out when first asked for. */
+class Seen {
+  readonly labs = new Float64Array(DRAWN * SEEN * 3);
+  private readonly linear = new Float64Array(DRAWN * 3);
+  /** Per look: its first drawn colour and how many differ. */
+  readonly count = [1, 1];
+  private have = 0;
+
+  load(rgb: Uint8Array, from: number): void {
+    for (let at = 0; at < DRAWN * 3; at += 1) this.linear[at] = LINEAR[rgb[from + at]!]!;
+    for (let mode = 0; mode < 2; mode += 1) {
+      const fill = from + mode * 6;
+      this.count[mode] = rgb[fill] === rgb[fill + 3] && rgb[fill + 1] === rgb[fill + 4]
+        && rgb[fill + 2] === rgb[fill + 5] ? 1 : 2;
+    }
+    this.have = 0;
+    this.need(0);
+  }
+
+  need(seen: number): void {
+    if ((this.have & (1 << seen)) !== 0) return;
+    this.have |= 1 << seen;
+    const linear = this.linear;
+    for (let mode = 0; mode < 2; mode += 1) {
+      for (let one = 0; one < this.count[mode]!; one += 1) {
+        const at = mode * 2 + one;
+        see(linear[at * 3]!, linear[at * 3 + 1]!, linear[at * 3 + 2]!, seen, this.labs, (at * SEEN + seen) * 3);
+      }
+    }
+  }
+}
+
+/** The least squared distance between any way the one is drawn in a look and any way the other is, as seen
+ * in way `seen` (0: full colour vision, lightness counting half). */
+function between(mine: Seen, theirs: Seen, mode: number, seen: number): number {
+  const weight = seen === 0 ? LIGHTNESS_WEIGHT : 1;
+  const a = mine.labs;
+  const b = theirs.labs;
+  let least = Infinity;
+  for (let one = 0; one < mine.count[mode]!; one += 1) {
+    const i = ((mode * 2 + one) * SEEN + seen) * 3;
+    for (let two = 0; two < theirs.count[mode]!; two += 1) {
+      const j = ((mode * 2 + two) * SEEN + seen) * 3;
+      const dl = weight * (a[i]! - b[j]!);
+      const da = a[i + 1]! - b[j + 1]!;
+      const db = a[i + 2]! - b[j + 2]!;
+      const squared = dl * dl + da * da + db * db;
+      if (squared < least) least = squared;
+    }
+  }
+  return least;
+}
 
 /** A colour that others are compared with: what it is for and the colour each look draws it with. */
 export interface Compared {
@@ -302,44 +429,16 @@ export interface Assessment {
 export interface Judge {
   readonly assess: (rgb: Rgb) => Assessment;
   readonly reasons: (rgb: Rgb) => readonly string[];
+  /** `assess`'s score of a sampled spot, without the words. From `enough` on it may stop counting. */
+  readonly score: (spots: Samples, at: number, enough?: number) => number;
   /** How far it is from the nearest other colour, as the active checks see it. */
   readonly room: (rgb: Rgb) => number;
   /** The colours it is compared with, the projects first. */
   readonly against: readonly Compared[];
   /** How unlike each of them it is, in the look where the two are closest (with full colour vision). */
   readonly distances: (rgb: Rgb) => number[];
-}
-
-interface View {
-  readonly lab: Lab;
-  readonly seen: readonly Lab[];
-}
-
-function view(rgb: Rgb): View {
-  // the 8-bit colour the screen gets
-  const whole = hexToRgb(rgbToHex(rgb));
-  return { lab: rgbToLab(whole), seen: BLIND.map(({ id }) => rgbToLab(simulate(whole, id))) };
-}
-
-/** The least distance between any way the one is drawn and any way the other is; `vision` null: full. */
-function between(mine: readonly View[], theirs: readonly View[], vision: number | null): number {
-  let least = Infinity;
-  for (const one of mine) {
-    for (const two of theirs) {
-      least = Math.min(least, vision === null ? apart(one.lab, two.lab, LIGHTNESS_WEIGHT)
-        : apart(one.seen[vision]!, two.seen[vision]!, 1));
-    }
-  }
-  return least;
-}
-
-/** Both shades of a colour in a look, as views. */
-function drawn(lch: Lch): Record<Mode, View[]> {
-  const of = (mode: Mode): View[] => {
-    const { fill, line } = shades(lch, mode);
-    return fill === line ? [view(fill)] : [view(fill), view(line)];
-  };
-  return { dark: of("dark"), light: of("light") };
+  /** The same of a sampled spot, into `out` from `to` on; returns which of them is the nearest (-1: none). */
+  readonly nearest: (spots: Samples, at: number, out: Float32Array, to: number) => number;
 }
 
 /** How much a pair within `limit` of each other counts: even a near miss a third, the same colour fully. */
@@ -351,110 +450,198 @@ export function judge(others: readonly NamedColor[], checks: readonly CheckId[],
     status: readonly FixedColor[] = STATUS_COLORS): Judge {
   const on = new Set(checks);
   const weight = new Map(CHECKS.map((check) => [check.id, check.weight]));
+
+  const seenAll = (rgb: Uint8Array): Seen => {
+    const seen = new Seen();
+    seen.load(rgb, 0);
+    for (let way = 1; way < SEEN; way += 1) seen.need(way);
+    return seen;
+  };
+  const spot = samples(1);
   const against = [
-    ...others.map((other) => ({ name: other.name, label: other.name, project: true,
-      shade: { dark: shown(other.color, "dark").fill, light: shown(other.color, "light").fill },
-      views: drawn(hexToLch(other.color)) })),
-    ...status.map((other) => ({ name: other.name, label: other.label, project: false,
-      shade: { dark: other.dark, light: other.light },
-      views: { dark: [view(hexToRgb(other.dark))], light: [view(hexToRgb(other.light))] } })),
+    ...others.map((other) => {
+      sample(hexToLch(other.color), spot, 0);
+      return { name: other.name, label: other.name, project: true,
+        shade: { dark: shown(other.color, "dark").fill, light: shown(other.color, "light").fill },
+        seen: seenAll(spot.rgb) };
+    }),
+    ...status.map((other) => {
+      const bytes = new Uint8Array(DRAWN * 3);
+      [other.dark, other.dark, other.light, other.light].forEach((hex, at) => {
+        for (let channel = 0; channel < 3; channel += 1) {
+          bytes[at * 3 + channel] = parseInt(hex.slice(1 + channel * 2, 3 + channel * 2), 16);
+        }
+      });
+      return { name: other.name, label: other.label, project: false,
+        shade: { dark: other.dark, light: other.light }, seen: seenAll(bytes) };
+    }),
   ];
-  type Other = (typeof against)[number];
-  const active = BLIND.map((vision, at) => ({ ...vision, at })).filter((vision) => on.has(vision.id));
-  const backgrounds = MODES.map((mode) => ({ mode, rgb: hexToRgb(BACKGROUNDS[mode]) }));
+  const active = BLIND.map((vision, at) => ({ ...vision, way: at + 1 })).filter((vision) => on.has(vision.id));
   // blindness alone compares with everything; with "others"/"status" off, their plain likeness is not asked
   const compared = (project: boolean): boolean => on.has(project ? "others" : "status") || active.length > 0;
 
-  const lchOf = (rgb: Rgb): Lch => {
-    const [l, a, b] = rgbToLab(rgb);
-    return { l, c: Math.hypot(a, b), h: Math.atan2(b, a) * 180 / Math.PI };
-  };
-  /** The looks in which the two are within `limit`, and how much that counts. */
-  const clash = (mine: Record<Mode, View[]>, other: Other, limit: number, vision: number | null) => {
-    const distances = MODES.map((mode) => ({ mode, distance: between(mine[mode], other.views[mode], vision) }))
-      .filter(({ distance }) => distance < limit);
-    return distances.length === 0 ? null : { modes: distances.map(({ mode }) => mode),
-      strength: Math.max(...distances.map(({ distance }) => strength(distance, limit))) };
-  };
-  const looks = (modes: readonly Mode[]): string => modes.length === 1 ? ` in ${modes[0]} mode` : "";
+  const mine = new Seen();
+  /** Which colours already clash with full colour vision: not told again as a blindness's. */
+  const near = new Uint8Array(against.length);
+  const projects = on.has("others");
+  const fixed = on.has("status");
+  const groups = new Float64Array(4);
+  const names: string[][] = [[], [], [], []];
+  const looks = (mask: number): string => mask === 3 ? "" : ` in ${mask === 1 ? "dark" : "light"} mode`;
 
-  const assess = (rgb: Rgb): Assessment => {
-    const found: { text: string; severity: number }[] = [];
+  const contrasts = on.has("contrast") || on.has("high");
+  /** Per look how much its contrast falls short, and whether that is the high contrast's only. */
+  const poor = new Float64Array(2);
+  const onlyHigh = [false, false];
+
+  /** The score of a sampled spot, and into `found` the reasons. Without `found` it stops counting once
+   * `enough` is reached: this runs for every cell of the picker's area while a finger drags, so it allocates
+   * nothing then. */
+  const evaluate = (spots: Samples, at: number, enough: number,
+      found: { text: string; severity: number }[] | null): number => {
+    let short = 0;
+    for (let mode = 0; mode < 2; mode += 1) {
+      poor[mode] = 0;
+      if (!contrasts) continue;
+      const best = spots.best[at * 2 + mode]!;
+      if (on.has("contrast") && best < TEXT_CONTRAST) {
+        onlyHigh[mode] = false;
+        poor[mode] = weight.get("contrast")! * strength(best - 1, TEXT_CONTRAST - 1);
+      } else if (on.has("high") && best < HIGH_CONTRAST) {
+        onlyHigh[mode] = true;
+        poor[mode] = weight.get("high")! * strength(best - 1, HIGH_CONTRAST - 1);
+      }
+      short += poor[mode]!;
+    }
+    const stop = found === null ? enough : Infinity;
+    if (short >= stop) return short;
     let score = 0;
-    const add = (text: string, severity: number): void => {
-      found.push({ text, severity });
+    mine.load(spots.rgb, at * DRAWN * 3);
+    near.fill(0);
+    for (let index = 0; index < against.length; index += 1) {
+      const other = against[index]!;
+      if (!(other.project ? projects : fixed)) continue;
+      const limit = other.project ? PROJECT_DISTANCE : STATUS_DISTANCE;
+      let mask = 0;
+      let least = Infinity;
+      for (let mode = 0; mode < 2; mode += 1) {
+        const squared = between(mine, other.seen, mode, 0);
+        if (squared >= limit * limit) continue;
+        mask |= 1 << mode;
+        if (squared < least) least = squared;
+      }
+      if (mask === 0) continue;
+      near[index] = 1;
+      const severity = weight.get(other.project ? "others" : "status")! * strength(Math.sqrt(least), limit);
       score += severity;
-    };
-    const lch = lchOf(rgb);
-    const mine = drawn(lch);
-    const near = new Set<string>();
-    for (const other of against) {
-      const check = other.project ? "others" : "status";
-      if (!on.has(check)) continue;
-      const hit = clash(mine, other, other.project ? PROJECT_DISTANCE : STATUS_DISTANCE, null);
-      if (hit === null) continue;
-      near.add(other.name);
-      add(`${other.project ? "too close to" : "looks like"} ${other.name}${looks(hit.modes)}`,
-        weight.get(check)! * hit.strength);
+      found?.push({ text: `${other.project ? "too close to" : "looks like"} ${other.name}${looks(mask)}`,
+        severity });
+      if (score + short >= stop) return score + short;
     }
     for (const vision of active) {
+      mine.need(vision.way);
+      const heavy = weight.get(vision.id)!;
       // grouped by the looks it holds in, so that one reason names them all
-      const groups = new Map<string, { modes: Mode[]; names: string[]; strength: number }>();
-      for (const other of against) {
+      groups[1] = groups[2] = groups[3] = 0;
+      let order = 0;
+      let so = score + short;
+      for (let index = 0; index < against.length; index += 1) {
+        const other = against[index]!;
         // without any colour vision the fixed colours are a handful of greys over the whole usable range,
         // which no project could keep clear of; they always come with a word or a shape (STATUS_DISTANCE)
-        if (near.has(other.name) || (vision.id === "mono" && !other.project)) continue;
-        const hit = clash(mine, other, BLIND_DISTANCE, vision.at);
-        if (hit === null) continue;
-        const group = groups.get(hit.modes.join()) ?? { modes: hit.modes, names: [], strength: 0 };
-        group.names.push(other.name);
-        group.strength += hit.strength;
-        groups.set(hit.modes.join(), group);
-      }
-      for (const group of groups.values()) {
-        add(`looks like ${listed(group.names)} ${vision.words}${looks(group.modes)}`,
-          weight.get(vision.id)! * group.strength);
-      }
-    }
-    if (on.has("contrast") || on.has("high")) {
-      for (const background of backgrounds) {
-        const way = background.mode === "dark" ? 1 : -1;
-        const l = Math.min(1, Math.max(0, lch.l + way * TINT_MAX_SHIFT));
-        const best = contrast(reachable(l, lch.c, lch.h), background.rgb);
-        const short = (target: number): number => strength(best - 1, target - 1);
-        if (on.has("contrast") && best < TEXT_CONTRAST) {
-          add(`hard to ${best < LINE_CONTRAST ? "see" : "read"} on ${background.mode}`,
-            weight.get("contrast")! * short(TEXT_CONTRAST));
-        } else if (on.has("high") && best < HIGH_CONTRAST) {
-          add(`not high contrast on ${background.mode}`, weight.get("high")! * short(HIGH_CONTRAST));
+        if (near[index] === 1 || (vision.id === "mono" && !other.project)) continue;
+        let mask = 0;
+        let least = Infinity;
+        for (let mode = 0; mode < 2; mode += 1) {
+          const squared = between(mine, other.seen, mode, vision.way);
+          if (squared >= BLIND_DISTANCE * BLIND_DISTANCE) continue;
+          mask |= 1 << mode;
+          if (squared < least) least = squared;
         }
+        if (mask === 0) continue;
+        const strongest = strength(Math.sqrt(least), BLIND_DISTANCE);
+        // the groups in the order they were found in, two bits each
+        if (groups[mask] === 0) order = order * 4 + mask;
+        groups[mask]! += strongest;
+        so += heavy * strongest;
+        if (so >= stop) return so;
+        if (found !== null) names[mask]!.push(other.name);
+      }
+      for (let shift = 4; shift >= 0; shift -= 2) {
+        const mask = (order >> shift) & 3;
+        if (mask === 0) continue;
+        const severity = heavy * groups[mask]!;
+        score += severity;
+        if (found === null) continue;
+        found.push({ text: `looks like ${listed(names[mask]!)} ${vision.words}${looks(mask)}`, severity });
+        names[mask]!.length = 0;
       }
     }
+    for (let mode = 0; mode < 2; mode += 1) {
+      const severity = poor[mode]!;
+      if (severity === 0) continue;
+      score += severity;
+      found?.push({ text: onlyHigh[mode] ? `not high contrast on ${MODES[mode]}`
+        : `hard to ${spots.best[at * 2 + mode]! < LINE_CONTRAST ? "see" : "read"} on ${MODES[mode]}`, severity });
+    }
+    return score;
+  };
+
+  const of = (rgb: Rgb): void => {
+    const [l, a, b] = rgbToLab(rgb);
+    sample({ l, c: Math.hypot(a, b), h: Math.atan2(b, a) * 180 / Math.PI }, spot, 0);
+  };
+  const assess = (rgb: Rgb): Assessment => {
+    of(rgb);
+    const found: { text: string; severity: number }[] = [];
+    const score = evaluate(spot, 0, Infinity, found);
     found.sort((one, two) => two.severity - one.severity);
     return { reasons: found.map((reason) => reason.text), score };
   };
 
   const room = (rgb: Rgb): number => {
-    const mine = drawn(lchOf(rgb));
+    of(rgb);
+    mine.load(spot.rgb, 0);
+    for (const vision of active) mine.need(vision.way);
     let least = Infinity;
     for (const other of against) {
       if (!compared(other.project)) continue;
-      for (const mode of MODES) {
-        least = Math.min(least, between(mine[mode], other.views[mode], null));
-        for (const vision of active.filter((one) => other.project || one.id !== "mono")) {
-          least = Math.min(least, between(mine[mode], other.views[mode], vision.at));
+      for (let mode = 0; mode < 2; mode += 1) {
+        least = Math.min(least, between(mine, other.seen, mode, 0));
+        for (const vision of active) {
+          if (other.project || vision.id !== "mono") {
+            least = Math.min(least, between(mine, other.seen, mode, vision.way));
+          }
         }
       }
     }
-    return least;
+    return Math.sqrt(least);
   };
 
+  const nearest = (spots: Samples, at: number, out: Float32Array, to: number): number => {
+    mine.load(spots.rgb, at * DRAWN * 3);
+    let best = -1;
+    let least = Infinity;
+    for (let index = 0; index < against.length; index += 1) {
+      const other = against[index]!;
+      const squared = Math.min(between(mine, other.seen, 0, 0), between(mine, other.seen, 1, 0));
+      out[to + index] = Math.sqrt(squared);
+      if (squared < least) {
+        least = squared;
+        best = index;
+      }
+    }
+    return best;
+  };
   const distances = (rgb: Rgb): number[] => {
-    const mine = drawn(lchOf(rgb));
-    return against.map((other) => Math.min(...MODES.map((mode) => between(mine[mode], other.views[mode], null))));
+    of(rgb);
+    const out = new Float32Array(against.length);
+    nearest(spot, 0, out, 0);
+    return Array.from(out);
   };
 
-  return { assess, reasons: (rgb) => assess(rgb).reasons, room, against, distances };
+  return { assess, reasons: (rgb) => assess(rgb).reasons, room, against, distances, nearest,
+    score: (spots, at, enough = Infinity) => evaluate(spots, at, enough, null) };
 }
 
 /** The colour that clashes least under the active checks (none where one is free), then the most room to

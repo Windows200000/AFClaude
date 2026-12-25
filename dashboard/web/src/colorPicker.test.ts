@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import {
-  CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
+  CHECKS, DEFAULT_CHECKS, hexToLch, hexToRgb, inGamut, judge, lchToRgb, maxChroma, STATUS_COLORS, type CheckId,
 } from "./colorMath.ts";
 import {
-  AREA_HEIGHT, AREA_WIDTH, areaColor, areaPixels, areaPoint, chromaScale, ColorPicker, hatchLevel, keyStep,
-  MAX_LIGHTNESS, MIN_LIGHTNESS, notOnScreen, placeLabels, positionHex, shortReasons, underWhite,
+  AREA_HEIGHT, AREA_WIDTH, areaColor, areaLabels, areaPoint, borders, brushes, cellColor, chromaScale,
+  COLOR_COLUMNS, COLOR_ROWS, ColorPicker, colorRows, COLUMNS, drawSlice, hatchLevel, hueTable, keyStep, MAX_LIGHTNESS,
+  MIN_LIGHTNESS, notOnScreen, overlay, placeLabels, positionHex, shortReasons, slice, underWhite,
 } from "./colorPicker.ts";
 import { sample } from "./preview/samples.ts";
 import { contrast } from "./projectColor.ts";
@@ -26,8 +27,6 @@ async function fire(element: FakeElement, type: string, fields: object = {}): Pr
   await settle();
   return prevented;
 }
-
-const pixels = (): Uint8ClampedArray => new Uint8ClampedArray(4 * AREA_WIDTH * AREA_HEIGHT);
 
 function picker(value = "#2a8fa8", checks?: CheckId[]) {
   const chosen: string[] = [];
@@ -64,45 +63,111 @@ test("arrow keys step across the slice, page keys through the hues", () => {
   assert.equal(keyStep(at, "Tab", false), null);
 });
 
-test("the picture: clear where no colour exists, hatched where it clashes", () => {
-  const plain = pixels();
-  areaPixels(200, "dark", judge([], [], []), plain);
-  const alpha = (x: number, y: number): number => plain[4 * (y * AREA_WIDTH + x) + 3]!;
-  assert.equal(alpha(AREA_WIDTH - 1, 0), 0);
-  assert.equal(alpha(10, AREA_HEIGHT / 2), 255);
-  const { h: hue, c, l } = hexToLch(OTHERS[0]!.color);
-  const before = pixels();
-  areaPixels(hue, "dark", judge([], [], []), before);
-  const hatched = pixels();
-  areaPixels(hue, "dark", judge(OTHERS, ["others"], []), hatched);
-  const point = areaPoint({ l, c, h: hue }, hue);
-  const start = 4 * (Math.round(point.y * AREA_HEIGHT) * AREA_WIDTH + Math.round(point.x * AREA_WIDTH));
-  // a stripe passes within a period of any clashing spot
-  assert.notDeepEqual([...hatched.slice(start, start + 4 * 16)], [...before.slice(start, start + 4 * 16)]);
+/** The cells of a slice where a screen has a colour at the middle. */
+const middles = (hue: number): number[] => [...hueTable(hue).exists.keys()].filter((at) => hueTable(hue).exists[at] === 2);
+
+const PROJECTS = ["#9c585f", "#8885e1", "#8c8b25", "#1e90a0"].map((color, at) => ({ name: `p${at}`, color }));
+
+test("the overlay agrees with judge() for every cell, whatever the hue, the projects and the checks", () => {
+  const sets: [readonly { name: string; color: string }[], readonly CheckId[]][] = [
+    [PROJECTS, DEFAULT_CHECKS], [OTHERS, ["others"]], [PROJECTS, ["deutan", "mono"]], [[], ["contrast", "high"]]];
+  for (const hue of [20, 144, 262]) {
+    for (const [others, checks] of sets) {
+      const rules = judge(others, checks);
+      const shade = overlay(hue, rules);
+      const scores = middles(hue).map((at) => {
+        const said = rules.assess(lchToRgb(cellColor(at % COLUMNS, Math.floor(at / COLUMNS), hue)));
+        const distances = rules.distances(lchToRgb(cellColor(at % COLUMNS, Math.floor(at / COLUMNS), hue)));
+        assert.equal(shade.regions[at], distances.indexOf(Math.min(...distances)), `hue ${hue} cell ${at}`);
+        return { at, score: said.score };
+      });
+      for (const { at, score } of scores) {
+        assert.equal(shade.levels[at], hatchLevel(score), `hue ${hue} cell ${at}: ${score}`);
+      }
+    }
+  }
 });
 
-test("the two looks draw the same slice differently", () => {
-  const dark = pixels();
-  const light = pixels();
-  areaPixels(30, "dark", judge([], [], []), dark);
-  areaPixels(30, "light", judge([], [], []), light);
-  const at = 4 * (AREA_WIDTH * AREA_HEIGHT / 2 + 40);
+test("the colours: the look's own shade, and how far a screen has them", () => {
+  const dark = new Uint8ClampedArray(4 * COLOR_COLUMNS * COLOR_ROWS);
+  const light = new Uint8ClampedArray(4 * COLOR_COLUMNS * COLOR_ROWS);
+  const widths = colorRows(30, "dark", dark);
+  colorRows(30, "light", light);
+  assert.ok(widths.every((width) => width > 0 && width <= AREA_WIDTH));
+  const at = 4 * (COLOR_COLUMNS * COLOR_ROWS / 2 + 3);
   assert.ok(light[at]! > dark[at]!);
+  assert.equal(dark[at + 3], 255);
+});
+
+test("borders run where the most similar colour changes", () => {
+  const rules = judge(OTHERS, [], STATUS_COLORS);
+  const hue = 150;
+  const shade = overlay(hue, rules);
+  const lines = borders(shade, rules.against.length);
+  assert.ok(lines.length > 0 && lines.length % 4 === 0);
+  assert.ok(lines.every((value) => value >= 0 && value <= AREA_WIDTH), "inside the area");
+  assert.equal(borders({ ...shade, regions: shade.regions.map(() => 2) }, rules.against.length).length, 0);
+});
+
+/** A canvas that only notes what is asked of it. */
+function recorder(): { context: CanvasRenderingContext2D; calls: string[] } {
+  const calls: string[] = [];
+  const context = new Proxy({} as Record<string, unknown>, {
+    get: (target, name: string) => target[name] ?? ((...args: unknown[]) => {
+      calls.push(name);
+      if (name === "createImageData") return { data: new Uint8ClampedArray(4 * Number(args[0]) * Number(args[1])) };
+      return name === "createPattern" ? {} : undefined;
+    }),
+  });
+  return { context: context as unknown as CanvasRenderingContext2D, calls };
+}
+
+test("colours, stripes and borders are drawn in one go", () => {
+  const { context, calls } = recorder();
+  const brush = brushes(context, () => ({ getContext: () => context }) as unknown as HTMLCanvasElement);
+  const rules = judge(OTHERS, DEFAULT_CHECKS);
+  calls.length = 0;
+  drawSlice(context, brush, 210, "dark", slice(210, rules));
+  for (const name of ["clip", "drawImage", "fill", "stroke", "restore"]) assert.ok(calls.includes(name), name);
+});
+
+test("a new hue's overlay is quick once worked out, with 10 projects and every check on", () => {
+  const others = Array.from({ length: 10 }, (_, at) => ({ name: `p${at}`,
+    color: positionHex({ l: 0.6, c: 0.12, h: at * 36 }) }));
+  const rules = judge(others, DEFAULT_CHECKS);
+  const hues = Array.from({ length: 30 }, (_, at) => at * 12);
+  for (const hue of hues) hueTable(hue);
+  for (const hue of hues) overlay(hue, rules);
+  const start = performance.now();
+  for (const hue of hues) slice(hue, rules);
+  const each = (performance.now() - start) / hues.length;
+  // some 4 ms on the server it was built on; far above that only if the work per step has grown a lot
+  assert.ok(each < 40, `${each.toFixed(1)} ms per slice`);
 });
 
 test("hatching gets denser with the score", () => {
   assert.deepEqual([0, 0.4, 0.6, 1.5, 5].map(hatchLevel), [0, 0, 1, 2, 3]);
 });
 
-test("the regions of the most similar colour are named, borders drawn between them", () => {
+test("the regions of the most similar colour are named", () => {
   const rules = judge(OTHERS, [], STATUS_COLORS);
-  const out = pixels();
-  const labels = areaPixels(hexToLch("#1e90a0").h, "dark", rules, out);
+  const hue = 210;
+  const labels = areaLabels(hue, "dark", rules, overlay(hue, rules));
   assert.ok(labels.some((label) => label.text === "Garden planner"), JSON.stringify(labels));
   assert.ok(labels.length <= 5);
-  assert.equal(labels.find((label) => label.text === "Garden planner")?.color,
-    rules.against[0]!.shade.dark);
+  assert.equal(labels.find((label) => label.text === "Garden planner")?.color, rules.against[0]!.shade.dark);
   assert.equal(rules.distances(hexToRgb("#1e90a0")).indexOf(Math.min(...rules.distances(hexToRgb("#1e90a0")))), 0);
+});
+
+test("names stay where they were while their region is still wide there", () => {
+  const what = [{ text: "a", color: "#000000" }];
+  const all = Array.from({ length: 200 }, () => 0);
+  const first = placeLabels(all, 20, what);
+  const before = [{ ...first[0]!, x: 0.4 }];
+  assert.equal(placeLabels(all, 20, what, before)[0]?.x, 0.4);
+  // the old spot belongs to another region now: the name moves
+  const half = all.map((_, at) => at % 20 < 12 ? -1 : 0);
+  assert.ok(placeLabels(half, 20, what, before)[0]!.x > 0.6);
 });
 
 test("a label sits where its region is widest, and not over another", () => {

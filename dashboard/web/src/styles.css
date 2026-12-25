@@ -2250,6 +2250,13 @@ select {
   pointer-events: none;
 }
 
+/* a name that has to move while the hue slides goes there steadily */
+@media (prefers-reduced-motion: no-preference) {
+  .cp-label {
+    transition: top 160ms linear, left 160ms linear;
+  }
+}
+
 .cp-label::before {
   content: "";
   flex: none;
