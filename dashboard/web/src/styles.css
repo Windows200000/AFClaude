@@ -5251,7 +5251,7 @@ a.pp-tile {
   border-left: 1px solid var(--border);
 }
 
-/* over the pieces, under their times */
+/* behind the pieces, so that it never runs through their times */
 .hr-tick--midnight {
   border-left: 2px solid color-mix(in srgb, var(--fg) 80%, transparent);
   translate: -1px 0;
@@ -5311,8 +5311,10 @@ a.pp-tile {
 }
 
 /* above the pieces, and seen through: it says "yours", and takes no finger */
+/* over the pieces too: where the owner's usual hours and a session overlap has to show */
 .hr-busy {
   position: absolute;
+  z-index: 1;
   top: 0;
   bottom: 0;
   left: var(--at);
@@ -5326,6 +5328,7 @@ a.pp-tile {
 
 .hr-block {
   position: absolute;
+  z-index: 1;
   top: 2px;
   bottom: 2px;
   left: var(--at);
@@ -5373,7 +5376,6 @@ a.pp-tile {
   line-height: 1.15;
 }
 
-/* the times stand above the hatch, which crosses the piece around them */
 .hr-times {
   position: relative;
   z-index: 1;
