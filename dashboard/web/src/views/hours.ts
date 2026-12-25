@@ -192,7 +192,7 @@ function Row(props: RowProps) {
                 h("span", { className: "hr-to" }, short(start + SESSION_MINUTES))])))),
           }),
           h(Tooltip, {
-            text: "Drag to add or take a session.",
+            text: say`Drag to add or take a ${kw("session", "session")}.`,
             control: true,
             className: "hr-end-wrap",
             children: h("button", { type: "button", className: "hr-end", tabIndex: -1,
@@ -205,7 +205,7 @@ function Row(props: RowProps) {
     ]),
     h(Button, { label: String(hours?.n ?? 0), className: "hr-count",
       name: `${DAY_NAMES[day]}: ${hours === null ? "off" : sessions(hours.n)}. Press to change.`,
-      tip: `How many sessions ${DAY_NAMES[day]} has. Each press adds one; after ${MAX_SESSIONS} it is off.`,
+      tip: say`How often AFClaude works on ${DAY_NAMES[day]}, 5 hours each time. A press adds one; after ${String(MAX_SESSIONS)} the day is off.`,
       onClick: props.onCount }),
   ]);
 }
@@ -226,11 +226,11 @@ function Choice(props: { readonly name: string; readonly unit: string; readonly 
         h(Button, { key: "own", label: "My number", className: "chip", on: value !== "auto",
           tip: "You set it, and it stays.", onClick: () => props.onChange(number) }),
       ]),
-      value === "auto" ? h("strong", { className: "hr-value" }, `${auto} ${props.unit}`)
+      value === "auto" ? note("strong", "What AFClaude worked out itself. It follows how you use Claude.", { className: "hr-value" }, `${auto} ${props.unit}`)
         : h("div", { className: "hr-stepper" }, [
           h(Button, { label: "−", name: `${props.name}: less`, disabled: number <= props.min, tip: "One less.",
             onClick: () => step(-1) }),
-          h("strong", { className: "hr-value" }, `${number} ${props.unit}`),
+          note("strong", "The value you set. It stays until you change it.", { className: "hr-value" }, `${number} ${props.unit}`),
           h(Button, { label: "+", name: `${props.name}: more`, disabled: number >= props.max, tip: "One more.",
             onClick: () => step(1) }),
         ]),
@@ -382,9 +382,9 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
         tip: "Moves the start half an hour earlier.", onClick: () => shift(-STEP) }),
       h(Button, { label: "Later", disabled: hours === null || hours.start === LAST_START,
         tip: "Moves the start half an hour later.", onClick: () => shift(STEP) }),
-      h(Button, { label: "− session", disabled: hours === null, tip: "One session fewer; with none the day is off.",
+      h(Button, { label: "− session", disabled: hours === null, tip: say`One ${kw("session", "session")} fewer; with none the day is off.`,
         onClick: () => resize(-1) }),
-      h(Button, { label: "+ session", disabled: hours?.n === MAX_SESSIONS, tip: "One session more: 5 hours longer.",
+      h(Button, { label: "+ session", disabled: hours?.n === MAX_SESSIONS, tip: say`One ${kw("session", "session")} more: 5 hours longer.`,
         onClick: () => resize(1) }),
     ]),
     better === null ? null : h(Button, { className: "hr-better",
