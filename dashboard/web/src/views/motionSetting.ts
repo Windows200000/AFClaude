@@ -40,7 +40,7 @@ export function MotionSettingChoice(props: { readonly value: MotionSetting;
     fanfare(middle(at), middle(next), paints(track));
   };
   return h("fieldset", { className: "motion-setting" },
-    note("legend", tip("How much the dashboard moves.", "It counts at once, on every page."), {}, "Animations"),
+    note("legend", "How much the dashboard moves, at once on every page.", {}, "Animations"),
     h("div", { className: "ms", "data-value": props.value,
       onPointerDown: (event: PointerEvent) => { drag.current = { x: event.clientX, pointer: event.pointerId }; },
       onPointerMove: (event: PointerEvent) => {
@@ -56,8 +56,7 @@ export function MotionSettingChoice(props: { readonly value: MotionSetting;
       onPointerCancel: () => { drag.current = null; },
     }, [
       h("span", { key: "knob", className: "ms-knob", "aria-hidden": "true" }),
-      ...CHOICES.map((choice, index) => h(Tooltip, { key: choice.id, control: true, short: choice.help,
-        verbose: `${choice.help} Until you choose here, a phone or computer set to reduce motion has it off.`,
+      ...CHOICES.map((choice, index) => h(Tooltip, { key: choice.id, control: true, text: `${choice.help} Until you choose here, a phone or computer set to reduce motion has it off.`,
         children: h("button", { type: "button", className: "motion-choice", name: "motion", value: choice.id,
           "aria-pressed": props.value === choice.id ? "true" : "false",
           onClick: (event: Event) => pick(index, (event.currentTarget as Element).closest(".ms")!) }, choice.label) })),

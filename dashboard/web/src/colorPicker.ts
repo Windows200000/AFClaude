@@ -473,9 +473,7 @@ function CodeField(props: { readonly color: string; readonly onCode: (color: str
     if (takes && code !== props.color) props.onCode(code);
   };
   return h("span", { className: "cp-code-field" },
-    h(Tooltip, { control: true, short: "The colour's code: type or paste another one.",
-      verbose: "Six characters 0-9 and a-f (#2a8fa8), or three (#abc). Each look draws the colour a little lighter "
-        + "or darker so that it looks the same.",
+    h(Tooltip, { control: true, text: "So you can use an exact colour: type or paste its code, six characters 0-9 and a-f, or three.",
       children: h("input", { type: "text", className: "cp-input", "aria-label": "Colour code",
         "aria-describedby": note, "aria-invalid": wrong ? "true" : "false", spellcheck: false,
         autocomplete: "off", autocapitalize: "off", size: 9, value: live === null ? props.color : live.text,
@@ -501,7 +499,7 @@ function Example({ color, mode }: { readonly color: string; readonly mode: Mode 
   const tip = `The colour as the ${mode} look draws it: a little ${mode === "dark" ? "darker" : "lighter"}, so that `
     + "it looks the same there.";
   return h("div", { ref, className: `cp-mode cp-mode--${mode}`, "data-color": fill },
-    h(Tooltip, { short: tip, verbose: `${tip} Lines and edges may differ a little, where they would be hard to see.`,
+    h(Tooltip, { text: `${tip} Lines and edges may differ a little, so that they stay visible.`,
       className: "cp-part", children: [
         h("span", { className: "cp-mode-name" }, mode === "dark" ? "Dark" : "Light"),
         h("span", { className: "cp-line" }),
@@ -511,9 +509,9 @@ function Example({ color, mode }: { readonly color: string; readonly mode: Mode 
 
 /** A check as a button, filled while on: its colours stand for what it checks. */
 function CheckButton(props: { readonly id: string; readonly label: string; readonly on: boolean;
-  readonly short: string; readonly verbose: string; readonly press: () => void;
+  readonly text: string; readonly press: () => void;
   readonly colors?: Readonly<Record<string, string>> }) {
-  return h(Tooltip, { control: true, short: props.short, verbose: props.verbose, className: "cp-check-tip",
+  return h(Tooltip, { control: true, text: props.text, className: "cp-check-tip",
     children: h("button", {
       type: "button",
       name: props.id,
@@ -716,9 +714,7 @@ export function ColorPicker(props: ColorPickerProps) {
       marks.map((mark, index) => h(AreaMark, { key: mark.name, label: mark.label, shade: mark.shade,
         spot: areaPoint(spotOf(mark.lch)), strength: strengths[index]! }))),
       h("div", { className: "cp-hue" },
-        h(Tooltip, { control: true, short: "Which hue: the area above shows all colours of it.",
-          verbose: "Slide through the hues. The marks below show where the other colours lie: dots for projects, "
-            + "squares for the fixed ones.", className: "cp-range", children: h("input", {
+        h(Tooltip, { control: true, text: "Picks the hue; the area above shows all its shades. The marks below show where your other colours lie.", className: "cp-range", children: h("input", {
             ref: slider,
             type: "range",
             min: 0,
@@ -754,10 +750,8 @@ export function ColorPicker(props: ColorPickerProps) {
       h("p", { id: whyId, "aria-live": "polite",
         className: told === null && assessed.score >= SMALL_CLASH ? "cp-why cp-why--clash" : "cp-why" },
         h(Tooltip, {
-          short: assessed.reasons.length === 0 ? "No clashes with the checks that are on."
-            : `All clashes of the chosen colour: ${assessed.reasons.join("; ")}.`,
-          verbose: "Touch a spot of the area to hear what is most similar there and what would clash. A clash only "
-            + "warns: any colour can be taken.",
+          text: assessed.reasons.length === 0 ? "No clashes with the checks that are on. Touch the area to hear what is alike."
+            : `So things stay easy to tell apart: ${assessed.reasons.join("; ")}. It only warns, any colour can be taken.`,
           children: why })),
       h("div", { className: "cp-chosen" },
         h(CodeField, { color, onCode: (code) => {
@@ -765,9 +759,7 @@ export function ColorPicker(props: ColorPickerProps) {
           setTold(null);
           tell(code, spotOf(hexToLch(code)));
         } }),
-        h(Tooltip, { control: true, short: "Picks the colour with the fewest clashes.",
-          verbose: "Takes the colour with the least and weakest clashes under the checks that are on, and the most "
-            + "room to the others. A new project gets its colour the same way.",
+        h(Tooltip, { control: true, text: "Saves you searching: takes the colour with the fewest clashes and the most room to the others.",
           children: h("button", { type: "button", className: "button button--quiet", onClick: () => {
             const free = suggest(others, checks, status);
             props.onGesture?.();
@@ -776,15 +768,12 @@ export function ColorPicker(props: ColorPickerProps) {
           } }, "Suggest a colour") }))),
     h("div", { className: "cp-side" },
       h("div", { className: "cp-checks", role: "group", "aria-label": "Checks" },
-        h("h3", null, h(Tooltip, { short: "What the chosen colour is checked against.",
-          verbose: "Filled checks are on. Each one hatches the spots of the area that fail it.", children: "Checks" })),
+        h("h3", null, h(Tooltip, { text: "So everyone can tell colours apart: what yours is checked against. Filled checks are on.", children: "Checks" })),
         h(CheckButton, { id: "all", label: "All", on: all,
-          short: all ? "Switch every check off." : "Switch every check on.",
-          verbose: "A check that is on hatches the spots that fail it and says why. Clashes only warn.",
+          text: `${all ? "Switches every check off." : "Switches every check on."} A check that is on hatches what fails it.`,
           press: () => setChecks(all ? [] : CHECKS.map((check) => check.id)) }),
         CHECKS.map((check) => h(CheckButton, {
-          key: check.id, id: check.id, label: check.label, on: checks.includes(check.id), short: check.help,
-          verbose: `${check.help} ${check.term}`,
+          key: check.id, id: check.id, label: check.label, on: checks.includes(check.id), text: check.help,
           ...(check.id === "others" ? { colors: otherStripes(others) } : {}),
           press: () => setChecks(CHECKS.map((other) => other.id)
             .filter((id) => id === check.id ? !checks.includes(id) : checks.includes(id))),

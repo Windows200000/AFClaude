@@ -48,7 +48,7 @@ export const CHECKS: readonly { readonly id: CheckId; readonly label: string; re
   readonly help: string; readonly term: string }[] = [
   { id: "others", label: "Other projects", weight: 1, help: "Too close to another project's colour.",
     term: "Compared in OKLab, lightness counting half." },
-  { id: "status", label: "Status colours", weight: 1, help: "Looks like green, amber, red or the app's purple.",
+  { id: "status", label: "Status colours", weight: 1, help: "Looks like a colour that tells a state, or like the app's own.",
     term: "The colours that carry a meaning." },
   { id: "deutan", label: "Red-green, weak green", weight: 0.8, help: "The most common colour blindness: compared "
     + "as seen with weak green.", term: "Deutan (deuteranopia), simulated after Machado et al. 2009." },

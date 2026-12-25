@@ -1,4 +1,5 @@
 // The passkey pieces the setup and account pages share (docs/phase6b_plan.md §3.3, §3.11).
+import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -9,10 +10,7 @@ import { Button } from "./forms.ts";
  * computer the browser offers to save it on the phone too. */
 export function KindNote() {
   return h("p", { className: "kind-note" }, h(Tooltip, {
-    short: "A passkey on a phone or in a password manager can be copied, so you still need a code with it. One on a "
-      + "security key (a small key you plug in or hold to the phone) can't, and is usually enough on its own.",
-    verbose: "Your browser asks where to keep the passkey. A phone or password manager copies it to your other "
-      + "devices, so it is only one of two steps. A security key keeps it to itself.",
+    text: say`So you know what each place gives: a ${kw("passkey", "passkey")} on a phone or password manager can be copied, so a code is still needed. One on a security key, plugged in or held to the phone, can't.`,
     children: "On a phone or a security key?",
   }));
 }
@@ -22,10 +20,10 @@ export function KindNote() {
 export function SyncedWarning(props: { readonly warning: string; readonly keep: string; readonly drop: string;
   readonly busy?: boolean | undefined; readonly onKeep: () => void; readonly onDrop: () => void }) {
   return h(Dialog, { title: "This passkey can be copied", onClose: props.onDrop, children: [
-    note("p", tip("Why this needs your yes.", "Read it before you choose below."), {}, props.warning),
+    note("p", "Read this before you choose below: it says how safe this key is.", {}, props.warning),
     h("div", { className: "actions" }, [
-      h(Button, { text: props.keep, tip: tip("Use this passkey as it is.", "You have read what it means."), quiet: false, busy: props.busy, onClick: props.onKeep }),
-      h(Button, { text: props.drop, tip: tip("Do not use this passkey.", "Nothing is kept."), busy: props.busy, onClick: props.onDrop }),
+      h(Button, { text: props.keep, tip: say`Keeps this ${kw("passkey", "passkey")}, knowing what it means.`, quiet: false, busy: props.busy, onClick: props.onKeep }),
+      h(Button, { text: props.drop, tip: say`Does not use this ${kw("passkey", "passkey")}; nothing is kept.`, busy: props.busy, onClick: props.onDrop }),
     ]),
   ] });
 }
