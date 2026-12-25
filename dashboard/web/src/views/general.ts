@@ -314,8 +314,7 @@ function Door(props: { readonly group: Group; readonly all: readonly Setting[]; 
     && unadvised(setting.key, props.all).length > 0).length;
   const state = changed === 0 ? "Everything as AFClaude comes with it." : `${changed} changed.`;
   return h(Block, { project: null, name: group.name, className: "gs-door",
-    tip: `Holds: ${group.settings.map((setting) => textsOf(setting.key).name).slice(0, 4).join(", ")}${
-      group.settings.length > 4 ? " and more" : ""}. ${state}`,
+    tip: `${group.about} ${state}`,
     onOpen: props.onPress, open: open === group.id,
     look: open === null || open === group.id ? "full" : "drained",
     ...(bad === 0 ? {} : { status: h(Chip, { tone: "warn", children: `${bad} not advised` }) }),

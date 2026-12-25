@@ -2,5 +2,4 @@
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "History: its new design",
 ];

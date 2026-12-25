@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
-import { decodeInTurn, fileDrop, fileId, formatSize, guardDrops, shortName, SOURCES }
+import { decodeInTurn, fileDrop, fileId, formatSize, guardDrops, outOfSight, shortName, SOURCES }
   from "../components/attach.ts";
 import { applyAction, names } from "../preview/previewActions.ts";
 import { sample } from "../preview/samples.ts";
@@ -74,6 +74,12 @@ test("the menu is the same in every browser, each entry with its own input", asy
     assert.equal(pressed, 1, "opened in the press itself");
     assert.equal(view.root.all().find((node) => node.localName === "ul"), undefined, "the menu closed");
   }
+});
+
+test("the menu does not stay once its paperclip has left the screen", () => {
+  const clip = (top: number) => outOfSight({ top, bottom: top + 36 }, 56, 707);
+  assert.deepEqual([clip(-80), clip(20), clip(21), clip(420), clip(706), clip(707)],
+    [true, true, false, false, false, true]);
 });
 
 test("chosen files can be removed, and are sent with no text", async () => {
