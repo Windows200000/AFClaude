@@ -7,6 +7,7 @@ import { Tooltip } from "../components/tooltip.ts";
 import { paintedClass, paintedLine } from "../components/marked.ts";
 import { note } from "./explain.ts";
 import { formatEta } from "../format.ts";
+import { LastRun } from "./lastRun.ts";
 import { Heading, ProjectTag, themed } from "./parts.ts";
 import { UsageTiles } from "./tiles.ts";
 import { projectOf, type HomeData, type Phase, type PhaseState } from "./types.ts";
@@ -139,6 +140,7 @@ export function Overview(props: { readonly data: HomeData }) {
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("aside", { className: "overview" }, [
     h(UsageTiles, { data, clock }),
+    h(LastRun, { data }),
     h(Phases, { data }),
   ]);
 }

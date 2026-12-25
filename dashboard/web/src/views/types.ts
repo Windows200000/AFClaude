@@ -149,6 +149,20 @@ export interface PastItem {
   readonly text: string;
   readonly outcome: string;
   readonly at: string;
+  /** A notice put away: what it said and what was replied under it, read by opening the row (D-365). */
+  readonly more?: { readonly text: string; readonly replies: readonly Message[] };
+}
+
+/** What the last run did (16_pages.md, "Home"). */
+export interface LastRun {
+  readonly from: string;
+  readonly to: string;
+  readonly projects: readonly {
+    readonly project: string;
+    readonly done: readonly string[];
+    /** What did not get done and why; null: nothing was in the way. */
+    readonly stuck: string | null;
+  }[];
 }
 
 /** The task-manager's chat: its size, the size it is reset at, the size a reset pays off from. */
@@ -225,6 +239,8 @@ export interface HomeData {
   readonly owner: OwnerStatus | null;
   readonly phases: { readonly project: string; readonly steps: readonly Phase[] } | null;
   readonly lineup: readonly LineupItem[];
+  /** Null: nothing has run yet. */
+  readonly lastRun: LastRun | null;
   readonly projects: readonly Project[];
   readonly past: readonly PastItem[];
 }

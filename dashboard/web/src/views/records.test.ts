@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
 import render from "preact-render-to-string";
-import { decisionSample, notesSample, typoFix } from "../preview/recordSamples.ts";
+import { decisionSample, typoFix } from "../preview/recordSamples.ts";
 import { answered, applyRecord, type Held, type RecordAction } from "../preview/recordsDemo.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
@@ -10,8 +10,6 @@ import {
   FOR_ALL, headline, listOf, mayEdit, progressOf, search, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Decisions, PAGE } from "./decisions.ts";
-import { byDay } from "./notesModel.ts";
-import { Notes } from "./notes.ts";
 import { diffWords } from "./typoModel.ts";
 
 const nothing = (): void => {};
@@ -189,22 +187,9 @@ test("nothing decided yet: one line and the box", () => {
   assert.ok(!html.includes("Fix typos") && !html.includes("Search all") && !html.includes("textarea"));
 });
 
-test("headlines for words without one, and days as headings", () => {
+test("headlines for words without one", () => {
   assert.equal(headline("Use one unit. And more."), "Use one unit");
   assert.ok(headline("word ".repeat(40)).endsWith("..."));
-  const now = "2027-03-17T12:00:00+01:00";
-  const days = byDay([{ at: "2027-03-15T10:00:00+01:00" }, { at: "2027-03-17T01:00:00+01:00" },
-    { at: "2027-03-16T23:30:00+01:00" }], now, "Europe/Berlin").map((group) => group.day);
-  assert.deepEqual(days, ["Today", "Yesterday", "Monday 15 March"]);
-});
-
-test("notes put the last run and what is next on top, and leave past notices out for a guest", () => {
-  const notes = (state: Parameters<typeof notesSample>[0]) => render(h(Notes, { data: notesSample(state) }) as VNode);
-  const html = notes("normal");
-  assert.ok(html.indexOf("Last run") < html.indexOf("Progress") && html.includes("Past notices (3)"));
-  assert.ok(!notes("guest").includes("Past notices"));
-  assert.ok(notes("empty").includes("Nothing written yet."));
-  assert.ok(notes("long").includes("Show older"));
 });
 
 test("a highlighted project's block is marked, the others can be, the common one never", () => {

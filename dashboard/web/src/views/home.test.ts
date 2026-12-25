@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { h, render as preactRender } from "preact";
+import { h, render as preactRender, type VNode } from "preact";
 import render from "preact-render-to-string";
 import { pickSide, Tooltip } from "../components/tooltip.ts";
 import { STAY_MS } from "../components/tipControl.ts";
@@ -816,4 +816,16 @@ test("nothing widens a phone's page, and pinch zoom in still works", async () =>
   const css = await readFile(new URL("../styles.css", import.meta.url), "utf8");
   const shell = /\n\.shell \{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(shell, /overflow-x: clip;/);
+});
+
+test("the last run shows one block a project with its number, and a notice put away is kept under Past", () => {
+  const data = sample("typical");
+  const html = render(h(Home, { data, actions: NO_ACTIONS }) as VNode);
+  assert.ok(html.indexOf("Last run") > 0 && html.includes("Stopped"));
+  assert.ok(!html.includes("A first print of the plan"), "details only when opened");
+  assert.ok(!render(h(Home, { data: { ...data, lastRun: null }, actions: NO_ACTIONS }) as VNode).includes("Last run"));
+  const notice = data.notices[0]!;
+  const after = applyAction(data, { kind: "dismissNotice", id: notice.id });
+  assert.equal(after.past[0]?.more?.text, notice.text);
+  assert.ok(!sample("guest").past.some((item) => item.more !== undefined));
 });

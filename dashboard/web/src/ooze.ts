@@ -68,6 +68,11 @@ export interface Paint {
   readonly back: readonly number[];
 }
 
+/** How fast the paint fills and drains, all over the app (D-566): every such time is given at the first speed and
+ * goes through `paintMs`; the style sheet's through --paint-pace, which flow.ts sets from this. Change the speed
+ * here. Not the hint, which is slower on purpose (D-501). */
+export const PAINT_PACE = 0.6;
+export const paintMs = (ms: number): number => Math.round(ms * PAINT_PACE);
 /** Between two keyframes, in ms; the browser moves one shape into the next on every refresh in between. */
 export const STEP_MS = 1000 / 60;
 /** Round the button, so that a border the fill also covers is covered. */
@@ -181,7 +186,8 @@ export const full = (of: Liquid): Paint => ({ front: past(of, of.front), back: e
 export const gone = (of: Liquid): Paint => ({ front: past(of, of.front), back: past(of, of.back) });
 
 /** How long one edge takes over the button: longer on a larger one, though not by as much. */
-export const duration = (size: Size): number => clamp(700 + 1.4 * Math.hypot(size.w, size.h), 760, 1100);
+export const duration = (size: Size): number =>
+  paintMs(clamp(700 + 1.4 * Math.hypot(size.w, size.h), 760, 1100));
 
 /** Each tongue's own pace over the movement's share `x`: a late start or an early arrival, and a hesitation on
  * the way. It never stops altogether, and the first starts at once. */

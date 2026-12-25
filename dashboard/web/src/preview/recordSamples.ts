@@ -1,6 +1,5 @@
-// Made-up decisions and notes for the owner preview: invented projects and rules, nothing from a real install.
+// Made-up decisions for the owner preview: invented projects and rules, nothing from a real install.
 import type { Author, Change, Decision, DecisionsData } from "../views/decisionModel.ts";
-import type { NotesData, Progress } from "../views/notesModel.ts";
 import type { HomeData } from "../views/types.ts";
 import { sample } from "./samples.ts";
 
@@ -12,15 +11,7 @@ export const DECISION_STATES = [
   { id: "guest", label: "A guest who may only look" },
 ] as const;
 
-export const NOTES_STATES = [
-  { id: "normal", label: "A normal day" },
-  { id: "long", label: "A long history" },
-  { id: "empty", label: "Nothing yet" },
-  { id: "guest", label: "A guest who may only look" },
-] as const;
-
 export type DecisionState = (typeof DECISION_STATES)[number]["id"];
-export type NotesState = (typeof NOTES_STATES)[number]["id"];
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -139,104 +130,4 @@ export function decisionSample(state: DecisionState): DecisionsData {
   }] : [];
   return { now: base.now, timeZone: base.timeZone, role: base.role, projects: base.projects, decisions: shown,
     changes, talks: {}, run: null, fixes: {}, done: null };
-}
-
-const PROGRESS: readonly (readonly [number, string, string])[] = [
-  [11, "garden", "The time of day for reminders can be picked."],
-  [12, "garden", "Watering reminders skip beds that have no plants."],
-  [13, "recipes", "Photos are shrunk on upload; the list opens in about a second."],
-  [14, "recipes", "The originals of all photos are kept for 30 days."],
-  [35, "bikes", "340 old rides read from the file, none counted twice."],
-  [36, "garden", "A plan can be shared by a link."],
-  [58, "trips", "Train times can be typed in by hand."],
-  [60, "recipes", "Sorting by cooking time is in the sort menu."],
-  [83, "garden", "Sowing reminders send at the chosen time."],
-  [106, "bikes", "A yearly total appears under the list."],
-  [130, "recipes", "Recipes can be scaled to the number of people."],
-  [132, "trips", "Packing lists can be copied from an earlier trip."],
-];
-
-const GOALS: readonly (readonly [string, "done" | "doing" | "open", string])[] = [
-  ["garden", "done", "Keep a list of the plants and their sowing months"],
-  ["garden", "done", "Lay out beds and put plants in them"],
-  ["garden", "doing", "Remind of sowing and watering"],
-  ["garden", "doing", "Share a plan with someone who only looks"],
-  ["garden", "open", "Print one page per bed"],
-  ["recipes", "done", "Add recipes with photos"],
-  ["recipes", "doing", "Find a recipe by what is in the fridge"],
-  ["recipes", "open", "Make a shopping list from several recipes"],
-  ["bikes", "doing", "Bring in the old rides"],
-  ["bikes", "open", "Show the year at a glance"],
-  ["trips", "open", "Plan a trip with packing lists"],
-];
-
-export function notesSample(state: NotesState): NotesData {
-  const base = sample(state === "guest" ? "guest" : "typical");
-  const visible = new Set<string | null>([null, ...base.projects.map((project) => project.id)]);
-  const empty = state === "empty";
-  const own = <T extends { readonly project: string | null }>(items: readonly T[]): readonly T[] =>
-    empty ? [] : items.filter((item) => visible.has(item.project));
-  const at = (hours: number): string => before(base.now, hours * HOUR);
-  const written: Progress[] = PROGRESS.map(([hours, project, text], index) =>
-    ({ id: `p${index}`, project, at: at(hours), text }));
-  if (state === "long") {
-    for (let index = 0; index < 600; index += 1) {
-      const [, project, text] = PROGRESS[index % PROGRESS.length]!;
-      written.push({ id: `l${index}`, project, at: at(150 + index * 7), text });
-    }
-  }
-  return {
-    now: base.now,
-    timeZone: base.timeZone,
-    role: base.role,
-    projects: base.projects,
-    lastRun: empty ? null : {
-      from: "2027-03-16T23:00:00+01:00",
-      to: "2027-03-17T04:40:00+01:00",
-      projects: own([
-        { project: "garden", done: ["The time of day for reminders can be picked",
-          "Watering reminders skip empty beds"], stuck: "Grouping the plant list waits for your answer." },
-        { project: "recipes", done: ["Photos are smaller, the list opens in about a second"], stuck: null },
-      ]),
-    },
-    nextAt: empty ? null : "2027-03-17T23:00:00+01:00",
-    next: own([
-      { project: "garden", what: "Let a guest only look at a shared plan" },
-      { project: "garden", what: "Printing, one page per bed" },
-      { project: "recipes", what: "Search by what is in the fridge" },
-    ]),
-    progress: own(written),
-    goals: own(GOALS.map(([project, goalState, text], index) =>
-      ({ id: `g${index}`, project, state: goalState, text }))),
-    reports: own([
-      { id: "r1", project: "garden", at: at(20), title: "Where frost warnings can come from", blocks: [
-        { text: "I compared three free weather services for the next night's lowest temperature." },
-        { heading: "What I found" },
-        { list: ["Two of them give a value per town, one only per region.",
-          "All three were within 2 degrees of each other last week.", "None of them needs a sign-up."] },
-        { heading: "What I suggest" },
-        { text: "Use the first one and warn below 3 degrees, so there is room for a cold corner of the garden. "
-          + "Nothing is built yet." },
-      ] },
-      { id: "r2", project: "recipes", at: at(60), title: "Why the recipe list was slow", blocks: [
-        { text: "The list loaded every photo in full size, about 4 MB each, to show it as a small square." },
-        { heading: "The change" },
-        { text: "A small copy is now made when a photo is added. The originals are kept and shown on the recipe." },
-      ] },
-      { id: "r3", project: "bikes", at: at(110), title: "What is in the old ride file", blocks: [
-        { text: "340 rides over four years, all in kilometres. 6 have no date, 2 are longer than 400 km and look "
-          + "like typing mistakes." },
-      ] },
-    ]),
-    past: empty ? [] : own([
-      { id: "x1", project: "garden", at: at(3 * 24), title: "Sharing needs a decision",
-        text: "A shared plan can be view-only or editable; view-only is built first.",
-        replies: [{ from: "you" as const, text: "View-only is right.", at: at(3 * 24 - 2) },
-          { from: "assistant" as const, text: "Good, view-only it is.", at: at(3 * 24 - 2.5) }] },
-      { id: "x2", project: null, at: at(6 * 24), title: "A night without a run",
-        text: "Your weekly usage was nearly full, so no work was done that night.", replies: [] },
-      { id: "x3", project: "recipes", at: at(9 * 24), title: "Dark mode added",
-        text: "It follows the switch at the bottom of the menu.", replies: [] },
-    ]),
-  };
 }

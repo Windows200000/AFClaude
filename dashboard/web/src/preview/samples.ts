@@ -193,6 +193,12 @@ const TYPICAL: HomeData = {
     { project: "recipes", stage: "Shopping list", etaMs: null },
     { project: "trips", stage: "Packing list", etaMs: null },
   ],
+  lastRun: { from: ago(12 * HOURS), to: ago(11 * HOURS), projects: [
+    { project: "garden", stuck: null, done: ["The beds are drawn to scale", "Sowing months added for 40 plants",
+      "A first print of the plan"] },
+    { project: "recipes", stuck: "it needs to know whether to use cups or grams.",
+      done: ["Photos shrink before they are saved"] },
+  ] },
   projects: [
     {
       id: "garden",
@@ -282,6 +288,11 @@ const TYPICAL: HomeData = {
     { id: "h2", project: "recipes", text: "Is there a dark mode?", outcome: "Put away", at: ago(6 * DAYS) },
     { id: "h3", project: "garden", text: "Keep the last 5 versions of a plan", outcome: "Confirmed",
       at: ago(9 * DAYS) },
+    { id: "h4", project: "recipes", text: "The photo folder was nearly full", outcome: "Put away", at: ago(10 * DAYS),
+      more: { text: "Old pictures were made smaller, so there is room again. Nothing was deleted.", replies: [
+        { from: "you", text: "Good, keep the originals on the other disk.", at: ago(10 * DAYS) },
+        { from: "assistant", text: "Done: they are copied there.", at: ago(10 * DAYS) },
+      ] } },
   ],
 };
 
@@ -367,12 +378,16 @@ const EDITOR: HomeData = {
   projects: TYPICAL.projects.filter((project) => project.id !== "bikes" && project.id !== "trips")
     .map((project) => project.id === "garden" ? project : { ...project, canWrite: false, threads: [] }),
   lineup: TYPICAL.lineup.filter((item) => item.project !== "bikes" && item.project !== "trips"),
+  lastRun: TYPICAL.lastRun && { ...TYPICAL.lastRun,
+    projects: TYPICAL.lastRun.projects.filter((item) => item.project !== "bikes" && item.project !== "trips") },
   questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
 };
 
 const GUEST: HomeData = {
   ...EDITOR,
   role: "viewer",
+  // past notices are not for someone who may only look
+  past: EDITOR.past.filter((item) => item.more === undefined),
   projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [] })),
 };
 

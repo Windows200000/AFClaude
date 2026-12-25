@@ -3,6 +3,7 @@
 // whole when it starts (springs, sampled) and given to the browser as keyframes: nothing runs per frame, a
 // redraw of the page leaves it alone, and a second press reads where it is and turns round from there. The
 // switch itself has changed by then: only the paint is late.
+import { PAINT_PACE } from "../ooze.ts";
 import { motionLevel } from "../motion.ts";
 
 /** Between two keyframes, in ms: one frame of a 120 Hz screen. */
@@ -36,7 +37,8 @@ export function travel(from: Moment, target: number, level: "vivid" | "minimal")
     return frames;
   }
   let { p, pv, m, mv } = from;
-  const step = STEP_MS / 1000 / 4;
+  // the switch's paint goes with its knob: the whole spring runs at the paint's pace
+  const step = STEP_MS / 1000 / 4 / PAINT_PACE;
   for (let at = 1; at <= LONGEST; at += 1) {
     for (let part = 0; part < 4; part += 1) {
       pv += (13 * 13 * (target - p) - 2 * 0.56 * 13 * pv) * step;
