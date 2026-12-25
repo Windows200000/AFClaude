@@ -7,7 +7,7 @@ export const NOTHING = "nothing here...";
 /** Inner parts stand in the tree below outer ones, so the first match on the way up is the innermost. */
 export const AREAS: readonly (readonly [string, Text])[] = [
   [".preview-banner", "The preview's own line, not part of AFClaude: it switches the invented examples."],
-  [".tiles", say`How much you have left, and when work goes on by itself: the ${kw("nextRun", "next run")}.`],
+  [".tiles", say`So you see how much you have left, and until when AFClaude is ${kw("nextRun", "holding")}.`],
   [".notices", "News for you: nothing waits on it."],
   [".inbox", "Only what needs you: questions, replies and news."],
   [".lineup", "What AFClaude works on next, in order."],

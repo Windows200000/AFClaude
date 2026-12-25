@@ -42,7 +42,7 @@ has its own, D-585).
 | Where | Before | After |
 |---|---|---|
 | Keyword "decision" | So you are not asked twice. Yours change only with your yes. | Keeps choices stable, so none is forgotten or drifts. Yours change only with your yes. Two that clash must be resolved. |
-| Keyword "question" | Your say, without stopping all. Only that work waits. | For choices Claude shouldn't make alone. The work that needs your answer waits; the rest goes on. |
+| "question" | A keyword: "Your say, without stopping all. Only that work waits." | No keyword, the hint says it: "A question for you, asked 2 hours ago. Claude asks, and only that work waits." |
 | Priority, Highlight | Highlights Garden app: it then runs in full before anything else, as long as it is highlighted. Its place in the list stays as it is. | To get Garden app done first. Press to **highlight** it. Its place in your list stays. |
-| Keyword "highlight" | (none) | For what can't wait. Highlighted repeating projects go first, all at once, then highlighted others in list order. After them the other repeating ones, one by one, then the rest. |
+| Keyword "highlight" | (none) | For what you want done first. Highlighted repeating projects start first, all at once. Then other highlighted ones, in list order. Then the other repeating ones, one by one. Then the rest. |
 | Word "reset" | 5 hours of Claude; once full, you wait for the **reset**. | 5 hours of Claude. Once full, work waits for the session end reset. |

@@ -232,6 +232,7 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
     value: cache === null ? "?" : percentText(cache.rereadSession),
     ...(cache === null ? {} : { level: rereadLevel(cache.rereadSession) }),
     quiet: !cold,
+    className: "tile--long",
     tip: cache === null ? "What a message costs once the chat is cold could not be read." : lines(
       say`So a break brings no surprise: what the first message ${cold ? "now takes" : "then takes"} extra, as the ${
         kw("cache", "cache")} is cold.`,

@@ -36,7 +36,7 @@ test("a warm cache shows the minutes left, a cold one says so and marks the next
   const warm = of("typical");
   assert.ok(tile(warm, "Cache").includes('status-ok">60m<'));
   assert.ok(tile(warm, "Cost after a long break").includes('status-ok">2.1%<'));
-  assert.ok(!tile(warm, "Cost after a long break").startsWith(" tile--"), "not edged while it costs nothing yet");
+  assert.ok(!/^ tile--(ok|warn|error|info)/.test(tile(warm, "Cost after a long break")), "not edged while it costs nothing yet");
   assert.ok(tile(of("quiet"), "Cache").includes('status-warn">8m<'));
   const cold = of("problem");
   assert.ok(tile(cold, "Cache").includes('status-info">cold<'));

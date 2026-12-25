@@ -940,6 +940,11 @@ h3 {
   white-space: nowrap;
 }
 
+/* a name longer than its third of the row takes a second line */
+.tile--long .tile-caption {
+  white-space: normal;
+}
+
 /* the smallest phones: "AFClaude / you" must still fit a third of the row */
 @media (max-width: 370px) {
   .tile {
