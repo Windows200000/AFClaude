@@ -390,7 +390,7 @@ class Notes(Env):
         import notify
         import keepalive as ka
         saved = (notify.push, pd.HERE, store.DB_PATH, ka.PROGRESS_FILE, pd.host.repo_dir)
-        notify.push = lambda text: "test push"
+        notify.push = lambda text, tmux=None: "test push"
         pd.HERE, store.DB_PATH = self.repo, self.db
         pd.host.repo_dir = lambda: self.repo     # the project of "this checkout" is found by the host path
         ka.PROGRESS_FILE = os.path.join(self.repo, "PROGRESS.md")
@@ -402,7 +402,8 @@ class Notes(Env):
         # D-345/D-347: the entry keeps the technical subject and body and names what the owner was sent
         self.assertRegex(self.render("alerts"), r"^- \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* disk full\n  details\n"
                                                 r"  _\(for the owner: AFClaude: Something inside AFClaude went wrong\. "
-                                                r"The task-manager has the technical details\.; push: test push\)_\n$")
+                                                r"The task-manager has the technical details\.; push: sent directly, the outcome follows "
+                                                r"in this doc; dashboard: .*\)_\n  _\(the push for \"disk full\", .*: test push\)_\n$")
         prog = self.render("progress")
         self.assertIn("[ALERT] disk full (details in the alerts doc)\n", prog)
         self.assertIn("[keepalive.py] window-start: not resumed\n", prog)

@@ -1216,7 +1216,7 @@ class SimpleTicks(Base):
         self.assertEqual(runner.RUNNER_OWNS, frozenset({"stall_scan", "prune_runs", "at", "window_start",
                                                          "inbox", "inbox_verify", "status_snapshot", "request",
                                                          "proposal_alert", "host_check", "backup", "wal_check",
-                                                         "refusals_import"}
+                                                         "refusals_import", "phone_push"}
                                                        | set(S3_TICKS) | runner.WATCHER_PASSES))   # + S4-S7, S9b, 3b S5
         self.assertEqual(set(runner.JOBS) - runner.RUNNER_OWNS, set())             # every job is the runner's
 

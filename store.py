@@ -6803,7 +6803,7 @@ REFUSED_ALERT_SUBJECT = ("A host process tried to write to AFClaude's database a
                          "writes; it was refused. Tell the task-manager.")
 
 
-_NOTIFY_FAILED = ("push failed", "push: no tool result", "notify failed")   # notify.push's / _notify's failure texts
+_NOTIFY_FAILED = ("push failed", "notify failed")   # phone_push.FAILED / _notify's failure text
 
 
 def alert_refused_write(actor: str, action: str, where: str | None, db_path: str | None = None) -> str:

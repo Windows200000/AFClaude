@@ -140,10 +140,11 @@ class Delivery(unittest.TestCase):
         import notify
         self.assertEqual(notify.notify("owner role given to machine user 1", "cli granted it (D-172)."), "test push")
         self.assertEqual(self.pushed, ["AFClaude: " + ot.matched("owner role given to x")])
-        (doc, text), _progress = self.notes
+        (doc, text), _progress, (_doc, outcome) = self.notes
         self.assertEqual(doc, "alerts")
         self.assertIn("owner role given to machine user 1\n  cli granted it (D-172).\n", text)
-        self.assertIn(f"for the owner: {self.pushed[0]}; push: test push", text)
+        self.assertIn(f"for the owner: {self.pushed[0]}; push: sent directly, the outcome follows", text)
+        self.assertIn("test push", outcome)
 
     def test_failstop_pushes_plain_words_and_keeps_the_detail_for_the_task_manager(self):
         out = failstop.fail("keepalive", "compaction of 39d4e2ae failed: no fresh hand-off", "tmux: no client\nTraceback",
