@@ -382,8 +382,10 @@ export function overMiddle(of: Liquid, paint: Paint): boolean {
 }
 
 /** The outlines of a way, as clip paths, all with the same number of points so that the browser moves one into
- * the next. An edge that does not move is worked out once. */
-export function shapes(of: Liquid, way: readonly Paint[]): string[] {
+ * the next. An edge that does not move is worked out once. `place` turns and stretches a point of the liquid's
+ * own box into the thing's (themeTurn.ts runs one along the page's diagonal). */
+export function shapes(of: Liquid, way: readonly Paint[], place?: (x: number, y: number) => readonly [number, number]):
+string[] {
   const { size: { w, h }, origin, round, across, reach } = of;
   const rays = new Map<number, readonly [number, number]>();
   const ray = (v: number): readonly [number, number] => {
@@ -410,6 +412,7 @@ export function shapes(of: Liquid, way: readonly Paint[]): string[] {
       x = v;
       y = origin === "bottom" ? h - u : u;
     }
+    if (place !== undefined) [x, y] = place(x, y);
     // toFixed is the slowest part of a shape
     return `${Math.round(x * 10) / 10}px ${Math.round(y * 10) / 10}px`;
   };

@@ -9,6 +9,7 @@ import { kw, say, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { zones } from "./auth.ts";
 import { UNADVISED } from "./generalModel.ts";
+import { visible } from "./visibility.ts";
 import {
   axisFor, change, clock, DAY_NAMES, DAYS, daysFor, DEFAULT_WEEK, endOf, everyDay, MAX_SESSIONS, nextStart,
   sameHours, sentence, SESSION_MINUTES, sessionStarts, short, shortDay, span, STEP, suggestion, wallClock,
@@ -25,6 +26,8 @@ export interface HoursData {
   /** When the owner usually uses Claude, by weekday and hour; null: not known yet. */
   readonly usual: Usual | null;
   readonly paused: boolean;
+  /** How the week is judged (the setting usage_model): the simple rule keeps no share for the owner (D-538). */
+  readonly usageModel: string;
   /** Percent of the week kept for the owner, and the hours before the week's reset that are filled anyway. */
   readonly kept: Amount;
   readonly lastHours: Amount;
@@ -252,7 +255,7 @@ function Reset(props: { readonly data: HoursData; readonly actions: HoursActions
     return h("div", { className: "hr-reset" }, h(Button, { label: "Back to every night 23 to 09",
       tip: "The default hours. It first says which days would change.", onClick: () => setAsked(true) }));
   }
-  return h("div", { className: "hr-reset", role: "group", "aria-label": "Confirm the reset" }, [
+  return h("div", { key: "confirm", className: "hr-reset", "data-part": "", role: "group", "aria-label": "Confirm the reset" }, [
     h("p", { className: "hr-warn" }, `This changes ${changed.map(shortDay).join(", ")} to 23 to 09.`),
     h(Button, { label: "Reset", className: "button", tip: "Sets every day to the default hours.", onClick: () => {
       setAsked(false);
@@ -356,7 +359,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
     h("p", { className: said.warn ? "hr-say hr-say--warn" : "hr-say", "aria-live": "polite" }, said.text),
     // its room is kept: nothing below moves when a change is saved
     h("div", { className: "hr-status" }, problem !== null
-      ? h("div", { className: "hr-problem", role: "alert" }, [
+      ? h("div", { className: "hr-problem", role: "alert", "data-part": "" }, [
         h("span", {}, problem),
         h(Button, { label: "Dismiss", className: "link-button", tip: "Puts this notice away.", onClick: () => {
           setRefused(null);
@@ -395,11 +398,12 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
         if ("week" in result) save(result.week, better.days, better.hours);
       } }),
     data.past[day] === undefined ? null : h("p", { className: "hr-past" }, data.past[day]),
-    h(Choice, { name: "Kept for you", unit: "%", value: data.kept, auto: data.figures.kept, min: 1, max: 50,
+    !visible("reserve_threshold", { usage_model: data.usageModel }) ? null
+      : h(Choice, { key: "kept", name: "Kept for you", unit: "%", value: data.kept, auto: data.figures.kept, min: 1, max: 50,
       tip: say`How much of your ${kw("week", "week")} AFClaude leaves you: work starts only if the week is expected to keep this much.`,
       figures: `Automatic keeps room for one more full session. ${data.figures.session} ${data.figures.miss}`,
       warn: null, onChange: (value) => actions.keep("kept", value) }),
-    h(Choice, { name: "Last hours before the week resets", unit: "h", value: data.lastHours,
+    h(Choice, { key: "last", name: "Last hours before the week resets", unit: "h", value: data.lastHours,
       auto: data.figures.lastHours, min: 0, max: 168,
       tip: say`So nothing is lost: this long before your week's ${kw("reset", "reset")}, AFClaude fills what is left, also outside your hours. 0 is off.`,
       figures: `Automatic takes what it needs to use up the rest, at most two sessions. ${data.figures.session}`,

@@ -5643,45 +5643,81 @@ a.pp-tile {
 }
 
 .general h2 {
-  margin: 0 0 0.3rem;
+  margin: 0;
 }
 
 .general p {
   margin: 0;
 }
 
-.gs-list {
-  margin: 0 0 0.5rem;
+.gs-search {
+  display: block;
 }
 
-.gs-row {
+.gs-search input {
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  color: inherit;
+  font-size: 17px;
+}
+
+.gs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.8rem;
+  margin-bottom: 0.4rem;
+}
+
+.gs-list {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.35rem;
-  padding: 0.6rem 0 0.2rem;
-  border-top: 1px solid var(--border);
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* one value, a tile of its own: tinted, stronger where it is yours, amber where not advised */
+.gs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  gap: 0.35rem 0.8rem;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+
+.gs-row--changed {
+  background: color-mix(in srgb, var(--accent) 30%, var(--bg));
+}
+
+.gs-row--bad {
+  background: color-mix(in srgb, var(--status-warn) 26%, var(--bg));
+}
+
+/* the name and every sentence take a line; the control and its way back share one where there is room */
+.gs-row > :first-child,
+.gs-row > .gs-name,
+.gs-row > .gs-warn,
+.gs-row > .gs-why {
+  flex-basis: 100%;
 }
 
 .gs-name {
   margin: 0;
-  font-size: 15px;
-}
-
-.gs-muted {
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.gs-mark {
-  color: var(--accent-text);
-  font-size: 13px;
-  font-weight: 750;
+  font-size: 16px;
 }
 
 .gs-warn {
-  padding-left: 0.7rem;
-  border-left: 3px solid var(--status-warn);
+  font-weight: 650;
 }
 
 /* its room is there before a change: nothing moves when "Saved" and "Undo" arrive */
@@ -5693,6 +5729,11 @@ a.pp-tile {
   min-height: 44px;
 }
 
+.gs-row > .gs-foot {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+
 .gs-done,
 .gs-problem {
   display: inline-flex;
@@ -5702,15 +5743,13 @@ a.pp-tile {
 }
 
 .gs-done {
-  margin-left: 0.5rem;
   font-weight: 650;
 }
 
 .gs-problem {
   flex-wrap: nowrap;
-  padding-left: 0.7rem;
-  border-left: 3px solid var(--status-error);
   font-size: 13px;
+  font-weight: 650;
   line-height: 1.35;
 }
 
@@ -5738,6 +5777,11 @@ a.pp-tile {
   gap: 0.5rem;
 }
 
+/* minus, number, unit and plus stay together */
+.gs-step {
+  flex-wrap: nowrap;
+}
+
 .gs-rows {
   display: flex;
   flex-direction: column;
@@ -5746,13 +5790,13 @@ a.pp-tile {
 }
 
 .gs-log {
-  min-width: 9rem;
+  flex-basis: 100%;
 }
 
 /* the steppers under one another line up whatever their units are called */
 .gs-rows .gs-unit {
   display: inline-block;
-  min-width: 6rem;
+  min-width: 5.5rem;
 }
 
 .button.gs-by {
@@ -5772,7 +5816,7 @@ a.pp-tile {
 }
 
 .gs-number {
-  width: 6rem;
+  width: 5rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -5791,22 +5835,35 @@ a.pp-tile {
   min-height: 36px;
 }
 
-.gs-group {
-  border-top: 1px solid var(--border);
+/* the groups: tiles in the app's colour; the open one's settings stand under its row */
+.gs-groups {
+  grid-auto-flow: row dense;
 }
 
-.gs-group > summary {
-  min-height: 44px;
-  font-weight: 650;
-  line-height: 44px;
-  cursor: pointer;
+.blocks--pairs > .gs-door {
+  min-height: 92px;
 }
 
-.gs-count {
-  margin-left: 0.6rem;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
+.gs-squares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 14px;
+}
+
+.gs-squares i {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+.gs-panel {
+  display: flex;
+  flex-direction: column;
+  grid-column: 1 / -1;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .gs-confirm {
@@ -5822,9 +5879,11 @@ a.pp-tile {
   gap: 0.6rem;
 }
 
-.gs-all {
-  padding-top: 0.8rem;
-  border-top: 2px solid var(--border);
+@media (min-width: 900px) {
+  .general .gs-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 :root[data-input="touch"] .general .chip,
@@ -6805,6 +6864,8 @@ button.pl-patch { cursor: pointer; }
 
 .pl-project { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   font-size: 0.8rem; line-height: 1.25; overflow-wrap: anywhere; }
+/* a highlighted one's name is a tag of its paint */
+.themed.marked-host.pl-project.pj-name { padding: 0 0.3rem; border-radius: 6px; }
 
 .pl-everything { display: flex; grid-column: 1 / -1; align-items: center; justify-content: center; width: 100%;
   min-height: 58px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--accent); color: #fff;
@@ -6886,7 +6947,7 @@ button.pl-everything { cursor: pointer; }
 }
 
 /* a small highlighted thing is solid too, so that what runs out of it is its own paint */
-.themed.marked-host:is(.tag, .chip, .pj-name) {
+.themed.marked-host:is(.tag, .chip, .pj-name, .cp-project, .pl-pick) {
   --flow-fill: var(--p-fill);
   --flow-ink: var(--p-on);
   overflow: visible;
@@ -6901,8 +6962,14 @@ button.pl-everything { cursor: pointer; }
 }
 
 /* a chosen filter chip that is highlighted is solid either way: a ring says that it is chosen */
-.themed.chip.marked-host[aria-pressed="true"] {
+.themed.chip.marked-host[aria-pressed="true"],
+.themed.cp-project.marked-host[data-on="true"] {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--p);
+}
+
+/* on a highlighted colour chip's solid paint the eye and a struck name take its ink */
+.cp-project.marked-host :is(.cp-eye, .cp-name) {
+  color: inherit;
 }
 
 /* what hangs out goes over the next thing's edge, not under it */
@@ -8394,4 +8461,47 @@ span.pr-chip[data-marked="true"] {
 .fe-small:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+/* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
+
+/* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
+:root[data-turn]::view-transition-group(*),
+:root[data-turn]::view-transition-old(*),
+:root[data-turn]::view-transition-new(*) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* draining to dark, the light picture of before lies on top */
+:root[data-turn="dark"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+/* the new look is complete inside the paint from the first frame on */
+:root[data-turn] body * {
+  transition: none !important;
+}
+
+/* the switch stays live above the paint: its knob answers the press at once */
+:root[data-turn] .nav-item--theme .sw-track {
+  view-transition-name: theme-knob;
+}
+
+:root[data-turn]::view-transition-old(theme-knob) {
+  display: none;
+}
+
+/* a part that is put away (leave.ts): the paint over it, and what a screen reader is told */
+.leave-paint {
+  z-index: 6;
+}
+
+.leave-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

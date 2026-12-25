@@ -136,3 +136,11 @@ test("the count at a day's end changes it and its alikes; a number of one's own;
   button("Reset").dispatch("click");
   assert.equal(saved.length, 3);
 });
+
+test("with the simple rule nothing is kept for you, so it is not asked (D-538)", () => {
+  const draw = (usageModel: string): string =>
+    render(h(Hours, { data: { ...sample("normal"), usageModel }, actions: ACTIONS }) as VNode);
+  assert.ok(draw("pacing").includes("Kept for you"));
+  assert.ok(!draw("linear").includes("Kept for you"));
+  assert.ok(draw("linear").includes("Last hours before the week resets"));
+});

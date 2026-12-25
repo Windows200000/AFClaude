@@ -533,3 +533,13 @@ test("a chosen meaning colour takes over its variables, readable in both looks",
     assert.ok(contrast(roleVariables("errors", "#22c55e", mode)["--blocked"]!, "#ffffff") >= 4.5);
   }
 });
+
+test("a highlighted project's colour chip leaks, the others do not (D-503)", () => {
+  const [first, second] = sample("typical").projects;
+  const projects = [{ ...first!, highlighted: true }, { ...second!, highlighted: false }];
+  const view = mount(h(ProjectSettings, { colors: DEFAULT_PALETTE, onColors: () => {}, onColor: () => {}, defaults: {},
+    role: "owner", projects }));
+  const chips = view.root.all().filter((node) => node.className.includes("cp-project "));
+  const leaks = (name: string) => chips.find((chip) => chip.textContent.includes(name))!.className.includes("marked-host");
+  assert.deepEqual([leaks(first!.name), leaks(second!.name)], [true, false]);
+});

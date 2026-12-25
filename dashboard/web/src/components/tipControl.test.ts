@@ -356,7 +356,7 @@ test("a double tap that does not stay does nothing; a tap then a scroll scrolls;
     assert.deepEqual(s.log, []);
   });
 
-test("where the browser takes the touch over, it follows the touch's own moves or goes quietly", (t) => {
+test("where the browser takes the touch over, it follows the touch's own moves and goes with the touch", (t) => {
   const s = setup(t);
   s.make("a", { content: true });
   s.make("b", { content: true });
@@ -367,9 +367,22 @@ test("where the browser takes the touch over, it follows the touch's own moves o
   s.controller.pointerCancel();
   s.controller.touchMove(130, 0);
   assert.deepEqual(s.log, ["show a touch", "hide a moved", "show b touch"]);
-  s.controller.lift("plain");
-  assert.equal(s.log.at(-1), "hide b plain");
+  s.controller.lift();
+  assert.equal(s.log.at(-1), "hide b pop");
 });
+
+for (const end of ["lifted", "given up"] as const) {
+  test(`the hint closes the moment the touch ends: ${end}`, (t) => {
+    const s = setup(t);
+    s.make("a", { content: true });
+    s.tapHold("a");
+    if (end === "lifted") s.controller.pointerUp(s.at("a"));
+    else s.controller.lift();
+    assert.deepEqual(s.log, ["show a touch", "hide a pop"]);
+    assert.equal(s.controller.current, null);
+    assert.equal(s.guarded(), false);
+  });
+}
 
 test("the hint stays on the screen: above, below at the top, pushed in at the edges", () => {
   const bubble = { left: 100, top: 200, width: 150, height: 40 };
@@ -486,7 +499,7 @@ test("a plain hold on a button or a box is the browser's: no tooltip, nothing ke
     s.tick(LONG_PRESS_MS * 2);
     s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
     s.controller.pointerCancel();
-    s.controller.touchCancel();
+    s.controller.lift();
     assert.deepEqual([s.log, stopped, s.guarded(), s.controller.owns, s.controller.hush], [[], false, false, false, false]);
     s.tick(1000);
   }
@@ -548,7 +561,7 @@ test("a box being written in is left to the browser", (t) => {
   assert.deepEqual([s.log, stopped, s.guarded(), s.controller.hush], [[], false, false, false]);
 });
 
-test("Chromium's order for tap, then hold on a button: the tooltip stays, nothing is selected or pressed", (t) => {
+test("Chromium's order for tap, then hold on a button: the tooltip shows, nothing is selected or pressed", (t) => {
   const s = setup(t);
   const one = button(s, "one");
   let stopped = 0;
@@ -570,8 +583,8 @@ test("Chromium's order for tap, then hold on a button: the tooltip stays, nothin
   s.controller.contextMenu(event);
   s.controller.touchMove(2, 1);
   assert.deepEqual([s.log, stopped, s.controller.owns], [["show one touch"], 1, true]);
-  s.controller.touchCancel();
-  assert.deepEqual(s.log, ["show one touch"], "no split second");
+  s.controller.lift();
+  assert.deepEqual(s.log, ["show one touch", "hide one pop"], "gone with the touch");
   s.tick(1000);
   assert.equal(one.node.presses, 0);
 });

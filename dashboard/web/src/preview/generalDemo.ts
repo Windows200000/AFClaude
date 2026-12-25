@@ -39,6 +39,10 @@ export function generalSample(state: GeneralState, paused: boolean): readonly Se
       : entry.key in values ? values[entry.key] : structuredClone(entry.default) }));
 }
 
+/** How the week is judged as last chosen on General: the Hours demo follows it. */
+let judged = "pacing";
+export const demoUsageModel = (): string => judged;
+
 export function GeneralDemo(props: { readonly state: GeneralState; readonly mayEdit: boolean;
   readonly paused: boolean; readonly hours: GeneralProps["hours"] }) {
   const [held, setHeld] = useState<Held>(() =>
@@ -50,6 +54,7 @@ export function GeneralDemo(props: { readonly state: GeneralState; readonly mayE
     undo: () => act({ kind: "undo" }),
     dismiss: () => act({ kind: "dismiss" }),
   };
+  judged = String(held.settings.find((setting) => setting.key === "usage_model")!.value);
   const data: GeneralData = { ...held, mayEdit: props.mayEdit,
     // the pause switch is the app's own: the value follows it
     settings: held.settings.map((setting) => setting.key === "automation_paused"

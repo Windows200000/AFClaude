@@ -148,7 +148,7 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean; readon
     .map((project) => project.id), data.marked);
   if (first.together.length === 0 && first.leaves.length === 0) return null;
   const card = (project: ProjectInfo, key: string, part: number, sub: string | null) => h("li", { key,
-    "data-key": `now:${key}`, ...themed(`pr-card ${MARKED_HOST}`, project) }, [
+    "data-key": `now:${key}`, "data-part": "", ...themed(`pr-card ${MARKED_HOST}`, project) }, [
     h(Splatter, { on: true, seed: `${project.name} ${part}`, fresh: props.fresh === project.id }),
     note("span", `${project.name} is marked, so it runs before everything that is not.`, { className: "pr-words" },
       [h("span", { className: "pr-name" }, project.name),
