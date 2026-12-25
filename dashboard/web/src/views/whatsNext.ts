@@ -56,8 +56,13 @@ export function WhatsNext(props: WhatsNextProps) {
       ]) }))),
     note("p", tip("What the colours say.", "Hold one to hear what it means."), { className: "next-legend" },
       "Colours here mean something:"),
-    h("div", { className: "next-colors" }, ROLE_COLORS.map((role) => note("span", tip(`${role.label}.`, role.about),
-      { key: role.id, className: `next-color next-color--${role.id}` }, h("span", { className: "unseen" }, role.label)))),
+    h("div", { className: "next-colors" }, ROLE_COLORS.map((role) => h(Tooltip,
+      // not a note: the guide picks its two things among these
+      { key: role.id, ...tip(`${role.label}.`, role.about), as: "span", className: `next-color next-color--${role.id}`,
+        children: [
+        h("span", { className: "next-blot", "aria-hidden": "true" }),
+        h("span", { className: "next-word" }, role.id === "app" ? "AFClaude" : role.label),
+      ] }))),
     h("p", { className: "auth-links" }, h(Tooltip, { ...tip("Straight to the dashboard.", "Nothing is lost by it."),
       control: true, children: h("button", { type: "button", className: "link-button", onClick: props.onSkip },
         "Go to the dashboard") })),

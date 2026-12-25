@@ -2302,18 +2302,32 @@ body:has(.welcome-pool) .preview-banner,
 }
 
 .next-colors {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
 }
 
+/* `color` is what the guide's ring takes; the word stays in the text's colour */
 .next-color {
   --c: var(--accent);
-  display: block;
-  width: 40px;
-  height: 40px;
-  background: var(--c);
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
   color: var(--c);
+}
+
+.next-blot {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  background: var(--c);
   border-radius: 46% 54% 58% 42% / 55% 45% 55% 45%;
+}
+
+.next-word {
+  color: var(--fg);
+  font-size: 13px;
 }
 
 .next-color--done { --c: var(--status-ok); }
@@ -2323,12 +2337,12 @@ body:has(.welcome-pool) .preview-banner,
 .next-color--waiting { --c: var(--waiting); }
 
 :root[data-motion="vivid"] .next-drop,
-:root[data-motion="vivid"] .next-color,
+:root[data-motion="vivid"] .next-blot,
 :root[data-motion="vivid"] .bare .brand-mark {
   animation: welcome-wobble 3.2s ease-in-out infinite alternate;
 }
 
-:root[data-motion="vivid"] .next-color:nth-child(even) {
+:root[data-motion="vivid"] .next-color:nth-child(even) .next-blot {
   animation-delay: -1.4s;
 }
 
