@@ -33,9 +33,9 @@ test("only what can be highlighted carries the leak, and only a highlighted one 
 });
 
 test("step marks say done, begun and open, and how many are done", () => {
-  const html = render(h(StepMarks, { steps: [{ state: "done" }, { state: "half" }, { state: "open" }] }));
-  assert.ok(html.includes("1 of 3 steps done"));
-  for (const state of ["done", "half", "open"]) assert.ok(html.includes(`step-bar--${state}`));
+  const html = render(h(StepMarks, { steps: [{ state: "done" }, { state: "doing" }, { state: "open" }, { state: "blocked" }, { state: "finishing" }] }));
+  assert.ok(html.includes("2 of 5 steps done"));
+  for (const state of ["done", "doing", "open", "blocked", "finishing"]) assert.ok(html.includes(`step-bar--${state}`));
 });
 
 test("a chip, a block's button and a group that chooses", () => {

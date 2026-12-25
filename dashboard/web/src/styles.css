@@ -6961,11 +6961,22 @@ a.block-button {
   margin-bottom: 18px;
 }
 
-/* step marks: full = done, half = begun, edge = open */
+/* step marks: one piece per step in its status colour, each with a rim of the page's background, so that it
+   reads on every project's colour; half = being worked on, barred = stuck, hollow = not started */
+.steps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 10px;
+  margin-top: 11px;
+}
+
 .steps {
   display: flex;
-  gap: 4px;
-  margin-top: 11px;
+  flex: 1 1 9rem;
+  gap: 5px;
+  min-width: 0;
+  padding: 2px;
 }
 
 .step {
@@ -6974,18 +6985,45 @@ a.block-button {
 }
 
 .step-bar {
+  --c: var(--status-ok);
   display: block;
-  height: 7px;
-  border: 1.5px solid currentColor;
-  border-radius: 2px;
+  height: 10px;
+  border: 1.5px solid var(--c);
+  border-radius: 5px;
+  background: var(--bg);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 .step-bar--done {
-  background: currentColor;
+  background: var(--c);
 }
 
-.step-bar--half {
-  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+.step-bar--finishing {
+  --c: var(--status-info);
+  background: var(--c);
+}
+
+.step-bar--doing {
+  --c: var(--status-warn);
+  background: linear-gradient(105deg, var(--c) 55%, var(--bg) 57%);
+}
+
+.step-bar--blocked {
+  --c: var(--status-error);
+  background: repeating-linear-gradient(115deg, var(--c) 0 3px, var(--bg) 3px 6px);
+}
+
+.step-bar--open {
+  --c: var(--muted);
+}
+
+.steps-after {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 14px;
+  white-space: nowrap;
 }
 
 .step-name {
@@ -7084,9 +7122,13 @@ a.block-button {
     font-size: 32px;
   }
 
-  .blocks--stack > .block--large .steps {
-    gap: 6px;
+  .blocks--stack > .block--large .steps-row {
     margin-top: 18px;
+  }
+
+  .blocks--stack > .block--large .steps {
+    flex-basis: 100%;
+    gap: 7px;
   }
 
   .blocks--stack > .block--large .step-bar {
