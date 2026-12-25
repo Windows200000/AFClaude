@@ -441,6 +441,33 @@ class Record(Restored):
         actions.perform(self.conn, "automation.set", {"paused": False}, actor="cli", via="cli")
         self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
 
+    def test_a_plain_setting_write_does_not_lift_it_either(self) -> None:
+        """`setting set automation_paused false` and `setting reset` are resumes too: the same refusal as `automation resume`, no force."""
+        def tries() -> list[str]:
+            out = []
+            for action, params in (("setting.set", {"key": "automation_paused", "value": False}),
+                                   ("setting.reset", {"key": "automation_paused"})):
+                with self.assertRaises(ValueError, msg=action) as cm:
+                    actions.perform(self.conn, action, params, actor="cli", via="cli")
+                self.assertTrue(actions.get_setting(self.conn, "automation_paused"), action)
+                out.append(str(cm.exception))
+            return out
+        actions.perform(self.conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
+        self.assertTrue(all("has not run" in t and "--force-unvalidated" in t for t in tries()))
+        self.conn.execute("UPDATE driven_sessions SET config_dir=?", (CDIR,))
+        self.conn.commit()
+        vr.record_part(self.conn, "a", self.run_part("a"))
+        self.assertTrue(all("part B has not run" in t for t in tries()))
+        store.set_meta(self.conn, "restore_validation", "{not json")
+        self.conn.commit()
+        self.assertTrue(all("automation stays paused" in t for t in tries()))              # a damaged record is no pass (D-235)
+        self.conn.execute("DELETE FROM meta WHERE key='restore_validation'")
+        self.conn.commit()
+        for part in ("a", "b"):
+            vr.record_part(self.conn, part, self.run_part(part))
+        actions.perform(self.conn, "setting.set", {"key": "automation_paused", "value": False}, actor="cli", via="cli")
+        self.assertFalse(actions.get_setting(self.conn, "automation_paused"))
+
     def test_force_lifts_it_for_a_person_not_an_agent(self) -> None:
         actions.perform(self.conn, "automation.set", {"paused": True, "reason": "restored"}, actor="cli", via="cli")
         with self.assertRaises(ValueError):
