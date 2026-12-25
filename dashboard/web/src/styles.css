@@ -2101,3 +2101,140 @@ select {
     line-height: 44px;
   }
 }
+
+/* ---- files at a message box (D-451) --------------------------------------- */
+
+/* the chosen files take their own line above the box */
+.field {
+  flex-wrap: wrap;
+}
+
+.attach-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--accent-text);
+}
+
+.themed .attach-button {
+  color: var(--p);
+}
+
+.attach-menu {
+  position: fixed;
+  inset: auto;
+  z-index: 70;
+  width: 13rem;
+  margin: 0;
+  padding: 0.25rem 0;
+  overflow: visible;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.attach-menu .tooltip {
+  display: block;
+}
+
+.attach-menu button {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 0.8rem;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 14px;
+  text-align: left;
+}
+
+.attach-menu button:hover,
+.attach-menu button:focus-visible {
+  background: var(--surface-2);
+}
+
+.chosen {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.chosen li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+
+.chosen canvas {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+}
+
+.chosen-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chosen-remove {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.chosen-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bubble-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bubble-files li::before {
+  content: "+ " / "";
+}
+
+@media (pointer: coarse) {
+  .attach-button,
+  .chosen-remove {
+    width: 44px;
+    height: 44px;
+  }
+
+  .attach-menu button {
+    min-height: 44px;
+  }
+}
+
+/* the box stands where the list ran out of a phone's screen at the right */
+.queued-list {
+  width: min(28rem, calc(100vw - 4rem));
+}
+
+/* a menu or chosen files inside the waiting list are not lines of that list */
+.attach .attach-menu li,
+.queued-list .chosen li {
+  padding: 0;
+  border: 0;
+}

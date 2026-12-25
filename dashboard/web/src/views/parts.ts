@@ -2,6 +2,7 @@
 // a status dot, a message bubble and the one-line text field.
 import { h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
+import { Attach, Chosen, fileDrop } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull, formatWhen } from "../format.ts";
 import { colorName, projectVars } from "../projectColor.ts";
@@ -82,7 +83,11 @@ export function Heading(props: { readonly text: string; readonly count?: number;
 export interface FieldProps {
   readonly placeholder: string;
   readonly button: string;
-  readonly onSend: (text: string) => void;
+  /** The one place a message leaves from, with its chosen files (not uploaded yet). */
+  readonly onSend: (text: string, files: readonly File[]) => void;
+  /** Controlled files, for a field that can be closed and opened again. */
+  readonly files?: readonly File[];
+  readonly onFiles?: (files: readonly File[]) => void;
   /** Controlled use (the answer box, fed by the option buttons); else the field keeps its own. */
   readonly value?: string;
   readonly onValue?: (value: string) => void;
@@ -104,11 +109,19 @@ export function Field(props: FieldProps) {
     setOwn(next);
     props.onValue?.(next);
   };
+  const [ownFiles, setOwnFiles] = useState<readonly File[]>([]);
+  const files = props.files ?? ownFiles;
+  const setFiles = (next: readonly File[]): void => {
+    setOwnFiles(next);
+    props.onFiles?.(next);
+  };
+  const addFiles = (more: readonly File[]): void => setFiles([...files, ...more]);
+  const empty = value.trim() === "" && files.length === 0;
   const send = (): void => {
-    const text = value.trim();
-    if (text === "") return;
-    props.onSend(text);
+    if (empty) return;
+    props.onSend(value.trim(), files);
     set("");
+    setFiles([]);
   };
   const box = h("textarea", {
     rows: 1,
@@ -125,7 +138,7 @@ export function Field(props: FieldProps) {
       }
     },
   });
-  const button = h("button", { type: "submit", className: "button button--send", disabled: value.trim() === "" },
+  const button = h("button", { type: "submit", className: "button button--send", disabled: empty },
     props.button);
   const buttonTip = props.buttonTip ?? {
     short: `${props.button} with what is in the box.`,
@@ -133,11 +146,14 @@ export function Field(props: FieldProps) {
   };
   return h("form", {
     className: "field",
+    ...fileDrop(addFiles),
     onSubmit: (event: Event) => {
       event.preventDefault();
       send();
     },
   }, [
+    h(Chosen, { files, onRemove: (file) => setFiles(files.filter((other) => other !== file)) }),
+    h(Attach, { onFiles: addFiles }),
     props.tip === undefined ? box
       : h(Tooltip, { ...props.tip, control: true, className: "field-box", children: box }),
     props.hint ?? null,

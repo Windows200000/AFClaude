@@ -43,6 +43,8 @@ export interface Message {
   readonly from: "you" | "assistant";
   readonly text: string;
   readonly at: string;
+  /** The names of the files that went with it. */
+  readonly files?: readonly string[];
   /** The rest only for the reader's own messages that have no reply yet. */
   readonly failed?: boolean;
   /** Kept back until then (the task-manager can't take it sooner). */
@@ -200,13 +202,13 @@ export interface HomeData {
 
 /** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */
 export interface HomeActions {
-  answer(questionId: string, text: string): void;
+  answer(questionId: string, text: string, files?: readonly File[]): void;
   decide(proposalId: string, accept: boolean): void;
   dismissNotice(noticeId: string): void;
-  replyNotice(noticeId: string, text: string): void;
+  replyNotice(noticeId: string, text: string, files?: readonly File[]): void;
   /** A message to a project (D-444): the server's sorting decides when it is taken up. */
-  send(projectId: string, text: string): void;
-  followUp(projectId: string, threadId: string, text: string): void;
+  send(projectId: string, text: string, files?: readonly File[]): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
   reload(): void;
@@ -222,10 +224,26 @@ export function mayAnswer(data: HomeData, projectId: string): boolean {
   return data.role === "owner" || data.projects.some((project) => project.id === projectId && project.canWrite);
 }
 
+/** What a message says in one line: its text, or for one that is only files their names. */
+export function saying(message: Message | undefined): string {
+  if (message === undefined) return "";
+  return message.text !== "" ? message.text : (message.files ?? []).join(", ");
+}
+
+const lastAt = (times: readonly string[]): number => Math.max(...times.map((at) => Date.parse(at)));
+
+/** The most recently active first; of two at the same instant the one added later. */
+export function newestFirst<T>(items: readonly T[], times: (item: T) => readonly string[]): readonly T[] {
+  return [...items].reverse().sort((a, b) => lastAt(times(b)) - lastAt(times(a)));
+}
+
+export const threadTimes = (thread: Thread): readonly string[] => thread.messages.map((message) => message.at);
+
 /** Threads waiting for the reader (the badge and the "Replies waiting for you" box). */
 export function repliesForYou(data: HomeData): readonly { readonly project: Project; readonly thread: Thread }[] {
-  return data.projects.flatMap((project) =>
-    project.canWrite ? project.threads.filter((thread) => thread.needsYou).map((thread) => ({ project, thread })) : []);
+  return newestFirst(data.projects.flatMap((project) =>
+    project.canWrite ? project.threads.filter((thread) => thread.needsYou).map((thread) => ({ project, thread })) : []),
+  (reply) => threadTimes(reply.thread));
 }
 
 /** The inbox badge: what needs the reader, notices not counted (they need nothing). */

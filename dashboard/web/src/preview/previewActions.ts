@@ -1,14 +1,18 @@
 // What the preview does when something is pressed: it changes its own made-up data in memory, so
 // the page reacts the way the real one will. Nothing is sent anywhere; a reload starts over.
-import type { HomeData, Message, PastItem, Project, Thread } from "../views/types.ts";
+import { saying, type HomeData, type Message, type PastItem, type Project, type Thread } from "../views/types.ts";
 
 export type PreviewAction =
-  | { readonly kind: "answer"; readonly id: string; readonly text: string }
+  | { readonly kind: "answer"; readonly id: string; readonly text: string;
+      readonly files?: readonly string[] }
   | { readonly kind: "decide"; readonly id: string; readonly accept: boolean }
   | { readonly kind: "dismissNotice"; readonly id: string }
-  | { readonly kind: "replyNotice"; readonly id: string; readonly text: string }
-  | { readonly kind: "send"; readonly project: string; readonly text: string }
-  | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string }
+  | { readonly kind: "replyNotice"; readonly id: string; readonly text: string;
+      readonly files?: readonly string[] }
+  | { readonly kind: "send"; readonly project: string; readonly text: string;
+      readonly files?: readonly string[] }
+  | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string;
+      readonly files?: readonly string[] }
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
   | { readonly kind: "togglePause" }
@@ -16,8 +20,13 @@ export type PreviewAction =
   /** The message sorting has decided (the preview does this by itself a moment after a send). */
   | { readonly kind: "sorted" };
 
-function mine(data: HomeData, text: string): Message {
-  return { from: "you", text, at: data.now };
+/** Nothing is uploaded in the preview: a message only keeps what its files are called. */
+export function names(files: readonly File[] = []): readonly string[] {
+  return files.map((file) => file.name);
+}
+
+function mine(data: HomeData, text: string, files: readonly string[] = []): Message {
+  return { from: "you", text, at: data.now, ...(files.length === 0 ? {} : { files }) };
 }
 
 /** A message just sent that waits to be sorted (D-246). */
@@ -31,7 +40,7 @@ const isUnsorted = (thread: Thread): boolean => thread.messages.some((message) =
  * for the next run. */
 function sorted(message: Message): Message {
   if (message.sorting !== true) return message;
-  const rest = { from: message.from, text: message.text, at: message.at };
+  const { sorting: _, ...rest } = message;
   return message.text.endsWith("?") ? rest : { ...rest, noted: true };
 }
 
@@ -58,7 +67,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       return {
         ...data,
         questions: data.questions.filter((item) => item !== question),
-        past: toPast(data, { id: question.id, text: question.text, outcome: `Answered: ${action.text}` },
+        past: toPast(data, { id: question.id, text: question.text, outcome: `Answered: ${saying(mine(data, action.text, action.files))}` },
           question.project),
       };
     }
@@ -78,7 +87,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       return {
         ...data,
         notices: data.notices.map((notice) => notice.id !== action.id ? notice
-          : { ...notice, replies: [...notice.replies, mine(data, action.text)] }),
+          : { ...notice, replies: [...notice.replies, mine(data, action.text, action.files)] }),
       };
     case "color":
       return inProject(data, action.project, (project) => ({ ...project, color: action.color }));
@@ -89,7 +98,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
           id: `new-${project.threads.length}-${data.past.length}`,
           needsYou: false,
           quiet: false,
-          messages: [{ ...mine(data, action.text), sorting: true }],
+          messages: [{ ...mine(data, action.text, action.files), sorting: true }],
         }],
       }));
     case "followUp":
@@ -99,7 +108,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
         quiet: false,
         // a follow-up to a message not answered yet is sorted like a new one
         messages: [...thread.messages, thread.messages.some((message) => message.from === "assistant")
-          ? mine(data, action.text) : { ...mine(data, action.text), sorting: true }],
+          ? mine(data, action.text, action.files) : { ...mine(data, action.text, action.files), sorting: true }],
       }));
     case "sorted":
       return {
@@ -115,7 +124,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       const thread = data.projects.find((project) => project.id === action.project)?.threads
         .find((item) => item.id === action.thread);
       if (thread === undefined) return data;
-      const past = toPast(data, { id: thread.id, text: thread.messages[0]?.text ?? "", outcome: "Put away" },
+      const past = toPast(data, { id: thread.id, text: saying(thread.messages[0]), outcome: "Put away" },
         action.project);
       return {
         ...inProject(data, action.project, (project) => ({
@@ -129,7 +138,7 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       return inThread(data, action.project, action.thread, (thread) => ({
         ...thread,
         messages: thread.messages.map((message) => message.failed === true
-          ? { from: message.from, text: message.text, at: data.now }
+          ? mine(data, message.text, message.files)
           : message),
       }));
     case "togglePause": {
