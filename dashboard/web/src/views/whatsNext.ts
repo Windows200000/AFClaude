@@ -26,7 +26,7 @@ interface Choice {
 const CHOICES: readonly Choice[] = [
   { name: "project", title: "Create your first project", line: "It gets its own colour.",
     tip: "Start something for Claude to work on. A project has its own colour and messages." },
-  { name: "settings", title: "Look into the settings", line: "How much it moves, and more.",
+  { name: "settings", title: "Dive into settings", line: "How much it moves, and more.",
     tip: "How the dashboard behaves. Everything here can be changed later." },
   { name: "colors", title: "Choose your colours", line: "Every colour can be yours.",
     tip: "Change what the colours look like. The meaning colours and your projects." },
