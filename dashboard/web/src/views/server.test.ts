@@ -46,6 +46,8 @@ test("every check is listed, the failing ones first with their fix", () => {
   assert.ok(list.slice(0, 2).every((one) => one.fix !== undefined));
   assert.equal(list.at(-1)!.state, "skip");
   assert.ok(checked(facts("normal"), []).every((one) => one.state === "ok"));
+  const names = checked(facts("normal"), []).map((one) => one.name);
+  assert.equal(new Set(names).size, names.length, "no thing is looked at twice");
 });
 
 const bar = () => {
@@ -103,7 +105,9 @@ test("each state says what it is, and a locked server offers no write", () => {
   assert.ok(drawn("one").includes("Disk space is low") && drawn("one").includes("Check again"));
   const several = drawn("several");
   assert.ok(several.includes("Claude is signed out") && several.includes("claude auth login"));
-  assert.equal(several.match(/block--error/g)!.length, 2);
+  // what only warns is not red
+  assert.equal(several.match(/block--error/g)!.length, 1);
+  assert.equal(several.match(/block--wait/g)!.length, 1);
   assert.ok(drawn("failing").includes("sv-gap"));
   assert.ok(drawn("nocopy").includes("No copy yet") && drawn("nocopy").includes("sv-track--empty"));
   assert.ok(drawn("copying").includes("Copying…"));

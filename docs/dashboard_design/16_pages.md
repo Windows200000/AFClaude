@@ -235,7 +235,7 @@ Tuesday 16, 14³⁰
 - **Colour:** the verdict is the page's largest area. A gap where copies failed is red.
 - **Actions:** drag to a moment; make a copy. The knob rests on "now"; only once moved does "Go back to here" appear, and
   what would be lost since is hatched. It opens the steps to do on the server.
-- **Opens:** the verdict: the checks, failing ones first, with their fix. The version tile: name and folders. Move: its own
+- **Opens:** the verdict: the checks with nothing wrong (a problem is said once, in its own area, with its fix). The version tile: name and folders. Move: its own
   steps, one after another.
 - **Moves:** a finished copy runs into the bar as new paint.
 - **Dropped:** the table of server facts, lists of copies (the bar holds them), four "fine" lines, "How long they are kept"
