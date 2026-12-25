@@ -1264,6 +1264,31 @@ CREATE TABLE IF NOT EXISTS decision_links (
 );
 CREATE INDEX IF NOT EXISTS decision_links_to ON decision_links(to_id);
 """
+# A conflict between two entries (D-588): neither wins until it is resolved. Additive, so its own table; no foreign
+# key: the loser is deleted and the row stays as what was settled.
+DECISION_CONFLICTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS decision_conflicts (
+    newer       TEXT NOT NULL,
+    older       TEXT NOT NULL,
+    question_id INTEGER,            -- the question to the owner (a task of kind question)
+    opened_at   TEXT NOT NULL,
+    opened_by   TEXT NOT NULL,
+    resolved_at TEXT,
+    resolution  TEXT,               -- how it was settled, in plain words
+    PRIMARY KEY (newer, older)
+);
+-- a part of an owner's message that no entry quotes, marked: stored in `decision`, or nothing to store (`reason`)
+CREATE TABLE IF NOT EXISTS decision_coverage (
+    ref         TEXT NOT NULL,      -- the message: inbox:N | chat:SESSION:UUID
+    part        TEXT NOT NULL,      -- decision_coverage.part_id of its text
+    text        TEXT NOT NULL,
+    decision    TEXT,
+    reason      TEXT,
+    marked_at   TEXT NOT NULL,
+    marked_by   TEXT NOT NULL,
+    PRIMARY KEY (ref, part)
+);
+"""
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
 DECISION_STATES = ("proposed", "active", "partial", "done", "superseded")
@@ -1400,7 +1425,9 @@ COLUMNS = {
                        ("notice_quote", "TEXT")],
     # phase 4b Q3: the owner confirmed this task-manager entry (decision.confirm, question.decide); from then
     # on it is protected like an owner's entry (D-104)
-    "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT")],
+    "decisions": [("confirmed_at", "TEXT"), ("confirmed_by", "TEXT"),
+                  # D-593: 'maybe' (NULL: firm)
+                  ("firmness", "TEXT")],
 }
 # DDL that needs a COLUMNS column, run right after them (an older database lacks the column until then)
 AFTER_COLUMNS = [
@@ -1733,6 +1760,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(SPRINTS_SCHEMA)
     conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
+    conn.executescript(DECISION_CONFLICTS_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -5990,8 +6018,87 @@ DECISION_SLUG_RE = re.compile(r"^[a-z0-9]+(?:[-/][a-z0-9]+)*$")
 DECISION_SLUG_MAX = 80
 
 
-def _decision_dict(r: sqlite3.Row, topics: Sequence[str] = (), links: Sequence[Row] = ()) -> Row:
+def decision_conflicts(conn: sqlite3.Connection, ids: Sequence[str] | None = None) -> list[Row]:
+    """The conflicts (open and settled) touching `ids` (all when None); none on a database without the table."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_conflicts'").fetchone():
+        return []
+    where, args = "", []
+    if ids is not None:
+        marks = ", ".join("?" * len(ids))
+        where, args = f" WHERE newer IN ({marks}) OR older IN ({marks})", list(ids) * 2
+    return [dict(r) for r in conn.execute(f"SELECT * FROM decision_conflicts{where} ORDER BY opened_at, rowid", args)]
+
+
+def add_decision_conflict(conn: sqlite3.Connection, newer: str, older: str, question_id: int, by: str) -> None:
+    conn.execute("INSERT INTO decision_conflicts(newer, older, question_id, opened_at, opened_by) "
+                 "VALUES (?, ?, ?, ?, ?)", (newer, older, question_id, now_iso(), by))
+
+
+def set_decision_conflict_question(conn: sqlite3.Connection, newer: str, older: str, question_id: int) -> None:
+    conn.execute("UPDATE decision_conflicts SET question_id = ? WHERE newer = ? AND older = ?",
+                 (question_id, newer, older))
+
+
+def resolve_decision_conflict(conn: sqlite3.Connection, newer: str, older: str, resolution: str) -> None:
+    conn.execute("UPDATE decision_conflicts SET resolved_at = ?, resolution = ? WHERE newer = ? AND older = ?",
+                 (now_iso(), resolution, newer, older))
+    conn.execute("DELETE FROM decision_links WHERE kind = 'conflicts' AND from_id IN (?, ?) AND to_id IN (?, ?)",
+                 (newer, older, newer, older))
+
+
+def decision_open_conflicts(d: Mapping[str, Any]) -> list[str]:
+    """The other entries `d` is in an open conflict with."""
+    return [c["older"] if c["newer"] == d["id"] else c["newer"] for c in d.get("conflicts") or []
+            if not c["resolved_at"]]
+
+
+def decision_tags(d: Mapping[str, Any]) -> str:
+    """The short marks every place that shows a title shows with it: ' [maybe]', an open conflict."""
+    out = " [maybe]" if d.get("firmness") == "maybe" else ""
+    others = decision_open_conflicts(d)
+    if others:
+        out += f" [OPEN CONFLICT with {', '.join(others)}]"
+    return out
+
+
+def decision_marks(d: Mapping[str, Any]) -> list[str]:
+    """The same in full sentences, for a full entry: what a reader must know before following it."""
+    out: list[str] = []
+    if d.get("firmness") == "maybe":
+        out.append("maybe: the owner was not sure. Going against it is a conflict all the same")
+    for c in d.get("conflicts") or []:
+        other = c["older"] if c["newer"] == d["id"] else c["newer"]
+        if c["resolved_at"]:
+            out.append(f"conflict with {other} settled: {c['resolution']}")
+        else:
+            out.append(f"OPEN CONFLICT with {other}: neither holds until the owner's word settles it"
+                       + (f" (question #{c['question_id']})" if c["question_id"] else "")
+                       + "; work on this point waits")
+    return out
+
+
+def decision_quotes(conn: sqlite3.Connection) -> list[str]:
+    """Every entry's quoted words (what coverage lays over an owner's message)."""
+    return [r[0] for r in conn.execute("SELECT words FROM decisions WHERE words IS NOT NULL")]
+
+
+def decision_coverage_marks(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """{(message ref, part id)} already marked."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_coverage'").fetchone():
+        return set()
+    return {(r[0], r[1]) for r in conn.execute("SELECT ref, part FROM decision_coverage")}
+
+
+def mark_decision_coverage(conn: sqlite3.Connection, ref: str, part: str, text: str, decision: str | None,
+                           reason: str | None, by: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO decision_coverage(ref, part, text, decision, reason, marked_at, marked_by) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?)", (ref, part, text, decision, reason, now_iso(), by))
+
+
+def _decision_dict(r: sqlite3.Row, topics: Sequence[str] = (), links: Sequence[Row] = (),
+                   conflicts: Sequence[Row] = ()) -> Row:
     d = dict(r)
+    d["conflicts"] = [c for c in conflicts if d["id"] in (c["newer"], c["older"])]
     for k in ("keywords", "keywords_added", "keywords_removed"):
         d[k] = json.loads(d[k] or "[]")
     d["effective_keywords"] = decision_keywords(d)
@@ -6077,7 +6184,7 @@ def get_decision_entry(conn: sqlite3.Connection, decision: object) -> Row | None
     if r is None:
         return None
     topics, links = _decision_extras(conn, [did])
-    return _decision_dict(r, topics.get(did, ()), links.get(did, ()))
+    return _decision_dict(r, topics.get(did, ()), links.get(did, ()), decision_conflicts(conn, [did]))
 
 
 def list_decision_entries(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[Row]:
@@ -6086,7 +6193,8 @@ def list_decision_entries(conn: sqlite3.Connection, states: Iterable[str] | None
     topics, links = _decision_extras(conn)
     order = ("(origin = 'db'), ord, id" if "origin" in {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
              else "ord, id")                  # a v4 database (the deploy gap) has no origin column
-    rows = [_decision_dict(r, topics.get(r["id"], ()), links.get(r["id"], ()))
+    conflicts = decision_conflicts(conn)
+    rows = [_decision_dict(r, topics.get(r["id"], ()), links.get(r["id"], ()), conflicts)
             for r in conn.execute(f"SELECT * FROM decisions ORDER BY {order}")]
     if states is None:
         return rows
@@ -6109,7 +6217,10 @@ def decision_titles(conn: sqlite3.Connection, states: Iterable[str]) -> list[Row
     cols = {r[1] for r in conn.execute("PRAGMA table_info(decisions)")}
     order = "(origin = 'db'), ord, id" if "origin" in cols else "ord, id"
     want = set(states)
-    return [dict(r) for r in conn.execute(f"SELECT id, title, state FROM decisions ORDER BY {order}")
+    more = ", firmness" if "firmness" in cols else ""
+    conflicts = decision_conflicts(conn)
+    return [dict(r, conflicts=[c for c in conflicts if r["id"] in (c["newer"], c["older"])])
+            for r in conn.execute(f"SELECT id, title, state{more} FROM decisions ORDER BY {order}")
             if r["state"] in want]
 
 
@@ -6261,12 +6372,12 @@ def add_decision_entry(conn: sqlite3.Connection, e: Mapping[str, Any], by: str) 
     top = conn.execute("SELECT COALESCE(MAX(ord), -1) FROM decisions").fetchone()[0]
     conn.execute("INSERT INTO decisions(id, title, type, date, status, state, supersedes, keywords, summary, words, "
                  "source, scope, interpretation, section, body, body_sha256, ord, imported_at, updated_at, "
-                 "updated_by, slug, project_id, author, origin) "
-                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'db')",
+                 "updated_by, slug, project_id, author, origin, firmness) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'db', ?)",
                  (did, e["title"], e.get("type"), e.get("date"), e.get("status"), e["state"], e.get("supersedes"),
                   json.dumps(list(e.get("keywords") or []), ensure_ascii=False), e.get("summary"), e.get("words"),
                   e.get("source"), e.get("scope"), e.get("interpretation"), e["body"], sha256_text(e["body"]),
-                  top + 1, now, now, by, e.get("slug"), e.get("project_id"), e["author"]))
+                  top + 1, now, now, by, e.get("slug"), e.get("project_id"), e["author"], e.get("firmness")))
     for t in e.get("topics") or []:
         conn.execute("INSERT OR IGNORE INTO decision_topics(decision_id, topic) VALUES (?, ?)", (did, t))
     if did.startswith("D-"):
@@ -6283,7 +6394,7 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     cur = get_decision_entry(conn, decision)
     if cur is None:
         raise NotFound(f"no decision {decision}")
-    cols = [k for k in fields if k in DECISION_FIELDS or k == "slug"]
+    cols = [k for k in fields if k in DECISION_FIELDS or k in ("slug", "firmness")]
     sets = ", ".join(f"{k} = ?" for k in cols)
     extra = ", body_sha256 = ?" if "body" in cols else ""
     args: list[Any] = [fields[k] for k in cols]

@@ -77,6 +77,8 @@ import manager_launch  # noqa: E402
 import remote_control  # noqa: E402
 import names  # noqa: E402  (pure: the tmux names, phase 3b S2)
 import prompts  # noqa: E402
+import decision_coverage  # noqa: E402  (pure: the parts of an owner message no entry quotes, D-588)
+import decision_near  # noqa: E402  (pure: what a new decision is checked against, D-588)
 import decisions  # noqa: E402  (pure: the parser and the entry text, phase 4b)
 import owner_words  # noqa: E402  (the owner's stored messages as evidence, phase 4b Q2)
 import questions  # noqa: E402  (pure: the question import's parser and checks, phase 4b Q3 W3)
@@ -427,7 +429,11 @@ def proposal_review(conn: sqlite3.Connection, ctx: Ctx, proposal_id: Any, decisi
     params = dict(row["payload"])
     if decision == "edit":
         params.update(payload)
-    applied = _apply_proposed(conn, ctx, row, params)
+    try:
+        applied = _apply_proposed(conn, ctx, row, params)
+    except decisions.Unjudged as e:
+        raise ValueError(f"P-{proposal_id} was not applied. Give what is asked for with `edit` and a payload "
+                         f"(judged, none_touch + shown, maybe).\n{e}") from e
     new = store.decide_proposal(conn, proposal_id, "edited" if decision == "edit" else "approved", ctx.actor, note,
                                 params if decision == "edit" else None)
     return Result({"proposal_id": proposal_id, "status": new["status"], "applied": applied}, proposal_id, before,
@@ -4506,7 +4512,7 @@ def _decision_view(d: Mapping[str, Any]) -> dict[str, Any]:
             "keywords": d["effective_keywords"],
             "topics": d["topics"], "links": [store.link_text(x) for x in d["links"]], "body": d["body"],
             "confirmed_at": d.get("confirmed_at"), "confirmed_by": d.get("confirmed_by"),
-            "version": d["version"]}
+            "firmness": d.get("firmness"), "version": d["version"]}
 
 
 def _decision_row(conn: sqlite3.Connection, decision: Any) -> store.Row:
@@ -4610,6 +4616,9 @@ def _check_question_closable(conn: sqlite3.Connection, t: Mapping[str, Any]) -> 
     """A question about a decision entry that still waits for the owner isn't closed by hand: it closes
     with the entry (confirm, delete). One whose entry is gone or no longer needs the owner (active since
     D-322, or an older question about an unconfirmed task-manager entry) may be."""
+    if any(c["question_id"] == t["id"] and not c["resolved_at"] for c in store.decision_conflicts(conn)):
+        raise Forbidden(f"task #{t['id']} asks the owner which of two contradicting decisions holds: it closes when "
+                        "that is settled (the owner's answer, or decision.resolve), not by hand")
     did = t.get("decision_id")
     if did is None:
         return
@@ -4676,12 +4685,298 @@ def _auto_slug(conn: sqlite3.Connection, title: str, pid: int | None, did: str) 
     return sl
 
 
+def _judgements(judged: Any) -> dict[str, tuple[str, str]]:
+    """{id: (verdict, argument)} from {"D-1": "fits"} or ["D-1=replaces:quote"]."""
+    if judged is None:
+        return {}
+    items = judged.items() if isinstance(judged, dict) else [
+        str(x).partition("=")[::2] for x in (judged if isinstance(judged, list) else [judged])]
+    out: dict[str, tuple[str, str]] = {}
+    for i, v in items:
+        verdict, _, arg = str(v).partition(":")
+        verdict = verdict.strip().lower()
+        if verdict not in decisions.VERDICTS:
+            raise ValueError(f"judge {i}: {'|'.join(decisions.VERDICTS)}, not {v!r}")
+        did = store.decision_id(i)
+        if out.get(did, (verdict, ""))[0] != verdict:
+            raise ValueError(f"{did} is judged twice, differently")
+        out[did] = (verdict, arg.strip())
+    return out
+
+
+def _judge_gate(conn: sqlite3.Connection, ctx: Ctx, new: dict[str, Any], verdicts: dict[str, tuple[str, str]],
+                why_none: str | None, shown: list[str], sup: list[str], hedge: str | None) -> list[store.Row]:
+    """Refuse (decisions.Unjudged, nothing written) a new entry with a hedging quote nobody
+    decided on, or with a close current entry nobody judged. Computed inside the write's transaction, so an
+    entry another session added meanwhile is in the list. Only entries the caller may see are ever shown.
+    -> the close entries."""
+    seen = read_filter(conn, ctx.actor, ctx.actor_session, "decisions",
+                       store.list_decision_entries(conn, ("active", "partial", "proposed")),
+                       lambda d: d["project_id"], public_global=True)
+    known = {d["id"] for d in seen}
+    unknown = [i for i in verdicts if i not in known]
+    if unknown:
+        raise store.NotFound(f"no current decision {', '.join(unknown)}")
+    near = [d for d in decision_near.nearest(new, seen) if d["id"] not in sup]
+    ids = [d["id"] for d in near]
+    covered = set(verdicts)
+    problems: list[str] = []
+    if why_none is not None:
+        if len(why_none.split()) < 3:
+            raise ValueError("none_touch: say in a few words why none of them touches this (it is kept)")
+        covered |= set(shown)
+    missing = [d for d in near if d["id"] not in covered]
+    if why_none is not None and missing:
+        problems.append("--none-touch covers only what --shown names; not named (new since the list, or left out): "
+                        f"{', '.join(d['id'] for d in missing)}.")
+    if hedge:
+        problems.append(f"The quote says {hedge!r}: is this a maybe? --maybe (MCP maybe=true) if the owner was not "
+                        "sure, --firm (maybe=false) if it is settled.")
+    if problems or missing:
+        raise decisions.Unjudged(decisions.unjudged_text(missing, ids, problems), [d["id"] for d in missing], ids,
+                                 bool(hedge))
+    return near
+
+
+def _plan_verdicts(conn: sqlite3.Connection, ctx: Ctx, verdicts: dict[str, tuple[str, str]], author: str,
+                   words: str | None, sup: list[str]) -> tuple[list[store.Row], list[store.Row]]:
+    """Check the verdicts before anything is written -> (entries to remove as replaced, entries in conflict).
+    A task-manager entry that replaces an owner's one joins `sup` instead: a proposal (D-322)."""
+    replaced: list[store.Row] = []
+    conflicting: list[store.Row] = []
+    for i, (verdict, arg) in verdicts.items():
+        old = _decision_row(conn, i)
+        if verdict == "conflicts":
+            conflicting.append(old)
+        if verdict != "replaces" or i in sup:
+            continue
+        if author == "task-manager" and _protected(old):
+            sup.append(i)
+            continue
+        if _protected(old):
+            quote = owner_words.normalise(arg).lower()
+            if len(quote) < 3 or quote not in owner_words.normalise(words or "").lower():
+                raise ValueError(f"judge {i}=replaces:QUOTE needs the part of the new words that shows the owner "
+                                 f"knowingly changes it. Without one it is a conflict: {i}=conflicts")
+        if permissions.check(conn, "decision.delete", {"decision": i}, ctx.actor,
+                             ctx.actor_session).outcome != "allowed":
+            raise Forbidden(f"you may not remove {i}: judge it conflicts instead")
+        replaced.append(old)
+    return replaced, conflicting
+
+
+def _drop_decision(conn: sqlite3.Connection, ctx: Ctx, old: Mapping[str, Any], reason: str,
+                   answered: int | None = None) -> None:
+    """Remove an entry that lost (to the history: the audit row holds it, D-158), with its questions; its
+    other open conflicts are settled by that. `answered`: the question being answered right now."""
+    store.delete_decision_entry(conn, old["id"])
+    store.add_audit(conn, ctx.actor, ctx.via, "decision.delete", "decision", old["id"], _decision_view(old),
+                    {"deleted": True, "reason": reason}, session=ctx.actor_session)
+    _close_decision_question(conn, old["id"], reason)
+    _drop_conflicts(conn, ctx, old["id"], reason, answered)
+
+
+def _drop_conflicts(conn: sqlite3.Connection, ctx: Ctx, did: str, why: str, answered: int | None = None) -> None:
+    for c in store.decision_conflicts(conn, [did]):
+        if c["resolved_at"]:
+            continue
+        store.resolve_decision_conflict(conn, c["newer"], c["older"], f"{did} is gone: {why}")
+        if c["question_id"] != answered:
+            _cancel_if_open(conn, c["question_id"], f"{did} is gone: {why}")
+        _activate_if_free(conn, ctx, c["newer"] if c["older"] == did else c["older"])
+
+
+def _cancel_if_open(conn: sqlite3.Connection, qid: int | None, why: str) -> None:
+    t = None if qid is None else store.get_task(conn, qid)
+    if t is not None and t["status"] not in ("done", "cancelled"):
+        store.cancel_task(conn, t["id"], why)
+
+
+def _activate_if_free(conn: sqlite3.Connection, ctx: Ctx, did: str) -> None:
+    """Once its last conflict is settled, an entry held back by it is in force; one that also supersedes an
+    owner's entry stays proposed and the owner is asked about that now (D-322)."""
+    d = store.get_decision_entry(conn, did)
+    if d is None or d["state"] != "proposed" or store.decision_open_conflicts(d):
+        return
+    if d["supersedes"]:
+        ask_decision_question(conn, ctx, d)
+        return
+    body = decisions.render_body(did, d["title"], type=d["type"], date=d["date"], status="active",
+                                 summary=d["summary"], words=d["words"], source=d["source"], scope=d["scope"],
+                                 interpretation=d["interpretation"])
+    store.set_decision_state(conn, did, "active", "active", body, ctx.actor)
+
+
+def _apply_verdicts(conn: sqlite3.Connection, ctx: Ctx, new: Mapping[str, Any],
+                    verdicts: dict[str, tuple[str, str]], replaced: list[store.Row],
+                    conflicting: list[store.Row]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for i, (verdict, _) in verdicts.items():
+        if verdict == "refines":
+            store.set_decision_link(conn, new["id"], i, "refines", True, ctx.actor)
+    for old in replaced:
+        arg = verdicts[old["id"]][1]
+        _drop_decision(conn, ctx, old, f"replaced by {new['id']}" + (f" (knowingly: {arg!r})" if arg else ""))
+    if replaced:
+        out["replaced"] = [o["id"] for o in replaced]
+    for old in conflicting:
+        title, text, choices = decisions.conflict_text(dict(new), dict(old))
+        # in the project of either entry, so one project's words don't move to the question of everybody
+        q = store.ask_question(conn, text, _question_project(conn, new if new["project_id"] is not None else old),
+                               ctx.session, title, choices)
+        store.add_decision_conflict(conn, new["id"], old["id"], int(q["id"]), ctx.actor)
+        store.set_decision_link(conn, new["id"], old["id"], "conflicts", True, ctx.actor)
+        out.setdefault("conflict_questions", {})[old["id"]] = int(q["id"])
+    return out
+
+
+def _settle(conn: sqlite3.Connection, ctx: Ctx, c: Mapping[str, Any], keep: str, text: str | None,
+            answered: int | None) -> dict[str, Any]:
+    """Settle one open conflict: keep newer | older (the other is removed) | both (`text`: how they go
+    together)."""
+    newer, older = c["newer"], c["older"]
+    res = (f"both hold, the owner's words: \"{text}\"" if keep == "both"
+           else "the owner chose " + (newer if keep == "newer" else older))
+    store.resolve_decision_conflict(conn, newer, older, res)
+    if c["question_id"] != answered:
+        _cancel_if_open(conn, c["question_id"], res)
+    if keep != "both":
+        d = store.get_decision_entry(conn, older if keep == "newer" else newer)
+        if d is not None:
+            _drop_decision(conn, ctx, d, res, answered)
+    for did in (newer, older):
+        _activate_if_free(conn, ctx, did)
+    return {"newer": newer, "older": older, "kept": keep, "resolution": res}
+
+
+def _open_conflict(conn: sqlite3.Connection, decision: Any, other: Any) -> store.Row:
+    a, b = store.decision_id(decision), store.decision_id(other)
+    c = next((x for x in store.decision_conflicts(conn, [a])
+              if {x["newer"], x["older"]} == {a, b} and not x["resolved_at"]), None)
+    if c is None:
+        raise store.NotFound(f"no open conflict between {a} and {b}")
+    return c
+
+
+def _answer_evidence(conn: sqlite3.Connection, ctx: Ctx, c: Mapping[str, Any], text: str, session: Any,
+                     ref: str | None) -> owner_words.Evidence | None:
+    """The owner's typed answer to the conflict's question, quoted whole: evidence however short it is
+    ("older"). Only in the session it was delivered to. None: the usual lookup decides."""
+    sid = ctx.session or store._text(session, "session")
+    if not sid:
+        return None
+    for s in store.session_family(conn, sid):
+        for m in owner_words.inbox_messages(conn, s):
+            row = conn.execute("SELECT question_id FROM inbox_messages WHERE id = ?",
+                               (int(m.ref.split(":")[1]),)).fetchone()
+            if (row[0] == c["question_id"] and (ref is None or ref == m.ref)
+                    and owner_words.normalise(text) == owner_words.normalise(m.text)):
+                return m
+    return None
+
+
+@action("decision.ask", "decision")
+def decision_ask(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any, note: Any = None) -> Result:
+    """Ask the owner again about an open conflict whose question was answered without settling it (D-588):
+    the same two entries, what they answered, and `note` (what was unclear)."""
+    c = _open_conflict(conn, decision, other)
+    q = None if c["question_id"] is None else store.get_task(conn, c["question_id"])
+    if q is not None and q["status"] not in ("done", "cancelled"):
+        raise store.InvalidTransition(f"question #{q['id']} about these two is still open")
+    newer, older = _decision_row(conn, c["newer"]), _decision_row(conn, c["older"])
+    title, text, choices = decisions.conflict_text(dict(newer), dict(older))
+    more = [f'You answered before: "{q["answer"]}"'] if q is not None and q["answer"] else []
+    why = store._text(note, "note")
+    if why:
+        more.append(why)
+    if more:
+        text = "\n".join([*more, "", text])
+    asked = store.ask_question(conn, text, _question_project(conn, newer if newer["project_id"] is not None
+                                                           else older), ctx.session, title, choices)
+    store.set_decision_conflict_question(conn, c["newer"], c["older"], int(asked["id"]))
+    out = {"newer": c["newer"], "older": c["older"], "question_id": int(asked["id"])}
+    return Result(out, c["newer"], {"question_id": c["question_id"]}, out)
+
+
+@action("decision.resolve", "decision")
+def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any, keep: Any, words: Any = None,
+                     ref: Any = None, session: Any = None) -> Result:
+    """Settle an open conflict when the owner answers outside the question (in chat): keep = the id that holds,
+    or "both" with `words` saying how they go together. An autonomous session only with the owner's own words
+    (D-104, D-588)."""
+    a, b = store.decision_id(decision), store.decision_id(other)
+    c = _open_conflict(conn, a, b)
+    text = store._text(words, "words")
+    both = str(keep).strip().lower() == "both"
+    kept = None if both else store.decision_id(keep)
+    if kept is not None and kept not in (a, b):
+        raise ValueError(f"keep: {a}, {b} or both")
+    if both and not text:
+        raise ValueError("keep both needs the owner's words on how they go together")
+    ev: owner_words.Evidence | None = None
+    if decision_autonomous(conn, ctx):
+        if not text:
+            raise Forbidden("decision.resolve by an autonomous AFClaude session needs the owner's words")
+        ev = (_answer_evidence(conn, ctx, c, text, session, store._text(ref, "from"))
+              or _owner_evidence(conn, ctx, "decision.resolve", [text], session, ref,
+                                 since=store.parse_iso(c["opened_at"])))
+    out = _settle(conn, ctx, c, "both" if both else "newer" if kept == c["newer"] else "older", text, None)
+    if ev is not None:
+        out["evidence"] = ev.ref
+    return Result(out, c["newer"], {"conflict": "open"}, out)
+
+
+def open_parts(conn: sqlite3.Connection, m: owner_words.Evidence, quotes: list[str],
+               marked: set[tuple[str, str]]) -> list[dict[str, str]]:
+    """[{part, text}] of the message: quoted by no entry and not marked."""
+    return [{"part": i, "text": t} for t in decision_coverage.uncovered(m.text, quotes)
+            if (m.ref, i := decision_coverage.part_id(t)) not in marked]
+
+
+def decision_uncovered(conn: sqlite3.Connection, since: datetime, until: datetime | None = None,
+                       sessions: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """Every owner message of the span with parts that are neither quoted nor marked (reads only)."""
+    quotes, marked = store.decision_quotes(conn), store.decision_coverage_marks(conn)
+    out = []
+    for m in owner_words.all_messages(conn, since, until, sessions):
+        parts = open_parts(conn, m, quotes, marked)
+        if parts:
+            out.append({"ref": m.ref, "at": m.at.astimezone(decisions.BERLIN).strftime("%d.%m. %H:%M"),
+                        "parts": parts})
+    return out
+
+
+@action("decision.covered", "decision")
+def decision_covered(conn: sqlite3.Connection, ctx: Ctx, ref: Any, decision: Any = None, nothing: Any = None,
+                     parts: Any = None, project: Any = None) -> Result:
+    """Mark open parts of an owner's message (all, or `parts`): stored in `decision`, or nothing to store, with
+    `nothing` saying why (a question, a one-off order, chatter). `project` only places the right to do it."""
+    why = store._text(nothing, "nothing")
+    if (decision is None) == (why is None):
+        raise ValueError("give the decision that holds it or why there is nothing to store, not both and not neither")
+    did = None if decision is None else _decision_row(conn, decision)["id"]
+    m = owner_words.message(conn, store._text(ref, "ref", required=True) or "")
+    todo = open_parts(conn, m, store.decision_quotes(conn), store.decision_coverage_marks(conn))
+    want = None if parts is None else [str(p) for p in parts]
+    unknown = [p for p in want or [] if p not in {x["part"] for x in todo}]
+    if unknown:
+        raise store.NotFound(f"{m.ref} has no open part {', '.join(unknown)}")
+    done = [x for x in todo if want is None or x["part"] in want]
+    if not done:
+        raise ValueError(f"{m.ref} has no open part")
+    for x in done:
+        store.mark_decision_coverage(conn, m.ref, x["part"], x["text"], did, why, ctx.actor)
+    out = {"ref": m.ref, "marked": [x["part"] for x in done], "decision": did, "nothing": why}
+    return Result(out, m.ref, None, out)
+
+
 @action("decision.add", "decision")
 def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, author: Any,
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,
                  interpretation: Any = None, date: Any = None, status: Any = None, keywords: Any = None,
                  project: Any = None, slug: Any = None, supersedes: Any = None, ref: Any = None,
-                 session: Any = None) -> Result:
+                 session: Any = None, judged: Any = None, none_touch: Any = None, shown: Any = None,
+                 maybe: Any = None) -> Result:
     """A new decision. author owner: what the owner said, recorded active at once with their exact `words`
     (required, a string or a list of quotes) and the date (D-285). From an autonomous AFClaude session (MCP
     or the CLI inside a launched session) every quote must occur in one stored owner message of its own
@@ -4713,12 +5008,17 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                                            ("interpretation", interpretation), ("date", date),
                                            ("status", status))}
     t = store._text(title, "title", required=True)
+    decisions.check_title(t or "")
     if author == "owner" and not quotes:
         raise ValueError("an owner's decision needs the owner's exact words (words)")
     f["words"] = '" ... "'.join(quotes) if quotes else None     # rendered inside one pair of quotes
     tops = _topics(topics, True)
     kws = [_keyword(k) for k in (keywords if isinstance(keywords, list) else [] if keywords is None else [keywords])]
     sup = [_decision_row(conn, i)["id"] for i in _ids(supersedes)]
+    verdicts = _judgements(judged)
+    why_none = store._text(none_touch, "none_touch")
+    if maybe not in (None, True, False):
+        raise ValueError("maybe must be true or false")
     if sup and author != "task-manager":
         raise ValueError("supersedes belongs to a task-manager proposal (confirming it replaces the originals); "
                          "an owner's entry that replaces another is the owner's to delete it")
@@ -4727,8 +5027,19 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
     pid = permissions.decision_home(conn, project, sup)
+    hedge = decision_near.reads_as_maybe(f["words"] or "") if maybe is None else None
+    near = _judge_gate(conn, ctx, {"title": t, "words": f["words"], "summary": f["summary"], "keywords": kws,
+                                   "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup, hedge)
+    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup)
+    if ev is not None:                                # "replaces" is by the owner's *newer* words only
+        said = ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d")
+        for o in replaced:
+            if _protected(o) and said < str(o["date"])[:10]:
+                raise ValueError(f"judge {o['id']}=replaces: the message is from {said}, older than that entry "
+                                 f"({o['date']}): it can't replace it. {o['id']}=conflicts")
+    held = author == "task-manager" and any(_protected(o) for o in conflicting)   # D-322: not in force against it
     did = store.next_decision_id(conn)
-    state = "proposed" if sup else "active"          # D-322: only a change to an owner's entry waits
+    state = "proposed" if sup or held else "active"   # D-322: only a change to an owner's entry waits
     stat = f["status"] or ("active" if state == "active" else decisions.PROPOSED_STATUS)
     sl = store.check_decision_slug(conn, slug, pid) if slug is not None else _auto_slug(conn, t, pid, did)
     day, src = f["date"] or decisions.now_text(), f["source"]
@@ -4743,13 +5054,22 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         "id": did, "title": t, "type": author, "date": day, "status": stat, "state": state, "author": author,
         "summary": f["summary"], "words": f["words"], "source": src, "scope": f["scope"],
         "interpretation": f["interpretation"], "body": body, "slug": sl, "project_id": pid, "keywords": kws,
-        "topics": tops, "supersedes": sup_text}, ctx.actor)
-    view = _decision_view(row)
+        "topics": tops, "supersedes": sup_text, "firmness": "maybe" if maybe else None}, ctx.actor)
+    extra = _apply_verdicts(conn, ctx, row, verdicts, replaced, conflicting)
+    if near:
+        extra["judged"] = {d["id"]: (verdicts.get(d["id"]) or ("fits", ""))[0] for d in near}
+        if why_none:
+            extra["none_touch"] = why_none
+    row = _decision_row(conn, did)
+    view = dict(_decision_view(row), **extra)
     view["where"] = _project_name(conn, pid) or "for all projects"
-    if state == "proposed":                           # the owner is asked, in this transaction (Q3)
+    if state == "proposed" and not conflicting:       # the owner is asked, in this transaction (Q3)
         view["question"] = ask_decision_question(conn, ctx, row)["id"]
     if ev is not None:
-        return Result(dict(view, **_topic_note(conn, tops), evidence=ev.ref), did, None, dict(view, evidence=ev.ref))
+        left = {} if ev.source else {"uncovered": open_parts(conn, ev, store.decision_quotes(conn),
+                                                              store.decision_coverage_marks(conn))}
+        return Result(dict(view, **_topic_note(conn, tops), evidence=ev.ref, **left), did, None,
+                      dict(view, evidence=ev.ref))
     return Result(dict(view, **_topic_note(conn, tops)), did, None, view)
 
 
@@ -4819,16 +5139,19 @@ def _decision_rerender(cur: Mapping[str, Any], **changes: Any) -> dict[str, Any]
 
 
 @action("decision.edit", "decision", extra=DECISION_EDIT_FIELDS + ("slug",))
-def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, **fields: Any) -> Result:
+def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, maybe: Any = None,
+                  **fields: Any) -> Result:
     """Overwrite fields of a native decision (D-158: the old text is in the audit row): title, date, status,
     summary, words, source, scope, interpretation, slug (None clears an optional field; title can't be
-    empty). An owner's decision can't be edited by an autonomous session (D-104), and nobody edits its
+    empty); maybe: mark it a maybe (True) or firm (False), never touching the words. An owner's decision can't be edited by an autonomous session (D-104), and nobody edits its
     words or summary (a rewording is a proposal, D-285); the state changes through decision.confirm /
     expire / delete."""
     cur = _decision_row(conn, decision)
     _check_version(cur, version, f"decision {cur['id']}")
     _decision_owner_guard(conn, ctx, cur, "edit")
-    if not fields:
+    if maybe not in (None, True, False):
+        raise ValueError("maybe must be true or false")
+    if not fields and maybe is None:
         raise ValueError("decision.edit: nothing to change")
     changes: dict[str, Any] = {}
     for k, v in fields.items():
@@ -4836,6 +5159,8 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
             changes[k] = store.check_decision_slug(conn, v, cur["project_id"], cur["id"]) if v is not None else None
         else:
             changes[k] = store._text(v, k, required=k == "title")
+    if changes.get("title") not in (None, cur["title"]):
+        decisions.check_title(changes["title"])
     if _protected(cur) and ("words" in changes or "summary" in changes):
         raise ValueError(f"{cur['id']} is the owner's or confirmed by the owner: its words and summary are not "
                          "edited, by anyone (D-104, D-285). A rewording is the task-manager's proposal: add it as "
@@ -4843,7 +5168,9 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
                          "delete + add")
     new = _decision_rerender(cur, **{k: v for k, v in changes.items() if k in DECISION_EDIT_FIELDS})
     new.update({k: v for k, v in changes.items() if k == "slug"})
-    if all(cur[k] == new[k] for k in changes):
+    if maybe is not None:
+        changes["firmness"] = new["firmness"] = "maybe" if maybe else None
+    if all(cur.get(k) == new[k] for k in changes):
         return Result(_decision_view(cur), cur["id"], None, None, changed=False)
     after = store.update_decision_entry(conn, cur["id"], new, ctx.actor)
     qid = _reword_decision_question(conn, after)
@@ -4852,11 +5179,13 @@ def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
                   dict(_decision_view(after), **extra))
 
 
-def _decision_remove(conn: sqlite3.Connection, cur: Mapping[str, Any], version: Any, reason: str) -> Result:
+def _decision_remove(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], version: Any,
+                     reason: str) -> Result:
     """Delete `cur` with its topics and links; the audit row holds the whole old entry and the reason."""
     _check_version(cur, version, f"decision {cur['id']}")
     store.delete_decision_entry(conn, cur["id"])
     qid = _close_decision_question(conn, cur["id"], "was deleted" + (f" ({reason})" if reason else ""))
+    _drop_conflicts(conn, ctx, cur["id"], reason or "deleted")
     extra = {"question": qid} if qid is not None else {}
     return Result({"id": cur["id"], "deleted": True, "reason": reason, **extra}, cur["id"],
                   _decision_view(cur), {"deleted": True, "reason": reason, **extra})
@@ -4869,7 +5198,7 @@ def decision_delete(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: A
     not for an autonomous session (D-104)."""
     cur = _decision_row(conn, decision)
     _decision_owner_guard(conn, ctx, cur, "delete")
-    return _decision_remove(conn, cur, version, store._text(reason, "reason", required=True))
+    return _decision_remove(conn, ctx, cur, version, store._text(reason, "reason", required=True))
 
 
 @action("decision.expire", "decision")
@@ -4885,7 +5214,7 @@ def decision_expire(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: A
             raise Forbidden(f"decision.expire of {cur['id']} is not allowed for an autonomous AFClaude session: "
                             "its Status is not an 'active until <date>' that has passed (D-278, D-286)")
     extra = store._text(reason, "reason")
-    return _decision_remove(conn, cur, version, "expired" + (f": {extra}" if extra else ""))
+    return _decision_remove(conn, ctx, cur, version, "expired" + (f": {extra}" if extra else ""))
 
 
 @action("decision.confirm", "decision")
@@ -4904,6 +5233,9 @@ def decision_confirm(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version:
         raise ValueError("from (ref) names the owner's message an autonomous session confirms against; "
                          "the owner confirms without it")
     _check_version(cur, version, f"decision {cur['id']}")
+    if store.decision_open_conflicts(cur):
+        raise store.InvalidTransition(f"{cur['id']} is in an open conflict with "
+                                      f"{', '.join(store.decision_open_conflicts(cur))}: settle that first")
     if decisions.question_kind(cur) is None:
         if cur["state"] == "active":
             return Result(_decision_view(cur), cur["id"], None, None, changed=False)
@@ -4938,6 +5270,7 @@ def _apply_confirm(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any],
         store.add_audit(conn, ctx.actor, ctx.via, "decision.delete", "decision", old["id"], _decision_view(old),
                         {"deleted": True, "reason": f"replaced by {cur['id']}"}, session=ctx.actor_session)
         _close_decision_question(conn, old["id"], f"was replaced by {cur['id']}")
+        _drop_conflicts(conn, ctx, old["id"], f"replaced by {cur['id']}")
     extra: dict[str, Any] = {}
     qid = _close_decision_question(conn, cur["id"], "was confirmed")
     if qid is not None:
@@ -5115,6 +5448,10 @@ def question_answer(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, answer: An
         raise store.InvalidTransition(f"question #{task_id} is {t['status']}: it was answered or closed already")
     after = store.answer_task(conn, task_id, answer)
     m = _answer_message(conn, ctx, t, answer, origin)
+    for c in store.decision_conflicts(conn):
+        if c["question_id"] == t["id"] and not c["resolved_at"]:
+            if option is not None:      # only a click settles it at once (D-588); typed words are read by the
+                _settle(conn, ctx, c, ("newer", "older")[option], None, t["id"])      # task-manager first
     return Result({**after, "inbox": m["id"]}, task_id, t, after)
 
 
@@ -5164,7 +5501,7 @@ def question_decide(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, choice: An
         _audit_row(conn, ctx, "decision.edit", "decision", did, _decision_view(cur), _decision_view(edited))
         cur = edited
     if choice == "reject":
-        res = _decision_remove(conn, cur, None, "rejected by the owner" + (f": {reason_note}" if reason_note else ""))
+        res = _decision_remove(conn, ctx, cur, None, "rejected by the owner" + (f": {reason_note}" if reason_note else ""))
         _audit_row(conn, ctx, "decision.delete", "decision", did, res.before, res.after)
     else:
         res = _apply_confirm(conn, ctx, cur, None)

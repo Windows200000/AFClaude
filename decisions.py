@@ -80,6 +80,9 @@ IMPORT_ACTOR = "runner:import"
 HOOK_SOURCES = ("startup", "compact", "clear")        # D-242: not resume (nor a run's continue)
 HOOK_CONTEXT_CAP = 10000                             # Claude Code's cap per hook's additionalContext
 HOOK_MARGIN = 200                                    # room for the part header's numbers
+# said once the second-last part is in use, while there is still a whole part of room (.claude/settings.json)
+NEARLY_FULL = ("TLDR NEARLY FULL: its last spare hook part is next. Add parts in .claude/settings.json now, before "
+               "titles get cut.")
 FIND_LIMIT = 10                                      # full entries a find prints by default
 
 ENTRY_RE = re.compile(r"^### ((?:D|M)-\d+)\b[ \t]*(.*?)\s*$")
@@ -333,7 +336,7 @@ def question_kind(d: dict[str, Any]) -> Optional[str]:
     """What the owner is asked about entry `d`: "proposal" (state proposed: a task-manager entry that changes
     an owner's decision), None (nothing: an owner's entry, an active task-manager entry, which needs no
     confirmation since D-322, any other state)."""
-    return "proposal" if d["state"] == "proposed" else None
+    return "proposal" if d["state"] == "proposed" and not store.decision_open_conflicts(d) else None
 
 
 def _entry_lines(d: dict[str, Any]) -> list[str]:
@@ -362,6 +365,112 @@ def question_text(d: dict[str, Any], replaced: list[dict[str, Any]]) -> tuple[st
               + ". edit: you rewrite its summary, then it is approved. reject: it is deleted and "
               + ("the entries above stay." if replaced else "nothing else changes.")]
     return title, "\n".join(lines)
+
+
+# ---------------------------------------------------------------- how a decision is written (D-604, D-607)
+# The one source: HOW_CORE into the MCP server's INSTRUCTIONS (printed at every start, also in sessions outside
+# AFClaude, D-068), HOW_FULL into afclaude_decisions' description, `decision add --help` and the refusals.
+TITLE_MAX = 80
+HOW_CORE = ("Decisions (in AFClaude work only, never record on your own elsewhere): record what the owner states "
+            "at once, in their exact, whole words; a brief title on where it is relevant, never the rule; search "
+            "words as keywords; a conflict is settled only by the owner. Full rules: afclaude_decisions, or "
+            "`tasks.py decision add --help`.")
+HOW_FULL = ("Writing a decision: record each thing the owner states at once, every part, in their exact, whole "
+            "words (a maybe stays a maybe). Title: a few words on where it is relevant (area, thing), never the "
+            f"rule, at most {TITLE_MAX} characters. Good: 'Export button colour'. Bad: 'The export button is "
+            "always green, never red'. Keywords: other words one would search for. Judge each close entry listed: "
+            "fits, refines, replaces:QUOTE, conflicts. Only the owner settles a conflict. Load your area once at "
+            "session start (area TOPIC).")
+
+
+class TitleTooLong(ValueError):
+    """A title over TITLE_MAX: nothing was saved, nothing typed is lost (never cut)."""
+
+
+def check_title(title: str) -> None:
+    if len(title) > TITLE_MAX:
+        raise TitleTooLong(f"NOT SAVED: the title has {len(title)} characters, at most {TITLE_MAX}. Repeat the same "
+                           f"call with a shorter title; nothing else changes and nothing is cut.\n{HOW_FULL}")
+
+
+def area_text(entries: list[dict[str, Any]], topics: list[str]) -> str:
+    """All current decisions of the topics in full (words and keywords), its length at the top (D-602).
+    `entries`: every entry the caller may see."""
+    of = [d for d in entries if set(d["topics"]) & set(topics)]
+    now = sorted((d for d in of if d["state"] in CURRENT), key=lambda d: d["id"])
+    blocks = ["\n".join([d["body"], f"- (keywords: {', '.join(d['effective_keywords'])})",
+                         *[f"- ({m})" for m in store.decision_marks(d)]]) for d in now]
+    text = "\n\n".join(blocks)
+    head = [f"Area {', '.join(topics)}: {len(now)} current decisions, {len(text)} characters (about "
+            f"{len(text) // 4} tokens). All of them follow."]
+    waiting = sorted(d["id"] for d in of if d["state"] == "proposed")
+    if waiting:
+        head.append(f"Not in force and not shown (proposed): {', '.join(waiting)}.")
+    return "\n".join(head) + "\n\n" + text
+
+
+# ---------------------------------------------------------------- judging a new entry (D-588, D-593)
+
+VERDICTS = ("fits", "refines", "replaces", "conflicts")
+
+
+class Unjudged(ValueError):
+    """decision add without everything it needs: nothing was saved. `missing` are the entries still to judge,
+    `shown` every entry the list held (what --none-touch names)."""
+
+    def __init__(self, text: str, missing: list[str], shown: list[str], need_maybe: bool) -> None:
+        super().__init__(text)
+        self.missing, self.shown = missing, shown
+        self.need_maybe = need_maybe
+
+
+def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: list[str]) -> str:
+    """The refusal: what is missing, then every entry still to judge in full."""
+    out = ["NOT SAVED (nothing is lost: repeat the same call with what is asked for)."] + problems
+    if missing:
+        out += [f"{len(missing)} current decisions could be about the same thing. Judge each: fits | refines (the new "
+                "one makes it more precise) | replaces:QUOTE (the owner knowingly changes it: QUOTE is the part of "
+                "the new words that shows it) | conflicts (both stay, neither holds, the owner is asked). Going "
+                "against a 'maybe' is a conflict too.",
+                "CLI: --judge ID=VERDICT per entry, or --none-touch \"WHY\" --shown " + ",".join(shown)
+                + " if none of them touches this.",
+                "MCP: judged={\"ID\": \"VERDICT\"}, or none_touch=\"WHY\" with shown=[...]."]
+        for d in missing:
+            out += ["", d["body"]]
+            out.append(f"- (state: {d['state']}; {'MAYBE' if d.get('firmness') == 'maybe' else 'firm'})")
+            out += [f"- ({m})" for m in store.decision_marks(d)]
+    out += ["", HOW_FULL]
+    return "\n".join(out)
+
+
+def _whose(d: dict[str, Any]) -> list[str]:
+    out = [f"\"{d['title']}\"" + (" [a maybe]" if d.get("firmness") == "maybe" else "")]
+    out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
+               else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
+                                                                           else "."))
+    out.append(f"({d['id']})")
+    return out
+
+
+def _from(d: dict[str, Any], with_time: bool) -> str:
+    """"from 25.12." (with the time when both are of one day) of an entry's date."""
+    day = str(d.get("date") or "")
+    m = re.match(r"\d{4}-(\d\d)-(\d\d)(?:[ T](\d\d:\d\d))?", day)
+    if m is None:
+        return "with no date"
+    return f"from {m[2]}.{m[1]}." + (f" {m[3]}" if with_time and m[3] else "")
+
+
+def conflict_text(new: dict[str, Any], old: dict[str, Any]) -> tuple[str, str, list[str]]:
+    """(title, text, choices) of the question about two entries that contradict each other (D-263): plain
+    words, the ids only small in the text."""
+    same = str(new.get("date"))[:10] == str(old.get("date"))[:10]
+    title = "Two decisions contradict each other: which one holds?"
+    lines = ["Two decisions contradict each other. Neither is followed until this is settled.", "",
+             f"The newer one, {_from(new, same)}:", *_whose(new), "",
+             f"The older one, {_from(old, same)}:", *_whose(old), "",
+             "Pick the one that holds (the other one is removed), or write how it should be."]
+    return title, "\n".join(lines), [f"The newer one, {_from(new, same)}", f"The older one, {_from(old, same)}"]
 
 
 # ---------------------------------------------------------------- the seeding (Q2)
@@ -702,7 +811,7 @@ def tldr_line(row: dict[str, Any]) -> str:
     """'D-NNN title', plus ' [partly superseded]' etc. when the state isn't active (the status
     line's details, e.g. 'active (to build)', are in the full entry; a TLDR line stays short)."""
     tag = STATE_TAGS[row["state"]]
-    return f"{row['id']} {row['title']}" + (f" [{tag}]" if tag else "")
+    return f"{row['id']} {row['title']}" + (f" [{tag}]" if tag else "") + store.decision_tags(row)
 
 
 def tldr_lines(conn: sqlite3.Connection) -> list[str]:
@@ -773,7 +882,11 @@ def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optiona
     try:
         conn = store.connect(db_path)
         try:
-            chunk = split_parts(tldr_lines(conn), of, HOOK_CONTEXT_CAP)[part - 1]
+            split = split_parts(tldr_lines(conn), of, HOOK_CONTEXT_CAP)
+            chunk = split[part - 1]
+            if part == of and of > 1 and split[of - 2]:
+                if len(tldr_text(chunk + [NEARLY_FULL], part, of)) < HOOK_CONTEXT_CAP:
+                    chunk = chunk + [NEARLY_FULL]
         finally:
             conn.close()
         if not chunk:
