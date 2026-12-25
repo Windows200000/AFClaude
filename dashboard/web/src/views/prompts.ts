@@ -158,7 +158,7 @@ function Reset(props: { readonly prompt: Prompt; readonly label: string; readonl
   readonly actions: PromptsActions }) {
   const [asked, setAsked] = useState(false);
   if (!asked) return h(Press, { label: props.label, tip: props.tip, onClick: () => setAsked(true) });
-  return h("div", { className: "pr-confirm", role: "group", "aria-label": "Confirm going back" }, [
+  return h("div", { key: "confirm", className: "pr-confirm", "data-part": "", role: "group", "aria-label": "Confirm going back" }, [
     h("p", { className: "pr-warn" },
       "Your text is dropped and Claude gets the default again. You can undo it."),
     h("div", { className: "actions" }, [
@@ -231,7 +231,7 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
           "Changed by you"),
     ]),
     // its line has its room already, so that nothing moves when "Saved" and "Undo" arrive
-    h("div", { className: "pr-status" }, data.done?.key !== prompt.key ? null : h("span", { role: "status" }, [
+    h("div", { className: "pr-status" }, data.done?.key !== prompt.key ? null : h("span", { role: "status", "data-part": "" }, [
       note("span", "Your change is in force.", {}, data.done.what),
       data.done.what === "Undone" ? null : h(Press, { label: "Undo", className: "link-button",
         tip: "Takes it back: the text is as before.", onClick: actions.undo }),

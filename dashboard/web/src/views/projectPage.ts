@@ -234,7 +234,7 @@ function Suggestions(props: PageProps) {
     children: h("button", { type: "button", className: take ? "button" : "button button--quiet",
       onClick: () => actions.decideSuggestion(project.id, id, take) }, label),
   });
-  return h("ul", { className: "pp-suggestions" }, project.suggestions.map((item) => h("li", { key: item.id }, [
+  return h("ul", { className: "pp-suggestions" }, project.suggestions.map((item) => h("li", { key: item.id, "data-part": "" }, [
     h("span", null, item.text),
     manage ? h("span", { className: "pp-answers" }, [
       answer(item.id, "Take it", true, "It joins the project's work."),

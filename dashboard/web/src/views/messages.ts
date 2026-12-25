@@ -350,8 +350,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     });
   }
   // in the inbox it stands on its own, so it carries its project's colour and line itself
-  return note("article", threadTip(thread, clock), props.showProject === true ? themed(`${className}${paintedClass(project)}`, project)
-    : { className }, [
+  return note("article", threadTip(thread, clock), { "data-part": "", ...props.showProject === true ? themed(`${className}${paintedClass(project)}`, project)
+    : { className } }, [
     props.showProject === true || answered
       ? h("header", { className: "item-head" }, [
         props.showProject === true ? h(ProjectTag, { project }) : null,

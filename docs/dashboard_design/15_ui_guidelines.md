@@ -83,6 +83,9 @@ page for, never from the fields the server has.
 - M4c. The same paint runs when a button becomes usable or unusable, such as Answer once something is typed (D-518).
 - M4d. A button that opens something stays filled while that is open and drains when it closes, however; a one-off
   press does not fill but splats a small uneven blot where it was pressed, which soaks in at once (`splat.ts`).
+- M4e. Where a press puts a whole part away (a notice, a question, a card, a row), paint oozes from the pressed button
+  over the whole part and drains away, while what is below comes up with the draining: one movement (D-551). Minimal:
+  a short tint; off: gone at once.
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
@@ -165,6 +168,7 @@ page for, never from the fields the server has.
 | Sliding dark mode switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
 | Light and dark turning into each other (paint over the page, D-543) | `turnTheme()` (`themeTurn.ts`) |
+| A part that a press puts away | `data-part` on it (`leave.ts`); give it a `key` where a sibling has the same tag, so that it is really removed |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
 | A tooltip on a control | `Tooltip` with `control: true` and `text` (`components/tooltip.ts`) |
