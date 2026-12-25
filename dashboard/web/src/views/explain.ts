@@ -24,9 +24,6 @@ export function note(as: string, text: Text, attrs: Readonly<Record<string, unkn
 export const around = (text: Text, element: ComponentChildren, key?: number) =>
   note("div", text, { ...(key === undefined ? {} : { key }), className: "explained" }, element);
 
-/** Only until components/attach.ts and recorder.ts pass one text each. */
-export const tip = (first: string, more: string): Text => `${first} ${more}`;
-
 /** "just now", "5 minutes ago", "2 days ago". */
 export function ago(at: string, now: string): string {
   const minutes = Math.floor((Date.parse(now) - Date.parse(at)) / 60_000);

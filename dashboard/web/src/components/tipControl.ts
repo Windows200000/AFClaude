@@ -142,6 +142,8 @@ export interface Page {
   /** The guide's say: whether a sliding finger may go to this one, and whether a mouse leaving keeps it. */
   allows?(handle: TipHandle): boolean;
   keeps?(handle: TipHandle): boolean;
+  /** Its bubble has marked words to be tapped: letting go leaves it up. */
+  stays?(handle: TipHandle): boolean;
   /** Its words must still be read: no shake counts. */
   reading?(handle: TipHandle): boolean;
   /** Whether some text is selected. */
@@ -492,7 +494,10 @@ export class TipController {
     this.taken = false;
     this.press.end();
     if (this.press.held) this.hushed = true;
-    if (this.press.held && this.openedBy === "touch") this.close(why);
+    if (!this.press.held || this.openedBy !== "touch") return;
+    // as after a tap: a tap elsewhere closes it
+    if (why === "pop" && this.open !== null && this.page.stays?.(this.open) === true) this.openedBy = "tap";
+    else this.close(why);
   }
 
   /** The browser gave the whole touch up. A tooltip already held stays until the next touch: closing it here
