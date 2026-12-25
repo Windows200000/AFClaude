@@ -775,6 +775,7 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "date": r["date"],
                                 "replaced": r.get("replaced"), "conflict_questions": r.get("conflict_questions"),
                                 "source": r["source"], "topics": r["topics"], "where": r["where"],
+                                "uncovered": r.get("uncovered"),
                                 "new_topics": r.get("new_topics"),
                                 "topic_note": r.get("topic_note"),
                                 "note": "Recorded as the owner's decision, active, against their message."}))

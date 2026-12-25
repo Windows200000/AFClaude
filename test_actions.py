@@ -1318,11 +1318,11 @@ class EveryAction(Base):
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
         # (both in test_questions); question.import is CLI-only too (test_question_import), so is
         # decision.activate_own (test_decisions_d322); decision.resolve needs an open conflict
-        # (test_decisions_conflicts)
+        # (test_decisions_conflicts), decision.covered an owner message (test_decisions_conflicts)
         self.assertEqual({n for n, _ in script},
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
-                                                 "decision.resolve",
+                                                 "decision.resolve", "decision.covered",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
                                                  "usage.correct",           # excluded: needs a stored sample (test_usage_move)

@@ -42,13 +42,13 @@ def terms(text: str) -> list[str]:
     return out + [_stem(w) for w in re.findall(r"[a-z0-9]+", low) if w not in STOP and len(w) > 1]
 
 
-def _bag(e: Mapping[str, Any]) -> Counter[str]:
-    bag: Counter[str] = Counter()
+def _bag(e: Mapping[str, Any]) -> dict[str, float]:
+    bag: dict[str, float] = {}
     for name, weight in FIELDS:
         value = e.get("effective_keywords" if name == "keywords" and "effective_keywords" in e else name)
         text = " ".join(str(v) for v in value) if isinstance(value, list) else str(value or "")
         for t in terms(text):
-            bag[t] += weight  # type: ignore[assignment]
+            bag[t] = bag.get(t, 0.0) + weight
     return bag
 
 
@@ -59,7 +59,7 @@ def nearest(new: Mapping[str, Any], entries: Sequence[dict[str, Any]], limit: in
     bags = {e["id"]: _bag(e) for e in entries}
     mine = _bag(new)
     n = len(bags) + 1
-    df = Counter(t for b in list(bags.values()) + [mine] for t in b)
+    df = Counter(t for b in [*bags.values(), mine] for t in b)
     idf = {t: math.log(1 + (n - c + .5) / (c + .5)) for t, c in df.items()}
     topic_count = Counter(t for e in entries for t in e.get("topics") or [])
     a = {t: min(v, TERM_CAP) * idf[t] for t, v in mine.items()}

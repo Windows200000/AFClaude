@@ -140,6 +140,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
     tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
+    tasks.py decision uncovered --since "YYYY-MM-DD [HH:MM]"   owner messages with parts no entry quotes
+    tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]   mark such a part (D-588)
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
     tasks.py refusals [--all] [--project P]   permission prompts refused during runs, by cause (D-425)
     tasks.py refusals show ID | solve ID --note TEXT | reopen ID
@@ -190,6 +192,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -994,6 +997,31 @@ def decision_move(conn, args):
     return None
 
 
+def run_uncovered(conn, args):
+    """decision uncovered: the owner's messages of a time span with parts no entry quotes."""
+    if who(conn).actor.startswith("agent:"):
+        raise actions.Forbidden("decision uncovered lists the owner's messages: not for an agent")
+
+    def at(text):
+        t = datetime.fromisoformat(text)
+        return t if t.tzinfo else t.replace(tzinfo=decisions_berlin())
+
+    rows = actions.decision_uncovered(conn, at(args.since), args.until and at(args.until), args.session or ())
+    if args.json:
+        return dump(rows)
+    for r in rows:
+        print(f"{r['ref']}  {r['at']}")
+        print("\n".join(f"  [{x['part']}] {x['text']}" for x in r["parts"]))
+    print(f"{len(rows)} message(s) with parts no entry quotes."
+          + (" Mark: tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]" if rows else ""))
+    return None
+
+
+def decisions_berlin():
+    import decisions
+    return decisions.BERLIN
+
+
 def repeat_add(argv, e):
     """The refused `decision add` again, with a placeholder for everything still missing (nothing typed is lost)."""
     extra = [a for i in e.missing for a in ("--judge", f"{i}=VERDICT")]
@@ -1048,6 +1076,10 @@ def decision_write(conn, args):
         print(f"went to: {r['where']} (change: tasks.py decision move --project NAME|none {r['id']})")
     if r.get("evidence"):
         print(f"recorded against the owner's message {r['evidence']}")
+    if r.get("uncovered"):
+        print("No entry quotes these parts of that message yet. Store each wish among them, or mark it "
+              f"(tasks.py decision covered {r['evidence']} --in D-n | --nothing WHY [--part ID]):")
+        print("\n".join(f"  [{x['part']}] {x['text']}" for x in r["uncovered"]))
     if r.get("replaced"):
         print(f"replaced (deleted, in the audit log): {', '.join(r['replaced'])}")
     for old, qid in (r.get("conflict_questions") or {}).items():
@@ -1086,6 +1118,15 @@ def run_decision(conn, args):
             return decision_write(conn, args)
         except decisions.Unjudged as e:
             raise ValueError(f"{e}\n\nRepeat with:\n{repeat_add(args.argv, e)}") from e
+    if dc == "uncovered":
+        return run_uncovered(conn, args)
+    if dc == "covered":
+        r = act(conn, "decision.covered", ref=args.ref, decision=args.in_decision, nothing=args.nothing,
+                parts=args.part)
+        if args.json:
+            return dump(r)
+        return print(f"{r['ref']}: {', '.join(r['marked'])} marked "
+                     + (f"as stored in {r['decision']}" if r["decision"] else f"as nothing to store: {r['nothing']}"))
     if dc in ("edit", "expire", "delete", "confirm", "resolve", "link", "topics"):
         return decision_write(conn, args)
     hits = store.find_decision_entries(conn, args.keywords, None if args.all else decisions.CURRENT)
@@ -2067,6 +2108,17 @@ def parser():
     q.add_argument("--keep", required=True, help="the id that holds, or both")
     q.add_argument("--words", help="the owner's words (required for both, and for an autonomous session)")
     q.add_argument("--from", dest="ref", metavar="inbox:N|chat:SESSION:UUID")
+    q = dcs.add_parser("uncovered", parents=[js], help="owner messages with parts no entry quotes (Berlin time)")
+    q.add_argument("--since", required=True, metavar="YYYY-MM-DD[ HH:MM]")
+    q.add_argument("--until", metavar="YYYY-MM-DD[ HH:MM]")
+    q.add_argument("--session", action="append", help="another session to read (repeat)")
+    q = dcs.add_parser("covered", parents=[js], help="mark those parts: stored in an entry, or nothing to store "
+                       "(audited)")
+    q.add_argument("ref", metavar="inbox:N|chat:SESSION:UUID")
+    g = q.add_mutually_exclusive_group(required=True)
+    g.add_argument("--in", dest="in_decision", metavar="D-n", help="the entry that holds it")
+    g.add_argument("--nothing", metavar="WHY", help="a question, a one-off order, chatter")
+    q.add_argument("--part", action="append", metavar="ID", help="only these parts (default: all open ones)")
     q = dcs.add_parser("move", parents=[js], help="move decisions to a project, all or nothing (audited)")
     q.add_argument("ids", nargs="*", metavar="ID", help="D-NNN or M-NNN")
     q.add_argument("--project", required=True, help="the target project, or none for all projects")

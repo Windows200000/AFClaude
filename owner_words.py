@@ -255,6 +255,41 @@ def option_answer(conn: sqlite3.Connection, quotes: Sequence[str] | str, session
                     f"option \"{normalise(r['text'])}\" of question #{r['question_id']} (inbox #{r['id']})")
 
 
+def all_messages(conn: sqlite3.Connection, since: datetime, until: Optional[datetime] = None,
+                 extra: Sequence[str] = ()) -> list[Evidence]:
+    """Every owner message of the time span, oldest first: the inbox's and the transcripts' of the sessions the
+    owner talks to (every project's task-manager, every session with an inbox message or a recorded quote,
+    `extra`), each with the ids it was cleared from and into."""
+    sids = {r[0] for r in conn.execute("SELECT session_id FROM inbox_messages WHERE created_by = 'owner'")}
+    sids |= {r[0] for r in conn.execute("SELECT manager_session FROM projects")}
+    for r in conn.execute("SELECT source FROM decisions WHERE source LIKE 'chat %'"):
+        sids.add(str(r[0]).split()[1])
+    sids |= set(extra)
+    family = {s for sid in sids if sid for s in store.session_family(conn, sid)}
+    out: dict[str, Evidence] = {}
+    for s in sorted(family):
+        for m in inbox_messages(conn, s) + transcript_messages(conn, s):
+            if m.at >= since and (until is None or m.at < until):
+                out.setdefault(m.ref.rsplit(":", 1)[1] if m.ref.startswith("chat:") else m.ref, m)
+    return sorted(out.values(), key=lambda m: (m.at, m.ref))
+
+
+def message(conn: sqlite3.Connection, ref: str) -> Evidence:
+    """The one owner message `ref` names (inbox:N | chat:SESSION:UUID)."""
+    m = re.fullmatch(r"inbox:([1-9][0-9]*)|chat:([^:\s]+):(\S+)", ref)
+    if m is None:
+        raise OwnerWordsError(f"{ref!r}: write inbox:<id> or chat:<session>:<uuid> (as `decision uncovered` lists it)")
+    if m.group(1):
+        r = conn.execute("SELECT session_id FROM inbox_messages WHERE id = ?", (int(m.group(1)),)).fetchone()
+        pool = [] if r is None else inbox_messages(conn, r[0])
+    else:
+        pool = transcript_messages(conn, m.group(2))
+    hit = next((x for x in pool if x.ref == ref), None)
+    if hit is None:
+        raise OwnerWordsError(f"no owner message {ref}")
+    return hit
+
+
 # ---------------------------------------------------------------- the lookup
 
 def normalise(text: str) -> str:

@@ -1277,6 +1277,17 @@ CREATE TABLE IF NOT EXISTS decision_conflicts (
     resolution  TEXT,               -- how it was settled, in plain words
     PRIMARY KEY (newer, older)
 );
+-- a part of an owner's message that no entry quotes, marked: stored in `decision`, or nothing to store (`reason`)
+CREATE TABLE IF NOT EXISTS decision_coverage (
+    ref         TEXT NOT NULL,      -- the message: inbox:N | chat:SESSION:UUID
+    part        TEXT NOT NULL,      -- decision_coverage.part_id of its text
+    text        TEXT NOT NULL,
+    decision    TEXT,
+    reason      TEXT,
+    marked_at   TEXT NOT NULL,
+    marked_by   TEXT NOT NULL,
+    PRIMARY KEY (ref, part)
+);
 """
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
@@ -6059,6 +6070,24 @@ def decision_marks(d: Mapping[str, Any]) -> list[str]:
                        + (f" (question #{c['question_id']})" if c["question_id"] else "")
                        + "; work on this point waits")
     return out
+
+
+def decision_quotes(conn: sqlite3.Connection) -> list[str]:
+    """Every entry's quoted words (what coverage lays over an owner's message)."""
+    return [r[0] for r in conn.execute("SELECT words FROM decisions WHERE words IS NOT NULL")]
+
+
+def decision_coverage_marks(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """{(message ref, part id)} already marked."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_coverage'").fetchone():
+        return set()
+    return {(r[0], r[1]) for r in conn.execute("SELECT ref, part FROM decision_coverage")}
+
+
+def mark_decision_coverage(conn: sqlite3.Connection, ref: str, part: str, text: str, decision: str | None,
+                           reason: str | None, by: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO decision_coverage(ref, part, text, decision, reason, marked_at, marked_by) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?)", (ref, part, text, decision, reason, now_iso(), by))
 
 
 def _decision_dict(r: sqlite3.Row, topics: Sequence[str] = (), links: Sequence[Row] = (),

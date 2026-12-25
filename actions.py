@@ -77,6 +77,7 @@ import manager_launch  # noqa: E402
 import remote_control  # noqa: E402
 import names  # noqa: E402  (pure: the tmux names, phase 3b S2)
 import prompts  # noqa: E402
+import decision_coverage  # noqa: E402  (pure: the parts of an owner message no entry quotes, D-588)
 import decision_near  # noqa: E402  (pure: what a new decision is checked against, D-588)
 import decisions  # noqa: E402  (pure: the parser and the entry text, phase 4b)
 import owner_words  # noqa: E402  (the owner's stored messages as evidence, phase 4b Q2)
@@ -4878,6 +4879,50 @@ def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: A
     return Result(out, c["newer"], {"conflict": "open"}, out)
 
 
+def open_parts(conn: sqlite3.Connection, m: owner_words.Evidence, quotes: list[str],
+               marked: set[tuple[str, str]]) -> list[dict[str, str]]:
+    """[{part, text}] of the message: quoted by no entry and not marked."""
+    return [{"part": i, "text": t} for t in decision_coverage.uncovered(m.text, quotes)
+            if (m.ref, i := decision_coverage.part_id(t)) not in marked]
+
+
+def decision_uncovered(conn: sqlite3.Connection, since: datetime, until: datetime | None = None,
+                       sessions: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """Every owner message of the span with parts that are neither quoted nor marked (reads only)."""
+    quotes, marked = store.decision_quotes(conn), store.decision_coverage_marks(conn)
+    out = []
+    for m in owner_words.all_messages(conn, since, until, sessions):
+        parts = open_parts(conn, m, quotes, marked)
+        if parts:
+            out.append({"ref": m.ref, "at": m.at.astimezone(decisions.BERLIN).strftime("%d.%m. %H:%M"),
+                        "parts": parts})
+    return out
+
+
+@action("decision.covered", "decision")
+def decision_covered(conn: sqlite3.Connection, ctx: Ctx, ref: Any, decision: Any = None, nothing: Any = None,
+                     parts: Any = None, project: Any = None) -> Result:
+    """Mark open parts of an owner's message (all, or `parts`): stored in `decision`, or nothing to store, with
+    `nothing` saying why (a question, a one-off order, chatter). `project` only places the right to do it."""
+    why = store._text(nothing, "nothing")
+    if (decision is None) == (why is None):
+        raise ValueError("give the decision that holds it or why there is nothing to store, not both and not neither")
+    did = None if decision is None else _decision_row(conn, decision)["id"]
+    m = owner_words.message(conn, store._text(ref, "ref", required=True) or "")
+    todo = open_parts(conn, m, store.decision_quotes(conn), store.decision_coverage_marks(conn))
+    want = None if parts is None else [str(p) for p in parts]
+    unknown = [p for p in want or [] if p not in {x["part"] for x in todo}]
+    if unknown:
+        raise store.NotFound(f"{m.ref} has no open part {', '.join(unknown)}")
+    done = [x for x in todo if want is None or x["part"] in want]
+    if not done:
+        raise ValueError(f"{m.ref} has no open part")
+    for x in done:
+        store.mark_decision_coverage(conn, m.ref, x["part"], x["text"], did, why, ctx.actor)
+    out = {"ref": m.ref, "marked": [x["part"] for x in done], "decision": did, "nothing": why}
+    return Result(out, m.ref, None, out)
+
+
 @action("decision.add", "decision")
 def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, author: Any,
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,
@@ -4973,7 +5018,10 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     if state == "proposed" and not conflicting:       # the owner is asked, in this transaction (Q3)
         view["question"] = ask_decision_question(conn, ctx, row)["id"]
     if ev is not None:
-        return Result(dict(view, **_topic_note(conn, tops), evidence=ev.ref), did, None, dict(view, evidence=ev.ref))
+        left = {} if ev.source else {"uncovered": open_parts(conn, ev, store.decision_quotes(conn),
+                                                              store.decision_coverage_marks(conn))}
+        return Result(dict(view, **_topic_note(conn, tops), evidence=ev.ref, **left), did, None,
+                      dict(view, evidence=ev.ref))
     return Result(dict(view, **_topic_note(conn, tops)), did, None, view)
 
 

@@ -14,6 +14,7 @@ import unittest
 
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
+import decision_coverage
 import decision_near
 import decisions as dec
 import host
@@ -215,10 +216,38 @@ class Maybe(Env):
         self.assertIn("MAYBE", str(cm.exception))
 
 
+class Coverage(Env):
+    MSG = "keep the titles short. and maybe\nshow the keywords too! ok. what time is it?"
+
+    def test_parts_no_quote_covers(self):
+        self.assertEqual(decision_coverage.uncovered(self.MSG, ["keep the titles short"]),
+                         ["and maybe", "show the keywords too", "what time is it"])
+        self.assertEqual(decision_coverage.uncovered("make it red and also move it to the left",
+                                                     ['make it red" ... "to the left']), ["and also move it"])
+
+    def test_add_lists_what_is_left_and_it_is_marked(self):
+        m = store.add_inbox(self.conn, self.MSG, SID, "owner")
+        self.conn.commit()
+        ref = f"inbox:{m['id']}"
+        r = self.add("Titles", "keep the titles short", **MCP)
+        self.assertEqual([x["text"] for x in r["uncovered"]], ["and maybe", "show the keywords too", "what time is it"])
+        since = store.parse_iso("2020-01-01T00:00:00.000Z")
+        (row,) = actions.decision_uncovered(self.conn, since)
+        self.assertEqual((row["ref"], len(row["parts"])), (ref, 3))
+        with self.assertRaisesRegex(ValueError, "not both and not neither"):
+            self.do("decision.covered", ref=ref)
+        self.do("decision.covered", ref=ref, nothing="a question", parts=[row["parts"][2]["part"]])
+        self.do("decision.covered", ref=ref, decision="D-001")
+        self.assertEqual(actions.decision_uncovered(self.conn, since), [])
+        with self.assertRaisesRegex(ValueError, "no open part"):
+            self.do("decision.covered", ref=ref, nothing="again")
+
+
 class OldDatabase(Env):
     def test_a_database_without_the_new_column_and_table_reads_and_migrates(self):
         self.add()
         self.conn.execute("DROP TABLE decision_conflicts")
+        self.conn.execute("DROP TABLE decision_coverage")
         sql = self.conn.execute("SELECT sql FROM sqlite_master WHERE name = 'decisions'").fetchone()[0]
         cols = ", ".join(r[1] for r in self.conn.execute("PRAGMA table_info(decisions)") if r[1] != "firmness")
         self.assertIn(", firmness TEXT", sql)                # this host's SQLite has no DROP COLUMN
