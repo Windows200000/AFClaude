@@ -6,7 +6,7 @@ export const NOT_DONE: readonly string[] = [
   "Decisions by project, and fixing typos: next",
   "Projects: the repeating ones in their own section, the New button at the top: next",
   "Tooltips that say nothing: being removed right now",
-  "The guide: a drop instead of the finger, its text always on top: being built right now",
+  "The guide with its drop of paint: new, not judged on a real phone yet",
   "Buttons: each always fills from and drains to its own same spot: next",
   "The hint popup: slower and flowing now, not judged on a real phone yet",
   "Projects, Decisions, Notes, Stopped and all settings pages except the colour picker: work over made-up data, but get a new design in the style of Home and the picker",
