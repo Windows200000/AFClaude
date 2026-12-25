@@ -224,7 +224,7 @@ function walk(page: Document, event: KeyboardEvent): void {
 let trail: { readonly box: DOMRect; readonly color: string; readonly time: number } | null = null;
 const FLOW_OVER_MS = 200;
 
-const within = (box: DOMRect, at: Point): boolean =>
+const inside = (box: DOMRect, at: Point): boolean =>
   at.x >= box.left && at.x <= box.right && at.y >= box.top && at.y <= box.bottom;
 
 const bubbleOf = (anchor: HTMLElement): HTMLElement | null =>
@@ -432,7 +432,7 @@ export function Tooltip(props: TooltipProps) {
       stir: (at, energy, axis) => {
         const bubble = bubbleOf(anchor);
         // a bubble with something of its own to point at holds still under the finger
-        if (bubble?.firstElementChild != null) stayDrop(within(bubble.getBoundingClientRect(), at));
+        if (bubble?.firstElementChild != null) stayDrop(inside(bubble.getBoundingClientRect(), at));
         stirDrop(at, energy, axis);
       },
       dodge: () => {
