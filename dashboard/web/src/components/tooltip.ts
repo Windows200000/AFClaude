@@ -3,10 +3,11 @@
 import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
+import { areaOf, NOTHING } from "./areas.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, startGuide } from "./guide.ts";
 import { endDrop, glassBox, holdDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
-import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
-import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
+import { HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
+import { LONG_PRESS_MS, LongPress, type ClosedBy, type OpenedBy, type Point, REST_MS, TipController,
   type TipHandle } from "./tipControl.ts";
 
 // One in-memory toggle for verbose tooltips (D-249): no web storage (design §9.8), so it resets
@@ -87,7 +88,104 @@ function anchorOf(node: unknown): TipHandle | null {
     const found = handles.get(at);
     if (found !== undefined) return found;
   }
-  return null;
+  return areaHandle(node);
+}
+
+// ---- parts of the page (areas.ts) ------------------------------------------------
+
+const areas = new WeakMap<Element, TipHandle>();
+/** Bare background, one for the page. */
+const nothing = new WeakMap<Document, TipHandle>();
+
+function areaHandle(node: unknown): TipHandle | null {
+  const page = (node as Node | null | undefined)?.ownerDocument;
+  if (page === null || page === undefined || page.body === null || typeof page.createElement !== "function") {
+    return null;
+  }
+  const area = areaOf(node);
+  const known = area === null ? nothing.get(page) : areas.get(area.element);
+  if (known !== undefined) return known;
+  const element = area?.element ?? page.body;
+  const handle = standing(page, element, area?.text ?? NOTHING, area === null);
+  elements.set(handle, element);
+  if (area === null) nothing.set(page, handle);
+  else areas.set(element, handle);
+  return handle;
+}
+
+/** A tooltip for a part that is no component: its bubble is made when it shows and removed after. */
+function standing(page: Document, element: Element, text: string, bare: boolean): TipHandle {
+  let handle: TipHandle;
+  let shown: HTMLElement | null = null;
+  let by: OpenedBy = "mouse";
+  const away = (): void => {
+    const bubble = shown?.firstElementChild as HTMLElement | null | undefined;
+    if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
+    shown?.remove();
+    shown = null;
+  };
+  handle = {
+    control: false,
+    content: false,
+    area: true,
+    focusable: false,
+    contains: (node) => shown?.contains(node as Node) !== true && areaOf(node)?.element === (bare ? undefined : element),
+    inBubble: (node) => shown?.contains(node as Node) === true,
+    show(how, at) {
+      away();
+      by = how;
+      const words = guideOpened(element, how);
+      shown = page.createElement("span");
+      // no words of its own to stand beside: it stands at the pointer
+      shown.style?.setProperty("position", "fixed");
+      shown.style?.setProperty("left", `${at?.x ?? 0}px`);
+      shown.style?.setProperty("top", `${at?.y ?? 0}px`);
+      handles.set(shown, handle);
+      shown.className = bare ? "tooltip--content tip-area tip-area--bare" : "tooltip--content tip-area";
+      shown.setAttribute("data-tooltip-open", "true");
+      const bubble = page.createElement("span");
+      bubble.className = "tooltip-bubble";
+      bubble.setAttribute("role", "tooltip");
+      bubble.textContent = words ?? text;
+      shown.append(bubble);
+      (element.closest?.("dialog") ?? page.body).append(shown);
+      const held = how === "touch" && at !== null;
+      // a part is large: its words stand at the pointer, not around the whole of it
+      if (!held) placeFloat(shown, bubble, at);
+      // one entry's colour is its project's; a larger part has none of its own
+      const paint = element.matches?.("article, .item, .thread, .project") === true ? element as HTMLElement : shown;
+      if (held) {
+        page.documentElement.style.setProperty("--held", paintOf(paint).color);
+        holdDrop(bubble, at, motionLevel() !== "off");
+      }
+      dress(paint as HTMLElement, bubble, how);
+    },
+    stir: (at, energy, axis) => stirDrop(at, energy, axis),
+    hide(why) {
+      const bubble = shown?.firstElementChild as HTMLElement | null | undefined;
+      if (bubble !== null && bubble !== undefined && typeof bubble.getBoundingClientRect === "function") {
+        leave(bubble, why);
+      }
+      away();
+      guideClosed(element, why, by);
+    },
+  };
+  return handle;
+}
+
+/** The bubble goes: it pops, or leaves its drop to the next. */
+function leave(bubble: HTMLElement, why: ClosedBy): void {
+  if (bubble.style?.getPropertyValue === undefined) return;
+  const box = bubble.getBoundingClientRect();
+  const color = bubble.style.getPropertyValue("--tip");
+  const popped = why === "pop" || why === "burst";
+  if (popped) {
+    bubble.setAttribute("data-pop", "true");
+    tipPop(box, color, why === "burst", glassBox());
+  }
+  trail = popped ? null : { box, color, time: Date.now() };
+  // the next one takes the drop and its glass over
+  if (why !== "moved") endDrop();
 }
 
 const controllers = new WeakMap<Document, TipController>();
@@ -99,7 +197,8 @@ function controllerOf(page: Document): TipController {
   const controller = new TipController({
     anchorOf,
     hit: (x, y) => page.elementFromPoint?.(x, y) ?? null,
-    selection: selectedText,
+    selecting: () => (typeof window === "undefined" ? "" : window.getSelection?.()?.toString() ?? "") !== "",
+    guard: (on) => page.documentElement?.toggleAttribute("data-taphold", on),
     allows: (handle) => guideAllows(elements.get(handle)!),
     keeps: (handle) => guideKeeps(elements.get(handle)!),
     now: () => Date.now(),
@@ -115,13 +214,12 @@ function controllerOf(page: Document): TipController {
   listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
-  // the browser took the whole touch over, to select: the explanation goes quietly, the selection stays
+  // the browser took the whole touch over: the explanation goes quietly
   listen("touchcancel", () => controller.lift("plain"));
   listen<TouchEvent>("touchmove", (event) => {
     const touch = event.touches?.[0];
     if (touch !== undefined) controller.touchMove(touch.clientX, touch.clientY);
   });
-  listen("selectionchange", () => controller.selectionChanged());
   // not passive: a held finger that slides on must neither scroll the page nor end in a press
   for (const type of ["touchmove", "touchend"]) {
     listen(type, (event) => {
@@ -144,35 +242,6 @@ function controllerOf(page: Document): TipController {
   listen("wheel", () => controller.close());
   listen("contextmenu", (event) => controller.contextMenu(event), false);
   return controller;
-}
-
-function selectedText(): Selected | null {
-  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
-  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return null;
-  const range = selection.getRangeAt(0).cloneRange();
-  return {
-    key: `${range.startOffset} ${range.endOffset} ${selection.toString()}`,
-    restore: () => {
-      selection.removeAllRanges();
-      selection.addRange(range);
-    },
-  };
-}
-
-/** Moves an open bubble off selected text, the browser's handles and its copy menu. */
-function dodge(anchor: HTMLElement, bubble: HTMLElement): void {
-  const selection = typeof window === "undefined" ? null : window.getSelection?.() ?? null;
-  if (selection === null || selection.rangeCount === 0 || selection.toString() === "") return;
-  const bar = anchor.closest("dialog") === null ? document.querySelector(".topbar") : null;
-  const ceiling = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
-  const box = bubble.getBoundingClientRect();
-  const top = clearOf(box, selection.getRangeAt(0).getBoundingClientRect(), ceiling, floorOf() - EDGE);
-  if (top === null) return;
-  bubble.setAttribute("data-float", "true");
-  bubble.setAttribute("popover", "manual");
-  if (bubble.matches(":popover-open") === false) bubble.showPopover?.();
-  bubble.style.setProperty("top", `${Math.round(top)}px`);
-  bubble.style.setProperty("left", `${Math.round(box.left)}px`);
 }
 
 /** Whether this is inside something that explains itself. */
@@ -446,25 +515,9 @@ export function Tooltip(props: TooltipProps) {
         if (bubble?.firstElementChild != null) stayDrop(inside(bubble.getBoundingClientRect(), at));
         stirDrop(at, energy, axis);
       },
-      dodge: () => {
-        const bubble = bubbleOf(anchor);
-        // a held one stands clear of the finger already; its glass hides itself
-        if (bubble !== null && !bubble.hasAttribute("data-held")) dodge(anchor, bubble);
-      },
       hide: (why) => {
         const bubble = bubbleOf(anchor);
-        if (typeof bubble?.getBoundingClientRect === "function" && bubble.style?.getPropertyValue !== undefined) {
-          const box = bubble.getBoundingClientRect();
-          const color = bubble.style.getPropertyValue("--tip");
-          const popped = why === "pop" || why === "burst";
-          if (popped) {
-            bubble.setAttribute("data-pop", "true");
-            tipPop(box, color, why === "burst", glassBox());
-          }
-          trail = popped ? null : { box, color, time: Date.now() };
-          // the next one takes the drop and its glass over
-          if (why !== "moved") endDrop();
-        }
+        if (typeof bubble?.getBoundingClientRect === "function") leave(bubble!, why);
         setOpen(false);
         guideClosed(anchor, why, opened.current.by);
       },

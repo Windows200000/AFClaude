@@ -357,8 +357,8 @@ export function Shell(props: ShellProps) {
   };
   // BARE_PAGES: nobody is signed in there, so no menu and nothing of the install
   if (view === "login" || view === "setup") {
-    return h("main", { className: "bare", "data-view": view },
-      props[view] ?? empty(NOT_READY, "This page isn't ready yet."));
+    return h("main", { className: "bare", "data-view": view }, [h("div", { className: "bare-help" }, h(VerboseToggle, {})),
+      props[view] ?? empty(NOT_READY, "This page isn't ready yet.")]);
   }
   return h("div", { className: "shell" }, [
     state.backupFailing === null || state.role !== "owner" ? null

@@ -129,19 +129,6 @@ function find(anchor: Element): Paint {
   return { color, from: beside === null ? box : { ...beside.from, top: box.top, height: box.height } };
 }
 
-/** Room the browser takes around selected text: its copy menu above, the handles below. */
-const MENU_ABOVE = 64;
-const HANDLES_BELOW = 36;
-
-/** Where an open bubble goes so that it covers neither the selection nor what belongs to it: null where it is
- * already clear; else the upper or the lower end of the room, whichever is free (the freer one if neither). */
-export function clearOf(bubble: Box, selected: Box, ceiling: number, floor: number): number | null {
-  const [from, to] = [selected.top - MENU_ABOVE, selected.top + selected.height + HANDLES_BELOW];
-  const covers = (top: number): number => Math.max(0, Math.min(top + bubble.height, to) - Math.max(top, from));
-  if (covers(bubble.top) === 0) return null;
-  const [high, low] = [ceiling + HINT_HEIGHT, floor - bubble.height];
-  return covers(low) <= covers(high) ? low : high;
-}
 
 /** "shake to close": about this wide and high. */
 export const HINT_WIDTH = 92;

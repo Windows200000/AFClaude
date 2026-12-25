@@ -1407,14 +1407,28 @@ h3 {
   }
 }
 
-/* a held finger explains (D-458): it must not select the words or open the browser's own menu. Messages
-   are in no tooltip, so they can still be selected. */
+/* A finger on a button explains by holding (D-458): nothing is selected, no menu comes. Anywhere else a plain
+   hold selects as usual and tap-then-hold explains; from that second touch on nothing can be selected. */
 @media (pointer: coarse) {
-  .tooltip:not(.field-box) {
+  .tip-button,
+  button.tooltip,
+  a.tooltip {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
   }
+}
+
+:root[data-taphold] *:not(textarea) {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+/* a double tap is the start of tap-then-hold, not a zoom */
+.tooltip,
+.tooltip--content {
+  touch-action: manipulation;
 }
 
 /* wider than the others: a shorter bubble finds room more easily. 32px: a narrow window's scrollbar counts in
@@ -2915,4 +2929,23 @@ select {
 @keyframes guide-ripple {
   from { opacity: 0.8; transform: scale(1); }
   to { opacity: 0; transform: scale(1.18, 1.4); }
+}
+
+/* a disabled button swallows the finger: what is around it takes it, and explains */
+@media (pointer: coarse) {
+  button:disabled {
+    pointer-events: none;
+  }
+}
+
+/* the "?" of a page without the top bar */
+.bare,
+.filetest {
+  position: relative;
+}
+
+.bare-help {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
 }

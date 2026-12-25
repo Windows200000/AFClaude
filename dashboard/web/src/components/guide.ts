@@ -11,7 +11,7 @@ export const WORDS = { first: "Wow, so helpful!", second: "Interesting..." } as 
 
 /** What the caption asks for; `touch`: a finger, else a mouse. */
 export function caption(step: Step, touch: boolean): string {
-  if (step === "first") return touch ? "Hold your finger here" : "Hold your mouse still here";
+  if (step === "first") return touch ? "Tap, then hold" : "Hold your mouse still here";
   if (step === "second") return "Now slowly slide to here";
   return step === "shake" ? "Shake to pop it" : "";
 }
@@ -51,6 +51,8 @@ interface Run {
   readonly from: HTMLElement;
   readonly caption: HTMLElement;
   readonly ring: HTMLElement;
+  /** Shows a finger how: it taps, comes down again and stays. */
+  finger: HTMLElement | null;
   readonly stop: AbortController;
   shownFor: Step | null;
 }
@@ -93,6 +95,7 @@ export function endGuide(): void {
   run.stop.abort();
   run.caption.remove();
   run.ring.remove();
+  run.finger?.remove();
   run = null;
 }
 
@@ -115,7 +118,25 @@ function flow(from: Element, to: Element): void {
   { duration: 420, easing: "cubic-bezier(0.4, 0, 0.3, 1)" }).onfinish = () => drop.remove();
 }
 
-/** Puts ring and caption where the current step is. */
+/** The gesture, over and over: a drop touches the element quickly, lifts, comes down again and stays. */
+function tapping(target: Element, delay: number): HTMLElement | null {
+  if (motionLevel() === "off" || typeof document.body.animate !== "function") return null;
+  const drop = document.createElement("div");
+  drop.className = "guide-drop";
+  drop.setAttribute("aria-hidden", "true");
+  drop.style.background = paintOf(target).color;
+  document.body.append(drop);
+  const up = { transform: "translateY(-22px) scale(1.3)", opacity: 0.5 };
+  const touch = { transform: "translateY(0) scale(1.35, 0.7)", opacity: 1 };
+  const stays = (scale: number): Keyframe => ({ transform: `translateY(0) scale(${scale})`, opacity: 1 });
+  drop.animate([{ ...up, offset: 0 }, { ...touch, offset: 0.12 }, { ...up, offset: 0.22 }, { ...touch, offset: 0.32 },
+    { ...stays(1), offset: 0.45 }, { ...stays(1.25), offset: 0.6 }, { ...stays(1), offset: 0.75 },
+    { ...stays(1.25), offset: 0.88 }, { ...up, offset: 1 }],
+  { duration: 2000, delay, iterations: Infinity, fill: "backwards" });
+  return drop;
+}
+
+/** Ring and caption where the current step is. */
 function show(): void {
   const state = run;
   if (state === null || state.shownFor === state.steps.step) return;
@@ -128,6 +149,8 @@ function show(): void {
   state.ring.hidden = state.steps.step === "shake";
   state.caption.textContent = caption(state.steps.step, state.touch);
   settle(state, target);
+  state.finger?.remove();
+  state.finger = state.touch && state.steps.step === "first" ? tapping(target, before === null ? 420 : 0) : null;
   if (before === null) flow(state.from, target);
   else if (before === "first" && state.steps.step === "second") flow(state.first, target);
 }
@@ -135,6 +158,10 @@ function show(): void {
 /** Ring and caption where their element is now. */
 function settle(state: Run, target: Element): void {
   const box = target.getBoundingClientRect();
+  if (state.finger !== null) {
+    const [x, y] = centre(box);
+    state.finger.style.translate = `${x}px ${y}px`;
+  }
   Object.assign(state.ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`,
     height: `${box.height + 8}px` });
   // under the element, past the finger: what opens stands above
@@ -158,6 +185,7 @@ function pick(): readonly [HTMLElement, HTMLElement] | null {
   const fixed = nav !== null && getComputedStyle(nav).position === "fixed";
   const floor = fixed ? nav.getBoundingClientRect().top : window.innerHeight;
   const all = [...document.querySelectorAll<HTMLElement>(".tooltip[data-stop]")]
+    .filter((element) => element.querySelector("button, a, textarea, input") === null)
     .filter((element) => element.closest(".topbar, .nav") === null)
     .map((element) => ({ element, box: element.getBoundingClientRect() }))
     .filter(({ box }) => box.width >= 24 && box.height >= 16 && box.height <= 140);
@@ -165,7 +193,13 @@ function pick(): readonly [HTMLElement, HTMLElement] | null {
   const seen = all.filter(({ box }) => box.top >= ceiling + ROOM && box.bottom <= floor - 120);
   const low = all.filter(({ box }) => box.top + window.scrollY >= ceiling + ROOM);
   const [list, first] = seen.length >= 2 ? [seen, seen[0]] : [low, low[0]];
-  if (first === undefined || list.length < 2) return null;
+  // a page with little on it: its parts explain themselves too
+  if (first === undefined || list.length < 2) {
+    const parts = [...document.querySelectorAll<HTMLElement>(".topbar, main, .auth, form, section")];
+    const one = first?.element ?? parts[parts.length - 1];
+    const other = parts.find((part) => part !== one && !part.contains(one ?? null));
+    return one === undefined || other === undefined ? null : [one, other];
+  }
   const [x, y] = centre(first.box);
   const near = list.slice(1).map((other) => ({ other,
     far: Math.hypot(centre(other.box)[0] - x, centre(other.box)[1] - y) })).sort((a, b) => a.far - b.far);
@@ -200,7 +234,7 @@ export function startGuide(from: HTMLElement, keyboard: boolean): void {
     line.style.right = "8px";
   }
   const [first, second] = pair ?? [from, from];
-  run = { steps: new Guide(), touch, first, second, from, caption: line, ring, stop, shownFor: pair ? null : "done" };
+  run = { steps: new Guide(), touch, first, second, from, caption: line, ring, finger: null, stop, shownFor: pair ? null : "done" };
   const options = { capture: true, signal: stop.signal };
   document.addEventListener("click", (event) => {
     const target = event.target as Node;

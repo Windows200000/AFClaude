@@ -153,9 +153,6 @@ function screenOf(): { width: number; ceiling: number; floor: number } {
     floor: (fixed > window.innerHeight / 2 ? fixed : window.innerHeight) - 8 };
 }
 
-/** Selected text: the phone shows its own glass and menu there. */
-const selecting = (): boolean => (window.getSelection?.()?.toString() ?? "") !== "";
-
 /** One frame. Whether anything is still moving. */
 function draw(state: Drop, time: number): boolean {
   const seconds = state.last === 0 ? 0.016 : (time - state.last) / 1000;
@@ -177,7 +174,7 @@ function draw(state: Drop, time: number): boolean {
     bubble.style.transform = shape;
     if (state.lens !== null) {
       const { glass, shown: { world, left, top } } = state.lens;
-      glass.style.visibility = selecting() ? "hidden" : "";
+      glass.style.visibility = "";
       const { width } = stack.lens;
       glass.style.width = `${width}px`;
       // whole pixels, so that the words in it are as sharp as on the page
