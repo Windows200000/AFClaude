@@ -3539,3 +3539,85 @@ button.pill::before {
 .kw--ok { --kw: var(--status-ok); }
 .kw--warn { --kw: var(--status-warn); }
 .kw--info { --kw: var(--status-info); }
+
+/* a bubble with marked words: as wide from the start, so that no word moves when an explanation opens under or
+   over it, and reachable by the pointer across the gap to what it explains (keywords.ts; a mouse's only,
+   a finger's next tap must reach the thing itself) */
+.tooltip-bubble:has(.kw) {
+  width: min(260px, calc(100vw - 32px));
+  pointer-events: auto;
+}
+
+.tooltip-bubble[data-by="mouse"]:has(.kw)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 28px;
+}
+
+.tooltip[data-tip-side="below"] > .tooltip-bubble[data-by="mouse"]:has(.kw)::after {
+  top: auto;
+  bottom: 100%;
+}
+
+/* let go of, it stays to be tapped */
+.tooltip-bubble[data-held][data-stays] {
+  pointer-events: auto !important;
+}
+
+.tooltip-bubble[data-stays]::before {
+  content: "tap elsewhere to close" / "";
+}
+
+.kw {
+  cursor: help;
+}
+
+.kw[data-on] {
+  background: var(--kw);
+  color: var(--bg);
+}
+
+.kw-more {
+  display: block;
+  margin: 0.45rem 0;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: var(--bg);
+  white-space: normal;
+}
+
+.kw-more > strong {
+  display: block;
+  color: var(--kw, var(--fg));
+}
+
+.kw-more > span {
+  display: block;
+}
+
+.kw-purpose {
+  font-weight: 650;
+}
+
+.kw-more .kw {
+  background: color-mix(in srgb, var(--fg) 10%, var(--bg));
+}
+
+.kw-more .kw[data-on] {
+  background: var(--kw);
+}
+
+/* the word's colour pours into its explanation; the words themselves never move or stretch */
+:root:not([data-motion="off"]) .kw-more {
+  animation: kw-pour var(--m-soft) ease-out;
+}
+
+@keyframes kw-pour {
+  from {
+    background: color-mix(in srgb, var(--kw, var(--fg)) 45%, var(--bg));
+    opacity: 0.3;
+  }
+}

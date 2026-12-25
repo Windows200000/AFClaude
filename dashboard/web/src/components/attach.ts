@@ -4,7 +4,7 @@
 // for at the moment of use. Nothing is uploaded here; a field hands the chosen files to its onSend.
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { note, tip } from "../views/explain.ts";
+import { note } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
 import { flowOpen, flowShut } from "./menuFlow.ts";
 import { canRecord, micReport } from "./microphone.ts";
@@ -15,8 +15,8 @@ import { Tooltip } from "./tooltip.ts";
 export interface Source {
   readonly id: "photos" | "videos" | "photo" | "video" | "record" | "sound" | "files";
   readonly label: string;
+  /** What it is for. */
   readonly tip: string;
-  readonly verbose: string;
   readonly accept?: string;
   readonly capture?: "environment";
   readonly multiple?: boolean;
@@ -26,23 +26,23 @@ export interface Source {
 
 /** Sound by file or by the phone's recorder, for where the page can't record. No entry of its own, and never
  * with `capture`: that opened nothing in one browser. */
-export const SOUND: Source = { id: "sound", label: "Choose a sound", tip: "A sound file.",
-  verbose: "Opens your files, on some phones also their recorder.", accept: "audio/*", multiple: true };
+export const SOUND: Source = { id: "sound", label: "Choose a sound", 
+  tip: "Picks a sound file; some phones offer their recorder there too.", accept: "audio/*", multiple: true };
 
-const FILES: Source = { id: "files", label: "Files", multiple: true, tip: "Any file.",
-  verbose: "Opens the file manager, including cloud drives set up on the device." };
+const FILES: Source = { id: "files", label: "Files", multiple: true, 
+  tip: "Any file at all: opens the file manager, cloud drives on your device included." };
 
 export const SOURCES: readonly Source[] = [
   { id: "photos", label: "Photos", accept: "image/*", multiple: true, touchOnly: true,
-    tip: "Pictures you already have.", verbose: "Opens the gallery or a photo picker. Several can be chosen." },
+    tip: "Pictures you already have, several at once if you like." },
   { id: "videos", label: "Videos", accept: "video/*", multiple: true, touchOnly: true,
-    tip: "Videos you already have.", verbose: "Opens the gallery or a video picker. Several can be chosen." },
+    tip: "Videos you already have, several at once if you like." },
   { id: "photo", label: "Take a photo", accept: "image/*", capture: "environment", touchOnly: true,
-    tip: "Opens the camera.", verbose: "Takes a new picture with the camera on the back and adds it." },
+    tip: "Shows it instead of describing it: opens the camera and adds the new picture." },
   { id: "video", label: "Record a video", accept: "video/*", capture: "environment", touchOnly: true,
-    tip: "Opens the video camera.", verbose: "Records a new video with the camera on the back and adds it." },
-  { id: "record", label: "Record sound", tip: "Records with the microphone, here.",
-    verbose: "Records in this page; the browser asks for the microphone first. The recording is added like a file." },
+    tip: "Shows it in motion: opens the video camera and adds what you record." },
+  { id: "record", label: "Record sound", 
+    tip: "Say it instead of typing: records here and adds it like a file. The browser asks for the microphone first." },
   FILES,
 ];
 
@@ -303,8 +303,7 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
     },
   }, [
     h(Tooltip, {
-      short: "Add files",
-      verbose: "Add pictures, videos, sound or other files to this message.",
+      text: "Shows AFClaude what you mean: add pictures, videos, sound or other files to this message.",
       control: true,
       children: h("button", {
         type: "button",
@@ -320,11 +319,10 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
     }),
     open
       ? h("ul", { id, className: "attach-menu", popover: "manual" }, [
-        !onceMore ? null : note("li", tip("The first way did not open.", "The next tap uses the plain one."),
+        !onceMore ? null : note("li", "The first way did not open, so the next tap uses the plain one.",
           { className: "attach-hint", role: "status" }, "Tap Files once more."),
         ...sources.map((source) => h("li", { key: source.id }, h(Tooltip, {
-          short: source.tip,
-          verbose: source.verbose,
+          text: source.tip,
           control: true,
           children: h("button", {
             type: "button",
@@ -377,14 +375,13 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
       onDiscard: () => setRecording(null),
     })
     : notice === null ? null : h("div", { className: `attach-notice attach-notice--${notice.tone}`, role: "status" }, [
-      note("p", tip("What became of your last try.", "It stays until you dismiss it or try again."),
+      note("p", "What became of your last try; it stays until you dismiss it or try again.",
         { className: "attach-said" }, notice.text),
-      ...notice.ways.map((way) => h(Tooltip, { key: way, control: true, short: WAYS[way].tip,
-        verbose: "Another way to add something.",
+      ...notice.ways.map((way) => h(Tooltip, { key: way, control: true, text: `Another way: ${WAYS[way].tip}`,
         children: h("button", { type: "button", className: "button attach-way",
           onClick: () => run(way === "again" ? notice.of : way === "files" ? FILES : SOUND) },
         WAYS[way].label) })),
-      h(Tooltip, { control: true, short: "Puts this away.", verbose: "Nothing else changes.",
+      h(Tooltip, { control: true, text: "Puts this away. Nothing else changes.",
         children: h("button", { type: "button", className: "chosen-remove", "aria-label": "Dismiss",
           onClick: () => setNotice(null) }, "✕") }),
     ]);
@@ -457,15 +454,13 @@ function Thumbnail(props: { readonly file: File }) {
 export function Chosen(props: { readonly files: readonly File[]; readonly onRemove: (file: File) => void }) {
   if (props.files.length === 0) return null;
   return h("div", { className: "chosen" }, [
-    h("ul", null, props.files.map((file) => note("li", tip("A file that goes with your message.",
-      `${file.name}, ${formatSize(file.size)}.`), { key: fileId(file) }, [
+    h("ul", null, props.files.map((file) => note("li", `Goes with your message: ${file.name}, ${formatSize(file.size)}.`, { key: fileId(file) }, [
       file.type.startsWith("image/") ? h(Thumbnail, { file }) : null,
       h("span", { className: "chosen-name" }, shortName(file.name)),
       h("span", { className: "age" }, formatSize(file.size)),
       file.type.startsWith("audio/") ? h(Listen, { file }) : null,
       h(Tooltip, {
-        short: "Take this file off.",
-        verbose: "It is not sent with the message. The file itself stays on your device.",
+        text: "Takes this file off the message. The file itself stays on your device.",
         control: true,
         children: h("button", {
           type: "button",
@@ -475,7 +470,7 @@ export function Chosen(props: { readonly files: readonly File[]; readonly onRemo
         }, "✕"),
       }),
     ]))),
-    note("p", tip("This preview uploads nothing.", "Your files stay on your device; a message only shows their names."),
+    note("p", "This preview uploads nothing: your files stay on your device, a message only shows their names.",
       { className: "chosen-note" }, "Preview: files are not sent yet."),
   ]);
 }
