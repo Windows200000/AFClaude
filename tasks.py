@@ -133,6 +133,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            --words quote (--from when several do; the date and source come
                                            from that message), confirms only against one that names the id,
                                            and may not change the owner's entries (D-104)
+    tasks.py decision move --project NAME|none ID...|--from-file FILE [--dry-run] [--reason R]
+                                          move decisions to a project, all or nothing (audited)
     tasks.py decision edit|expire|delete|confirm ID ...   overwrite fields (not the words or summary of an
                                            owner's entry), remove an expired one-off or one that no longer
                                            applies (audited with the old text), the owner's confirmation of a
@@ -196,6 +198,7 @@ import actions  # noqa: E402  (every write: validation, one transaction, audit r
 import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
 import host as host_mod  # noqa: E402  (register-host is refused in the container)
+import permissions  # noqa: E402  (FOR_ALL; decision move --dry-run's verdict)
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
 import pictures  # noqa: E402  (D-428: --image files)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
@@ -926,6 +929,66 @@ def decision_out(d):
         print(f"- (keywords in the DB: {', '.join(d['effective_keywords'])})")
 
 
+def decision_move_ids(args, target):
+    """The ids to move: the ones named, or the rows of --from-file (tab-separated: id, target, ...) whose target
+    is `target` (a project's name, None: for-all or none). -> (ids, {other target: rows skipped})."""
+    if bool(args.ids) == bool(args.from_file):
+        raise ValueError("name the decision ids or --from-file FILE, one of the two")
+    if args.ids:
+        return args.ids, {}
+    wanted = {target.casefold()} if target is not None else {"for-all", permissions.FOR_ALL}
+    ids, skipped = [], {}
+    with open(args.from_file, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            cells = [c.strip() for c in line.rstrip("\n").split("\t")]
+            if not any(cells) or (n == 1 and cells[0] == "id"):
+                continue
+            if len(cells) < 2 or not cells[0] or not cells[1]:
+                raise ValueError(f"{args.from_file} line {n}: expected id<tab>target")
+            if cells[1].casefold() in wanted:
+                ids.append(cells[0])
+            else:
+                skipped[cells[1]] = skipped.get(cells[1], 0) + 1
+    if not ids:
+        raise ValueError(f"nothing to move: no row of {args.from_file} has the target {target or 'for-all'}"
+                         f" ({sum(skipped.values())} rows have another one)")
+    return ids, skipped
+
+
+def decision_move(conn, args):
+    """decision move: the audited action, or with --dry-run its plan and the matrix's verdict (no write)."""
+    target = None
+    if args.project != permissions.FOR_ALL:
+        p = store.get_project(conn, args.project, nearest=False)
+        if p is None:
+            raise store.NotFound(f"no project {args.project!r}")
+        target = p["name"]
+    ids, skipped = decision_move_ids(args, target)
+    params = {"ids": ids, "project": target, "reason": args.reason}
+    if args.dry_run:
+        plan = actions.plan_decision_move(conn, ids, target)
+        w = who(conn)
+        verdict = permissions.check(conn, "decision.move", params, w.actor, w.session)
+        r = {"project": target, "moved": [d["id"] for d in plan["move"]], "already": plan["already"],
+             "dry_run": True, "permission": verdict.outcome}
+    else:
+        r = act(conn, "decision.move", **params)
+    r = dict(r, skipped=skipped)
+    if args.json:
+        return dump(r)
+    where = f"project {target}" if target else "for all projects"
+    print(f"{'would move' if args.dry_run else 'moved'} {len(r['moved'])} to {where}; "
+          f"{len(r['already'])} already there")
+    if r["moved"]:
+        print(" ".join(r["moved"]))
+    if skipped:
+        print(f"skipped {sum(skipped.values())} rows of the file, their target is another one: "
+              + ", ".join(f"{k} {n}" for k, n in sorted(skipped.items())))
+    if args.dry_run:
+        print(f"dry run, nothing written; permission for this caller: {r['permission']}")
+    return None
+
+
 def decision_write(conn, args):
     """decision add|edit|expire|delete|confirm|link|topics: one audited action each."""
     dc = args.decision_cmd
@@ -962,6 +1025,8 @@ def decision_write(conn, args):
     parts = [f"{r['id']}"] + [f"{k}: {', '.join(v) if isinstance(v, list) else v}"
                               for k, v in r.items() if k in ("state", "topics", "links") and v]
     print(" ".join(parts[:1]) + (" (" + "; ".join(parts[1:]) + ")" if parts[1:] else ""))
+    if r.get("where"):
+        print(f"went to: {r['where']} (change: tasks.py decision move --project NAME|none {r['id']})")
     if r.get("evidence"):
         print(f"recorded against the owner's message {r['evidence']}")
     if r.get("replaced"):
@@ -990,6 +1055,8 @@ def run_decision(conn, args):
             return dump(dict(d, notice=EXPAND_NOTICE))
         decision_out(d)
         return print(EXPAND_NOTICE)
+    if dc == "move":
+        return decision_move(conn, args)
     if dc == "keywords":
         r = act(conn, "decision.keywords", decision=args.id, op=args.op, keywords=args.keywords)
         return dump(r) if args.json else print(f"{r['id']} keywords: {', '.join(r['keywords'])}")
@@ -1918,7 +1985,7 @@ def parser():
                    help="write nothing: print the three files' texts as JSON ({files: {name: {result, text}}}) for "
                         "tools/write_docs.py on the host (the container cannot write the host's repo)")
     p = sub.add_parser("decision", help="the owner's decisions in the DB (D-242): tldr | find | show | keywords | topics | "
-                                      "add | edit | expire | delete | confirm | link | import")
+                                      "add | move | edit | expire | delete | confirm | link | import")
     dcs = p.add_subparsers(dest="decision_cmd", required=True)
     q = dcs.add_parser("tldr", parents=[js], help="one line per current decision: id, title, [state]")
     q.add_argument("--all", action="store_true", help="also the done, superseded and proposed ones")
@@ -1957,7 +2024,15 @@ def parser():
     for f in ("summary", "scope", "source", "interpretation", "date", "status", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--keyword", action="append", help="a keyword (repeat)")
-    q.add_argument("--project", help="a project (default: install-wide)")
+    q.add_argument("--project", help="a project, or none for all projects (default: that of the superseded "
+                                     "entries, else all projects)")
+    q = dcs.add_parser("move", parents=[js], help="move decisions to a project, all or nothing (audited)")
+    q.add_argument("ids", nargs="*", metavar="ID", help="D-NNN or M-NNN")
+    q.add_argument("--project", required=True, help="the target project, or none for all projects")
+    q.add_argument("--from-file", metavar="FILE", help="tab-separated id, target, ...: moves the rows whose "
+                                                       "target is --project (none: for-all)")
+    q.add_argument("--reason", help="kept in the audit rows")
+    q.add_argument("--dry-run", action="store_true", help="check and show, write nothing")
     q = dcs.add_parser("edit", parents=[js], help="overwrite fields of a native decision (audited; \"\" clears)")
     q.add_argument("id")
     for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
