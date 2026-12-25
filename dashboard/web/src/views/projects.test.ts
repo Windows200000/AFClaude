@@ -70,7 +70,7 @@ test("a guest may only look", () => {
   assert.ok(!list.includes("#/queue/new"));
   for (const id of ["garden", "photos", "blog"]) {
     const html = page("guest", id);
-    for (const word of ["<textarea", "Run now", "Change colour", "Rename", "sw-track"]) {
+    for (const word of ["<textarea", "Run now", "Change colour", "Rename", "toned"]) {
       assert.ok(!html.includes(word), `${id}: ${word}`);
     }
   }

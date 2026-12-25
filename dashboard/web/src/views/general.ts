@@ -136,7 +136,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
   const min = setting.min ?? 0;
   const max = setting.max ?? 1_000_000;
   const step = meta.step ?? 1;
-  const choices = (values: readonly string[]) => h("div", { className: "chips", role: "group",
+  const choices = (values: readonly string[]) => h("div", { className: "chips", role: "group", "data-one": true,
     "aria-label": meta.name }, values.map((choice) => {
     const label = meta.labels?.[choice] ?? choice;
     return h(Press, { key: choice, label, on: setting.value === choice, tip: `Chooses “${label}”.`,
@@ -155,7 +155,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
     case "auto|number": {
       const own = setting.value !== AUTO;
       return h("div", { className: "gs-auto" }, [
-        h("div", { className: "chips", role: "group", "aria-label": meta.name }, [
+        h("div", { className: "chips", role: "group", "data-one": true, "aria-label": meta.name }, [
           h(Press, { label: "Automatic", on: !own, tip: "AFClaude works the number out itself, from what it measures.",
             onClick: () => set(AUTO) }),
           h(Press, { label: "My number", on: own, tip: "You give the number, and it stays as you set it.",
