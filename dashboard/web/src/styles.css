@@ -7114,9 +7114,11 @@ button.pl-patch { cursor: pointer; }
 .pl-patch[aria-expanded="true"] .pl-area { outline: 3px solid var(--fg); outline-offset: 2px; }
 
 .pl-share { position: absolute; inset: 0; z-index: -1; border-radius: inherit; overflow: hidden;
-  clip-path: polygon(0 0, 50% 50%, 100% 100%, 0 100%); }
+  /* the front of poured paint, not a cut (D-614); both shapes have the same points, so that one flows into
+     the other */
+  clip-path: polygon(0% 0%, 3.25% 3%, 6.74% 5.76%, 10.4% 8.37%, 14.1% 10.9%, 17.7% 13.5%, 21.2% 16.3%, 24.4% 19.4%, 27.3% 22.7%, 29.8% 26.5%, 32% 30.5%, 34% 34.8%, 35.9% 39.1%, 37.9% 43.4%, 40.1% 47.4%, 42.6% 51.1%, 45.7% 54.3%, 49.4% 56.9%, 54.1% 58.4%, 59.6% 59.1%, 65.6% 59.4%, 70.7% 60.5%, 74.4% 63.1%, 76.9% 66.8%, 79% 71%, 81.4% 74.9%, 83.9% 78.6%, 86.5% 82.2%, 89.1% 85.9%, 91.6% 89.6%, 94.2% 93.3%, 97% 96.7%, 100% 100%, 0% 100%); }
 
-.pl-share--manager { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+.pl-share--manager { clip-path: polygon(0% 0%, 6.25% 0%, 12.5% 0%, 18.8% 0%, 25% 0%, 31.2% 0%, 37.5% 0%, 43.8% 0%, 50% 0%, 56.2% 0%, 62.5% 0%, 68.8% 0%, 75% 0%, 81.2% 0%, 87.5% 0%, 93.8% 0%, 100% 0%, 100% 6.25%, 100% 12.5%, 100% 18.8%, 100% 25%, 100% 31.2%, 100% 37.5%, 100% 43.8%, 100% 50%, 100% 56.2%, 100% 62.5%, 100% 68.8%, 100% 75%, 100% 81.2%, 100% 87.5%, 100% 93.8%, 100% 100%, 0% 100%); }
 
 :root[data-motion="vivid"] .pl-share { transition: clip-path calc(700ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.3, 1); }
 
