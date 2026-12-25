@@ -6,7 +6,7 @@ import { flight, motionLevel, setMotion, tipFlowOut, tipPop, tipRecolor } from "
 import { dropStep, FINGER, LENS, shapeOf, stackAt, stretch, Wobble } from "./drop.ts";
 import { contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
-import { AGAIN_MS, LONG_PRESS_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
+import { AGAIN_MS, IMITATED_MS, LONG_PRESS_MS, PRESS_DELAY_MS, STAY_MS, QUIET_MS, REST_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
   from "./tipControl.ts";
 
 /** Positions this far apart in time; whether any of them burst it, and how much it wobbled at most. */
@@ -36,14 +36,47 @@ test("one swipe, a curve, reading, a neighbour and back, trembling, slowness: li
   for (const [name, points, step, most] of [
     ["one swipe", xs(10, 60, 120, 180, 240, 300, 360), 30, 0],
     ["a curve", curve, 30, 0.2],
-    ["the eyes' way back to the next line", xs(20, 120, 260, 360, 200, 20, 90, 180), 60, 1.2],
+    ["the eyes' way back to the next line", xs(20, 110, 200, 290, 360, 190, 20, 90, 180, 270, 360, 190, 20), 220, 1.2],
     ["an unsteady hand", xs(100, 112, 101, 113, 100, 114, 102, 112, 100), 40, 0.5],
-    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 250, 1.42],
+    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 700, 1],
   ] as const) {
     const found = moved(points, step);
     assert.equal(found.burst, false, name);
     assert.ok(found.most <= most, `${name}: ${found.most}`);
   }
+});
+
+/** A shake as a finger makes it: there and back `turns` times a second over `wide` pixels, a flat oval
+ * rather than a line, unsteady by a pixel or two, sampled 120 times a second. Turns back before it burst. */
+function turnsToBurst(wide: number, turns: number, angle = 0, oval = 0.2, seconds = 3): number | null {
+  const wobble = new Wobble();
+  for (let time = 0; time < seconds * 1000; time += 1000 / 120) {
+    const phase = Math.PI * turns * time / 1000;
+    const along = -wide / 2 * Math.cos(phase) + 1.5 * Math.sin(time / 7);
+    const across = oval * wide / 2 * Math.sin(phase) + 1.5 * Math.cos(time / 11);
+    if (wobble.add(200 + along * Math.cos(angle) - across * Math.sin(angle),
+      400 + along * Math.sin(angle) + across * Math.cos(angle), time)) return Math.floor(time * turns / 1000);
+  }
+  return null;
+}
+
+test("shakes of 40, 150 and 380 px at 3 to 6 turns a second burst it after two or three turns", () => {
+  for (const wide of [40, 150, 380]) {
+    for (const turns of [3, 4, 5, 6]) {
+      for (const angle of [0, Math.PI / 2, 0.7]) {
+        const found = turnsToBurst(wide, turns, angle);
+        assert.ok(found !== null && found <= 3, `${wide} px, ${turns}/s, ${angle}: ${found}`);
+      }
+    }
+  }
+});
+
+test("slow to and fro of any width, round and round, and a small fidget never burst it", () => {
+  for (const wide of [40, 150, 380]) {
+    assert.equal(turnsToBurst(wide, 1.5, 0, 0.2, 8), null, `slow, ${wide} px`);
+    for (const turns of [1, 3, 5]) assert.equal(turnsToBurst(wide, turns, 0, 1, 6), null, `round, ${wide} ${turns}`);
+  }
+  for (const turns of [3, 6, 9]) assert.equal(turnsToBurst(12, turns), null, `fidget ${turns}`);
 });
 
 test("the drop lags, overshoots once and rests; it stretches along its way and keeps its volume", () => {
@@ -90,7 +123,7 @@ function setup(t: TestContext) {
   const make = (name: string, kind: { control?: boolean; content?: boolean; focusable?: boolean } = {}): void => {
     const tip: TipHandle = {
       control: kind.control === true, content: kind.content === true, focusable: kind.focusable === true,
-      contains: (node) => node === name,
+      contains: (node) => tips.get(node) === tip,
       inBubble: (node) => node === `${name}:bubble`,
       show: (by) => { log.push(`show ${name} ${by}`); },
       hide: (why) => { log.push(`hide ${name} ${why}`); },
@@ -114,6 +147,8 @@ function setup(t: TestContext) {
     tick: (ms: number) => t.mock.timers.tick(ms),
     select: (value: boolean) => { selected = value; },
     guarded: () => guarded,
+    alias: (node: unknown, name: string) => { tips.set(node, tips.get(name)!); },
+    tip: (name: string) => tips.get(name)!,
     /** A tap, then the finger down again and staying. */
     tapHold: (target: unknown, x = 0, y = 0) => {
       controller.pointerDown(at(target, x, y));
@@ -132,9 +167,9 @@ function setup(t: TestContext) {
 }
 
 /** A click, and whether it was taken away. */
-function click(controller: TipController, target: unknown, hover = false, verbose = false): boolean {
+function click(controller: TipController, target: unknown, hover = false): boolean {
   let stopped = false;
-  controller.click({ target, preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, hover, verbose);
+  controller.click({ target, preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, hover);
   return stopped;
 }
 
@@ -143,8 +178,7 @@ test("a held finger slides from one thing to the next, pops on letting go and pr
   s.make("a", { control: true });
   s.make("b", { content: true });
   s.under.set(1, "b").set(2, null);
-  s.controller.pointerDown(s.at("a", 10, 10));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a", 10, 10);
   assert.equal(s.controller.owns, true, "the page does not scroll now");
   s.controller.pointerMove(s.at("a", 130, 10));
   s.controller.pointerMove(s.at("a", 230, 10));
@@ -169,7 +203,9 @@ test("a finger that moves before the long press scrolls as usual", (t) => {
   const s = setup(t);
   s.make("a", { control: true });
   s.controller.pointerDown(s.at("a", 10, 10));
-  s.tick(LONG_PRESS_MS / 2);
+  s.controller.pointerUp(s.at("a", 10, 10));
+  s.controller.pointerDown(s.at("a", 10, 10));
+  s.tick(STAY_MS / 2);
   s.controller.pointerMove(s.at("a", 10, 40));
   s.tick(LONG_PRESS_MS);
   assert.equal(s.controller.owns, false);
@@ -181,15 +217,14 @@ test("shaking pops it, under a finger and under a mouse, and it stays away for a
   const s = setup(t);
   s.make("a", { control: true });
   s.make("b", { control: true });
-  s.controller.pointerDown(s.at("a"));
-  s.tick(LONG_PRESS_MS);
+  s.tapHold("a");
   s.shake((x) => s.at("a", x));
   assert.deepEqual(s.log, ["show a touch", "hide a burst"]);
   s.controller.pointerUp(s.at("a"));
   assert.equal(click(s.controller, "a"), true, "still no press");
 
   s.log.length = 0;
-  s.tick(QUIET_MS);
+  s.tick(IMITATED_MS);
   s.controller.pointerOver(s.mouse("b"));
   s.shake((x) => s.mouse("b", x));
   assert.deepEqual(s.log, ["show b mouse", "hide b burst"]);
@@ -348,7 +383,7 @@ test("a tooltip's words and hint read at 4.5:1 whatever the thing's colour", () 
 });
 
 test("with animations off or reduced motion a tooltip only appears and goes", (t) => {
-  t.after(() => setMotion("on"));
+  t.after(() => setMotion("vivid"));
   let animated = 0;
   const bubble = { animate: () => { animated += 1; return {}; } } as unknown as HTMLElement;
   const box = { left: 0, top: 0, width: 100, height: 40 };
@@ -361,4 +396,202 @@ test("with animations off or reduced motion a tooltip only appears and goes", (t
   assert.equal(animated, 0);
   // a thrown drop flies out and falls
   assert.deepEqual(flight(0, 0, 0, 40, 1).map(Math.round), [40, 46]);
+});
+
+/** A button on the page: `presses` counts what it did. */
+function button(s: ReturnType<typeof setup>, name: string) {
+  s.make(name, { control: true });
+  const node = { presses: 0, localName: "button", closest: (selector: string) => selector.startsWith("button") ? node : null,
+    setAttribute: () => {}, removeAttribute: () => {}, click: () => {
+      if (!tapped(true)) node.presses += 1;
+    } };
+  s.alias(node, name);
+  const tapped = (replay = false): boolean => {
+    let stopped = false;
+    s.controller.click({ target: node, pointerType: replay ? "" : "touch",
+      preventDefault: () => { stopped = true; }, stopPropagation: () => {} }, false);
+    return stopped;
+  };
+  const x = name === "two" ? 300 : 0;
+  const tap = (): void => {
+    s.controller.pointerDown(s.at(node, x));
+    s.controller.pointerUp(s.at(node, x));
+    if (!tapped()) node.presses += 1;
+  };
+  return { node, tap };
+}
+
+test("a finger's press runs a moment after lifting, once; coming back to hold drops it and explains", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const two = button(s, "two");
+  one.tap();
+  assert.equal(one.node.presses, 0);
+  assert.equal(s.guarded(), false, "nothing stays protected after it");
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(one.node.presses, 1);
+
+  s.tick(AGAIN_MS);
+  one.tap();
+  s.tick(100);
+  s.controller.pointerDown(s.at(one.node));
+  assert.equal(s.guarded(), true);
+  s.tick(STAY_MS);
+  assert.equal(s.log.at(-1), "show one touch");
+  s.controller.pointerUp(s.at(one.node));
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 1, "not pressed");
+
+  s.tick(AGAIN_MS);
+  one.tap();
+  s.tick(50);
+  two.tap();
+  s.tick(PRESS_DELAY_MS);
+  assert.deepEqual([one.node.presses, two.node.presses], [2, 1], "two buttons, both");
+  one.tap();
+  s.tick(50);
+  s.controller.pointerDown(s.at(one.node));
+  s.controller.pointerUp(s.at(one.node));
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(one.node.presses, 3, "a second short tap presses once");
+});
+
+test("a plain hold on a button or a box is the browser's: no tooltip, nothing kept from it", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const field = box(s);
+  for (const target of [one.node, field]) {
+    let stopped = false;
+    s.controller.pointerDown(s.at(target));
+    assert.equal(s.controller.again, false);
+    s.tick(LONG_PRESS_MS * 2);
+    s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+    s.controller.pointerCancel();
+    s.controller.touchCancel();
+    assert.deepEqual([s.log, stopped, s.guarded(), s.controller.owns, s.controller.hush], [[], false, false, false, false]);
+    s.tick(1000);
+  }
+});
+
+test("what is gone while held closes quietly", (t) => {
+  const s = setup(t);
+  s.make("a", { content: true });
+  s.tapHold("a");
+  s.controller.forget(s.tip("a"));
+  assert.equal(s.log.at(-1), "hide a plain");
+  assert.equal(s.controller.current, null);
+});
+
+function box(s: ReturnType<typeof setup>) {
+  s.make("box", { content: true });
+  const field = { focused: 0, writing: false, localName: "textarea", value: "",
+    closest: (selector: string) => selector.startsWith("textarea") ? field : null,
+    matches: () => field.writing, focus: () => { field.focused += 1; } };
+  s.alias(field, "box");
+  return field;
+}
+
+test("a tap on a text box writes in it a moment later; tap-hold explains it without focusing", (t) => {
+  const s = setup(t);
+  const field = box(s);
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  assert.equal(s.controller.hush, true, "the browser does not focus it itself");
+  assert.equal(field.focused, 0);
+  s.tick(PRESS_DELAY_MS);
+  assert.equal(field.focused, 1);
+
+  s.tick(1000);
+  s.log.length = 0;
+  s.tapHold(field);
+  assert.deepEqual(s.log, ["show box touch"]);
+  s.controller.pointerUp(s.at(field));
+  s.tick(1000);
+  assert.equal(field.focused, 1);
+
+  // two quick taps: written in at once
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  s.tick(50);
+  s.controller.pointerDown(s.at(field));
+  s.controller.pointerUp(s.at(field));
+  assert.equal(field.focused, 2);
+});
+
+test("a box being written in is left to the browser", (t) => {
+  const s = setup(t);
+  const field = box(s);
+  field.writing = true;
+  let stopped = false;
+  s.controller.pointerDown(s.at(field));
+  s.tick(LONG_PRESS_MS);
+  s.controller.contextMenu({ preventDefault: () => { stopped = true; }, stopPropagation: () => {} });
+  assert.deepEqual([s.log, stopped, s.guarded(), s.controller.hush], [[], false, false, false]);
+});
+
+test("Chromium's order for tap, then hold on a button: the tooltip stays, nothing is selected or pressed", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  let stopped = 0;
+  const event = { preventDefault: () => { stopped += 1; }, stopPropagation: () => {} };
+  // pointerdown, touchstart, pointerup, touchend, then the imitated mouse events and the click
+  one.tap();
+  s.controller.pointerOver(s.mouse(one.node));
+  s.controller.pointerDown(s.mouse(one.node));
+  s.controller.pointerUp(s.mouse(one.node));
+  s.tick(120);
+  s.controller.pointerDown(s.at(one.node));
+  // the touchstart listener prevents it
+  assert.equal(s.controller.again, true);
+  s.tick(STAY_MS);
+  assert.deepEqual(s.log, ["show one touch"]);
+  s.tick(200);
+  s.controller.pointerCancel();
+  s.tick(250);
+  s.controller.contextMenu(event);
+  s.controller.touchMove(2, 1);
+  assert.deepEqual([s.log, stopped, s.controller.owns], [["show one touch"], 1, true]);
+  s.controller.touchCancel();
+  assert.deepEqual(s.log, ["show one touch"], "no split second");
+  s.tick(1000);
+  assert.equal(one.node.presses, 0);
+});
+
+test("two quick taps press once, though the browser is kept from the second", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  one.tap();
+  s.tick(60);
+  s.controller.pointerDown(s.at(one.node));
+  s.tick(STAY_MS / 2);
+  s.controller.pointerUp(s.at(one.node));
+  assert.equal(one.node.presses, 1);
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 1);
+});
+
+test("tap-hold holds through the browser's imitated mouse events and a redraw of what was tapped", (t) => {
+  const s = setup(t);
+  const one = button(s, "one");
+  const two = button(s, "two");
+  one.tap();
+  s.controller.pointerOver(s.mouse(one.node));
+  s.controller.pointerMove(s.mouse(one.node));
+  s.controller.pointerDown(s.mouse(one.node));
+  s.controller.pointerUp(s.mouse(one.node));
+  s.tick(100);
+  // drawn anew: another element at the same place
+  s.controller.pointerDown(s.at(two.node));
+  s.tick(STAY_MS);
+  assert.deepEqual(s.log, ["show two touch"]);
+  s.tick(PRESS_DELAY_MS * 2);
+  assert.equal(one.node.presses, 0);
+});
+
+test("the keyboard coming or going closes what is up", (t) => {
+  const s = setup(t);
+  s.make("a", { content: true });
+  s.tapHold("a");
+  s.controller.resized();
+  assert.equal(s.log.at(-1), "hide a plain");
 });

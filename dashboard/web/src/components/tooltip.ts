@@ -201,6 +201,7 @@ function controllerOf(page: Document): TipController {
     allows: (handle) => guideAllows(elements.get(handle)!),
     keeps: (handle) => guideKeeps(elements.get(handle)!),
     now: () => Date.now(),
+    focusesItself: typeof window !== "undefined" && "GestureEvent" in window,
   });
   controllers.set(page, controller);
   const listen = <E extends Event>(type: string, run: (event: E) => void, passive = true): void =>
@@ -209,26 +210,35 @@ function controllerOf(page: Document): TipController {
   listen<PointerEvent>("pointerout", (event) => {
     if (event.pointerType === "mouse" && event.relatedTarget === null) controller.pointerLeft();
   });
-  listen<PointerEvent>("pointermove", (event) => controller.pointerMove(event));
+  listen<PointerEvent>("pointermove", (event) => controller.pointerMove({
+    target: event.target, pointerType: event.pointerType, clientX: event.clientX, clientY: event.clientY,
+    // the places in between, on the clock the controller reads
+    passed: event.getCoalescedEvents?.().map((one) => ({ x: one.clientX, y: one.clientY,
+      time: Date.now() + one.timeStamp - event.timeStamp })),
+  }));
   listen<PointerEvent>("pointerdown", (event) => controller.pointerDown(event));
   listen<PointerEvent>("pointerup", (event) => controller.pointerUp(event));
   listen("pointercancel", () => controller.pointerCancel());
-  // the browser took the whole touch over: the explanation goes quietly
-  listen("touchcancel", () => controller.lift("plain"));
+  listen("touchcancel", () => controller.touchCancel());
+  if (typeof window !== "undefined") window.visualViewport?.addEventListener("resize", () => controller.resized());
   listen<TouchEvent>("touchmove", (event) => {
     const touch = event.touches?.[0];
     if (touch !== undefined) controller.touchMove(touch.clientX, touch.clientY);
   });
+  // not passive: from the second touch of a tap and hold on, the browser neither selects nor shows its menu
+  listen("touchstart", (event) => {
+    if (controller.again && event.cancelable) event.preventDefault();
+  }, false);
   // not passive: a held finger that slides on must neither scroll the page nor end in a press
   for (const type of ["touchmove", "touchend"]) {
     listen(type, (event) => {
-      if (controller.owns && event.cancelable) event.preventDefault();
+      if ((type === "touchend" ? controller.hush : controller.owns) && event.cancelable) event.preventDefault();
       if (type === "touchend") controller.lift();
     }, false);
   }
   // the "?" itself is pressed at once, so that a second press ends its guide
   // a press always presses: explanations come by holding, never instead of the button's own action
-  listen<MouseEvent>("click", (event) => controller.click(event, hasHover(), false), false);
+  listen<PointerEvent>("click", (event) => controller.click(event, hasHover()), false);
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
   listen("focusout", (event) => controller.focusOut(event.target));
@@ -240,6 +250,8 @@ function controllerOf(page: Document): TipController {
   // scrolling under a resting mouse; a finger's scroll starts with a press, which closes by itself
   listen("wheel", () => controller.close());
   listen("contextmenu", (event) => controller.contextMenu(event), false);
+  listen("dragstart", (event) => controller.contextMenu(event), false);
+  listen("selectstart", (event) => controller.contextMenu(event), false);
   return controller;
 }
 

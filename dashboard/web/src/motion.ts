@@ -12,10 +12,10 @@ export const MS = {
 } as const;
 const EASE = "cubic-bezier(0.2, 0.8, 0.25, 1)";
 
-/** "calm": no splats and smears. "off": nothing moves. */
-export type MotionSetting = "on" | "calm" | "off";
+/** "vivid": everything. "minimal": short plain slides and fades in the thing's colour. "off": nothing moves. */
+export type MotionSetting = "vivid" | "minimal" | "off";
 
-let setting: MotionSetting = "on";
+let setting: MotionSetting = "vivid";
 
 const reduced = (): boolean => typeof window !== "undefined" && window.matchMedia !== undefined
   && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -184,7 +184,7 @@ const special = new SpecialGate();
 
 /** A splat of paint at a point: a question answered, a step finished. */
 export function splat(x: number, y: number, color: string, size = 1): void {
-  if (motionLevel() !== "on" || !special.take(MS.splat)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.splat)) return;
   const svg = paint(x, y, color, MS.splat);
   svg.style.scale = String(size);
   const { pool, wash, fingers, drops } = splatShapes();
@@ -210,7 +210,7 @@ function splatBy(box: DOMRect, color: string): void {
 
 /** A smear from a point to the right: another project is being looked at. */
 export function smear(x: number, y: number, length: number, color: string): void {
-  if (motionLevel() !== "on" || !special.take(MS.smear)) return;
+  if (motionLevel() !== "vivid" || !special.take(MS.smear)) return;
   const svg = paint(x, y, color, MS.smear);
   for (const streak of smearShapes(length)) {
     const line = svgPart("path", { d: streak.path, fill: "none", stroke: "currentColor", opacity: streak.opacity,
@@ -222,51 +222,6 @@ export function smear(x: number, y: number, length: number, color: string): void
 }
 
 /** The page takes a new project colour as a ring spreading from where it was picked. */
-export function wave(x: number, y: number, color: string): void {
-  if (motionLevel() === "off") return;
-  recolor(MS.wave);
-  const ring = document.createElement("div");
-  ring.className = "motion-wave";
-  ring.style.left = `${x}px`;
-  ring.style.top = `${y}px`;
-  ring.style.setProperty("--wave", color);
-  layer("paint", MS.wave).append(ring);
-  const reach = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y)) / 100;
-  run(ring, [{ transform: "scale(0.2)", opacity: 0.55 }, { transform: `scale(${reach.toFixed(2)})`, opacity: 0 }],
-    { duration: MS.wave, fill: "forwards" });
-}
-
-/** Where the pointer last was pressed or let go, and whether it is still down (a drag). */
-const pointer = { x: 0, y: 0, down: false };
-let waiting: string | null = null;
-let waveTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** A project's colour changed: the wave starts once it has settled, so a drag makes one and not many. */
-export function recolored(color: string): void {
-  if (motionLevel() === "off" || typeof document === "undefined") return;
-  waiting = color;
-  clearTimeout(waveTimer);
-  if (!pointer.down) waveTimer = setTimeout(settledColor, 120);
-}
-
-function settledColor(): void {
-  const color = waiting;
-  waiting = null;
-  if (color === null || pointer.down) return;
-  if (pointer.x === 0 && pointer.y === 0) wave(window.innerWidth / 2, window.innerHeight / 3, color);
-  else wave(pointer.x, pointer.y, color);
-}
-
-function onPointer(event: PointerEvent): void {
-  pointer.x = event.clientX;
-  pointer.y = event.clientY;
-  pointer.down = event.type === "pointerdown";
-  if (!pointer.down && waiting !== null) {
-    clearTimeout(waveTimer);
-    waveTimer = setTimeout(settledColor, 40);
-  }
-}
-
 let recoloring: ReturnType<typeof setTimeout> | undefined;
 
 /** For a moment colours fade into their new values instead of jumping (a new look, a new project colour). */
@@ -401,14 +356,14 @@ function popOne(box: TipBox, color: string, big: boolean, radius: number, into: 
   }
 }
 
-/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "calm" its
+/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "minimal" its
  * skin only shrinks away. */
 export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox | null): void {
   const level = motionLevel();
   if (level === "off" || typeof document === "undefined") return;
   popping?.remove();
   const into = popping = layer("over", MS.pop);
-  if (level === "calm") {
+  if (level === "minimal") {
     run(skinOf(box, color, 10, into), [{ transform: "scale(1)", opacity: 1 },
       { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
     return;
@@ -704,9 +659,6 @@ export function showSmear(): void {
 export function installMotion(): void {
   setMotion(setting);
   options.debounceRendering = (flush) => queueMicrotask(() => animatedFlush(flush, snapshot, play));
-  for (const type of ["pointerdown", "pointerup", "pointercancel"] as const) {
-    document.addEventListener(type, onPointer, true);
-  }
   document.addEventListener("click", onProject, true);
   document.addEventListener("focusin", onProject, true);
 }

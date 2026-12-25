@@ -1,18 +1,36 @@
-// Settings of the projects themselves: for now their colours (D-457), all in one place, so that they can be
-// fitted to each other. Every project is a button in its own colour; the pressed one is edited in the colour
-// picker, the others are what it is compared with, unless hidden.
+// The colours (D-457, D-460), all in one place, so that they can be fitted to each other: the projects' and
+// the ones that carry a meaning. Every one is a button in its own colour; the pressed one is edited in the
+// colour picker, the others are what it is compared with, unless hidden. "Only for me" switches between the
+// shared colours, which only owners change (D-149), and the reader's own.
 import { h } from "preact";
 import { useRef, useState } from "preact/hooks";
-import { STATUS_COLORS, type CheckId } from "../colorMath.ts";
+import type { CheckId } from "../colorMath.ts";
 import { ColorPicker, useMode } from "../colorPicker.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { fixedColor, mayEditShared, projectsSeen, ROLE_COLORS, rolesSeen, statusColors, type Colors,
+  type RoleId } from "../palette.ts";
 import { colorName, projectVars } from "../projectColor.ts";
-import { Heading, PROJECT_MORE, themed } from "./parts.ts";
-import type { Project } from "./types.ts";
+import { Heading, PROJECT_MORE } from "./parts.ts";
+import type { Project, Role } from "./types.ts";
 
-interface Change {
+/** What is being edited: a project's colour or a meaning's. */
+interface Item {
+  readonly kind: "project" | "role";
   readonly id: string;
+}
+
+interface Entry extends Item {
+  readonly key: string;
+  readonly name: string;
+  /** As the reader sees it, "#rrggbb". */
   readonly color: string;
+  /** It is the default (or, with "Only for me", the shared colour). */
+  readonly untouched: boolean;
+}
+
+interface Change extends Item {
+  /** What was set before in the layer edited; undefined: nothing was. */
+  readonly before: string | undefined;
 }
 
 /** An eye, struck through while the colour is hidden. */
@@ -24,31 +42,86 @@ function Eye({ hidden }: { readonly hidden: boolean }) {
     hidden ? h("path", { d: "M4 20L20 4" }) : null);
 }
 
-export function ProjectSettings(props: { readonly projects: readonly Project[];
+/** The custom properties of an entry's button (styles.css `.themed`). */
+const themed = (key: string, color: string) => ({ key, className: "themed", style: projectVars(color),
+  "data-color": color });
+
+export function ProjectSettings(props: {
+  /** With the shared colours. */
+  readonly projects: readonly Project[];
+  readonly colors: Colors;
+  readonly onColors: (next: Colors) => void;
+  /** A project's shared colour. */
   readonly onColor: (projectId: string, color: string) => void;
+  /** The projects' colours as they were given to them. */
+  readonly defaults: Readonly<Record<string, string>>;
+  readonly role: Role;
   /** The picker's checks that are on, kept by the caller so that they stay. */
   readonly checks: readonly CheckId[]; readonly onChecks: (checks: CheckId[]) => void }) {
+  const { colors } = props;
   const mode = useMode();
   const [picked, setPicked] = useState<string | null>(null);
   const [hidden, setHidden] = useState<readonly string[]>([]);
   const [past, setPast] = useState<readonly Change[]>([]);
-  const [opened] = useState(() => new Map(props.projects.map((project) => [project.id, project.color])));
+  const [opened] = useState(() => new Map<string, Change>());
   // whether the next change starts a new step for undo
   const fresh = useRef(true);
   const editing = useRef<HTMLDivElement>(null);
   const names = useRef<HTMLDivElement>(null);
-  const selected = props.projects.find((project) => project.id === picked) ?? props.projects[0];
-  const changed = props.projects.filter((project) => (opened.get(project.id) ?? project.color) !== project.color);
+  const own = colors.onlyMe;
+  const mayEdit = own || mayEditShared(props.role);
+  const seen = rolesSeen(colors);
+  const status = statusColors(seen);
+  const projects: readonly Entry[] = projectsSeen(colors, props.projects).map((project) => ({
+    kind: "project", id: project.id, key: `project:${project.id}`, name: project.name, color: project.color,
+    untouched: own ? colors.own.projects[project.id] === undefined
+      : project.color === (props.defaults[project.id] ?? project.color),
+  }));
+  const roles: readonly Entry[] = ROLE_COLORS.map((role) => ({
+    kind: "role", id: role.id, key: `role:${role.id}`, name: role.label, color: seen[role.id] ?? role[mode],
+    untouched: (own ? colors.own.roles : colors.shared)[role.id as RoleId] === undefined,
+  }));
+  const entries = [...projects, ...roles];
+  const selected = entries.find((entry) => entry.key === picked) ?? entries[0];
 
-  const edit = (project: Project, color: string): void => {
+  /** What this layer holds for an item: with "Only for me" the reader's own, else the shared colour. */
+  const held = (item: Item): string | undefined => {
+    if (item.kind === "role") return (own ? colors.own.roles : colors.shared)[item.id as RoleId];
+    return own ? colors.own.projects[item.id] : props.projects.find((project) => project.id === item.id)?.color;
+  };
+  /** Sets this layer's colour of an item; undefined takes it away. `from` collects several at once. */
+  const put = (from: Colors, item: Item, color: string | undefined): Colors => {
+    if (item.kind === "project" && !own) {
+      const chosen = color ?? props.defaults[item.id];
+      if (chosen !== undefined) props.onColor(item.id, chosen);
+      return from;
+    }
+    const layer = item.kind === "role" ? (own ? from.own.roles : from.shared) : from.own.projects;
+    const next: Record<string, string> = { ...layer };
+    if (color === undefined) delete next[item.id];
+    else next[item.id] = color;
+    if (item.kind === "project") return { ...from, own: { ...from.own, projects: next } };
+    return own ? { ...from, own: { ...from.own, roles: next } } : { ...from, shared: next };
+  };
+  const set = (item: Item, color: string | undefined): void => {
+    const next = put(colors, item, color);
+    if (next !== colors) props.onColors(next);
+  };
+  const remember = (item: Item): void => {
+    const change = { kind: item.kind, id: item.id, before: held(item) };
+    const key = `${own}:${item.kind}:${item.id}`;
+    if (!opened.has(key)) opened.set(key, change);
+    setPast((steps) => [...steps, change]);
+  };
+  const edit = (item: Item, color: string): void => {
     if (fresh.current) {
-      setPast((steps) => [...steps, { id: project.id, color: project.color }]);
+      remember(item);
       fresh.current = false;
     }
-    props.onColor(project.id, color);
+    set(item, color);
   };
-  /** While a colour is dragged, only the picker and the edited project's button take it on; the rest of the
-   * page follows when it is let go, so that no step of a drag redraws the page. */
+  /** While a colour is dragged, only the picker and the edited button take it on; the rest of the page
+   * follows when it is let go, so that no step of a drag redraws the page. */
   const preview = (color: string): void => {
     const button = names.current?.querySelector?.(".cp-project--on");
     for (const element of [editing.current, button]) {
@@ -61,74 +134,125 @@ export function ProjectSettings(props: { readonly projects: readonly Project[];
     if (last === undefined) return;
     setPast(past.slice(0, -1));
     fresh.current = true;
-    setPicked(last.id);
-    props.onColor(last.id, last.color);
+    setPicked(`${last.kind}:${last.id}`);
+    set(last, last.before);
   };
+  const changed = [...opened.entries()].filter(([key, change]) => key.startsWith(`${own}:`)
+    && held(change) !== change.before).map(([, change]) => change);
   const restore = (): void => {
-    for (const project of changed) props.onColor(project.id, opened.get(project.id)!);
+    const next = changed.reduce((from, change) => put(from, change, change.before), colors);
+    if (next !== colors) props.onColors(next);
     setPast([]);
     fresh.current = true;
+  };
+  const toggle = (): void => {
+    setPast([]);
+    opened.clear();
+    fresh.current = true;
+    props.onColors({ ...colors, onlyMe: !own });
   };
   const step = (text: string, short: string, off: boolean, press: () => void) => h(Tooltip, { control: true, short,
     verbose: `${short} Only colours are undone, not which checks are on.`,
     children: h("button", { type: "button", className: "link-button", disabled: off, onClick: press }, text) });
 
-  return h("section", { className: "project-settings" }, [
+  const chip = (entry: Entry) => {
+    const on = mayEdit && entry === selected;
+    const off = !on && hidden.includes(entry.key);
+    const short = `${entry.kind === "project" ? entry.name : `The colour for ${entry.name}`}: `
+      + `${colorName(entry.color)}.`;
+    const more = entry.kind === "project" ? PROJECT_MORE
+      : ROLE_COLORS.find((role) => role.id === entry.id)!.about;
+    const attributes = themed(entry.key, entry.color);
+    const state = `${on ? " cp-project--on" : ""}${off ? " cp-project--hidden" : ""}`;
+    return h("span", { ...attributes, className: `${attributes.className} cp-project${state}` },
+      h(Tooltip, { control: true, short: !mayEdit ? short : on ? `${short} Being edited.`
+          : `${short} Press to change it.`, verbose: `${short} ${entry.color}. ${more}`,
+        children: h("button", {
+          type: "button",
+          className: "cp-name",
+          "aria-pressed": on ? "true" : "false",
+          disabled: !mayEdit,
+          onClick: () => {
+            fresh.current = true;
+            setPicked(entry.key);
+          },
+        }, mayEdit ? entry.name : [entry.name, h("code", { className: "cp-code" }, entry.color)]) }),
+      !mayEdit ? null : h(Tooltip, { control: true,
+        short: on ? "The colour being edited is always shown." : off ? `Show ${entry.name} again.`
+          : `Hide ${entry.name} from the area and the checks.`,
+        verbose: "A hidden colour is left out of the area, the marks and the clash checks while you edit another. "
+          + "Nothing about it changes.",
+        children: h("button", {
+          type: "button",
+          className: "cp-eye",
+          disabled: on,
+          "aria-pressed": off ? "true" : "false",
+          "aria-label": `Hide ${entry.name}`,
+          onClick: () => setHidden(off ? hidden.filter((key) => key !== entry.key) : [...hidden, entry.key]),
+        }, h(Eye, { hidden: off })) }));
+  };
+  const group = (label: string, list: readonly Entry[]) => [
+    h("h3", { key: `${label} head`, className: "cp-group" }, h(Tooltip, {
+      short: own ? `${label}: your own colours, only you see them.` : `${label}: shared, everyone sees them.`,
+      verbose: label === "Projects" ? PROJECT_MORE
+        : "Each of these colours tells something wherever it appears on the dashboard.",
+      children: label })),
+    h("div", { key: label, className: "cp-projects", role: "group", "aria-label": `${label} to edit` },
+      list.map(chip)),
+  ];
+
+  const others = (entry: Entry) => projects.filter((other) => other.key !== entry.key && !hidden.includes(other.key))
+    .map((other) => ({ name: other.name, color: other.color }));
+  const fixed = (entry: Entry) => entry.kind === "project"
+    ? status.filter((spot) => !hidden.some((key) => key === `role:${ROLE_COLORS.find((role) =>
+      role.label === spot.label)?.id}`))
+    : ROLE_COLORS.filter((role) => role.id !== entry.id && !hidden.includes(`role:${role.id}`))
+      .map((role) => fixedColor(role, seen[role.id]));
+
+  const whose = own ? "Your own colours. Only you see them."
+    : mayEdit ? "Shared colours. Everyone sees what you change."
+      : "Shared colours. Only an owner changes them.";
+
+  return h("section", { className: `project-settings${own ? " project-settings--own" : ""}` }, [
     h(Heading, {
-      text: "Project colours",
-      tip: "Every project's colour, in one place.",
-      verbose: "Each project has its own colour, so you recognise it everywhere on the dashboard. Press a project to "
-        + "move its colour; the others stay as what it must not look like.",
+      text: "Colours",
+      tip: "Every colour of the dashboard, in one place.",
+      verbose: "Each project has its own colour, so you recognise it everywhere on the dashboard, and some colours "
+        + "carry a meaning. Press one to change it; the others stay as what it must not look like.",
     }),
-    selected === undefined ? h("p", { className: "empty" }, "No projects yet.") : null,
-    h("div", { ref: names, className: "cp-projects", role: "group", "aria-label": "Project to edit" },
-      props.projects.map((project) => {
-        const on = project === selected;
-        const off = !on && hidden.includes(project.id);
-        const short = `${project.name}: ${colorName(project.color)}.`;
-        return h("span", { key: project.id, ...themed(`cp-project${on ? " cp-project--on" : ""}${off ? " cp-project--hidden" : ""}`, project) },
-          h(Tooltip, { control: true, short: on ? `${short} Being edited.` : `${short} Press to move this one.`,
-            verbose: `${short} ${project.color}. ${PROJECT_MORE}`, children: h("button", {
-              type: "button",
-              className: "cp-name",
-              "aria-pressed": on ? "true" : "false",
-              onClick: () => {
-                fresh.current = true;
-                setPicked(project.id);
-              },
-            }, project.name) }),
-          h(Tooltip, { control: true,
-            short: on ? "The colour being edited is always shown." : off ? `Show ${project.name} again.`
-              : `Hide ${project.name} from the area and the checks.`,
-            verbose: "A hidden colour is left out of the area, the marks and the clash checks while you edit another. "
-              + "Nothing about the project changes.",
-            children: h("button", {
-              type: "button",
-              className: "cp-eye",
-              disabled: on,
-              "aria-pressed": off ? "true" : "false",
-              "aria-label": `Hide ${project.name}`,
-              onClick: () => setHidden(off ? hidden.filter((id) => id !== project.id) : [...hidden, project.id]),
-            }, h(Eye, { hidden: off })) }));
-      }),
-      h("span", { className: "cp-history" },
-        step("Undo", "Takes back the last change.", past.length === 0, undo),
-        step("As it was", "Every colour as when you opened this page.", changed.length === 0, restore))),
-    h("div", { className: "cp-fixed" },
-      h(Tooltip, { short: "These carry a meaning, so they cannot be changed.",
-        verbose: "Green, amber and red always tell a state, purple is AFClaude itself. A project should not look like "
-          + "one of them.", children: h("span", { className: "cp-fixed-name" }, "Fixed:") }),
-      STATUS_COLORS.map((color) => h(Tooltip, { key: color.label, short: `The colour of ${color.label}: fixed.`,
-        verbose: `This is ${color.name}. It carries a meaning, so it cannot be changed.`, children: [
-          h("svg", { width: "12", height: "12", "aria-hidden": "true" },
-            h("rect", { width: "12", height: "12", rx: "3", fill: color[mode] })),
-          h("span", null, color.label)] }))),
-    selected === undefined ? null : h("div", { ref: editing, ...themed("cp-edit", selected) },
+    h("div", { className: "cp-whose" },
+      h(Tooltip, { control: true,
+        short: own ? "Go back to the shared colours." : "Change colours for yourself only.",
+        verbose: "On: you start from the shared colours, and what you change only you see. A new project then asks "
+          + "you for your colour. Off: you see the shared colours again, and yours are kept for next time.",
+        children: h("button", { type: "button", className: "cp-switch", role: "switch",
+          "aria-checked": own ? "true" : "false", onClick: toggle },
+        h("span", { className: "cp-knob", "aria-hidden": "true" }), "Only for me") }),
+      h("p", { className: "cp-whose-text", "aria-live": "polite" },
+        h(Tooltip, { short: whose, verbose: "Shared colours are a setting for the whole installation, so only owners "
+          + "change them. \"Only for me\" gives you colours of your own.", children: whose }))),
+    ...group("Projects", projects),
+    projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
+    ...group("Meanings", roles),
+    !mayEdit || selected === undefined ? null : h("p", { className: "cp-history" },
+      h(Tooltip, { control: true,
+        short: own ? "Take the shared colour again." : "Take the colour it started with again.",
+        verbose: `${selected.name}: ${own ? "your own choice is dropped." : "the change is dropped."}`,
+        children: h("button", { type: "button", className: "link-button", disabled: selected.untouched,
+          onClick: () => {
+            remember(selected);
+            fresh.current = true;
+            set(selected, undefined);
+          } }, own ? "Back to shared" : "Back to default") }),
+      step("Undo", "Takes back the last change.", past.length === 0, undo),
+      step("As it was", "Every colour as when you opened this page.", changed.length === 0, restore)),
+    !mayEdit || selected === undefined ? null
+      : h("div", { ref: editing, ...themed(`edit ${own} ${selected.key}`, selected.color),
+        className: "themed cp-edit" },
       h(ColorPicker, {
-        key: selected.id,
         value: selected.color,
-        others: props.projects.filter((other) => other !== selected && !hidden.includes(other.id))
-          .map((other) => ({ name: other.name, color: other.color })),
+        others: others(selected),
+        status: fixed(selected),
         onChange: (color) => edit(selected, color),
         onPreview: preview,
         onGesture: () => { fresh.current = true; },
