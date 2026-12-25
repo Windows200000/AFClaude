@@ -4,6 +4,7 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { note } from "./explain.ts";
 import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
@@ -41,7 +42,8 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   return note("article", project.canWrite ? "" : "You can read along here; writing is for those who run it.",
     themed("project", project), [
     h("header", { className: "item-head" }, [
-      h("h3", null, project.name),
+      h("h3", null, project.highlighted === true
+        ? h("span", themed(`pj-name${litClass(project)}`, project), [project.name, litMark(project)]) : project.name),
       project.current
         ? h(Tooltip, {
           text: data.holding.kind === "now" ? say`Being worked on right now, in a ${kw("run", "run")}.`

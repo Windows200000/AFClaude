@@ -49,9 +49,9 @@ export function chatsSample(state: ChatsState, now: string, projects: readonly S
     next: readonly string[]): Handoff => ({ at: at(-minutes), summary, done, doing, next });
   const manager = (k: number, rest: Pick<Session, "state" | "handoff">, began: number, last: number,
     id = `manager-${k}`): Session => {
-    const { id: key, name, color } = projects[k % projects.length]!;
+    const { id: key, name, color, highlighted } = projects[k % projects.length]!;
     return { id, name: `${name} task-manager`, claudeName: `afc-${slug(name)}-task-manager`, kind: "manager",
-      project: { id: key, name, color }, url: `https://claude.ai/code/made-up-${id}`,
+      project: { id: key, name, color, highlighted: highlighted === true }, url: `https://claude.ai/code/made-up-${id}`,
       startedAt: at(-began), lastAt: at(-last), ...rest };
   };
   const sessions: Session[] = [

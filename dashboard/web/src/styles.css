@@ -6680,6 +6680,26 @@ a.pp-tile {
   overflow: visible;
 }
 
+/* a small highlighted thing is solid too, so that what runs out of it is its own paint */
+.themed.marked-host:is(.tag, .chip, .pj-name) {
+  --flow-fill: var(--p-fill);
+  --flow-ink: var(--p-on);
+  overflow: visible;
+  background: var(--p-fill);
+  color: var(--p-on);
+}
+
+.project h3 > .pj-name {
+  display: inline-block;
+  padding: 0 0.6rem;
+  border-radius: 6px;
+}
+
+/* a chosen filter chip that is highlighted is solid either way: a ring says that it is chosen */
+.themed.chip.marked-host[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--p);
+}
+
 /* what hangs out goes over the next thing's edge, not under it */
 .marked-host:has(> .mk[data-on="true"]) {
   z-index: 1;
@@ -6698,8 +6718,8 @@ a.pp-tile {
   top: -13px;
 }
 
-.mk-splat--left { left: -17px; }
-.mk-splat--right { right: -17px; }
+.mk-splat--left { left: -15px; }
+.mk-splat--right { right: -15px; }
 
 .mk-drop {
   border-radius: 50%;

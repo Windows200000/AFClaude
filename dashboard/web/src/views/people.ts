@@ -3,6 +3,7 @@
 import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -177,7 +178,8 @@ function Tags(props: { readonly ctx: Ctx; readonly grants: Member["grants"]; rea
     ...projects.map((project) => {
       const grant = props.grants.find((item) => item.project === project.id);
       return grant === undefined ? null
-        : h("span", { key: project.id, ...themed("tag tag--project", project) }, `${project.name}: ${ROLE_WORDS[grant.role]}`);
+        : h("span", { key: project.id, ...themed(`tag tag--project${litClass(project)}`, project) },
+          [`${project.name}: ${ROLE_WORDS[grant.role]}`, litMark(project)]);
     }),
   ]);
 }
@@ -191,7 +193,9 @@ function Roles(props: { readonly ctx: Ctx; readonly member: Member }) {
     const blocked = grantBlock(data, member, project.id);
     const role = grant?.role ?? null;
     return h("div", { key: project.id, ...themed("pp-project", project), role: "group", "aria-label": project.name }, [
-      h("h3", null, note("span", `Their role in ${project.name} only.`, {}, project.name)),
+      h("h3", null, note("span", `Their role in ${project.name} only.`,
+        project.highlighted === true ? themed(`pj-name${litClass(project)}`, project) : {},
+        [project.name, litMark(project)])),
       blocked !== null
         ? h(Fragment, null, [
           muted(role === null ? "No access" : ROLE_WORDS[role], ROLE_MEANS[role ?? "none"]),

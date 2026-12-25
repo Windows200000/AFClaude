@@ -179,7 +179,9 @@ function Entries(props: Entry & { readonly decisions: readonly Decision[] }) {
 
 export function Decisions(props: { readonly data: DecisionsData; readonly actions: DecisionsActions;
   /** Open at the start (tests, the preview): a project's key, `FOR_ALL` for the common ones. */
-  readonly start?: string }) {
+  readonly start?: string;
+  /** Ids of the highlighted projects (D-503). */
+  readonly marked?: ReadonlySet<string> }) {
   const { data, actions } = props;
   const [text, setText] = useState("");
   const [project, setProject] = useState<string | null>(props.start ?? null);
@@ -237,6 +239,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const name = projectName(item);
     const waiting = waitingIn.get(key) ?? 0;
     return h(Block, { key, project: item, name, ...more,
+      // the common ones are no project, so they are never highlighted
+      ...(item === null ? {} : { marked: props.marked?.has(item.id) === true }),
       tip: more.open === true ? `${name}: its decisions are shown. Press to close them.`
         : `${name}: press for what was decided.`,
       ...(waiting === 0 ? {} : { status: h(Chip, { tone: "wait", children: `${waiting} to confirm` }) }) });

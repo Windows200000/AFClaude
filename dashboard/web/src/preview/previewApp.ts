@@ -273,7 +273,7 @@ export function PreviewApp(props: PreviewAppProps) {
     setPath(at);
   }));
   const projects = useProjectsPreview();
-  // what is marked on the Priority page, shown on the project pages too (D-503)
+  // what is highlighted on the Priority page: the one place every page of the preview reads it from (D-537)
   const [marks, setMarks] = useState<ReadonlySet<string>>(() => new Set(
     projectSample("typical").projects.filter((project) => project.highlighted === true).map((project) => project.id)));
   const [scenario, setScenario] = useState<Scenario>(props.scenario ?? "typical");
@@ -303,7 +303,8 @@ export function PreviewApp(props: PreviewAppProps) {
   const mode = useMode();
   const seenRoles = rolesSeen(colors);
   useRoleColors(seenRoles, mode);
-  const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects) };
+  const seen: HomeData = { ...data, projects: projectsSeen(colors, data.projects)
+    .map((project) => ({ ...project, highlighted: marks.has(project.id) })) };
   const newProject = (as: NewProjectAs): void => {
     // the case asked for is set up as it would really come about, so that the page behind agrees
     setViewAs(as === "own" ? "editor" : "owner");
@@ -440,7 +441,7 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
-      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState }),
+      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState, marked: marks }),
       chats,
       hours: h(HoursDemo, { key: hoursState, state: hoursState, now: data.now, timeZone: data.timeZone,
         paused: data.paused !== null }),
