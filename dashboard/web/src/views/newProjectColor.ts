@@ -1,4 +1,4 @@
-// A new project's colour (D-496, D-554, D-557), with the Colours tab's own picker and list: first the one for everyone, by the shared colours and the checks set for
+// A new project's colour (D-496, D-554, D-557), with the Personalisation tab's own picker and list: first the one for everyone, by the shared colours and the checks set for
 // everyone, then, for a reader with own colours, the same project again against theirs and their own checks.
 // Whoever may not set the shared ones, or did not make the project, gets only the second step, whoever has no
 // own colours only the first. The second starts with the colour furthest from all of one's own.

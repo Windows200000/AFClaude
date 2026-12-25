@@ -85,7 +85,7 @@ test("step 2 starts with the colour furthest from one's own, by one's own checks
   assert.deepEqual(done, [own]);
 });
 
-test("the popup has the Colours tab's list: another colour can be hidden from the comparison", async () => {
+test("the popup has the Personalisation tab's list: another colour can be hidden from the comparison", async () => {
   const { view, check } = popup("owner", {});
   const hide = view.root.all().find((node) => node.getAttribute("aria-label") === `Hide ${OTHERS[0]!.name}`)!;
   assert.equal(hide.getAttribute("aria-pressed"), "false");

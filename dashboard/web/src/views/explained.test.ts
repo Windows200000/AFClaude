@@ -24,6 +24,8 @@ import { h, type VNode } from "preact";
 import render from "preact-render-to-string";
 import { PreviewApp } from "../preview/previewApp.ts";
 import { sample, SCENARIOS } from "../preview/samples.ts";
+import { CHECK_WORDS } from "./healthModel.ts";
+import { UsageTiles } from "./tiles.ts";
 import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
@@ -258,6 +260,12 @@ test("General, Hours, the decisions, set-up's places and the last run explain ev
   }
   check("places at set-up", h(PlacesSetup, { onDone: nothing }));
   check("last run", h(LastRun, { data: sample("typical") }));
+  // the most the server checks' hint can say: many failing and many warning, by their real names
+  const bad = sample("problem");
+  const issues = (["fail", "warn"] as const).flatMap((level) => Object.values(CHECK_WORDS)
+    .map(({ name }) => ({ level, name, detail: "d", fix: "f" })));
+  check("server checks, many failing", h(UsageTiles, { clock: { now: bad.now, timeZone: bad.timeZone },
+    data: { ...bad, owner: { ...bad.owner!, host: { ...bad.owner!.host!, issues } } } }));
 });
 
 /** One thing has one name (the second is the one to use). */
@@ -270,8 +278,8 @@ test("one thing has one name in every explanation, setting and word", () => {
   const texts = [...bubbles.map((bubble) => `${bubble.label} ${bubble.words}`),
     ...Object.values(SETTING_TEXTS).map((meta) => `${meta.name}. ${plain(meta.about)}`),
     ...Object.values(GLOSSARY).map((entry) => `${entry.name}. ${plain(entry.purpose)} ${plain(entry.how)}`)]
-    // a made-up project's name and what the server reports of itself are theirs
-    .map((text) => text.replace(/Photo backup check|backup\.py|“backup”|^ ?backup Shows/g, "").replace(/^(Failing|Warning): .*$/gm, ""));
+    // a made-up project's name is its own
+    .map((text) => text.replace(/Photo backup check|backup\.py|“backup”|^ ?backup Shows/g, ""));
   assert.deepEqual(RETIRED.flatMap(([pattern, instead]) => texts.filter((text) => pattern.test(text))
     .map((text) => `say ${instead}: ${text}`)), []);
 });
@@ -385,9 +393,7 @@ test("every explanation shown is short, marks its technical words and shows few 
   const wrong = new Map<string, string>();
   for (const { where, words, outside, label, marks } of shown) {
     if (saysNothing(words, label)) wrong.set(`${words} empty`, `${where}: says nothing about "${label}": ${words}`);
-    // what the server reports of itself is as long as it is
-    const mine = (all: string): string => all.split("\n").filter((line) => !/^(Failing|Warning): /.test(line)).join("\n");
-    const own = mine(words);
+    const own = words;
     if (own.length > MAX_TEXT) wrong.set(`${words} length`, `${where}: ${own.length} characters, at most ${MAX_TEXT}: ${words}`);
     const whole = own.length + explained(marks.map((id) => kw(id, ""))).reduce((sum, id) => sum + GLOSSARY[id].name.length + 2
         + plain(join([GLOSSARY[id].purpose, GLOSSARY[id].how])).length, 0);
@@ -396,7 +402,7 @@ test("every explanation shown is short, marks its technical words and shows few 
     if (high > LENS_ROOM) wrong.set(`${words} height`, `${where}: about ${high} px high on a phone, at most ${LENS_ROOM}: the magnifier would have no room: ${words}`);
     const most = mostShown(marks);
     if (most.count > MAX_KEYWORDS_SHOWN) wrong.set(`${words} count`, `${where}: ${most.count} marked words along ${most.path}: ${words}`);
-    const missed = unmarked(mine(outside).replace(/“[^”]*”/g, ""), marks);
+    const missed = unmarked(outside.replace(/“[^”]*”/g, ""), marks);
     if (missed.length > 0) wrong.set(`${words} bare`, `${where}: mark ${missed.join()} with kw(), or say it otherwise: ${words}`);
   }
   // a setting's text is shown once its group is opened

@@ -1,5 +1,5 @@
 // Every colour of the dashboard can be changed: the projects' and the ones that carry a meaning. Today's
-// values are the defaults. A reader sees the shared colours, or, after switching on "Only for me", their own
+// values are the defaults. A reader sees the shared colours, or, after switching on "Personal colours", their own
 // on top of them: only what they changed themselves is kept as theirs, the rest follows the shared ones.
 // A changed meaning colour is put on the page's root element over the style sheet's variable, adjusted for
 // the look the page has, so that everything that uses the variable follows.
@@ -34,14 +34,14 @@ export const ROLE_COLORS: readonly RoleColor[] = [
 export type RoleChoices = Readonly<Partial<Record<RoleId, string>>>;
 
 export interface Colors {
-  /** "Only for me". */
+  /** "Personal colours". */
   readonly onlyMe: boolean;
   /** The meaning colours that are no longer the default, for everyone. */
   readonly shared: RoleChoices;
   /** The picker's checks for everyone: they belong to the shared colours, and whoever may change those may
    * change them (D-496). */
   readonly checks: readonly CheckId[];
-  /** What this reader chose for themselves; kept while "Only for me" is off. Without checks of their own,
+  /** What this reader chose for themselves; kept while "Personal colours" is off. Without checks of their own,
    * those for everyone count. */
   readonly own: { readonly roles: RoleChoices; readonly projects: Readonly<Record<string, string>>;
     readonly checks?: readonly CheckId[] };
@@ -58,7 +58,7 @@ export function checksSeen(colors: Colors): readonly CheckId[] {
   return colors.onlyMe ? colors.own.checks ?? colors.checks : colors.checks;
 }
 
-/** Changes the checks of the colours this reader sees: their own with "Only for me", else everyone's. */
+/** Changes the checks of the colours this reader sees: their own with "Personal colours", else everyone's. */
 export function withChecks(colors: Colors, checks: readonly CheckId[]): Colors {
   return colors.onlyMe ? { ...colors, own: { ...colors.own, checks } } : { ...colors, checks };
 }

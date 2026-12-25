@@ -2137,6 +2137,61 @@ select {
   background: rgba(0, 0, 0, 0.6);
 }
 
+/* a serious warning (D-613): a red frame, a red head across it, and the dimmed page behind tinted red */
+.dialog--danger {
+  --danger: #b3151c;
+  border: 3px solid var(--status-error);
+  padding-top: 0;
+  overflow-x: hidden;
+}
+
+.dialog--danger h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 -1.25rem;
+  padding: 1rem 1.25rem;
+  background: var(--danger);
+  color: #fff;
+  font-size: 20px;
+}
+
+.dialog--danger h2 .icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.dialog--danger::backdrop {
+  background: rgba(60, 0, 0, 0.72);
+}
+
+.dialog--danger p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.danger-lead {
+  font-size: 17px;
+}
+
+.danger-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.danger-buttons .button {
+  min-height: 44px;
+}
+
+.dialog--danger .button.danger-go {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: #fff;
+}
+
 /* one way to confirm it's you, inside the step-up dialog: no box of its own (D-442) */
 .stepup-way {
   display: flex;
@@ -2799,20 +2854,30 @@ body:has(.welcome-pool) .preview-banner,
   cursor: pointer;
 }
 
-/* what one's own colours cost: the sign is amber, the words say it too */
+/* what one's own colours cost, in the popup before they are switched on: the sign is amber, the words say it too */
 .cp-upkeep {
   display: flex;
-  flex: 1 1 14rem;
   align-items: flex-start;
   gap: 0.45rem;
   margin: 0;
-  font-size: 13px;
-  line-height: 1.35;
+  font-size: 15px;
+  line-height: 1.4;
 }
 
 .cp-upkeep .icon {
   flex: none;
   color: var(--status-warn);
+}
+
+.cp-ask {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.cp-ask .button {
+  min-height: 44px;
 }
 
 .cp-whose-text {

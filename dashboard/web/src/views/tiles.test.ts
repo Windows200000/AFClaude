@@ -53,7 +53,18 @@ test("the state of each figure shows as a colour", () => {
   assert.ok(tile(bad, "Week").startsWith(" tile--warn tile--usage"), tile(bad, "Week").slice(0, 60));
   assert.ok(tile(bad, "Week").includes("bar--warn") && !tile(bad, "Session").includes("bar--warn"));
   assert.ok(tile(bad, "Server checks").includes('<span class="status-error">1</span><span class="status-warn">2</span>'));
-  assert.ok(bad.includes("To fix: delete old logs."));
+  assert.ok(bad.includes("1 failing: Safety copy."));
+  assert.ok(bad.includes("2 warnings: Disk space, Updates."));
+  assert.ok(bad.includes("The Server page says how to fix each."));
+  assert.ok(!bad.includes("delete old logs"), "the fix stands on the Server page");
+});
+
+test("more failing checks than fit in the hint are counted, never dropped silently (D-584)", () => {
+  const data = sample("problem");
+  const issues = Array.from({ length: 9 }, (_, at) => ({ level: "fail" as const,
+    name: `Claude Code signed in ${at}`, detail: "d", fix: "f" }));
+  const html = tiles({ ...data, owner: { ...data.owner!, host: { ...data.owner!.host!, issues } } });
+  assert.ok(html.includes("9 failing: Claude Code signed in 0, Claude Code signed in 1 and 7 more."));
 });
 
 test("the state tile is one word when there is no time to show", () => {

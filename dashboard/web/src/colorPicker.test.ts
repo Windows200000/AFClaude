@@ -478,31 +478,44 @@ test("a meaning's colour is changed like a project's, and goes back to its defau
 test("only owners change the shared colours; everyone may have their own, which are remembered", async () => {
   for (const role of ["viewer", "editor", "manager"] as const) {
     const { view, named, changes, colors, project } = settings(role);
-    assert.ok(named("Only for me"));
+    assert.ok(named("Personal colours"));
     assert.ok(!view.root.all().some((node) => node.getAttribute("role") === "application"), role);
     assert.match(view.text(), /Your role may not change them/);
-    await view.press(named("Only for me"));
+    await view.press(named("Personal colours"));
+    assert.ok(!colors().onlyMe, "the warning comes first");
+    await view.press(named("Use personal colours"));
     assert.ok(colors().onlyMe);
     assert.match(view.text(), /Your own colours/);
     await view.press(named("Suggest a colour"));
     const mine = colors().own.projects.garden!;
     assert.equal(changes.length, 0, "the shared one stays");
     assert.equal(projectsSeen(colors(), [project("garden")])[0]!.color, mine);
-    await view.press(named("Only for me"));
+    await view.press(named("Personal colours"));
     assert.equal(projectsSeen(colors(), [project("garden")])[0]!.color, project("garden").color);
     assert.equal(colors().own.projects.garden, mine);
   }
 });
 
-test("\"Only for me\" is a filling button with the warning of more upkeep beside it, before and after", async () => {
-  const { view, named } = settings();
-  const only = () => named("Only for me");
+test("\"Personal colours\" is a filling button; its warning of more upkeep is a popup, asked before it fills", async () => {
+  const { view, named, colors } = settings();
+  const only = () => named("Personal colours");
+  const popup = () => view.root.all().filter((node) => node.localName === "dialog");
   assert.ok(only().className.split(" ").includes("flow"));
   assert.equal(only().getAttribute("aria-pressed"), "false");
-  assert.match(view.text(), /More upkeep: you choose every new project's colour a second time/);
+  assert.doesNotMatch(view.text(), /More upkeep/, "nothing stands beside the button (D-610)");
   await view.press(only());
+  assert.equal(popup().length, 1);
+  assert.match(view.text(), /More upkeep: you choose every new project's colour a second time/);
+  await view.press(named("Keep shared colours"));
+  assert.equal(popup().length, 0);
+  assert.ok(!colors().onlyMe);
+  await view.press(only());
+  await view.press(named("Use personal colours"));
   assert.equal(only().getAttribute("aria-pressed"), "true");
-  assert.match(view.text(), /More upkeep: new projects need your colour too/);
+  assert.equal(popup().length, 0);
+  await view.press(only());
+  assert.equal(popup().length, 0, "switching off asks nothing");
+  assert.ok(!colors().onlyMe);
 });
 
 test("each set has its own checks: everyone's with the shared colours, one's own with one's own", async () => {
@@ -512,13 +525,14 @@ test("each set has its own checks: everyone's with the shared colours, one's own
   await view.press(check("mono"));
   assert.ok(!colors().checks.includes("mono"));
   assert.equal(colors().own.checks, undefined);
-  await view.press(named("Only for me"));
+  await view.press(named("Personal colours"));
+  await view.press(named("Use personal colours"));
   assert.match(view.text(), /Your own checks/);
   assert.ok(!pressed(check("mono")), "one's own start from everyone's");
   await view.press(check("tritan"));
   assert.ok(!colors().own.checks!.includes("tritan"));
   assert.ok(colors().checks.includes("tritan"), "everyone's stay");
-  await view.press(named("Only for me"));
+  await view.press(named("Personal colours"));
   assert.ok(pressed(check("tritan")));
 });
 

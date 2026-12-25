@@ -53,14 +53,14 @@ const SCREENS = [
   { name: "chats", label: "Chats" },
   { name: "settings", label: "Settings" },
   { name: "window", label: "Hours" },
-  { name: "colors", label: "Colours" },
+  { name: "colors", label: "Personalisation" },
   { name: "host", label: "Server" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
 ] as const;
 
-/** Who the Colours page can be shown to. */
+/** Who the Personalisation page can be shown to. */
 const COLOR_ROLES: readonly { readonly id: Role; readonly label: string }[] = [
   { id: "owner", label: "owner" }, { id: "editor", label: "editor" }, { id: "viewer", label: "viewer" },
 ];
