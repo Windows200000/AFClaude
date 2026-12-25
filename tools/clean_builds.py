@@ -239,14 +239,14 @@ def clean(args: argparse.Namespace, here: str, proc: str) -> int:
     return 1 if refused and named else 0
 
 
-def main(argv: Optional[List[str]] = None, here: str = HERE, proc: str = PROC) -> int:
+def main(argv: Optional[List[str]] = None, here: Optional[str] = None, proc: str = PROC) -> int:
     ap = argparse.ArgumentParser(description="Delete AFClaude's own build folders in its working copies (D-450).")
     ap.add_argument("--apply", action="store_true", help="delete (without it: only list)")
     ap.add_argument("--keep", nargs="+", default=[], metavar="NAME", help="a working copy or a folder kind to leave")
     ap.add_argument("--checkout", metavar="PATH", help="another checkout of this repository")
     ap.add_argument("worktrees", nargs="*", metavar="WORKTREE")
     try:
-        return clean(ap.parse_args(argv), here, proc)
+        return clean(ap.parse_args(argv), here or HERE, proc)
     except (CleanError, OSError, subprocess.TimeoutExpired) as e:
         print(f"clean_builds: stopped: {e}", file=sys.stderr)
         return 1
