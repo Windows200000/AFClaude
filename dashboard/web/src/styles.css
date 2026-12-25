@@ -5100,25 +5100,8 @@ a.pp-tile {
   min-height: 44px;
 }
 
-/* the paint carried from the tapped row to the head of the page (projectFlow.ts) */
-.pj-carry {
-  --p-fill: var(--p-fill-dark);
-  position: fixed;
-  z-index: 40;
-  inset: 0;
-  background: var(--p-fill);
-  pointer-events: none;
-}
-
-:root[data-theme="light"] .pj-carry {
-  --p-fill: var(--p-fill-light);
-}
-
 :root[data-input="touch"] .pj-back .link-button,
-:root[data-input="touch"] .pj-links .pj-link,
-:root[data-input="touch"] .pj-colour .link-button,
-:root[data-input="touch"] .pj-edit .link-button,
-:root[data-input="touch"] .button.pj-new {
+:root[data-input="touch"] .pj-edit .link-button {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
