@@ -8,7 +8,7 @@ import { litClass, litMark, paintedClass, paintedLine } from "../components/mark
 import { formatAge, formatFull } from "../format.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
-import { themed, type Clock } from "./parts.ts";
+import { ProjectTag, themed, type Clock } from "./parts.ts";
 import { actorsOf, byDay, KIND_WORDS, matching, projectsOf, visible, type ActorKind, type Change,
   type Undoing,
   type HistoryProject } from "./historyModel.ts";
@@ -125,7 +125,7 @@ function Item(props: { readonly change: Change; readonly clock: Clock; readonly 
         h("span", { className: "hi-facts" }, [
           h("span", { className: "hi-who" }, actor.kind === "chat" ? `${KIND_WORDS.chat}: ${actor.name}` : actor.name),
           h("span", null, timeOf(change.at, clock.timeZone)),
-          project === null ? h("span", null, "No project") : h("span", { className: "tag tag--project" }, project.name),
+          project === null ? h("span", null, "No project") : h(ProjectTag, { project }),
           state === null ? null : h("strong", { className: "hi-state" }, state),
         ]),
       ]),

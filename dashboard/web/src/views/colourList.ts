@@ -3,6 +3,7 @@
 // the popup for a new project's colour shows the same list (D-554).
 import { h, type RefObject } from "preact";
 import { colorName, projectVars } from "../projectColor.ts";
+import { litClass, litMark } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import type { FixedColor, Mode } from "../colorMath.ts";
 import { fixedColor, ROLE_COLORS, type RoleChoices } from "../palette.ts";
@@ -22,10 +23,13 @@ export interface ColourEntry extends Item {
   readonly color: string;
   /** It is the default (or, with "Only for me", the shared colour). */
   readonly untouched?: boolean;
+  /** A highlighted project's (D-503). */
+  readonly highlighted?: boolean;
 }
 
 export const projectEntry = (project: Project): ColourEntry => ({ kind: "project", id: project.id,
-  key: `project:${project.id}`, name: project.name, color: project.color });
+  key: `project:${project.id}`, name: project.name, color: project.color,
+  highlighted: project.highlighted === true });
 
 export const meaningEntries = (seen: RoleChoices, mode: Mode): readonly ColourEntry[] => ROLE_COLORS.map((role) => ({
   kind: "role", id: role.id, key: `role:${role.id}`, name: role.label, color: seen[role.id] ?? role[mode] }));
@@ -84,7 +88,7 @@ export function ColourList(props: {
     const state = `${on ? " cp-project--on" : ""}${off ? " cp-project--hidden" : ""}`;
     const tip = `${short} Its code is ${entry.color}. ${
       use !== "pick" ? "" : on ? "Being edited. " : "Press to change it. "}${more}`;
-    return h("span", { ...attributes, className: `${attributes.className} cp-project flow${state}`,
+    return h("span", { ...attributes, className: `${attributes.className} cp-project flow${state}${litClass(entry)}`,
       "data-on": on ? "true" : "false" },
       use === "compare" ? h(Tooltip, { text: tip, children: h("span", { className: "cp-name" }, entry.name) })
         : h(Tooltip, { control: true, text: tip,
@@ -105,7 +109,8 @@ export function ColourList(props: {
           "aria-pressed": off ? "true" : "false",
           "aria-label": `Hide ${entry.name}`,
           onClick: () => props.onHidden(off ? hidden.filter((key) => key !== entry.key) : [...hidden, entry.key]),
-        }, h(Eye, { hidden: off })) }));
+        }, h(Eye, { hidden: off })) }),
+      litMark(entry));
   };
   const group = (label: string, list: readonly ColourEntry[]) => [
     h("h3", { key: `${label} head`, className: "cp-group" }, h(Tooltip, {

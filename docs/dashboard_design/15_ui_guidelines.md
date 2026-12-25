@@ -162,10 +162,12 @@ page for, never from the fields the server has.
 | A button that stays filled | class `flow` plus `aria-pressed` or `data-on`, fill in `--flow-fill`; `flow.ts` watches |
 | Two colours as fill and border | class `flow flow--edged` with `--flow-fill` and `--flow-edge` (hard edges, C7) |
 | Press paint on any button | nothing: `flow.ts` (`installFlow`) washes every `button` and `summary` |
+| Show a setting only when it has an effect (D-538) | `visible()`, `unmet()` over `CONDITIONS` (`views/visibility.ts`) |
 | On / Paused | `StateButton` (`components/stateButton.ts`) |
 | A group of which one is chosen | `data-one` on it (or `role="radiogroup"`), so the paint flows across at once |
 | Sliding dark mode switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
+| Light and dark turning into each other (paint over the page, D-543) | `turnTheme()` (`themeTurn.ts`) |
 | A part that a press puts away | `data-part` on it (`leave.ts`); give it a `key` where a sibling has the same tag, so that it is really removed |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
