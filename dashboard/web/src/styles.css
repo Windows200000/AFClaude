@@ -604,6 +604,7 @@ h3 {
   min-height: 36px;
   max-height: 10rem;
   padding: 7px 0.65rem;
+  padding-inline-end: 46px;
   border: 1px solid var(--field-border);
   border-radius: var(--radius);
   background: var(--bg);
@@ -631,10 +632,22 @@ h3 {
   align-self: center;
 }
 
+/* the box and the paperclip inside it: centred on one line, at the bottom once the text grows */
+.field-input {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
 /* a box with an explanation: the wrapper takes the box's place in the row */
 .field-box {
   flex: 1;
   min-width: 0;
+}
+
+.field-box textarea {
+  width: 100%;
 }
 
 /* ---- home ----------------------------------------------------------------- */
@@ -789,13 +802,15 @@ h3 {
   width: 100%;
 }
 
-/* a line of its own for the box; the paperclip and the button follow below */
-.inbox .question .field .field-box {
+/* a line of its own for the box, its button follows below */
+.inbox .question .field .field-input {
   flex: 1 0 100%;
   order: -1;
 }
 
-.inbox .question .field .chosen {
+.inbox .question .field .chosen,
+.inbox .question .field .attach-notice,
+.inbox .question .field .recorder {
   order: -2;
 }
 
@@ -2746,6 +2761,13 @@ select {
   flex-wrap: wrap;
 }
 
+.attach {
+  position: absolute;
+  inset-inline-end: 1px;
+  bottom: 0;
+  display: flex;
+}
+
 .attach-button {
   display: inline-flex;
   align-items: center;
@@ -2839,6 +2861,131 @@ select {
   font-size: 12px;
 }
 
+/* what stands at a box after a try, and the recorder, each on a line of its own above it */
+.attach-notice,
+.recorder {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+  min-width: 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--border);
+  font-size: 13.5px;
+}
+
+.attach-notice--warn {
+  border-color: var(--waiting);
+}
+
+.attach-said {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--muted);
+}
+
+.attach-notice--warn .attach-said {
+  color: var(--waiting);
+  font-weight: 650;
+}
+
+.attach-notice > .tooltip:last-child {
+  margin-left: auto;
+}
+
+.attach-hint {
+  padding: 0.3rem 0.8rem;
+  color: var(--waiting);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.recorder {
+  border-color: var(--accent);
+}
+
+.themed .recorder {
+  border-color: var(--p);
+}
+
+.recorder-time {
+  min-width: 2.6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* the paint takes what the line has left */
+.recorder > canvas {
+  flex: 1 1 4rem;
+  min-width: 0;
+  width: 4rem;
+  height: 40px;
+  color: var(--accent);
+}
+
+.themed .recorder > canvas {
+  color: var(--p);
+}
+
+.listen {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.listen-button {
+  position: relative;
+  overflow: hidden;
+  min-width: 4rem;
+  min-height: 36px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.themed .listen-button {
+  border-color: var(--p);
+}
+
+.listen-paint {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  transform-origin: left;
+  animation: listen linear both;
+}
+
+.themed .listen-paint {
+  background: color-mix(in srgb, var(--p) 35%, transparent);
+}
+
+.listen-word {
+  position: relative;
+}
+
+@keyframes listen {
+  from { scale: 0 1; }
+}
+
+:root[data-motion="off"] .listen-paint {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listen-paint {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .listen-button,
+  .attach-way {
+    min-height: 44px;
+  }
+}
+
 .bubble-files {
   margin: 0;
   padding: 0;
@@ -2857,6 +3004,11 @@ select {
   .chosen-remove {
     width: 44px;
     height: 44px;
+  }
+
+  /* one line of text sits in the middle of the taller box */
+  .field textarea {
+    padding-block: 11px;
   }
 
   .attach-menu button {
