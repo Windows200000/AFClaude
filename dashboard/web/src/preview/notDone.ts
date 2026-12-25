@@ -5,7 +5,7 @@ export const NOT_DONE: readonly string[] = [
   "Decisions: project blocks, chatting about a decision and fixing typos are new, over made-up answers, not tried on a real phone yet",
   "Projects and the page of a project: new, not tried on a real phone yet",
   "Chats (was Stopped and Sessions), the new menu and the settings as a board of tiles: first versions, not tried on a real phone yet",
-  "Suggested answers to press, pictures and clickable links in questions and replies: being built right now",
+  "Suggested answers to press, pictures and links in questions and replies: new; pinching and swiping a large picture not tried on a real phone yet",
   "Setting when a repeating project runs: next",
   "The guide with its drop of paint: new, not judged on a real phone yet",
   "Buttons: each fills from and drains to its own same spot, also when it becomes usable or not: new, not judged on a real phone yet",
