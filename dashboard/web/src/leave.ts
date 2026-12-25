@@ -50,8 +50,9 @@ function around(part: HTMLElement): Place[] {
     let after = false;
     for (const other of at.parentElement?.children ?? []) {
       if (other === at) after = true;
-      // what is held to the window does not move with the page, and what is leaving stays where it is
-      else if (!other.hasAttribute("data-leaving") && getComputedStyle(other).position !== "fixed") {
+      // what is held to the window does not move with the page (nor the top bar: translated, it would take the
+      // bottom bar inside it along), and what is leaving stays where it is
+      else if (!other.hasAttribute("data-leaving") && !/fixed|sticky/.test(getComputedStyle(other).position)) {
         found.push([other as HTMLElement, other.getBoundingClientRect().top, after]);
       }
     }
