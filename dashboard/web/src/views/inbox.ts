@@ -8,7 +8,7 @@ import { ago, note } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
-  mayAnswer, newestFirst, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
+  mayAnswer, mayConfirm, newestFirst, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
   type Proposal, type Question,
 } from "./types.ts";
 
@@ -74,22 +74,23 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
   const mine = props.canAnswer;
   return note("article", mine
     ? say`A change to one of your ${kw("decision", "decisions")} waits for your yes or no.`
-    : say`A change to a ${kw("decision", "decision")} waits for those who run the project.`,
+    : say`A change to a ${kw("decision", "decision")} waits for the owner.`,
   themed("item proposal", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h(Tooltip, {
         text: mine ? "Nothing changes behind your back: what you decided stays in force until you confirm here."
-          : "What was decided stays in force until the change is confirmed.",
+          : "What was decided stays in force until the owner has said yes or no.",
         children: h("span", { className: "tag tag--decision" }, "Confirm a change"),
       }),
       h("span", { className: "spacer" }),
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
     note("p", `What Claude suggests to change, and why. Nothing changes before ${
-      mine ? "you confirm" : "it is confirmed"}.`,
+      mine ? "you confirm" : "the owner confirms"}.`,
       { className: "item-text" }, proposal.text),
-    !props.canAnswer ? null : h("div", { className: "actions" }, [
+    !props.canAnswer ? note("p", "Only the owner can say yes or no to this.", { className: "dec-meta" },
+      "Waiting for the owner.") : h("div", { className: "actions" }, [
       h(Tooltip, {
         text: "Makes the change: the new version replaces yours, and work follows it from now on.",
         control: true,
@@ -111,7 +112,7 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
   const clock = { now: data.now, timeZone: data.timeZone };
   const viewer = data.role === "viewer";
   const replies = repliesForYou(data);
-  const count = data.questions.length + data.proposals.length + replies.length;
+  const count = data.questions.length + (mayConfirm(data) ? data.proposals.length : 0) + replies.length;
   return h("section", { className: "inbox" }, [
     h(Heading, {
       text: viewer ? "Open questions" : "Needs your input",
@@ -119,7 +120,7 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
       tip: viewer ? say`Each open ${kw("question", "question")}: you can read it, those who run the project answer.`
         : say`Only what you can settle. Just the work behind a ${kw("question", "question")} waits for you.`,
     }),
-    count === 0 ? note("p", "Nothing is waiting. New questions and changes to confirm show up here.",
+    count === 0 && data.proposals.length === 0 ? note("p", "Nothing is waiting. New questions and changes to confirm show up here.",
       { className: "empty" },
     viewer ? "No open questions." : "Nothing needs you.") : null,
     ...data.questions.map((question) => h(QuestionCard, {
@@ -128,7 +129,7 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     })),
     ...data.proposals.map((proposal) => h(ProposalCard, {
       key: proposal.id, proposal, project: projectOf(data, proposal.project), clock,
-      canAnswer: mayAnswer(data, proposal.project), actions,
+      canAnswer: mayConfirm(data), actions,
     })),
     replies.length === 0
       ? null
