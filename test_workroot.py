@@ -596,7 +596,7 @@ class Driven(DB):
 class CallSites(unittest.TestCase):
     """Every place that builds a ka_resume.sh command is known and carries the config dir: a new launch path has to
     be added here on purpose, with its --config-dir (plan X1's risk: a launch that misses it starts in the wrong dir)."""
-    KNOWN = {("keepalive.py", "fire"), ("hostcheck.py", "haiku_turn")}
+    KNOWN = {("keepalive.py", "fire"), ("hostcheck.py", "haiku_turn"), ("phone_push.py", "send")}
     NOT_LAUNCHES = {("host.py", "bridge_argv")}          # maps a command onto the kit's whitelist; starts nothing
 
     def sites(self):
@@ -634,7 +634,8 @@ class CallSites(unittest.TestCase):
         for site, src in found.items():
             self.assertIn("--config-dir", src, site)
             # haiku_turn (the e2e check's and X6's resume turn) takes the plan's config dir as its argument: check_e2e passes launch_plan's
-            self.assertTrue("launch_place" in src or "launch_plan" in src or "config_arg: Optional[str]" in src, site)
+            # phone_push.send takes it from its own _place(): the working root's plan, or host.json's while the database can't be read
+            self.assertTrue("launch_place" in src or "launch_plan" in src or "config_arg: Optional[str]" in src or "_place()" in src, site)
 
     def test_the_callers_of_fire_go_through_it(self):
         """No module builds its own command: the callers of a launch all call keepalive.fire (which is a known site)."""
