@@ -35,7 +35,6 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
 import { DecisionsDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, type DecisionState } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
-import { HEALTH_STATES, HealthDemo, healthRole, type HealthState } from "./healthDemo.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { CHATS_STATES, ChatsDemo, chatsRole, type ChatsState } from "./chatsDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
@@ -281,7 +280,6 @@ export function PreviewApp(props: PreviewAppProps) {
   const [decisionState, setDecisionState] = useState<DecisionState>("normal");
   const [hoursState, setHoursState] = useState<HoursState>("normal");
   const [chatsState, setChatsState] = useState<ChatsState>("normal");
-  const [healthState, setHealthState] = useState<HealthState>("normal");
   const [promptState, setPromptState] = useState<PromptState>("changed");
   const [historyState, setHistoryState] = useState<HistoryDemoState>("normal");
   const [peopleState, setPeopleState] = useState<PeopleDemoState>("normal");
@@ -353,19 +351,6 @@ export function PreviewApp(props: PreviewAppProps) {
       if (found !== undefined) set(found.id);
     },
   });
-  /** A page made of two parts: the states of both in one list; choosing one keeps the other. */
-  const both = <A extends string, B extends string>(first: A, firsts: readonly { readonly id: A; readonly label: string }[],
-    setFirst: (next: A) => void, second: B, seconds: readonly { readonly id: B; readonly label: string }[],
-    setSecond: (next: B) => void, named: string): Choice => ({
-    value: second === seconds[0]!.id ? first : `+${second}`,
-    options: [...firsts, ...seconds.slice(1).map((item) => ({ id: `+${item.id}`, label: `${named}${item.label}` }))],
-    onChange: (next) => {
-      const a = firsts.find((item) => item.id === next);
-      const b = seconds.find((item) => `+${item.id}` === next);
-      setFirst(a?.id ?? firsts[0]!.id);
-      setSecond(b?.id ?? seconds[0]!.id);
-    },
-  });
   const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
     : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
     : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
@@ -379,8 +364,8 @@ export function PreviewApp(props: PreviewAppProps) {
       onChange: (next) => setHistoryState(HISTORY_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "people" ? { value: peopleState, options: PEOPLE_STATES,
       onChange: (next) => setPeopleState(PEOPLE_STATES.find((item) => item.id === next)?.id ?? "normal") }
-    : view === "host" ? both(serverState, SERVER_STATES, setServerState, healthState, HEALTH_STATES, setHealthState,
-      "Health: ")
+    : view === "host" ? { value: serverState, options: SERVER_STATES,
+      onChange: (next) => setServerState(SERVER_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "chats" ? { value: chatsState, options: CHATS_STATES,
       onChange: (next) => setChatsState(CHATS_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "queue" ? { value: projects.state, options: PROJECT_STATES,
@@ -431,8 +416,7 @@ export function PreviewApp(props: PreviewAppProps) {
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
         : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
         : view === "colors" ? { ...shellState(data), role: viewAs }
-        : view === "host" ? { ...shellState(data), role: healthRole(healthState),
-          ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
+        : view === "host" && serverState === "failing" ? { ...shellState(data), backupFailing: "1d" }
         : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
@@ -447,9 +431,7 @@ export function PreviewApp(props: PreviewAppProps) {
         projects: seen.projects }),
       people: h(PeopleDemo, { key: peopleState, state: peopleState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
-      server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
-        links: { health: linkTo(href("host")), general: linkTo(href("general")) } }),
-      health: h(HealthDemo, { key: healthState, state: healthState, now: data.now, timeZone: data.timeZone }),
+      server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);

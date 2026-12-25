@@ -1,9 +1,7 @@
-// What the Health page says, worked out from what the server knows: the whole state in one line, the
-// problems in the order to deal with them, the groups of checks, who sees what, and words for times and
-// sizes. The shapes follow `afclaude host check`, `afclaude runner status` and the backup list.
-import type { StatusLevel } from "../theme.ts";
+// The Server page's verdict, worked out from what the server knows: the problems in the order to deal with
+// them, each with its fix, and words for sizes. The shapes follow `afclaude host check`, `afclaude runner
+// status` and the backup list.
 import { ago } from "./explain.ts";
-import type { Role } from "./types.ts";
 
 /** hostcheck.py's check names (e2e runs only by name and is not shown). */
 export type CheckName = "bridge" | "kit" | "tmux" | "claude" | "logged_in" | "mcp" | "claude_version" | "doctor"
@@ -64,17 +62,6 @@ export function sizeWords(bytes: number): string {
     return `${gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
   }
   return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
-}
-
-/** "now", "in 5 minutes", "in 2 days". A time already past reads "due". */
-export function until(at: string, now: string): string {
-  const ms = Date.parse(at) - Date.parse(now);
-  if (ms < 0) return "due";
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 1) return "now";
-  const [count, unit] = minutes < 60 ? [minutes, "minute"] : minutes < 1440 ? [Math.round(minutes / 60), "hour"]
-    : [Math.round(minutes / 1440), "day"];
-  return `in ${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
 export const CHECK_WORDS: Readonly<Record<CheckName, { readonly name: string; readonly what: string }>> = {
@@ -145,12 +132,9 @@ export function parts(facts: HealthFacts): readonly Part[] {
   });
 }
 
-export type Group = "server" | "work" | "backups" | "database";
-
 export interface Problem {
   readonly id: string;
   readonly level: "error" | "warn";
-  readonly group: Group;
   readonly title: string;
   readonly means: string;
   readonly todo: string;
@@ -159,7 +143,7 @@ export interface Problem {
 }
 
 /** What each check's failing means; a check that only warns says the same, one step calmer. */
-const CHECK_PROBLEMS: Readonly<Record<CheckName, Omit<Problem, "id" | "level" | "group">>> = {
+const CHECK_PROBLEMS: Readonly<Record<CheckName, Omit<Problem, "id" | "level">>> = {
   logged_in: { title: "Claude is signed out", means: "Nothing runs until it is signed in again.",
     todo: "On the server, sign in with your Claude account, then let AFClaude work again.",
     command: "claude auth login" },
@@ -205,64 +189,38 @@ function place(problem: Problem): number {
 export function problems(facts: HealthFacts): readonly Problem[] {
   const found: Problem[] = [];
   if (!running(facts)) {
-    found.push({ id: "stopped", level: "error", group: "work", title: "AFClaude's background work is not running",
+    found.push({ id: "stopped", level: "error", title: "AFClaude's background work is not running",
       means: `Nothing starts or is watched. Last sign of life ${ago(facts.heartbeatAt, facts.now)}.`,
       todo: "Restart AFClaude on the server. Your data stays." });
   }
   for (const check of facts.checks) {
     if (check.status !== "warn" && check.status !== "fail") continue;
-    found.push({ id: check.name, level: check.status === "fail" ? "error" : "warn", group: "server",
+    found.push({ id: check.name, level: check.status === "fail" ? "error" : "warn",
       ...CHECK_PROBLEMS[check.name] });
   }
   for (const part of parts(facts)) {
     // the safety copies speak for themselves below
     if (part.fails < FAILS_LIMIT || part.id === "copies") continue;
-    found.push({ id: `part-${part.id}`, level: "warn", group: "work", title: `${part.name} keeps failing`,
+    found.push({ id: `part-${part.id}`, level: "warn", title: `${part.name} keeps failing`,
       means: `It failed ${part.fails} times in a row. It goes on trying.`,
       todo: "If it is still so in an hour, restart AFClaude on the server." });
   }
   if (facts.backupProblem !== null) {
     const { since, cause } = facts.backupProblem;
-    found.push({ id: "backup", level: "error", group: "backups", title: "The daily safety copy is failing",
+    found.push({ id: "backup", level: "error", title: "The daily safety copy is failing",
       means: `${facts.backup.at === null ? `It has failed since ${ago(since, facts.now)}`
         : `The last good copy was made ${ago(facts.backup.at, facts.now)}`}. Work goes on, but a mistake since then could not be undone.`,
       todo: cause === "disk" ? "The disk is too full for it: delete what you no longer need."
         : "See that the server has room and is healthy. AFClaude tries again by itself." });
   } else if (facts.backup.at !== null && facts.backup.verifiedAt === null) {
-    found.push({ id: "backup", level: "warn", group: "backups", title: "The last safety copy was not verified",
+    found.push({ id: "backup", level: "warn", title: "The last safety copy was not verified",
       means: "It was made, but nobody has seen that it can be read back.",
       todo: "Wait for tomorrow's copy. If it stays so, restart AFClaude." });
   }
   if (facts.walProblem !== null) {
-    found.push({ id: "continuous", level: "error", group: "backups", title: "The continuous copy is failing",
+    found.push({ id: "continuous", level: "error", title: "The continuous copy is failing",
       means: `It failed ${facts.walProblem.failures} times in a row. Until it works, only the daily copy protects you.`,
       todo: "Restart AFClaude on the server. Work goes on meanwhile." });
   }
   return found.sort((a, b) => place(a) - place(b));
-}
-
-/** D-436: whoever else may look is told only why nothing runs. */
-export function seen(found: readonly Problem[], role: Role): readonly Problem[] {
-  return role === "owner" ? found : found.filter((problem) => problem.id === "logged_in");
-}
-
-export interface Whole {
-  readonly level: StatusLevel;
-  readonly words: string;
-}
-
-export function whole(found: readonly Problem[]): Whole {
-  if (found.length === 0) return { level: "ok", words: "All fine" };
-  if (found.some((problem) => problem.level === "error")) {
-    return { level: "error", words: "Something is broken" };
-  }
-  return { level: "warn", words: `${found.length} thing${found.length === 1 ? "" : "s"} to look at` };
-}
-
-/** A group's line while folded, from the problems in it. */
-export function groupState(group: Group, found: readonly Problem[]): Whole {
-  const own = found.filter((problem) => problem.group === group);
-  if (own.length === 0) return { level: "ok", words: "fine" };
-  const level = own.some((problem) => problem.level === "error") ? "error" : "warn";
-  return { level, words: level === "error" ? "broken" : "look at this" };
 }
