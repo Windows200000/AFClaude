@@ -122,14 +122,21 @@ function show(): void {
   const before = state.shownFor;
   state.shownFor = state.steps.step;
   const target = state.steps.step === "first" ? state.first : state.second;
-  const box = target.getBoundingClientRect();
   const color = paintOf(target).color;
   state.ring.style.setProperty("--ring", color);
   state.caption.style.setProperty("--ring", color);
-  Object.assign(state.ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`,
-    height: `${box.height + 8}px` });
   state.ring.hidden = state.steps.step === "shake";
   state.caption.textContent = caption(state.steps.step, state.touch);
+  settle(state, target);
+  if (before === null) flow(state.from, target);
+  else if (before === "first" && state.steps.step === "second") flow(state.first, target);
+}
+
+/** Ring and caption where their element is now. */
+function settle(state: Run, target: Element): void {
+  const box = target.getBoundingClientRect();
+  Object.assign(state.ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`,
+    height: `${box.height + 8}px` });
   // under the element, past the finger: what opens stands above
   const size = state.caption.getBoundingClientRect();
   const width = document.documentElement.clientWidth;
@@ -138,8 +145,6 @@ function show(): void {
   state.caption.style.left = `${Math.max(8, Math.min(box.left + box.width / 2 - size.width / 2,
     width - 8 - size.width))}px`;
   state.caption.style.top = `${top}px`;
-  if (before === null) flow(state.from, target);
-  else if (before === "first" && state.steps.step === "second") flow(state.first, target);
 }
 
 const ROOM = 240;
@@ -203,6 +208,10 @@ export function startGuide(from: HTMLElement, keyboard: boolean): void {
   }, options);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") endGuide();
+  }, options);
+  // the gentle scroll to the first element takes them along
+  document.addEventListener("scroll", () => {
+    if (run?.shownFor != null) settle(run, run.shownFor === "first" ? run.first : run.second);
   }, options);
   // the page scrolled by hand
   document.addEventListener("wheel", endGuide, options);
