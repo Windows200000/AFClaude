@@ -1,5 +1,6 @@
 // The small building blocks the views share: an instant in the dashboard's number style (D-230),
 // a status dot, a message bubble and the one-line text field.
+import type { Text } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { useRef, useState } from "preact/hooks";
 import { Chosen, fileDrop, useAttach } from "../components/attach.ts";
@@ -28,8 +29,7 @@ const zoneNote = (clock: Clock): string => `Shown in your time zone, ${clock.tim
 export function Age(props: { readonly at: string; readonly clock: Clock }) {
   const full = formatFull(props.at, props.clock.timeZone);
   return h(Tooltip, {
-    short: full,
-    verbose: `${full}, ${formatAge(props.at, props.clock.now)} ago. ${zoneNote(props.clock)}`,
+    text: `${full}, ${formatAge(props.at, props.clock.now)} ago. ${zoneNote(props.clock)}`,
     className: "age",
     children: formatAge(props.at, props.clock.now),
   });
@@ -39,8 +39,7 @@ export function Age(props: { readonly at: string; readonly clock: Clock }) {
 export function TimeAt(props: { readonly at: string; readonly clock: Clock }) {
   const full = formatFull(props.at, props.clock.timeZone);
   return h(Tooltip, {
-    short: full,
-    verbose: `${full}. ${zoneNote(props.clock)}`,
+    text: `${full}. ${zoneNote(props.clock)}`,
     children: h(WhenText, props),
   });
 }
@@ -53,27 +52,22 @@ export function themed(className: string, project: { readonly id: string; readon
     : { className: `${className} themed`, style: projectVars(project.color), "data-project": project.id };
 }
 
-export const PROJECT_MORE = "Everything of this project carries its colour; green, amber and red always tell a "
-  + "state. The colour can be changed under Settings, Project colours.";
+export const PROJECT_MORE = "All that is its own carries that colour. Change it under Settings, Project colours.";
 
 /** The project's name, small, in its colour; without a project, that it is about all of them (D-452). */
 export function ProjectTag(props: { readonly project: { readonly id: string; readonly name: string;
   readonly color: string } | null }) {
   const { project } = props;
   return h(Tooltip, {
-    short: project === null ? "About AFClaude as a whole, not one project."
-      : `Project ${project.name}, colour ${colorName(project.color)}.`,
-    verbose: project === null ? "Purple is the colour of the app itself and of what concerns every project."
-      : `Project ${project.name}, colour ${colorName(project.color)}. ${PROJECT_MORE}`,
+    text: project === null ? "About AFClaude as a whole, not one project, so it wears the app's own colour."
+      : `${project.name}, known by its colour, ${colorName(project.color)}. ${PROJECT_MORE}`,
     children: h("span", themed("tag tag--project", project), project === null ? "All projects" : project.name),
   });
 }
 
-export function Heading(props: { readonly text: string; readonly count?: number; readonly tip: string;
-  readonly verbose: string }) {
+export function Heading(props: { readonly text: string; readonly count?: number; readonly tip: Text }) {
   return h("h2", null, h(Tooltip, {
-    short: props.tip,
-    verbose: props.verbose,
+    text: props.tip,
     children: [
       props.text,
       props.count === undefined || props.count === 0 ? null : h("span", { className: "count" }, String(props.count)),
@@ -97,9 +91,9 @@ export interface FieldProps {
   /** Shown beside the send button. */
   readonly hint?: ComponentChildren;
   /** Explains the send button. */
-  readonly buttonTip?: { readonly short: string; readonly verbose: string };
+  readonly buttonTip?: Text;
   /** Explains the box itself, on hover, on keyboard focus, or with longer explanations on a first tap. */
-  readonly tip?: { readonly short: string; readonly verbose: string };
+  readonly tip?: Text;
 }
 
 /** A text field that grows with its text, with its send button. Enter sends on a keyboard. */
@@ -144,14 +138,9 @@ export function Field(props: FieldProps) {
   });
   const button = h("button", { type: "submit", className: "button button--send", disabled: empty },
     props.button);
-  const buttonTip = props.buttonTip ?? {
-    short: `${props.button} with what is in the box.`,
-    verbose: "Enter does the same on a keyboard; Shift and Enter make a new line. Greyed out while the box is empty.",
-  };
-  const boxTip = props.tip ?? {
-    short: "Write your message here.",
-    verbose: "Write your message here. Enter sends it; Shift and Enter make a new line.",
-  };
+  const buttonTip = props.buttonTip
+    ?? `${props.button} with what is in the box. Greyed out while the box is empty.`;
+  const boxTip = props.tip ?? "Write your message here. Enter sends it; Shift and Enter make a new line.";
   return h("form", {
     ref: form,
     className: "field",
@@ -165,10 +154,10 @@ export function Field(props: FieldProps) {
     attach.status,
     // the paperclip stands inside the box, at its right edge (beside the box's explanation, not in it)
     h("div", { className: "field-input" }, [
-      h(Tooltip, { ...boxTip, control: true, className: "field-box", children: box }),
+      h(Tooltip, { text: boxTip, control: true, className: "field-box", children: box }),
       attach.clip,
     ]),
     props.hint ?? null,
-    h(Tooltip, { ...buttonTip, control: true, children: button }),
+    h(Tooltip, { text: buttonTip, control: true, children: button }),
   ]);
 }

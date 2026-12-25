@@ -151,8 +151,8 @@ export function ProjectSettings(props: {
     fresh.current = true;
     props.onColors({ ...colors, onlyMe: !own });
   };
-  const step = (text: string, short: string, off: boolean, press: () => void) => h(Tooltip, { control: true, short,
-    verbose: `${short} Only colours are undone, not which checks are on.`,
+  const step = (text: string, short: string, off: boolean, press: () => void) => h(Tooltip, { control: true,
+    text: `${short} Only colours are undone, not which checks are on.`,
     children: h("button", { type: "button", className: "link-button", disabled: off, onClick: press }, text) });
 
   const chip = (entry: Entry) => {
@@ -166,8 +166,8 @@ export function ProjectSettings(props: {
     const state = `${on ? " cp-project--on" : ""}${off ? " cp-project--hidden" : ""}`;
     return h("span", { ...attributes, className: `${attributes.className} cp-project flow${state}`,
       "data-on": on ? "true" : "false" },
-      h(Tooltip, { control: true, short: !mayEdit ? short : on ? `${short} Being edited.`
-          : `${short} Press to change it.`, verbose: `${short} ${entry.color}. ${more}`,
+      h(Tooltip, { control: true, text: `${short} Its code is ${entry.color}. ${
+        !mayEdit ? "" : on ? "Being edited. " : "Press to change it. "}${more}`,
         children: h("button", {
           type: "button",
           className: "cp-name",
@@ -179,10 +179,8 @@ export function ProjectSettings(props: {
           },
         }, mayEdit ? entry.name : [entry.name, h("code", { className: "cp-code" }, entry.color)]) }),
       !mayEdit ? null : h(Tooltip, { control: true,
-        short: on ? "The colour being edited is always shown." : off ? `Show ${entry.name} again.`
-          : `Hide ${entry.name} from the area and the checks.`,
-        verbose: "A hidden colour is left out of the area, the marks and the clash checks while you edit another. "
-          + "Nothing about it changes.",
+        text: on ? "The colour being edited is always shown."
+          : `${off ? `Show ${entry.name} again.` : `Hide ${entry.name}, to compare without it.`} Nothing about it changes.`,
         children: h("button", {
           type: "button",
           className: "cp-eye",
@@ -194,9 +192,8 @@ export function ProjectSettings(props: {
   };
   const group = (label: string, list: readonly Entry[]) => [
     h("h3", { key: `${label} head`, className: "cp-group" }, h(Tooltip, {
-      short: own ? `${label}: your own colours, only you see them.` : `${label}: shared, everyone sees them.`,
-      verbose: label === "Projects" ? PROJECT_MORE
-        : "Each of these colours tells something wherever it appears on the dashboard.",
+      text: `${label === "Projects" ? PROJECT_MORE : "Each of these colours tells something wherever it appears."} ${
+        own ? "These are your own, only you see them." : "These are shared, everyone sees them."}`,
       children: label })),
     h("div", { key: label, className: "cp-projects", role: "group", "aria-label": `${label} to edit` },
       list.map(chip)),
@@ -217,28 +214,23 @@ export function ProjectSettings(props: {
   return h("section", { className: `project-settings${own ? " project-settings--own" : ""}` }, [
     h(Heading, {
       text: "Colours",
-      tip: "Every colour of the dashboard, in one place.",
-      verbose: "Each project has its own colour, so you recognise it everywhere on the dashboard, and some colours "
-        + "carry a meaning. Press one to change it; the others stay as what it must not look like.",
+      tip: "So you recognise things at a glance: every project and meaning has its colour. Press one to change it.",
     }),
     h("div", { className: "cp-whose" },
       h(Tooltip, { control: true,
-        short: own ? "Go back to the shared colours." : "Change colours for yourself only.",
-        verbose: "On: you start from the shared colours, and what you change only you see. A new project then asks "
-          + "you for your colour. Off: you see the shared colours again, and yours are kept for next time.",
+        text: own ? "Back to the shared colours; yours are kept for next time."
+          : "Makes it yours: you start from the shared colours, and what you change only you see.",
         children: h("button", { type: "button", className: "cp-switch flow", role: "switch",
           "aria-checked": own ? "true" : "false", onClick: toggle },
         h("span", { className: "cp-knob", "aria-hidden": "true" }), "Only for me") }),
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
-        h(Tooltip, { short: whose, verbose: "Shared colours are a setting for the whole installation, so only owners "
-          + "change them. \"Only for me\" gives you colours of your own.", children: whose }))),
+        h(Tooltip, { text: own || mayEdit ? whose : `${whose} "Only for me" gives you your own.`, children: whose }))),
     ...group("Projects", projects),
     projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
     ...group("Meanings", roles),
     !mayEdit || selected === undefined ? null : h("p", { className: "cp-history" },
       h(Tooltip, { control: true,
-        short: own ? "Take the shared colour again." : "Take the colour it started with again.",
-        verbose: `${selected.name}: ${own ? "your own choice is dropped." : "the change is dropped."}`,
+        text: `${selected.name}: ${own ? "takes the shared colour again." : "takes the colour it started with again."}`,
         children: h("button", { type: "button", className: "link-button", disabled: selected.untouched,
           onClick: () => {
             remember(selected);

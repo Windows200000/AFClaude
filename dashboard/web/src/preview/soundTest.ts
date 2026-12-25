@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { formatSize } from "../components/attach.ts";
 import { askMicrophone, canRecord, micNotice, micReport } from "../components/microphone.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "../views/explain.ts";
+import { note } from "../views/explain.ts";
 
 export function SoundTest(props: { readonly onResult: (result: string) => void }) {
   const [state, setState] = useState<"idle" | "starting" | "recording">("idle");
@@ -72,10 +72,10 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
   };
 
   return h("section", { className: "filetest-item" }, [
-    note("h2", tip("Sound recorded by the page itself.", "Would replace the phone's recorder."), {},
+    note("h2", "Sound recorded by the page itself, in place of the phone's recorder.", {},
       "Record sound in the page"),
-    h(Tooltip, { control: true, short: state === "recording" ? "Ends the recording." : "Starts the microphone.",
-      verbose: "The browser asks first. The sound stays on your phone.",
+    h(Tooltip, { control: true, text: state === "recording" ? "Ends the recording. The sound stays on your phone."
+        : "Starts the microphone; the browser asks first. The sound stays on your phone.",
       children: h("button", {
         type: "button", className: "filetest-button", "aria-pressed": state === "recording" ? "true" : "false",
         disabled: state === "starting",
@@ -84,8 +84,8 @@ export function SoundTest(props: { readonly onResult: (result: string) => void }
           else void start();
         },
       }, state === "recording" ? "Stop" : "Record") }),
-    said === "" ? null : note("p", tip("What came of the recording.", ""), { role: "status" }, said),
-    sound === null ? null : h(Tooltip, { short: "Plays your recording.", verbose: "It was not uploaded.",
+    said === "" ? null : note("p", "What came of the recording.", { role: "status" }, said),
+    sound === null ? null : h(Tooltip, { text: "Plays your recording. It was not uploaded.",
       children: h("audio", { controls: true, src: sound,
         onError: () => fail("This browser can't play its own recording.", "can't play") }) }),
   ]);

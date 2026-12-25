@@ -12,7 +12,7 @@ import { setMotion, showSmear, showSplat, type MotionSetting } from "../motion.t
 import { href, resolve, type NavigationEnv, type ViewName } from "../router.ts";
 import { Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "../views/explain.ts";
+import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { Home } from "../views/home.ts";
 import { MotionSettingChoice } from "../views/motionSetting.ts";
@@ -39,8 +39,8 @@ const SCREENS = [
 const FILE_TEST = "/filetest";
 
 /** Something to press in the preview's own line, with its explanation. */
-function explained(short: string, more: string, children: ComponentChildren, key?: string) {
-  return h(Tooltip, { ...(key === undefined ? {} : { key }), ...tip(short, more), control: true, children });
+function explained(text: string, children: ComponentChildren, key?: string) {
+  return h(Tooltip, { ...(key === undefined ? {} : { key }), text, control: true, children });
 }
 
 /** The states one screen can be shown in. */
@@ -61,21 +61,19 @@ export interface Play {
 export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo: (path: string) => string;
   readonly choice: Choice; readonly play?: Play }) {
   const { choice } = props;
-  return note("div", tip("This line belongs to the preview, not to the dashboard.",
-    "Everything below is made up: nothing you do here is sent anywhere."),
+  return note("div", "This line belongs to the preview, not the dashboard. Everything below is made up and nothing is sent.",
   { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
-    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => explained(`Show the screen "${screen.label}".`,
-      "Only the preview has these links.", h("a", {
+    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => explained(`Show the screen "${screen.label}". Only the preview has these links.`, h("a", {
       className: "preview-link",
       "aria-current": props.view === screen.name ? "page" : undefined,
       // a plain link: following it changes the fragment, which the router hears
       href: props.linkTo(href(screen.name)),
-    }, screen.label), screen.name)).concat(explained("Try the ways of choosing files.", "Only the preview has this page.",
+    }, screen.label), screen.name)).concat(explained("Try the ways of choosing files. Only the preview has this page.",
       h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
-    explained("Show what the phone sends for a touch.", "For finding a fault only a real phone has.",
+    explained("Show what the phone sends for a touch. For finding a fault only a real phone has.",
       h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"), "touchlog"),
-    explained("Show this screen in another situation.", "A normal day, something wrong, a guest, and so on.",
+    explained("Show this screen in another situation. A normal day, something wrong, a guest, and so on.",
       h("label", null, [
       "Show: ",
       h("select", {
@@ -88,22 +86,21 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
         h("option", { key: item.id, value: item.id, selected: item.id === choice.value }, item.label))),
     ])),
     props.play === undefined ? null : h("span", { className: "preview-play" }, ["Play:",
-      explained("Play the splat of paint.", "It comes when a question is answered or a step is finished.",
+      explained("Play the splat of paint. It comes when a question is answered or a step is finished.",
         h("button", { type: "button", className: "link-button", onClick: props.play.splat }, "Splat")),
-      explained("Play the smear of paint.", "It comes when you move to another project.",
+      explained("Play the smear of paint. It comes when you move to another project.",
         h("button", { type: "button", className: "link-button", onClick: props.play.smear }, "Smear")),
       props.view === "inbox"
-        ? explained("Mark one step of the plan as done.", "To see what happens then.",
+        ? explained("Mark one step of the plan as done. To see what happens then.",
           h("button", { type: "button", className: "link-button", onClick: props.play.finishStep }, "Finish a step"))
         : null,
       props.view === "settings"
-        ? explained("A new project appears.", "To see how it gets its colour.",
+        ? explained("A new project appears. To see how it gets its colour.",
           h("button", { type: "button", className: "link-button", onClick: props.play.newProject }, "New project"))
         : null,
     ]),
     NOT_DONE.length === 0 ? null : h("details", { className: "preview-todo" }, [
-      h("summary", null, h(Tooltip, { ...tip("What this version doesn't have yet.",
-        "Something that is on this list is not a mistake. The list changes with every new version."),
+      h("summary", null, h(Tooltip, { text: "So you don't report what is known: what this version lacks. The list changes with each version.",
       children: `Not done yet (${NOT_DONE.length})` })),
       h("ul", null, NOT_DONE.map((item) => h("li", { key: item }, item))),
     ]),

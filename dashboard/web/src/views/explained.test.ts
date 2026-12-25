@@ -10,6 +10,7 @@ import { sampleAccount } from "../preview/previewAuth.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
+import { plain } from "../glossary.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
 import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
 import { messageTip, threadTip } from "./explain.ts";
@@ -158,22 +159,23 @@ test("a message's explanation says whose it is and where it stands", () => {
   const clock = { now: "2027-03-17T12:00:00+01:00", timeZone: "Europe/Berlin" };
   const at = "2027-03-17T11:12:00+01:00";
   const you: Message = { from: "you", text: "x", at };
-  const says = (messages: readonly Message[], index = 0) => messageTip(messages, index, clock, true).short;
+  const says = (messages: readonly Message[], index = 0) => plain(messageTip(messages, index, clock, true));
+  const mine = "Your message, sent 48 minutes ago.";
   assert.equal(says([you, { from: "assistant", text: "y", at }]),
-    "Your message. AFClaude answered it 48 minutes ago; write below to go on with this topic.");
-  assert.equal(says([you, { from: "assistant", text: "y", at }], 1), "AFClaude's reply, 48 minutes ago. Write below to go on with this topic.");
-  assert.equal(says([{ ...you, noted: true }]), 
-    "Your message, kept for the next run. It is handed over when work on this project next starts.");
-  assert.equal(says([{ ...you, failed: true }]), "Your message. It did not arrive.");
-  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way.");
-  assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]), "Your message, held until today at 23:00.");
-  assert.equal(says([you]), "Your message, sent 48 minutes ago. No reply yet.");
-  assert.ok(threadTip({ id: "t", needsYou: false, quiet: false, messages: [you] }, clock).short
-    .includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
-  const thread = (...messages: Message[]) => threadTip({ id: "t", needsYou: false, quiet: false, messages }, clock);
-  assert.ok(thread({ ...you, failed: true }).short.endsWith("The last message did not arrive."));
-  assert.ok(!thread(you).verbose.includes("Dismiss"), "no such button before there is a reply");
-  assert.ok(thread(you, { from: "assistant", text: "y", at }).verbose.includes("Dismiss moves this to Past."));
+    `${mine} AFClaude answered it 48 minutes ago; write below to go on with it.`);
+  assert.match(says([you, { from: "assistant", text: "y", at }], 1), /^AFClaude's reply, 48 minutes ago\. Write below/);
+  assert.equal(says([{ ...you, noted: true }]),
+    `${mine} It is read with the next run on this project; until then you can add to it.`);
+  assert.equal(says([{ ...you, failed: true }]), `${mine} It did not arrive and is still here: press Try again.`);
+  assert.equal(says([{ ...you, sorting: true }]), "Your message, on its way. AFClaude is deciding: now or next run.");
+  assert.equal(says([{ ...you, heldUntil: "2027-03-17T23:00:00+01:00" }]),
+    `${mine} Claude can't take it yet, so it is handed over today at 23:00.`);
+  assert.equal(says([you]), `${mine} It stays marked until AFClaude has answered.`);
+  const thread = (...messages: Message[]) => plain(threadTip({ id: "t", needsYou: false, quiet: false, messages }, clock));
+  assert.ok(thread(you).includes("1 message, the last 48 minutes ago. Waiting for AFClaude."));
+  assert.ok(thread({ ...you, failed: true }).endsWith("The last message did not arrive."));
+  assert.ok(!thread(you).includes("Dismiss"), "no such button before there is a reply");
+  assert.ok(thread(you, { from: "assistant", text: "y", at }).includes("Dismiss moves it to Past."));
 });
 
 test("the preview's file test page", () => {

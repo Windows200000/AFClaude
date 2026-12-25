@@ -1,9 +1,10 @@
 // What needs the reader (design F1, D-083, D-300): open questions, each with its own answer
 // field, decisions to confirm, replies that ask something back (D-324), and the notices.
+import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { ago, note, tip } from "./explain.ts";
+import { ago, note } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
@@ -15,36 +16,34 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
-  return note("article", tip(`A question ${props.canAnswer ? "for you" : "to those who run the project"}, asked ${
-    ago(question.at, props.clock.now)}.`, question.blocking ? "A task waits for the answer; the rest carries on."
-    : "Nothing is stopped while it waits."),
+  return note("article", say`A ${kw("question", "question")} ${
+    props.canAnswer ? "for you" : "to those who run the project"}, asked ${ago(question.at, props.clock.now)}. ${
+    question.blocking ? "Work waits for the answer; the rest carries on." : "Nothing is stopped while it waits."}`,
   themed("item question", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       question.blocking
         ? h(Tooltip, {
-          short: "A task is stopped until this is answered.",
-          verbose: "Work that needs this answer waits for it. Everything else in the project carries on.",
+          text: say`A ${kw("task", "task")} is stopped until this is answered. Everything else in the project carries on.`,
           children: h("span", { className: "tag tag--blocked" }, "Blocking"),
         })
         : null,
       h("span", { className: "spacer" }),
       h(Age, { at: question.at, clock: props.clock }),
     ]),
-    note("p", tip("What AFClaude wants to know.", props.canAnswer ? "Pick an answer below or write your own."
-      : "Those who run the project answer it."), { className: "item-text" }, question.text),
+    note("p", props.canAnswer ? "What AFClaude wants to know. Pick an answer below or write your own."
+      : "What AFClaude wants to know. Those who run the project answer it.", { className: "item-text" }, question.text),
     question.options.length === 0
       ? null
       : h("div", { className: "options" }, question.options.map((option) => {
         const value = `${option.key}) ${option.text}`;
         const label = [h("span", { className: "option-key" }, option.key), h("span", null, option.text)];
         return !props.canAnswer
-          ? note("div", tip("One of the possible answers.", "Those who run the project pick one."),
+          ? note("div", "One of the possible answers. Those who run the project pick one.",
             { key: option.key, className: "option option--static" }, label)
           : h(Tooltip, {
             key: option.key,
-            short: "Puts this answer in the box.",
-            verbose: "Nothing is sent yet: you can add to it in the box, then press Answer.",
+            text: "Puts this answer in the box. Nothing is sent yet: add to it if you like, then press Answer.",
             control: true,
             children: h("button", {
               type: "button",
@@ -58,10 +57,10 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
       ? null
       : h(Field, {
         placeholder: "Your answer",
-        tip: tip("Your answer to this question.", "Pick an option above to fill it in, or write your own."),
+        tip: "Your answer to this question: pick an option above to fill it in, or write your own.",
         button: "Answer",
-        buttonTip: { short: "Send your answer.", verbose: "It goes to the project's task-manager, and work that waited "
-          + "for it can go on. The question moves to Past." },
+        buttonTip: say`Sends your answer to the ${kw("taskManager", "task-manager")}, so waiting work can go on. The ${
+          kw("question", "question")} moves to Past.`,
         value: text,
         onValue: setText,
         onSend: (answer, files) => actions.answer(question.id, answer, files),
@@ -74,36 +73,31 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
   const { proposal, actions } = props;
   const mine = props.canAnswer;
   return note("article", mine
-    ? tip("A change to one of your decisions, waiting for your yes or no.",
-      "Until you press one of the two, your decision stays as it is.")
-    : tip("A change to a decision, waiting for a yes or no from those who run the project.",
-      "Until then the decision stays as it is."), themed("item proposal", props.project), [
+    ? say`A change to one of your ${kw("decision", "decisions")} waits for your yes or no.`
+    : say`A change to a ${kw("decision", "decision")} waits for those who run the project.`,
+  themed("item proposal", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h(Tooltip, {
-        short: mine ? "Claude wants to change something you decided."
-          : "Claude wants to change something that was decided.",
-        verbose: mine ? "What you decided stays in force until you confirm the change here."
+        text: mine ? "Nothing changes behind your back: what you decided stays in force until you confirm here."
           : "What was decided stays in force until the change is confirmed.",
         children: h("span", { className: "tag tag--decision" }, "Confirm a change"),
       }),
       h("span", { className: "spacer" }),
       h(Age, { at: proposal.at, clock: props.clock }),
     ]),
-    note("p", tip("What Claude suggests to change, and why.", mine ? "Nothing changes before you confirm."
-      : "Nothing changes before it is confirmed."),
+    note("p", `What Claude suggests to change, and why. Nothing changes before ${
+      mine ? "you confirm" : "it is confirmed"}.`,
       { className: "item-text" }, proposal.text),
     !props.canAnswer ? null : h("div", { className: "actions" }, [
       h(Tooltip, {
-        short: "Make the change.",
-        verbose: "The new version replaces what you had decided, and work follows it from now on.",
+        text: "Makes the change: the new version replaces yours, and work follows it from now on.",
         control: true,
         children: h("button", { type: "button", className: "button",
           onClick: () => actions.decide(proposal.id, true) }, "Confirm"),
       }),
       h(Tooltip, {
-        short: "Say no to the change.",
-        verbose: "What you decided stays as it is. Claude carries on with it.",
+        text: "Says no to the change. What you decided stays, and Claude carries on with it.",
         control: true,
         children: h("button", { type: "button", className: "button button--quiet",
           onClick: () => actions.decide(proposal.id, false) }, "Keep as it is"),
@@ -122,13 +116,11 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     h(Heading, {
       text: viewer ? "Open questions" : "Needs your input",
       count,
-      tip: viewer ? "Questions waiting for an answer." : "Things only you can settle.",
-      verbose: viewer
-        ? "You can read them; the people who run these projects answer them."
-        : "Work that depends on an answer waits; everything else carries on without you.",
+      tip: viewer ? say`Each open ${kw("question", "question")}: you can read it, those who run the project answer.`
+        : say`Only what you can settle. Just the work behind a ${kw("question", "question")} waits for you.`,
     }),
-    count === 0 ? note("p", tip("Nothing is waiting here right now.",
-      "New questions and decisions to confirm show up in this place."), { className: "empty" },
+    count === 0 ? note("p", "Nothing is waiting. New questions and changes to confirm show up here.",
+      { className: "empty" },
     viewer ? "No open questions." : "Nothing needs you.") : null,
     ...data.questions.map((question) => h(QuestionCard, {
       key: question.id, question, project: projectOf(data, question.project), clock,
@@ -140,10 +132,9 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
     })),
     replies.length === 0
       ? null
-      : note("div", tip("Conversations that wait for your reply.", "Newest first."), { className: "replies" }, [
+      : note("div", "Conversations that wait for your reply, newest first.", { className: "replies" }, [
         h("h3", null, h(Tooltip, {
-          short: "Conversations where Claude asked you something back.",
-          verbose: "Answer in the box under each one, or dismiss it once nothing more is needed.",
+          text: "Claude asked you something back. Answer under each one, or dismiss it once nothing is needed.",
           children: "Replies waiting for you",
         })),
         ...replies.map(({ project, thread }) => h(ThreadCard, {
@@ -157,38 +148,35 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
   readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
-  return note("article", tip(`A notice from AFClaude, ${ago(notice.at, props.clock.now)}.`,
-    "News only: nothing waits on it. Dismiss it once you have seen it."), themed("item notice", props.project), [
+  return note("article", say`A ${kw("notice", "notice")} from AFClaude, ${ago(notice.at, props.clock.now)}. Dismiss it once you have seen it.`,
+    themed("item notice", props.project), [
     h("header", { className: "item-head" }, [
       h(ProjectTag, { project: props.project }),
       h("span", { className: "spacer" }),
       h(Age, { at: notice.at, clock: props.clock }),
     ]),
     h(Tooltip, {
-      short: "A notice: nothing waits on it.",
-      verbose: "News about something that happened. Reply if you want something done, or dismiss it.",
+      text: say`News about something that happened: a ${kw("notice", "notice")}. Reply if you want something done.`,
       className: "notice-title",
       children: h("strong", null, notice.title),
     }),
-    note("p", tip("What happened.", "Reply below if you want something done about it."), { className: "item-text" },
+    note("p", "What happened. Reply below if you want something done about it.", { className: "item-text" },
       notice.text),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock }),
     replying
       ? h(Field, { placeholder: "Reply", button: "Send",
-        tip: tip("Your reply to this notice.", "It goes to the task-manager."), onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
+        tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => actions.replyNotice(notice.id, text, files) })
       : null,
     h("div", { className: "actions actions--quiet" }, [
       replying
         ? null
         : h(Tooltip, {
-          short: "Write back about this.",
-          verbose: "Opens a box under the notice. What you write goes to the task-manager.",
+          text: say`Want something done? Opens a box whose text goes to the ${kw("taskManager", "task-manager")}.`,
           control: true,
           children: h("button", { type: "button", className: "link-button", onClick: () => setReplying(true) }, "Reply"),
         }),
       h(Tooltip, {
-        short: "Put this notice away.",
-        verbose: "It leaves the list. Nothing else changes.",
+        text: "Puts this notice away. It leaves the list, nothing else changes.",
         control: true,
         children: h("button", { type: "button", className: "link-button",
           onClick: () => actions.dismissNotice(notice.id) }, "Dismiss"),
@@ -205,8 +193,7 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
     h(Heading, {
       text: "Notices",
       count: data.notices.length,
-      tip: "News from AFClaude. Nothing is waiting on these.",
-      verbose: "Things that happened and that you may want to know. Reply if you want something done about one.",
+      tip: say`Keeps you informed without holding anything up: each is a ${kw("notice", "notice")}.`,
     }),
     ...newestFirst(data.notices, (notice) => [notice.at, ...notice.replies.map((reply) => reply.at)])
       .map((notice) => h(NoticeCard, {

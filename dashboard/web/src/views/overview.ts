@@ -1,9 +1,10 @@
 // The glance (design F1, D-230): the usage and context tiles (tiles.ts), the current project's
 // phase strip and the lineup. Numbers only, no narrative.
+import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useId, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "./explain.ts";
+import { note } from "./explain.ts";
 import { formatEta } from "../format.ts";
 import { Heading, ProjectTag, themed } from "./parts.ts";
 import { UsageTiles } from "./tiles.ts";
@@ -42,10 +43,10 @@ function PhaseTile(props: { readonly phase: Phase; readonly number: number; read
       partly ? h("span", { className: "phase-count" }, `${done}/${total}`) : null,
     ]),
   ];
-  const short = `${PHASE_WORDS[phase.state]}.${expected}${partly ? ` ${done} of ${total} parts done.` : ""}`;
+  const text = say`A ${kw("phase", "phase")}, step ${props.number}: ${phase.name}. ${PHASE_WORDS[phase.state]}.${
+    expected}${partly ? ` ${done} of ${total} done.` : ""}${total > 0 ? " Press to see them." : ""}`;
   return h(Tooltip, {
-    short,
-    verbose: `Step ${props.number}, ${phase.name}. ${short}${total > 0 ? " Press to see its parts." : ""}`,
+    text,
     className: "phase-wrap",
     control: total > 0,
     children: total === 0
@@ -65,16 +66,13 @@ function Subtasks(props: { readonly id: string; readonly phase: Phase }) {
   const { phase } = props;
   return h("div", { id: props.id, className: "subtasks", role: "region", "aria-label": `Parts of ${phase.name}` }, [
     h("h3", null, h(Tooltip, {
-      short: `The parts of ${phase.name}.`,
-      verbose: "The smaller pieces this step is made of. The dot before each tells how far it is.",
+      text: say`The ${kw("task", "tasks")} this step is made of, so you see what is left. The mark before each shows how far it is.`,
       children: phase.name,
     })),
     h("ul", null, phase.subtasks.map((subtask) => h("li", {
       key: subtask.id, className: `subtask subtask--${subtask.state}`,
     }, h(Tooltip, {
-      short: `${PHASE_WORDS[subtask.state]}.`,
-      verbose: `${subtask.title}: ${PHASE_WORDS[subtask.state].toLowerCase()}. It is one part of the step `
-        + `${phase.name}.`,
+      text: say`${subtask.title}: ${PHASE_WORDS[subtask.state].toLowerCase()}. One ${kw("task", "task")} of ${phase.name}.`,
       children: [
         h("span", { className: "dot", role: "img", "aria-label": PHASE_WORDS[subtask.state] }),
         h("span", null, subtask.title),
@@ -95,9 +93,7 @@ function Phases(props: { readonly data: HomeData }) {
       : h("div", themed("phases", current), [
         h(Heading, {
           text: current?.name ?? phases.project,
-          tip: "The steps of the project being worked on. Press one to see its parts.",
-          verbose: "Green is done, amber is being worked on, blue is nearly done, red is stopped, grey is still to "
-            + "come. The time is an estimate of when that step is finished. Press a step to see its parts.",
+          tip: say`Where the project stands, ${kw("phase", "phase")} by ${kw("phase", "phase")}. The colour tells how far, the time when it is done. Press one.`,
         }),
         h("div", { className: "phase-grid" }, phases.steps.map((phase, index) =>
           h(PhaseTile, {
@@ -111,27 +107,23 @@ function Phases(props: { readonly data: HomeData }) {
       : h("div", { className: "lineup" }, [
         h(Heading, {
           text: "Up next",
-          tip: "What AFClaude works on after this, in order.",
-          verbose: "The order follows your project ranking and each step's priority. Times add up: each one counts "
-            + "the steps before it.",
+          tip: "So you know what comes after this. Ordered by your ranking; each time counts the steps before it.",
         }),
         h("ol", null, lineup.map((item, index) => {
           const project = projectOf(props.data, item.project);
-          return note("li", tip(`Number ${index + 1} of what comes next.`, "The list is worked through from the top."),
+          return note("li", `Number ${index + 1} of what comes next. The list is worked through from the top.`,
             { key: index, ...themed("lineup-item", project) }, [
             h("span", { className: "lineup-position" }, String(index + 1)),
             h("span", { className: "lineup-name" }, [
               h(Tooltip, {
-                short: `Number ${index + 1} in line.`,
-                verbose: `Number ${index + 1} in line: the step ${item.stage}. It starts when the ones above are done.`,
+                text: `Number ${index + 1} in line: ${item.stage}. It starts when the ones above are done.`,
                 children: item.stage,
               }),
               h(ProjectTag, { project }),
             ]),
             h(Tooltip, {
-              short: item.etaMs === null ? "No estimate yet." : "Estimated time until it is done.",
-              verbose: item.etaMs === null ? "There is not enough known yet to say how long it takes."
-                : "Counted from now, with the steps before it. An estimate from how long earlier steps took.",
+              text: item.etaMs === null ? "No estimate yet: too little is known to say how long it takes."
+                : "So you can plan: about when it is done, with the steps before it, from how long earlier ones took.",
               className: "lineup-eta",
               children: formatEta(item.etaMs),
             }),

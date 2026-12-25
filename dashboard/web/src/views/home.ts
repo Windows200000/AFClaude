@@ -1,9 +1,10 @@
 // Home (design F1, docs/phase6a_plan.md step S1): the inbox first, then the glance, then one
 // block per project with its threads and its message box, then what is already settled
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
+import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { Tooltip } from "../components/tooltip.ts";
-import { note, tip } from "./explain.ts";
+import { note } from "./explain.ts";
 import { leaving } from "../motion.ts";
 import { Inbox, Notices } from "./inbox.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
@@ -21,9 +22,7 @@ function RereadHint(props: { readonly data: HomeData }) {
   if (cache === null || cacheMinutes(cache, props.data.now) > 0) return null;
   const cost = `${cache.rereadSession.toFixed(1)}%`;
   return h(Tooltip, {
-    short: `If this needs an answer now, it costs about ${cost} of a session extra, once.`,
-    verbose: "The task-manager's chat is no longer cached, so it has to be read again before it can answer. "
-      + "A message kept for the next run costs nothing extra.",
+    text: say`Saves usage to know before you send: an answer now costs about ${cost} of a session extra, once. A message read with the ${kw("run", "next run")} costs nothing extra: the ${kw("cache", "cache")} is cold.`,
     className: "input-cost",
     children: h("span", { className: statusClass(rereadLevel(cache.rereadSession)) }, `+${cost} if now`),
   });
@@ -39,19 +38,18 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
     ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
   const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
   const queued = mine.filter(isQueued);
-  return note("article", tip(`Everything about ${project.name}: its message box and its conversations.`,
-    project.canWrite ? "Write in the box; the newest conversation comes first below it."
-      : "You can read it here; writing is for those who run the project."), themed("project", project), [
+  return note("article", say`Everything about the ${kw("project", "project")} ${project.name}: ${project.canWrite
+    ? "write in its box, the newest conversation comes first below it."
+    : "you can read it here, writing is for those who run it."}`, themed("project", project), [
     h("header", { className: "item-head" }, [
       h("h3", null, h(Tooltip, {
-        short: `Project ${project.name}, colour ${colorName(project.color)}.`,
-        verbose: `Project ${project.name}, colour ${colorName(project.color)}. ${PROJECT_MORE}`,
+        text: `${project.name}, known by its colour, ${colorName(project.color)}. ${PROJECT_MORE}`,
         children: project.name,
       })),
       project.current
         ? h(Tooltip, {
-          short: data.holding.kind === "now" ? "Being worked on right now." : "The project in turn.",
-          verbose: "AFClaude works on one project at a time, by your ranking. This is the one whose turn it is.",
+          text: data.holding.kind === "now" ? say`Being worked on right now, in a ${kw("run", "run")}.`
+            : say`The ${kw("project", "project")} whose turn it is: by your ranking, the next one worked on.`,
           children: h("span", { className: "tag tag--current" }, "Current"),
         })
         : null,
@@ -67,11 +65,7 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
           button: "Send",
           // the cache figures are the current project's (one task-manager chat per project)
           hint: project.current ? h(RereadHint, { data }) : null,
-          tip: {
-            short: "Answered now or kept for the next run: AFClaude decides.",
-            verbose: "A question that can't wait is answered right away. Anything else is noted and picked up "
-              + "with the next piece of work on this project.",
-          },
+          tip: say`Just write. AFClaude decides, ${kw("sorting", "now or next run")}, so that you don't spend usage for nothing.`,
           onSend: (text, files) => actions.send(project.id, text, files),
         }),
         h(SendState, { threads: project.threads }),
@@ -91,11 +85,11 @@ function Projects(props: { readonly data: HomeData; readonly actions: HomeAction
   return h("section", { className: "projects" }, [
     h(Heading, {
       text: "Projects",
-      tip: "Your projects. Write to one in its box.",
-      verbose: "Write to a project in its box: a question is answered right away, the rest waits for its next run.",
+      tip: "Your projects. Write to one in its box: a question is answered right away, the rest waits.",
     }),
-    data.projects.length === 0 ? note("p", tip("There is no project here yet.",
-      "Once AFClaude works on one, it gets its own block with a message box."), { className: "empty" },
+    data.projects.length === 0 ? note("p",
+      "No project here yet. Once AFClaude works on one, it gets its own block with a message box.",
+      { className: "empty" },
     "No projects yet.") : null,
     ...data.projects.map((project) => h(ProjectBlock, { key: project.id, project, data, clock, actions })),
   ]);
@@ -113,14 +107,12 @@ function Past(props: { readonly data: HomeData }) {
         if (details?.open === true) leaving(details.querySelector("ul"));
       },
     }, h(Tooltip, {
-      short: "Answered, confirmed and put away.",
-      verbose: "Settled questions and decisions and the conversations you dismissed. Press to open.",
+      text: say`So you can look things up: settled questions, ${kw("decision", "decisions")} and dismissed conversations. Press to open.`,
       children: ["Past", h("span", { className: "count count--quiet" }, String(data.past.length))],
     })),
     h("ul", null, data.past.map((item) => {
       const project = projectOf(data, item.project);
-      return note("li", tip("Settled: what it was about and how it ended.",
-        "Kept so that you can look it up. Nothing here is waiting for anyone."),
+      return note("li", "Settled, kept so you can look it up: what it was about and how it ended.",
       { key: item.id, ...themed("past-item", project) }, [
         h(ProjectTag, { project }),
         h("span", { className: "past-text" }, item.text),
@@ -135,22 +127,20 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   const { data, actions } = props;
   if (data.load === "loading") {
     return h("div", { className: "home-state", "aria-busy": "true" }, [
-      note("p", tip("The page is fetching its data.", "It shows nothing until that is here."),
+      note("p", "The page is fetching its data and shows nothing until that is here.",
         { className: "empty" }, "Loading…"),
     ]);
   }
   if (data.load === "unreachable") {
     return h("div", { className: "home-state" }, h("div", { className: "problem", role: "alert" }, [
       h(Tooltip, {
-        short: "The page got no answer.",
-        verbose: "The server that AFClaude runs on did not answer. It may be restarting, or your connection is down.",
+        text: "The server AFClaude runs on did not answer. It may be restarting, or your connection is down.",
         children: h("strong", null, "Can't reach AFClaude"),
       }),
-      note("p", tip("What that means for this page.", "Nothing old is shown as if it were current."), {},
+      note("p", "So that you never take something old for current, nothing is shown.", {},
         "Nothing on this page could be loaded."),
       h(Tooltip, {
-        short: "Load the page's data again.",
-        verbose: "Asks the server once more. Nothing else changes.",
+        text: "Asks the server once more. Nothing else changes.",
         control: true,
         children: h("button", { type: "button", className: "button", onClick: () => actions.reload() }, "Try again"),
       }),
@@ -160,11 +150,10 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
   return h("div", { className: "home" }, [
     h("div", { className: "home-top" }, [
       ...data.problems.filter((problem) => problem.kind === "login").map((problem) =>
-        note("div", tip("Why nothing is running.", "It stays here until the sign-in works again."),
+        note("div", "Why nothing gets done right now. It stays here until the sign-in works again.",
           { key: problem.kind, className: "problem", role: "alert" }, [
           h(Tooltip, {
-            short: "AFClaude can't use Claude right now.",
-            verbose: "The sign-in of the Claude app on the server ran out. Until it is renewed there, no work starts.",
+            text: say`No work starts: the sign-in of the ${kw("claudeAccount", "Claude account")} on the server ran out.`,
             children: h("strong", null, "Claude is signed out"),
           }),
           h("p", null, ["Nothing can run since ", h(TimeAt, { at: problem.since, clock }),
@@ -174,11 +163,10 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
       // the bar and the tile already say "Paused": a box only when AFClaude stopped itself, with why
       data.paused === null || !data.paused.byError
         ? null
-        : note("div", tip("Why AFClaude stopped itself, and when.",
-          "Fix the cause, then press the button at the top to let it work again."), { className: "stopped" }, [
+        : note("div", "Why AFClaude stopped itself. Fix the cause, then press the button at the top to let it work again.",
+          { className: "stopped" }, [
           h(Tooltip, {
-            short: "AFClaude paused itself.",
-            verbose: "Something went wrong, so it starts nothing new until you resume it with the button at the top.",
+            text: "Something went wrong, so to spare your usage it starts nothing new until you resume it.",
             children: h("strong", null, data.paused.reason),
           }),
           h("span", null, ["since ", h(TimeAt, { at: data.paused.since, clock })]),

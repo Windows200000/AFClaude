@@ -6,11 +6,12 @@
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./components/icons.ts";
+import { kw, say, type Text } from "./glossary.ts";
 import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { chooseTheme, statusClass, storedTheme, type Theme } from "./theme.ts";
-import { around, note, tip, type Tip } from "./views/explain.ts";
+import { around, note } from "./views/explain.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -60,39 +61,20 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   setup: "Set up",
 };
 
-const VIEW_TIPS: Readonly<Record<KnownView, string>> = {
-  inbox: "What needs you, usage and your projects",
-  stalled: "Chats that stopped at a usage limit",
-  queue: "Projects and their tasks, in order",
-  window: "The hours AFClaude may work",
-  status: "Whether everything is running",
-  driven: "Every session AFClaude has started",
-  decisions: "What you have decided",
-  prompts: "The instructions AFClaude gives Claude",
-  docs: "Goals, progress and alerts",
-  settings: "Settings and people",
-  account: "Your sign-in",
-  audit: "Who changed what",
-  host: "Checks of the server it runs on",
-  login: "Sign in",
-  setup: "Set up",
-};
-
-/** What the "?" switch shows instead. */
-const VIEW_MORE: Readonly<Record<KnownView, string>> = {
-  inbox: "The start page: open questions first, then usage, plans, and a message box per project.",
-  stalled: "Chats that hit a usage limit and wait. They can be picked up again once there is usage.",
-  queue: "The projects ranked by you, each with its tasks. AFClaude works them from the top.",
-  window: "Set the hours of each day in which AFClaude may start work.",
-  status: "Shows whether the parts that start and watch the work are all running.",
-  driven: "A list of the Claude sessions AFClaude started, with what each was for.",
-  decisions: "Your decisions, kept in your own words. AFClaude follows them and asks before changing one.",
-  prompts: "The texts AFClaude sends to Claude when it starts work. You can change them.",
-  docs: "The notes of each project: what it aims for, how far it is, and what went wrong.",
-  settings: "Settings for the whole install and for each project, and who may get in.",
-  account: "Your password, passkeys, second step and the devices signed in.",
-  audit: "Every change made here, with who made it and when.",
-  host: "Disk, memory and services of the server, checked every hour.",
+const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
+  inbox: "Your start page: what needs you first, then usage, plans and a message box per project.",
+  stalled: say`So your own chats don't sit idle: each ${kw("stalled", "stalled chat")} that waits for usage.`,
+  queue: say`Shows what comes when: your ${kw("project", "projects")} ranked by you, worked from the top.`,
+  window: "Keeps your day yours: set the hours in which AFClaude may start work.",
+  status: "So you can trust it: whether the parts that start and watch the work are running.",
+  driven: "So nothing happens unseen: every Claude chat AFClaude started, and what for.",
+  decisions: say`So you are not asked twice: your ${kw("decision", "decisions")}, kept in your own words.`,
+  prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
+  docs: "To catch up: each project's goals, progress and what went wrong.",
+  settings: "Makes it yours: settings for the whole install and each project, and who may get in.",
+  account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
+  audit: "So changes can be traced: every one made here, with who and when.",
+  host: say`Warns you early of trouble with the server: the ${kw("hostChecks", "server checks")}.`,
   login: "Sign in to use the dashboard.",
   setup: "The first steps after installing.",
 };
@@ -136,7 +118,7 @@ const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
 };
 
 /** What the pill's tooltip says, for its three looks and for who can press it. */
-function automationShort(state: ShellState, canPause: boolean): string {
+function automationNow(state: ShellState, canPause: boolean): string {
   if (state.runner === "problem") {
     if (state.paused) {
       return `Something is wrong, and AFClaude is paused.${canPause ? " Press to let it work again." : ""}`;
@@ -144,7 +126,7 @@ function automationShort(state: ShellState, canPause: boolean): string {
     return `Something is wrong.${canPause ? " Press to pause AFClaude." : ""}`;
   }
   if (state.paused) return canPause ? "Paused. Press to let AFClaude work again." : "AFClaude is paused.";
-  const doing = state.runner === "working" ? "Working right now." : "AFClaude may work; it isn't right now.";
+  const doing = state.runner === "working" ? "Working right now." : "It may work, but isn't right now.";
   return canPause ? `${doing} Press to pause it.` : doing;
 }
 
@@ -165,9 +147,8 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
     canPause ? h(Icon, { name: state.paused ? "play" : "pause" }) : null,
   ];
   return h(Tooltip, {
-    short: automationShort(state, canPause),
-    verbose: "Green: AFClaude starts work by itself inside its hours, as long as usage allows it. Amber: paused, so "
-      + "nothing new starts; a session already running finishes its current step. Red: a problem needs a look.",
+    text: say`Your switch for AFClaude: on, it starts a ${kw("run", "run")} inside its hours when usage allows; paused, nothing new starts. ${
+      automationNow(state, canPause)}`,
     control: canPause,
     className: "automation",
     children: canPause
@@ -181,10 +162,10 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
   });
 }
 
-const NOT_READY = tip("This part of the dashboard is still being built.", "It will appear here once it is done.");
-const PAGE_HEAD = tip("The page you are on.", "The menu takes you to the others.");
+const NOT_READY = "This part of the dashboard is still being built. It will appear here once it is done.";
+const PAGE_HEAD = "The page you are on. The menu takes you to the others.";
 
-function empty(text: Tip, words: string) {
+function empty(text: Text, words: string) {
   return note("p", text, { className: "empty" }, words);
 }
 
@@ -199,9 +180,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
   const { state, nav } = props;
   return h("header", { className: "topbar" }, [
     h(Tooltip, {
-      short: "AFClaude: Claude works on your projects while you are away.",
-      verbose: "It starts Claude sessions on your projects when your usage allows it, and this page is where you "
-        + "watch and steer them.",
+      text: say`Uses the Claude usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. Here you watch and steer it.`,
       children: h("span", { className: "brand" }, [
         h("span", { className: "brand-mark" }, "AF"),
         h("span", { className: "brand-name" }, "AFClaude"),
@@ -210,9 +189,8 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: props.onTogglePause }) : null,
     h("span", { className: "spacer" }),
     h(Tooltip, {
-      short: !state.ready ? "Not loaded yet."
-        : state.inboxCount === 0 ? "Nothing is waiting for you." : `${state.inboxCount} waiting for you.`,
-      verbose: "Questions, decisions to confirm and replies that need your answer. Notices are not counted.",
+      text: `So you don't miss what needs you: questions, changes to confirm and replies. ${!state.ready ? "Not loaded yet."
+        : state.inboxCount === 0 ? "Nothing is waiting." : `${state.inboxCount} waiting.`}`,
       control: true,
       className: "inbox-link",
       children: h("a", { className: "icon-button", "aria-label": `Inbox: ${state.inboxCount}`, ...nav.link("inbox") }, [
@@ -229,8 +207,7 @@ function ThemeSwitch() {
   const [theme, setTheme] = useState<Theme>(storedTheme);
   const dark = theme === "dark";
   return h(Tooltip, {
-    short: dark ? "Dark mode is on. Press for light." : "Light mode is on. Press for dark.",
-    verbose: "Switches the look of the dashboard. This browser remembers the choice.",
+    text: `${dark ? "Dark mode is on. Press for light." : "Light mode is on. Press for dark."} This browser remembers it.`,
     control: true,
     className: "nav-item nav-item--theme",
     children: h("button", {
@@ -260,8 +237,7 @@ function Nav(props: { readonly nav: LinkContext }) {
   const pages = MAIN_PAGES.filter((name) => name === "settings" || mayOpen(nav.role, name));
   return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
-    short: VIEW_TIPS[name === "settings" ? settings : name],
-    verbose: VIEW_MORE[name === "settings" ? settings : name],
+    text: VIEW_TIPS[name === "settings" ? settings : name],
     control: true,
     className: "nav-item",
     children: h("a", {
@@ -279,8 +255,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
   const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
   return h("nav", { className: "subnav", "aria-label": "Settings pages" }, pages.map((name) => h(Tooltip, {
     key: name,
-    short: VIEW_TIPS[name],
-    verbose: VIEW_MORE[name],
+    text: VIEW_TIPS[name],
     control: true,
     children: h("a", { className: "subnav-link", "aria-current": nav.view === name ? "page" : undefined,
       ...nav.link(name) }, name === "settings" ? "General" : VIEW_LABELS[name]),
@@ -307,8 +282,8 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   if (view === "not_found" || !allowed) {
     const unknown = !allowed && props.nav.role === null;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
-      unknown ? empty(tip("The page is fetching its data.", "It shows nothing until that is here."), "Not loaded yet.")
-        : empty(tip("There is nothing at this address.", "Use the menu to get to a page."), "No such page."));
+      unknown ? empty("The page is fetching its data and shows nothing until that is here.", "Not loaded yet.")
+        : empty("There is nothing at this address. Use the menu to get to a page.", "No such page."));
   }
   const inSettings = SETTINGS_PAGES.includes(view);
   // every other view is a placeholder route until 6c and phase 7 build it
@@ -362,11 +337,10 @@ export function Shell(props: ShellProps) {
   }
   return h("div", { className: "shell" }, [
     state.backupFailing === null || state.role !== "owner" ? null
-      : note("div", tip("A warning about the daily safety copy.", "It stays until a copy works again."),
+      : note("div", "A warning about your data. It stays until a copy works again.",
         { className: "banner banner--backup", role: "alert" }, [
         h(Tooltip, {
-          short: "No new safety copy.",
-          verbose: "A copy of AFClaude's data is normally made every day. The server checks show why it stopped.",
+          text: say`Without a ${kw("backup", "safety copy")} a mistake can't be undone. The ${kw("hostChecks", "server checks")} show why it stopped.`,
           children: h("strong", null, "Backup is failing"),
         }),
         h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
