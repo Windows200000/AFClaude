@@ -2,6 +2,8 @@
 // that sits in no explanation, so that new things can't be added without one.
 import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.ts";
 import { HealthPage } from "./health.ts";
+import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
+import { PromptsPage } from "./prompts.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
@@ -119,6 +121,18 @@ test("every page of the preview explains everything on it", () => {
       "/queue/recipes", "/queue/photos", "/queue/blog", "/queue/self", "/queue/new", "/nope"]) {
       const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
       check(`${scenario} ${path}`, h(PreviewApp, { env, scenario }));
+    }
+  }
+});
+
+test("the Prompts page explains everything: the list and each text, in each state", () => {
+  const actions = { save: async () => true, reset: async () => true, undo: nothing, dismiss: nothing, reload: nothing };
+  const projects = promptProjects(sample("typical").projects);
+  for (const { id } of PROMPT_STATES) {
+    const data = promptsSample(id, sample("typical").now, projects);
+    check(`prompts ${id}`, h(PromptsPage, { data, actions }));
+    for (const prompt of data.load === "ok" ? data.prompts : []) {
+      check(`prompts ${id} ${prompt.key}`, h(PromptsPage, { data, actions, open: prompt.key }));
     }
   }
 });
