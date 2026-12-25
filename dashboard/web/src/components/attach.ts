@@ -116,9 +116,24 @@ export function shortName(name: string, max = 24): string {
 
 const EDGE = 8;
 
+/** Whether a box has left the room between `ceiling` and `floor` altogether. */
+export const outOfSight = (box: { readonly top: number; readonly bottom: number }, ceiling: number,
+  floor: number): boolean => box.bottom > box.top && (box.bottom <= ceiling || box.top >= floor);
+
+/** Whether a list the paperclip stands in has scrolled it away. */
+function scrolledAway(anchor: HTMLElement, at: DOMRect): boolean {
+  for (let list = anchor.parentElement; list; list = list.parentElement) {
+    if (list === document.body || !/auto|scroll/.test(getComputedStyle(list).overflowY)) continue;
+    const shown = list.getBoundingClientRect();
+    if (outOfSight(at, shown.top, shown.bottom)) return true;
+  }
+  return false;
+}
+
 /** Above the paperclip when there is room below the top bar, else below it, its right edge at the paperclip's;
- * never behind the phone's bottom menu and never past a side of the screen. */
-function place(anchor: HTMLElement, menu: HTMLElement): void {
+ * never behind the phone's bottom menu and never past a side of the screen. False, and the menu left where it
+ * is, once the paperclip is out of sight: a menu never stays without it. */
+function place(anchor: HTMLElement, menu: HTMLElement): boolean {
   const at = anchor.getBoundingClientRect();
   const size = menu.getBoundingClientRect();
   const bar = document.querySelector(".topbar");
@@ -126,6 +141,7 @@ function place(anchor: HTMLElement, menu: HTMLElement): void {
   const ceiling = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + EDGE;
   let floor = window.innerHeight;
   if (nav !== null && getComputedStyle(nav).position === "fixed") floor = nav.getBoundingClientRect().top;
+  if (outOfSight(at, ceiling - EDGE, floor) || scrolledAway(anchor, at)) return false;
   floor -= EDGE;
   let top = at.top - 6 - size.height;
   if (top < ceiling) top = Math.max(ceiling, Math.min(at.bottom + 6, floor - size.height));
@@ -133,6 +149,7 @@ function place(anchor: HTMLElement, menu: HTMLElement): void {
   menu.style.setProperty("top", `${Math.round(top)}px`);
   menu.style.setProperty("left",
     `${Math.round(Math.max(EDGE, Math.min(at.right - size.width, width - EDGE - size.width)))}px`);
+  return true;
 }
 
 const WAYS = {
@@ -247,11 +264,21 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
     if (!open || !box || !menu) return undefined;
     // the top layer: no list that scrolls and no moving card cuts it off
     menu.showPopover?.();
-    const move = (): void => place(box, menu);
+    const move = (): void => {
+      if (place(box, menu)) return;
+      // back to the paperclip without scrolling the page after it
+      if (menu.contains(document.activeElement)) clip()?.focus({ preventScroll: true });
+      setOpen(false);
+    };
     move();
     menu.querySelector("button")?.focus();
     document.addEventListener("scroll", move, true);
-    return () => document.removeEventListener("scroll", move, true);
+    // also when the phone's keyboard or the window changes the room
+    window.addEventListener?.("resize", move);
+    return () => {
+      document.removeEventListener("scroll", move, true);
+      window.removeEventListener?.("resize", move);
+    };
   }, [open, onceMore]);
 
   // out of the paperclip and back into it

@@ -38,3 +38,14 @@ test("every entry says what it is for, ends, and reads in one go", () => {
       `${id}: mark these words with kw(), or say it without them`);
   }
 });
+
+/** The words of a text that carry it. */
+const carrying = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z]{5,}/g));
+
+test("no entry says the same thing twice", () => {
+  for (const id of ids) {
+    const how = carrying(plain(GLOSSARY[id].how));
+    const both = [...carrying(plain(GLOSSARY[id].purpose))].filter((word) => how.has(word));
+    assert.deepEqual(both, [], `${id}: purpose and how repeat each other`);
+  }
+});

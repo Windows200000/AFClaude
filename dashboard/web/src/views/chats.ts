@@ -54,7 +54,7 @@ const STATE_TIPS: Readonly<Record<SessionState, string>> = {
 
 const KIND_TIPS: Readonly<Record<SessionKind, Text>> = {
   manager: say`It is this project's ${kw("taskManager", "task-manager")}.`,
-  stall: say`A ${kw("stalled", "stalled chat")} of yours that AFClaude continued.`,
+  stall: say`A ${kw("stalled", "stopped chat")} of yours that AFClaude continued.`,
   review: say`A ${kw("review", "usage review")}: how your usage went.`,
 };
 
@@ -151,7 +151,7 @@ function Stop(props: StopProps) {
   const press = (answer: Verdict): void => actions.decide([chat.id], chat.decision === answer ? null : answer);
   const answers = chat.remote ? null : [
     h(BlockButton, { key: "go", label: "Continue", on: verdict === "continue", onPress: () => press("continue"),
-      tip: say`Continues this ${kw("stalled", "stalled chat")} at its ${kw("reset", "reset")}, at any hour. Press again to take it back.` }),
+      tip: say`Continues this ${kw("stalled", "stopped chat")} at its ${kw("reset", "reset")}, at any hour. Press again to take it back.` }),
     h(BlockButton, { key: "leave", label: "Leave", on: verdict === "ignore", onPress: () => press("ignore"),
       tip: "Leaves it stopped. Press again to take it back." }),
   ];
@@ -319,7 +319,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
   return h("div", { className: "chats", ref: root }, [
     h(PageHead, {
       title: "Chats",
-      ...(owner ? { tip: say`Your ${kw("stalled", "stalled chats")} to decide on, and the chats AFClaude is in.` } : {}),
+      ...(owner ? { tip: say`Your ${kw("stalled", "stopped chats")} to decide on, and the chats AFClaude is in.` } : {}),
       ...(waiting.length > 1 ? { action: { label: "Continue all",
         tip: "Continues every chat that waits for your answer.",
         onPress: () => actions.decide(waiting, "continue") } } : {}),

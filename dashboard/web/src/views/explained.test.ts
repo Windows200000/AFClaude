@@ -8,6 +8,13 @@ import { CHATS_STATES, chatsRole, chatsSample, viewerProjects } from "../preview
 import { ChatsPage } from "./chats.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
+import { GENERAL_STATES, GeneralDemo } from "../preview/generalDemo.ts";
+import { HOURS_STATES, HoursDemo } from "../preview/hoursDemo.ts";
+import { decisionSample } from "../preview/recordSamples.ts";
+import { Decisions } from "./decisions.ts";
+import { FOR_ALL } from "./decisionModel.ts";
+import { PlacesSetup } from "./placesSetup.ts";
+import { LastRun } from "./lastRun.ts";
 import { PRIORITY_STATES, PriorityDemo, prioritySample } from "../preview/priorityDemo.ts";
 import { PEOPLE_STATES, peopleSample } from "../preview/peopleDemo.ts";
 import { PeoplePage, type PeopleActions } from "./people.ts";
@@ -23,6 +30,7 @@ import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
 import { bare, GLOSSARY, explained, join, kw, MAX_BUBBLE, MAX_KEYWORDS_SHOWN, MAX_TEXT, mostShown, plain, refsOf, unmarked,
   type KeywordId, type Text } from "../glossary.ts";
+import { SETTING_TEXTS } from "./generalTexts.ts";
 import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
 import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
@@ -234,6 +242,37 @@ test("the Server page explains everything in each of its states", () => {
   }
 });
 
+test("General, Hours, the decisions, set-up's places and the last run explain everything", () => {
+  const { now, timeZone, projects } = sample("typical");
+  for (const { id } of GENERAL_STATES) check(`general ${id}`, h(GeneralDemo, { state: id, mayEdit: true, paused: false,
+    onPaused: nothing } as unknown as Parameters<typeof GeneralDemo>[0]));
+  for (const { id } of HOURS_STATES) check(`hours ${id}`, h(HoursDemo, { state: id, now, timeZone, paused: false,
+    onPaused: nothing } as unknown as Parameters<typeof HoursDemo>[0]));
+  const data = decisionSample("normal");
+  for (const decision of data.decisions) {
+    check(`decision ${decision.id}`, h(Decisions, { data, actions: actions<Parameters<typeof Decisions>[0]["actions"]>(),
+      start: decision.project ?? FOR_ALL, startAt: decision.id }));
+  }
+  check("places at set-up", h(PlacesSetup, { onDone: nothing }));
+  check("last run", h(LastRun, { data: sample("typical") }));
+});
+
+/** One thing has one name (the second is the one to use). */
+const RETIRED: readonly (readonly [RegExp, string])[] = [[/\bstalled\b/i, "stopped chat"], [/\bback-?ups?\b/i, "safety copy"],
+  [/\bhealth (page|checks?)\b/i, "Server page, server checks"], [/\bsteps? of (its|the) plan\b/i, "phases"],
+  [/\bsteps? before it\b/i, "phases"], [/\bmark(s|ed)? (off|is marked)\b|\b(is|are) marked\b|\btakes? the mark/i, "highlight"],
+  [/\byour ranking\b/i, "your priority order"]];
+
+test("one thing has one name in every explanation, setting and word", () => {
+  const texts = [...bubbles.map((bubble) => `${bubble.label} ${bubble.words}`),
+    ...Object.values(SETTING_TEXTS).map((meta) => `${meta.name}. ${plain(meta.about)}`),
+    ...Object.values(GLOSSARY).map((entry) => `${entry.name}. ${plain(entry.purpose)} ${plain(entry.how)}`)]
+    // a made-up project's name and what the server reports of itself are theirs
+    .map((text) => text.replace(/Photo backup check|backup\.py|“backup”|^ ?backup Shows/g, "").replace(/^(Failing|Warning): .*$/gm, ""));
+  assert.deepEqual(RETIRED.flatMap(([pattern, instead]) => texts.filter((text) => pattern.test(text))
+    .map((text) => `say ${instead}: ${text}`)), []);
+});
+
 test("the other sign-in, setup, account and confirm screens explain everything too", () => {
   const app = { qr: "data:image/svg+xml,x", secret: "ABCD" };
   const states: SetupState[] = [{ step: "checking" }, { step: "checking", error: { kind: "away" } },
@@ -346,7 +385,7 @@ test("every explanation shown is short, marks its technical words and shows few 
     if (marks.length > 0 && whole > MAX_BUBBLE) wrong.set(`${words} bubble`, `${where}: ${whole} characters with explanations, at most ${MAX_BUBBLE}: ${words}`);
     const most = mostShown(marks);
     if (most.count > MAX_KEYWORDS_SHOWN) wrong.set(`${words} count`, `${where}: ${most.count} marked words along ${most.path}: ${words}`);
-    const missed = unmarked(mine(outside), marks);
+    const missed = unmarked(mine(outside).replace(/“[^”]*”/g, ""), marks);
     if (missed.length > 0) wrong.set(`${words} bare`, `${where}: mark ${missed.join()} with kw(), or say it otherwise: ${words}`);
   }
   const used = new Set(shown.flatMap(({ marks }) => marks));

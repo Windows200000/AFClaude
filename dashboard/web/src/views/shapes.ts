@@ -47,9 +47,11 @@ const STEP_WORDS: Readonly<Record<StepState, string>> = {
 /** One bar per step in the colour of its status, never by colour alone: full = done (green) or nearly done
  * (blue), half = being worked on, barred = stuck, edge = not started. `after` stands behind the bars: the
  * count and what comes next. */
-export function StepMarks(props: { readonly steps: readonly Step[]; readonly after?: ComponentChildren }) {
+export function StepMarks(props: { readonly steps: readonly Step[]; readonly after?: ComponentChildren;
+  /** What the pieces are called; a project's are its phases. */
+  readonly unit?: string }) {
   const done = props.steps.filter((step) => step.state === "done" || step.state === "finishing").length;
-  const label = `${done} of ${props.steps.length} steps done: ${props.steps.map((step, at) =>
+  const label = `${done} of ${props.steps.length} ${props.unit ?? "steps"} done: ${props.steps.map((step, at) =>
     `${step.name ?? `step ${at + 1}`} ${STEP_WORDS[step.state]}`).join(", ")}`;
   return h("span", { className: "steps-row" }, [
     h("span", { key: "bars", className: "steps", role: "img", "aria-label": label },
@@ -152,7 +154,7 @@ export function Block(props: BlockProps) {
     ]),
     props.line === undefined ? null : h("span", { key: "line", className: "block-line" }, props.line),
     props.steps === undefined || props.steps.length === 0 ? null
-      : h(StepMarks, { key: "steps", steps: props.steps, after: props.stepsAfter }),
+      : h(StepMarks, { key: "steps", steps: props.steps, after: props.stepsAfter, unit: "phases" }),
     props.foot === undefined && props.buttons === undefined ? null : h("span", { key: "foot", className: "block-foot" }, [
       h("span", { className: "block-foot-text" }, props.foot),
       h("span", { className: "block-buttons" }, props.buttons),

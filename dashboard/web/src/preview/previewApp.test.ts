@@ -111,7 +111,7 @@ test("the preview can show the special moments: finishing a step, and the bar's 
   assert.equal(after?.state, "done");
   assert.ok(after?.subtasks.every((subtask) => subtask.state === "done"));
   const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("").win) }));
-  for (const label of [">Splat<", ">Smear<", ">Finish a step<"]) assert.ok(html.includes(label), label);
+  for (const label of [">Splat<", ">Smear<", ">Finish a phase<"]) assert.ok(html.includes(label), label);
 });
 
 test("colours have their own tab: nothing of them is left under General, and set-up leads there", () => {
