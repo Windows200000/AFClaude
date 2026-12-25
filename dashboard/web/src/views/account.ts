@@ -337,7 +337,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         className: wide(at) ? "account-tile account-tile--wide" : "account-tile",
         open: open === tile.id, onOpen: () => setOpen(open === tile.id ? null : tile.id) }),
       open !== tile.id ? null : h("section", { key: `${tile.id} open`, "aria-label": tile.name,
-        className: `account-panel account-panel--${tile.tone ?? "plain"}` }, panel(tile.id)),
+        className: "account-panel" }, panel(tile.id)),
     ])),
     data.synced === undefined ? null : h(SyncedWarning, { warning: data.synced.warning, keep: "Keep it",
       drop: "Remove it", busy, onKeep: actions.keepPasskey, onDrop: actions.dropPasskey }),

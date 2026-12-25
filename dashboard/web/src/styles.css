@@ -2102,16 +2102,11 @@ select {
   grid-column: 1 / -1;
 }
 
+/* no ground of its own: what stands in it may be a box (the QR code, the codes) */
 .account-panel {
-  --c: var(--accent);
   grid-column: 1 / -1;
-  padding: 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--c) 12%, var(--bg));
+  padding: 6px 2px 10px;
 }
-
-.account-panel--ok { --c: var(--status-ok); }
-.account-panel--warn { --c: #f59e0b; }
 
 .account-panel > h2:not(:first-child) {
   margin-top: 1rem;
