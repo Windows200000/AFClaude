@@ -4995,7 +4995,7 @@ def decision_judge(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any
                                                "resolve / ask)"))
     verdicts = _judgements({old["id"]: verdict})
     said = verdicts[old["id"]][0]
-    if said == "replaces" and _older(new["date"], old["date"]):
+    if said == "replaces" and (old["date"] or _protected(old)) and _older(new["date"], old["date"]):
         raise ValueError(f"{new['id']} ({new['date']}) is older than {old['id']} ({old['date']}): it can't "
                          "replace it (the newer entry goes first)")
     sup: list[str] = []

@@ -276,6 +276,13 @@ class JudgeSaved(Env):
         with self.assertRaisesRegex(ValueError, "older than"):
             self.judge("replaces:red from now on")
 
+    def test_an_undated_entry_of_the_task_managers_can_be_replaced(self):
+        self.add(author="task-manager")
+        self.add("Export button red", NEW, judged={"D-001": "fits"})
+        self.conn.execute("UPDATE decisions SET date = NULL WHERE id = 'D-001'")
+        self.conn.commit()
+        self.assertEqual(self.judge("replaces")["replaced"], ["D-001"])
+
     def test_the_task_managers_entry_never_replaces_the_owners(self):
         self.two(author="task-manager")
         with self.assertRaisesRegex(ValueError, "can't replace"):
