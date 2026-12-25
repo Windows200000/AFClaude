@@ -108,3 +108,20 @@ export function byDay(changes: readonly Change[], now: string, timeZone: string)
   }
   return days;
 }
+
+/** Several changes by one person or chat within an hour (of the newest of them) stand as one row. */
+export const BURST_MS = 3_600_000;
+
+/** Newest-first changes of one day, cut into runs by the same actor. */
+export function bursts(changes: readonly Change[]): Change[][] {
+  const found: Change[][] = [];
+  for (const change of changes) {
+    const run = found.at(-1);
+    const first = run?.[0];
+    if (run !== undefined && first !== undefined && first.actor.name === change.actor.name
+      && first.actor.kind === change.actor.kind && Date.parse(first.at) - Date.parse(change.at) <= BURST_MS) {
+      run.push(change);
+    } else found.push([change]);
+  }
+  return found;
+}

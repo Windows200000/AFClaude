@@ -5,7 +5,7 @@ import { render } from "preact-render-to-string";
 import { HISTORY_STATES, historyRole, historySample, undone, type HistoryDemoState }
   from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
-import { byDay, dayName, matching, visible, type Change } from "./historyModel.ts";
+import { bursts, byDay, dayName, matching, visible, type Change } from "./historyModel.ts";
 
 const NOW = "2026-03-10T12:00:00.000Z";
 const projects = [{ id: "a", name: "Alpha", color: "#112233" }, { id: "b", name: "Beta", color: "#445566" }];
@@ -39,20 +39,27 @@ test("newest first, by day in the reader's zone, narrowed by words, who and proj
   assert.ok(matching(all(), { ...any, project: "b" }).every((change) => change.project?.id === "b"));
 });
 
+test("one actor's changes within an hour are one row, anyone else's in between cuts it", () => {
+  const at = (id: string, minutes: number, name: string): Change => ({ ...all()[0]!, id,
+    actor: { kind: "person", name }, at: new Date(Date.parse(NOW) - minutes * 60_000).toISOString() });
+  assert.deepEqual(bursts([at("a", 0, "Sam"), at("b", 59, "Sam"), at("c", 61, "Sam"), at("d", 70, "Kim"),
+    at("e", 71, "Sam")]).map((run) => run.map((change) => change.id)), [["a", "b"], ["c"], ["d"], ["e"]]);
+});
+
 test("the page says what can be taken back and why not, and never a secret's value", () => {
   for (const { id } of HISTORY_STATES) assert.ok(drawn(id).length > 50, id);
   const usual = drawn("normal");
-  for (const words of ["Undo…", "can&#39;t come back", "The value is never shown", "Undone by You", "Show older",
-    "Claude chat: ", "Which project"]) {
+  for (const words of [">Undo</span>", "can&#39;t come back", "The value is never shown", "Undone by You", "Show older",
+    "Claude chat: ", "3 changes by Sam"]) {
     assert.ok(usual.includes(words) || usual.includes(words.replace("&#39;", "'")), words);
   }
   assert.ok(drawn("since").includes("Changed again since: now 90%, by Sam"));
   assert.ok(drawn("undofail").includes("Undo failed. The server did not answer."));
   assert.ok(drawn("normal", "lighthouse").includes("Nothing found"));
-  assert.ok(drawn("empty").includes("Nothing has been changed yet"));
+  assert.ok(drawn("empty").includes("Nothing changed yet."));
   assert.ok(drawn("failed").includes("Try again"));
   const viewer = drawn("viewer");
-  assert.ok(!viewer.includes("Which project") && !viewer.includes("Undo…") && !viewer.includes("Stop at"));
+  assert.ok(!viewer.includes(">Undo</span>") && !viewer.includes("Stop at"));
 });
 
 test("an undo is a change of its own, and marks the one it took back", () => {
