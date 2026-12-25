@@ -154,8 +154,10 @@ export function stackAt(finger: { readonly x: number; readonly y: number }, bubb
   const room = finger.y - screen.ceiling;
   const under = screen.floor - finger.y;
   let side: "above" | "below" = before ?? "above";
-  if (side === "above" && room < need && under > room) side = "below";
-  else if (side === "below" && (room >= need + AGAIN || (under < need && room > under))) side = "above";
+  // a side is left only for one with clearly more room
+  const more = before === null ? 0 : AGAIN;
+  if (side === "above" && room < need && under > room + more) side = "below";
+  else if (side === "below" && (room >= need + AGAIN || (under < need && room > under + more))) side = "above";
   const within = (value: number, half: number): number =>
     Math.max(edge + half, Math.min(value, screen.width - edge - half));
   const way = side === "above" ? -1 : 1;
@@ -163,5 +165,7 @@ export function stackAt(finger: { readonly x: number; readonly y: number }, bubb
   const near = y + way * (LENS.height / 2 + BETWEEN);
   return { side, lens: { x: within(finger.x, wide / 2), y, width: wide },
     bubble: { left: within(finger.x, bubble.width / 2) - bubble.width / 2,
-      top: side === "above" ? near - bubble.height : near } };
+      // never off the screen: where neither side has room for it, it comes over the glass rather than out of sight
+      top: Math.max(screen.ceiling, Math.min(side === "above" ? near - bubble.height : near,
+        screen.floor - bubble.height)) } };
 }
