@@ -205,7 +205,7 @@ export function pour(element: Element, on: boolean, part: string | null, inks?: 
 }
 
 /** The colour oozes over `element` and back: a button without a ground of its own that becomes usable or not. */
-function wash(element: Element): void {
+export function wash(element: Element): void {
   play(element, { part: "::before", goal: "wash", rest: "empty" });
 }
 
