@@ -7,6 +7,8 @@ import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LAB
 import type { Role } from "./views/types.ts";
 import { LONG_PRESS_MS, LongPress, tabStops, Tooltip } from "./components/tooltip.ts";
 
+/** Reached by a button on another page, not by the menu. */
+const INNER = ["/priority"];
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
 test("sign-in and setup are shown without the frame", () => {
@@ -50,7 +52,7 @@ test("the menu holds the main pages, the others sit under Settings", () => {
   // every route is reachable from one of the two
   const settings = shell("/settings");
   const reachable = [...links(settings, "Pages"), ...links(settings, "Settings pages")].map(([path]) => path);
-  for (const route of APP_ROUTES) {
+  for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
     assert.ok(reachable.includes(route.path), `no link to ${route.name}`);
   }
 });
@@ -69,16 +71,17 @@ test("a page under Settings marks Settings and itself", () => {
 
 test("nobody but an owner gets the pages about the whole install, in the menu or by address (D-298, D-299)", () => {
   const owners = ["/stalled", "/window", "/status", "/prompts", "/host"];
+  const noRoles = ["/settings", "/people"];
   for (const [role, hidden, first] of [
     ["manager", owners, "/settings"],
-    ["editor", [...owners, "/settings"], "/account"],
-    ["viewer", [...owners, "/settings"], "/account"],
+    ["editor", [...owners, ...noRoles], "/account"],
+    ["viewer", [...owners, ...noRoles], "/account"],
   ] as const) {
     const main = links(shell("/", role), "Pages").map(([path]) => path);
     assert.deepEqual(main, ["/", "/queue", "/decisions", "/docs", first], role);
     const under = links(shell(first, role), "Settings pages").map(([path]) => path);
     assert.ok(under.includes(first), role);
-    for (const route of APP_ROUTES) {
+    for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
       const isHidden = hidden.some((path) => path === route.path);
       assert.equal(!main.includes(route.path) && !under.includes(route.path), isHidden, `${role}: ${route.name}`);
       const page = shell(route.path, role);
@@ -91,7 +94,7 @@ test("nobody but an owner gets the pages about the whole install, in the menu or
 test("while the role isn't known, nothing of the owner's is offered and its address says so", () => {
   assert.equal(PLACEHOLDER_STATE.role, null);
   assert.deepEqual(ROUTES.filter((route) => !mayOpen(null, route.name)).map((route) => route.name).sort(),
-    ["host", "prompts", "settings", "stalled", "status", "window"]);
+    ["host", "people", "prompts", "settings", "stalled", "status", "window"]);
   const html = shell("/stalled", null);
   assert.ok(html.includes("Not loaded yet.") && !html.includes("No such page."));
   assert.ok(!links(html, "Pages").some(([path]) => path === "/stalled"));

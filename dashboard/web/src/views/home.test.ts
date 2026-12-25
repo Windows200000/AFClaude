@@ -109,7 +109,7 @@ function shownWords(html: string): string {
 
 // D-442: one level of box. What draws one is read off styles.css. Not counted as boxes: what one presses or
 // types into, small marks, the page and its two bars, and explanations (they float over the page).
-const NOT_A_BOX = ["brand-mark", "pill", "badge", "dot", "sw-track", "sw-glass", "sw-old", "sw-liquid", "sw-knob", "ms", "ms-old", "ms-paint", "ms-knob", "count", "tag", "bar", "spin", "tooltip-bubble",
+const NOT_A_BOX = ["brand-mark", "pill", "toned-words", "toned-word", "badge", "dot", "sw-track", "sw-glass", "sw-old", "sw-liquid", "sw-knob", "ms", "ms-old", "ms-paint", "ms-knob", "count", "tag", "bar", "spin", "tooltip-bubble",
   "topbar", "nav", "banner", "preview-banner",
   // the colour picker's example draws a line, a button and a phase tile on each look's background
   "cp-line", "cp-button", "cp-phase", "kw"];
@@ -554,10 +554,9 @@ test("the top bar has one state mark: a problem goes before paused, and everyone
     assert.equal(all(header).filter((element) => classes(element).includes("pill")).length, 1);
     const pill = all(header).find((element) => classes(element).includes("pill"));
     assert.ok(pill !== undefined);
-    // the switch's colour; where there is no knob, the outline's
+    // the button's colour; where it can't be pressed, the outline's
     const look = classes(pill).includes("pill--problem") ? "error" : classes(pill).includes("pill--paused") ? "warn" : "ok";
-    const track = all(pill).find((element) => classes(element).includes("sw-track"));
-    assert.equal(track?.attributes["data-level"], pill.tag === "button" ? look : undefined);
+    assert.equal(pill.attributes["data-tone"], pill.tag === "button" ? look : undefined);
     return { pill, word: onPage(pill).trim().replace(/\s+/g, " "), look };
   };
   const typical = sample("typical");

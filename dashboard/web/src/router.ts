@@ -7,7 +7,7 @@
 export type ViewName =
   | "inbox"       // F1 (home)
   | "stalled"     // F2
-  | "queue"       // F3
+  | "queue" | "priority"       // F3
   | "window"      // F4
   | "status"      // F5
   | "driven"      // F6
@@ -16,6 +16,7 @@ export type ViewName =
   | "docs"        // F9
   | "settings"    // F10
   | "account"     // F11
+  | "people"      // F10, who may get in and do what
   | "audit"       // F12
   | "host"        // F13
   | "login"       // sign-in, outside the app's frame
@@ -33,6 +34,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "inbox", path: "/" },
   { name: "stalled", path: "/stalled" },
   { name: "queue", path: "/queue" },
+  { name: "priority", path: "/priority" },
   { name: "window", path: "/window" },
   { name: "status", path: "/status" },
   { name: "driven", path: "/driven" },
@@ -41,6 +43,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "docs", path: "/docs" },
   { name: "settings", path: "/settings" },
   { name: "account", path: "/account" },
+  { name: "people", path: "/people" },
   { name: "audit", path: "/audit" },
   { name: "host", path: "/host" },
   { name: "login", path: "/login" },

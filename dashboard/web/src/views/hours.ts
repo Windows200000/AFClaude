@@ -255,7 +255,7 @@ function Editor(props: { readonly data: HoursData; readonly day: Day; readonly s
         tip: "Changes all the days that have these same hours, together.", onPress: () => props.onScope("same") })
         : null,
     ]),
-    h("div", { className: "chips", role: "group", "aria-label": "Length" }, [
+    h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Length" }, [
       h(Choice, { key: 0, on: hours === null, label: "Off",
         tip: "No hours: AFClaude does not start by itself on this day.", onPress: () => apply(null) }),
       ...Array.from({ length: MAX_SESSIONS }, (_, k) => k + 1).map((n) => h(Choice, {

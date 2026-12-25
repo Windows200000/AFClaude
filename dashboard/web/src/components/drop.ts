@@ -113,6 +113,15 @@ export function dropStep(body: Body, toX: number, toY: number, seconds: number):
   }
 }
 
+/** Where something dragged on a slack string of this length is: it stays while `to` is within reach. */
+export function follow(at: { readonly x: number; readonly y: number }, to: { readonly x: number; readonly y: number },
+  reach: number): { readonly x: number; readonly y: number } {
+  const [dx, dy] = [to.x - at.x, to.y - at.y];
+  const far = Math.hypot(dx, dy);
+  if (far <= reach) return at;
+  return { x: to.x - dx / far * reach, y: to.y - dy / far * reach };
+}
+
 /** A stretch along a direction, the other way narrower so that the volume stays about the same. The words
  * stay upright: turned, stretched, turned back. */
 export function stretch(angle: number, by: number): string {

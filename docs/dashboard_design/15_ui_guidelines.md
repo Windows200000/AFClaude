@@ -83,6 +83,11 @@ page for, never from the fields the server has.
 - M5. Draining is its own movement; a second press turns it round where it is. Text stays readable all the way.
 - M6. A movement starts where its cause is: a menu out of its button, a tooltip out of its element, a message out of
   its box. It goes back the same way. A tooltip takes its time and flows; quick looks jittery (D-501).
+- M6a. A tooltip comes out thick and unhurried (D-501): a drop shows at once, creeps over and oozes out into the
+  bubble in 450 to 700 ms by size, slow at the end, the words readable by half the way; it goes back in 300 to 400 ms;
+  to a neighbour it flows over; a broken-off movement goes on from where the paint is. Only clip-path and opacity
+  move, one outline computed ahead (`components/liquid.ts`). A held finger's unrest does not move it; shaking
+  bursts it (T7).
 - M7. Movement never delays anything: the state counts at once, the page is changed first and then shown changing.
   A new menu can be pressed from its first frame.
 - M8. Nothing moves the layout under the reader: lines that fill in later have their room already. Nothing loops.
@@ -149,7 +154,9 @@ page for, never from the fields the server has.
 | A button that stays filled | class `flow` plus `aria-pressed` or `data-on`, fill in `--flow-fill`; `flow.ts` watches |
 | Two colours as fill and border | class `flow flow--edged` with `--flow-fill` and `--flow-edge` (hard edges, C7) |
 | Press paint on any button | nothing: `flow.ts` (`installFlow`) washes every `button` and `summary` |
-| On/Paused | one `flow` button that changes colour on tap, no knob and no dot (D-499); no new use of `SlideTrack` |
+| On / Paused | `StateButton` (`components/stateButton.ts`) |
+| A group of which one is chosen | `data-one` on it (or `role="radiogroup"`), so the paint flows across at once |
+| Sliding dark mode switch | `SlideTrack` (`components/slideSwitch.ts`) inside the button that switches |
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
