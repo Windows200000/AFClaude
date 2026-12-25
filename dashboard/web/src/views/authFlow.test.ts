@@ -144,6 +144,9 @@ test("setup: the codes go on only after the saved tick, and busy steps send noth
   page.field("saved").dispatch("change");
   await settle();
   await page.press(page.button("Done"));
+  // the end of set-up: what comes next, and from there on into the app
+  assert.ok(page.text().includes("What's next?"));
+  await page.press(page.button("Go to the dashboard"));
   assert.equal(done, 1);
 
   let sent = 0;
