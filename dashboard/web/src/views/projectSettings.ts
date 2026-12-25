@@ -3,7 +3,8 @@
 // colour picker, the others are what it is compared with, unless hidden. "Only for me" switches between the
 // shared colours, which only roles with that permission change (D-473), and the reader's own (D-495). Each of the two sets has
 // its own checks (D-496).
-import { h } from "preact";
+import { Fragment, h } from "preact";
+import { chooseMotion, motionLevel } from "../motion.ts";
 import { useRef, useState } from "preact/hooks";
 import { ColorPicker, useMode } from "../colorPicker.ts";
 import { Icon } from "../components/icons.ts";
@@ -12,6 +13,7 @@ import { checksSeen, fixedColor, mayEditShared, projectsSeen, ROLE_COLORS, roles
   type Colors, type RoleId } from "../palette.ts";
 import { colorName, projectVars } from "../projectColor.ts";
 import { note } from "./explain.ts";
+import { MotionSettingChoice } from "./motionSetting.ts";
 import { Heading, PROJECT_MORE } from "./parts.ts";
 import type { Project, Role } from "./types.ts";
 
@@ -47,6 +49,19 @@ function Eye({ hidden }: { readonly hidden: boolean }) {
 /** The custom properties of an entry's button (styles.css `.themed`). */
 const themed = (key: string, color: string) => ({ key, className: "themed", style: projectVars(color),
   "data-color": color });
+
+/** The Colours page: what gets which colour, and last how much the dashboard moves. */
+export function ColoursPage(props: Parameters<typeof ProjectSettings>[0]) {
+  const [motion, setMotion] = useState(motionLevel);
+  return h(Fragment, null, [
+    h(ProjectSettings, props),
+    h(MotionSettingChoice, { value: motion, onChange: (next) => {
+      // at once, before the redraw: the knob's own movement is already the chosen kind
+      chooseMotion(next);
+      setMotion(next);
+    } }),
+  ]);
+}
 
 export function ProjectSettings(props: {
   /** With the shared colours. */
@@ -195,8 +210,7 @@ export function ProjectSettings(props: {
       text: `${label === "Projects" ? PROJECT_MORE : "Each of these colours tells something wherever it appears."} ${
         own ? "These are your own, only you see them." : "These are shared, everyone sees them."}`,
       children: label })),
-    h("div", { key: label, className: "cp-projects", role: "group", "aria-label": `${label} to edit` },
-      list.map(chip)),
+    h("div", { key: label, className: "cp-projects" }, list.map(chip)),
   ];
 
   const others = (entry: Entry) => projects.filter((other) => other.key !== entry.key && !hidden.includes(other.key))
@@ -229,9 +243,12 @@ export function ProjectSettings(props: {
       h("p", { className: "cp-whose-text", "aria-live": "polite" },
         own || mayEdit ? whose
           : h(Tooltip, { text: `"Only for me" gives you your own.`, children: whose }))),
-    ...group("Projects", projects),
-    projects.length === 0 ? h("p", { className: "empty" }, "No projects yet.") : null,
-    ...group("Meanings", roles),
+    // one choice over both lists, so the colour flows from the chip left to the one chosen (D-500)
+    h("div", { className: "cp-choice", role: "group", "aria-label": "The colour to edit" }, [
+      ...group("Projects", projects),
+      projects.length === 0 ? h("p", { key: "none", className: "empty" }, "No projects yet.") : null,
+      ...group("Meanings", roles),
+    ]),
     !mayEdit || selected === undefined ? null : h("p", { className: "cp-history" },
       h(Tooltip, { control: true,
         text: `${selected.name}: ${own ? "takes the shared colour again." : "takes the colour it started with again."}`,

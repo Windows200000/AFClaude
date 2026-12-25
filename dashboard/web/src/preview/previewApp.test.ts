@@ -111,8 +111,6 @@ test("the preview can show the special moments: finishing a step, and the bar's 
   assert.ok(after?.subtasks.every((subtask) => subtask.state === "done"));
   const html = render(h(PreviewApp, { env: hashEnv(fakeWindow("").win) }));
   for (const label of [">Splat<", ">Smear<", ">Finish a step<"]) assert.ok(html.includes(label), label);
-  const settings = render(h(PreviewApp, { env: hashEnv(fakeWindow("#/settings/general").win) }));
-  assert.ok(settings.includes("Animations") && settings.includes('value="minimal"'));
 });
 
 test("colours have their own tab: nothing of them is left under General, and set-up leads there", () => {
@@ -120,6 +118,10 @@ test("colours have their own tab: nothing of them is left under General, and set
   const colours = page("#/colours");
   assert.ok(colours.includes("project-settings") && colours.includes("cp-checks"));
   assert.ok(!page("#/settings/general").includes("project-settings"));
+  // the animation slider is at its end, with its default; General has none
+  assert.ok(colours.indexOf('value="minimal"') > colours.indexOf("project-settings"));
+  assert.match(colours, /Default: Vivid/);
+  assert.ok(!page("#/settings/general").includes('value="minimal"'));
   // the preview's own bar leads there
   assert.match(colours, /href="#\/settings\/colours"[^>]*>Colours</);
 });
