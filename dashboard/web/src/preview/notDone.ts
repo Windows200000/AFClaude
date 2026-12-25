@@ -3,7 +3,6 @@
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
   "Colours becomes Personalisation; Personal colours with its warning as a popup",
-  "Minimal animations: ordinary button effects, nothing from the paint theme",
   "A serious red warning for Go back in time",
   "Viewer, editor and manager fill like paint",
   "Prompts: each part in {brackets} explained with an example",

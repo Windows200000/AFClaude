@@ -5,7 +5,8 @@
 // moves from one button to another, it is one liquid: out of the old on the side facing the new, into the new
 // from the side facing the old. A button that becomes usable or unusable fills or drains the same way (D-518).
 // The state counts at once: only the paint is late. A button that opens something stays filled while that is
-// open, and a one-off press splats where it was pressed (splat.ts).
+// open, and a one-off press splats where it was pressed (splat.ts). Only Vivid has this paint: under "minimal" and
+// "off" nothing here moves a thing, and the style sheet says how a button looks (D-628).
 //
 // How a button takes part: every `button` and `summary` washes by itself. One that stays filled while on has
 // the class "flow" (or is one of FILLED) and says so with aria-pressed, aria-checked, aria-current or
@@ -25,8 +26,6 @@ import { splat, SPLAT_MS } from "./splat.ts";
 const HOLD_MS = 420;
 /** A click may take this long to change the state before it counts as one that changes nothing. */
 const CHANGE_MS = 500;
-/** The calm version: a short fade. */
-const FADE_MS = 160;
 const WASH_LONGEST = paintMs(1400);
 /** The new choice starts this long after the old one begins to leave. */
 export const FOLLOW_MS = paintMs(60);
@@ -93,8 +92,6 @@ interface Tones {
 interface Flowing {
   readonly of: Liquid;
   readonly way: readonly Paint[];
-  /** The calm version's opacity, step by step. */
-  readonly levels: readonly number[];
   readonly goal: Goal;
   readonly delay: number;
   readonly tones?: Tones | undefined;
@@ -139,10 +136,8 @@ interface Ask {
 const STILL = { full, empty, gone, wash: empty };
 
 /** The words change colour as the paint passes under them. */
-function inkFrames(running: Pick<Flowing, "of" | "way" | "levels">, calm: boolean, inks: readonly [string, string]):
-Keyframe[] {
-  return running.way.map((paint, at) => ({
-    color: inks[(calm ? running.levels[at]! > 0.5 : overMiddle(running.of, paint)) ? 1 : 0] }));
+function inkFrames(running: Pick<Flowing, "of" | "way">, inks: readonly [string, string]): Keyframe[] {
+  return running.way.map((paint) => ({ color: inks[overMiddle(running.of, paint) ? 1 : 0] }));
 }
 
 /** Moves the paint of `element` to `goal`, from wherever it is. */
@@ -152,7 +147,8 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, look, fr
   if (look !== undefined && now?.running.look === undefined) now = null;
   for (const animation of flowing.get(element)?.animations ?? []) animation.cancel();
   splats.get(element)?.cancel();
-  const calm = motionLevel() === "minimal";
+  // switched away from Vivid with paint under way: it is gone, the style sheet's look stands
+  if (motionLevel() !== "vivid") return;
   const box = element.getBoundingClientRect();
   // a toned button's paint keeps inside its see-through borders
   const inset = element.matches(".toned") ? (box.height - element.clientHeight) / 2 : 0;
@@ -165,25 +161,15 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, look, fr
   const of = fresh ? liquid(size, side ?? originOf(element), seed + Math.floor(performance.now())) : now!.running.of;
   // one that goes out starts anew behind the button, never from the far side
   const from = fresh ? STILL[now === null ? rest : "empty"](of) : now!.running.way[now!.at]!;
-  const level = fresh ? (now === null && rest === "full" ? 1 : 0) : now!.running.levels[now!.at]!;
-  const ms = calm ? FADE_MS : Math.min(WASH_LONGEST, duration(size) * (goal === "wash" ? 1.3 : 1));
+  const ms = Math.min(WASH_LONGEST, duration(size) * (goal === "wash" ? 1.3 : 1));
   const way = goal === "wash" ? washWay(of, from, ms, seed) : flowWay(of, from, STILL[goal](of), ms, seed);
-  const to = goal === "full" ? 1 : 0;
-  const levels = way.map((_, step) => {
-    const x = step / (way.length - 1);
-    const eased = 1 - (1 - x) ** 2;
-    // the calm wash comes and goes
-    return goal !== "wash" ? level + (to - level) * eased : Math.max(level * (1 - x), Math.sin(Math.PI * x));
-  });
-  const wait = calm ? 0 : delay;
-  const options: KeyframeAnimationOptions = { duration: (way.length - 1) * STEP_MS, id: "flow", delay: wait,
+  const options: KeyframeAnimationOptions = { duration: (way.length - 1) * STEP_MS, id: "flow", delay,
     fill: stays === true ? "both" : "backwards" };
   const paint = tones === undefined ? {} : { backgroundColor: tones.over };
-  const frames: Keyframe[] = calm ? levels.map((opacity) => ({ clipPath: "none", opacity, ...paint }))
-    : shapes(of, way).map((clipPath) => ({ clipPath, opacity: 1, ...paint }));
+  const frames: Keyframe[] = shapes(of, way).map((clipPath) => ({ clipPath, opacity: 1, ...paint }));
   const animations = [element.animate(frames, { ...options, ...(part === null ? {} : { pseudoElement: part }) })];
-  const running: Flowing = { of, way, levels, goal, delay: wait, tones, look, animations };
-  if (inks !== undefined && inks[0] !== inks[1]) animations.push(element.animate(inkFrames(running, calm, inks), options));
+  const running: Flowing = { of, way, goal, delay, tones, look, animations };
+  if (inks !== undefined && inks[0] !== inks[1]) animations.push(element.animate(inkFrames(running, inks), options));
   if (tones !== undefined) {
     const edge = look === undefined ? {} : { borderColor: look.edge };
     animations.push(element.animate(way.map(() => ({ backgroundColor: tones.under, ...edge })), options));
@@ -195,7 +181,7 @@ function play(element: Element, { part, goal, rest, stays, inks, tones, look, fr
  * liquid. `inks`: the text's colour before and after. `choice`: it flows from or to another button. */
 export function pour(element: Element, on: boolean, part: string | null, inks?: readonly [string, string],
   choice?: { readonly from: Origin; readonly delay: number }): void {
-  if (motionLevel() === "off" || typeof element.animate !== "function") return;
+  if (motionLevel() !== "vivid" || typeof element.animate !== "function") return;
   // switched off it drains back where it came from; a choice leaves for the next one
   play(element, { part, goal: on ? "full" : choice === undefined ? "empty" : "gone", rest: on ? "empty" : "full",
     from: choice?.from,
@@ -220,8 +206,7 @@ const HOLE_TAKES = 0.8;
  * middle and grows until only the outline is left. Each change is a layer of its own, gone at its end, so that
  * a second one soon after starts over the first and nothing jumps. */
 export function pourOut(host: HTMLElement, color: string): void {
-  const level = motionLevel();
-  if (level === "off" || typeof host.animate !== "function") return;
+  if (motionLevel() !== "vivid" || typeof host.animate !== "function") return;
   const box = host.getBoundingClientRect();
   if (box.width === 0) return;
   const layer = host.ownerDocument.createElement("span");
@@ -230,22 +215,16 @@ export function pourOut(host: HTMLElement, color: string): void {
   host.appendChild(layer);
   const size = { w: box.width, h: box.height };
   const options = { id: "flow", pseudoElement: "::before" };
-  let last: Animation;
-  if (level === "minimal") {
-    last = layer.animate([0, 1, 0].map((opacity) => ({ clipPath: "none", opacity })),
-      { ...options, duration: FADE_MS });
-  } else {
-    seed += 1;
-    const own = seed + Math.floor(performance.now());
-    const of = liquid(size, spotOf(host), own);
-    const ms = duration(size);
-    const way = shapes(of, flowWay(of, empty(of), full(of), ms, own));
-    layer.animate(way.map((clipPath) => ({ clipPath })),
-      { ...options, duration: (way.length - 1) * STEP_MS, fill: "forwards" });
-    const holes = holeShapes(size, ms * HOLE_TAKES, own + 1);
-    last = layer.animate(holes.map((clipPath) => ({ clipPath })),
-      { id: "flow", duration: (holes.length - 1) * STEP_MS, delay: ms * HOLE_FROM, fill: "both" });
-  }
+  seed += 1;
+  const own = seed + Math.floor(performance.now());
+  const of = liquid(size, spotOf(host), own);
+  const ms = duration(size);
+  const way = shapes(of, flowWay(of, empty(of), full(of), ms, own));
+  layer.animate(way.map((clipPath) => ({ clipPath })),
+    { ...options, duration: (way.length - 1) * STEP_MS, fill: "forwards" });
+  const holes = holeShapes(size, ms * HOLE_TAKES, own + 1);
+  const last = layer.animate(holes.map((clipPath) => ({ clipPath })),
+    { id: "flow", duration: (holes.length - 1) * STEP_MS, delay: ms * HOLE_FROM, fill: "both" });
   const gone = (): void => layer.remove();
   last.onfinish = gone;
   last.oncancel = gone;
@@ -258,27 +237,19 @@ const splats = new WeakMap<Element, Animation>();
 /** Splats on `element` where it was pressed, `at` in the window; a press by key has no place and takes the
  * button's own spot. */
 export function splash(element: Element, at: Spot | null): void {
-  const level = motionLevel();
-  if (level === "off" || typeof element.animate !== "function") return;
+  if (motionLevel() !== "vivid" || typeof element.animate !== "function") return;
   splats.get(element)?.cancel();
   const box = element.getBoundingClientRect();
   if (box.width === 0) return;
-  const options: KeyframeAnimationOptions = { duration: level === "minimal" ? FADE_MS : SPLAT_MS, id: "flow",
-    pseudoElement: "::before" };
-  let frames: Keyframe[];
-  if (level === "minimal") {
-    frames = [{ clipPath: "none", opacity: 0 }, { clipPath: "none", opacity: 0.6 }, { clipPath: "none", opacity: 0 }];
-  } else {
-    const own = spotOf(element);
-    seed += 1;
-    const paths = splat({ w: box.width, h: box.height }, at === null
-      ? { x: clamp(own.x * box.width, 12, box.width - 12), y: clamp(own.y * box.height, 10, box.height - 10) }
-      : { x: at.x - box.left, y: at.y - box.top }, seed + Math.floor(performance.now()));
-    // it lands, spreads a little and soaks in
-    frames = paths.map((clipPath, index) => ({ clipPath, opacity: [1, 1, 0.7, 0][index]!,
-      offset: [0, 0.2, 0.55, 1][index]! }));
-  }
-  splats.set(element, element.animate(frames, options));
+  const own = spotOf(element);
+  seed += 1;
+  const paths = splat({ w: box.width, h: box.height }, at === null
+    ? { x: clamp(own.x * box.width, 12, box.width - 12), y: clamp(own.y * box.height, 10, box.height - 10) }
+    : { x: at.x - box.left, y: at.y - box.top }, seed + Math.floor(performance.now()));
+  // it lands, spreads a little and soaks in
+  const frames = paths.map((clipPath, index) => ({ clipPath, opacity: [1, 1, 0.7, 0][index]!,
+    offset: [0, 0.2, 0.55, 1][index]! }));
+  splats.set(element, element.animate(frames, { duration: SPLAT_MS, id: "flow", pseudoElement: "::before" }));
 }
 
 /** The words' colour if `name` had the value `value`: the attribute is put there for a look. */
@@ -423,7 +394,7 @@ function changed(records: readonly MutationRecord[], watch: MutationObserver): v
     const held = first.get(record.target);
     if (held === undefined || held.attributeName === "data-pressing") first.set(record.target, record);
   }
-  if (motionLevel() === "off") return;
+  if (motionLevel() !== "vivid") return;
   if (address() === seen) {
     for (const [element, old] of unusable) if (element.matches("button")) usability(element, old, watch);
   }
@@ -603,7 +574,9 @@ function onDown(event: PointerEvent): void {
     if (press.element !== element) press.down = false;
     letGo();
   }
-  if (element === null || motionLevel() === "off" || typeof element.animate !== "function") return;
+  // on the way to "minimal" (its own step of the slider) no paint starts either
+  if (element === null || motionLevel() !== "vivid" || element.matches(".motion-choice[value='minimal']")
+    || typeof element.animate !== "function") return;
   press = start(element);
   if (press !== null) press.timer = setTimeout(letGo, HOLD_MS);
 }
@@ -628,7 +601,7 @@ function onInput(event: Event): void {
 
 function onClick(event: Event): void {
   const element = pressable(event.target);
-  if (element === null) return;
+  if (element === null || motionLevel() !== "vivid") return;
   const own = press?.element === element ? press : null;
   // (a held-back tap is passed on without its place: the finger's counts)
   const at = touched?.on === element ? touched : null;

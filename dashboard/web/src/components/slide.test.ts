@@ -12,7 +12,7 @@ const points = (shape: string): [number, number][] => shape.slice(8, -1).split("
   .map((pair) => pair.split(" ").map((value) => parseFloat(value)) as [number, number]);
 
 test("the knob runs ahead, the colour follows within about a third of a second (D-566)", () => {
-  const frames = travel(rest, 1, "vivid");
+  const frames = travel(rest, 1);
   const at = (ms: number) => momentAt(frames, ms);
   assert.ok(at(120 * P).p > at(120 * P).m);
   assert.ok(at(200 * P).m > 0.4 && at(200 * P).m < 0.8, "still pouring");
@@ -24,9 +24,9 @@ test("the knob runs ahead, the colour follows within about a third of a second (
 });
 
 test("turning round in the middle: the knob and both outlines start where they are", () => {
-  const frames = travel(rest, 1, "vivid");
+  const frames = travel(rest, 1);
   const middle = momentAt(frames, 150 * P);
-  const back = travel(turned(middle), 0, "vivid");
+  const back = travel(turned(middle), 0);
   assert.equal(back[0]!.p, middle.p);
   assert.ok(back[1]!.p > middle.p, "it first runs on, then comes back");
   assert.ok(back.every((moment, at) => at === 0 || Math.abs(moment.p - back[at - 1]!.p) < 0.1 / P), "no jump");

@@ -331,20 +331,30 @@ function popOne(box: TipBox, color: string, big: boolean, radius: number, into: 
   }
 }
 
-/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Under "minimal" its
- * skin only shrinks away. */
+/** A tooltip that was let go or shaken pops, with its magnifier; the words are gone at once. Vivid only. */
 export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox | null): void {
-  const level = motionLevel();
-  if (level === "off" || typeof document === "undefined") return;
+  if (motionLevel() !== "vivid" || typeof document === "undefined") return;
   popping?.remove();
   const into = popping = layer("over", MS.pop);
-  if (level === "minimal") {
-    run(skinOf(box, color, 10, into), [{ transform: "scale(1)", opacity: 1 },
-      { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
-    return;
-  }
   popOne(box, color, big, 10, into);
   if (glass !== null) popOne(glass, color, big, 24, into);
+}
+
+/** "minimal": a bubble that goes at once is seen fading where it stood, as a copy of it (D-628). */
+export function tipFade(bubble: HTMLElement, box: TipBox): void {
+  if (motionLevel() !== "minimal" || typeof bubble.cloneNode !== "function" || typeof document === "undefined") return;
+  const copy = bubble.cloneNode(true) as HTMLElement;
+  for (const name of ["id", "popover", "data-held", "data-float", "data-pop", "data-gone", "data-pouring"]) {
+    copy.removeAttribute(name);
+  }
+  copy.setAttribute("data-ghost", "true");
+  // set again through the DOM: a copied style attribute is one the CSP may refuse
+  copy.style.cssText = bubble.style.cssText;
+  Object.assign(copy.style, { position: "fixed", margin: "0", translate: "none", transform: "none", right: "auto",
+    bottom: "auto", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+  popping?.remove();
+  (popping = layer("over", MS.quick)).append(copy);
+  run(copy, [{ opacity: 1 }, { opacity: 0 }], { duration: MS.quick, fill: "forwards" });
 }
 
 // ---- the animations slider ---------------------------------------------------
@@ -549,7 +559,7 @@ function play(before: Snapshot): void {
   const entered = now.filter((element) => !before.seen.has(element));
   const left = [...before.seen.keys()].filter((element) => !element.isConnected);
   const finished = [...before.unfinished].find((phase) => phase.isConnected && phase.classList.contains("phase--done"));
-  if (finished !== undefined) {
+  if (finished !== undefined && motionLevel() === "vivid") {
     const box = finished.getBoundingClientRect();
     // at the tile's corner, beside its name
     splat(box.right - 4, box.top + 2, colorOf(finished), 0.7);
@@ -568,7 +578,8 @@ function play(before: Snapshot): void {
   }
   const answered = [...before.questions].find(([card]) => !card.isConnected);
   const spot = answered === undefined ? undefined : before.seen.get(answered[0] as HTMLElement);
-  if (answered !== undefined && spot !== undefined && spot.parent.isConnected && onScreen(spot.box)) {
+  if (motionLevel() === "vivid" && answered !== undefined && spot !== undefined && spot.parent.isConnected
+    && onScreen(spot.box)) {
     splatBy(spot.box, answered[1]);
   }
   // only the outermost: what is inside comes and goes with it
@@ -646,7 +657,7 @@ function onProject(event: Event): void {
   if (!(event.target instanceof Element)) return;
   const block = event.target.closest(".project");
   const id = block?.getAttribute("data-project") ?? null;
-  if (block === null || id === null || id === lastProject) return;
+  if (block === null || id === null || id === lastProject || motionLevel() !== "vivid") return;
   lastProject = id;
   // after the press has done its work, so that it paints where things are then
   requestAnimationFrame(() => smearAt(block));

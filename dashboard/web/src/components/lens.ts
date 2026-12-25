@@ -1,6 +1,7 @@
 // What a held finger shows (D-458): a magnifier just past the finger with what is under it, the tooltip past
 // that, both behaving as one drop of paint. One frame loop, running only while something moves; only
 // transforms change. The mouse has the drop's movement and no magnifier.
+import { motionLevel } from "../motion.ts";
 import { type Body, dropStep, LENS, shapeOf, stackAt } from "./drop.ts";
 
 /** How much the window above the finger enlarges: not at all, so that more fits into it. */
@@ -159,8 +160,11 @@ function draw(state: Drop, time: number): boolean {
   state.last = time;
   const energy = state.energy * Math.exp(-(performance.now() - state.since) / 300);
   const goal = state.touch ? state.to : { x: 0, y: 0 };
-  dropStep(state.body, goal.x, goal.y, seconds);
-  const shape = shapeOf(state.body, energy, state.axis, time, 0.1);
+  // "minimal": no drop (D-628), the hint and its glass are simply where the finger is
+  const calm = motionLevel() === "minimal";
+  if (calm) Object.assign(state.body, still(goal));
+  else dropStep(state.body, goal.x, goal.y, seconds);
+  const shape = calm ? "none" : shapeOf(state.body, energy, state.axis, time, 0.1);
   const { bubble } = state;
   if (state.touch) {
     const stack = stackAt(state.body, state.size, screenOf(), state.side);
@@ -174,7 +178,7 @@ function draw(state: Drop, time: number): boolean {
       glass.style.width = `${width}px`;
       // whole pixels, so that the words in it are as sharp as on the page
       glass.style.translate = `${Math.round(stack.lens.x - width / 2)}px ${Math.round(stack.lens.y - LENS.height / 2)}px`;
-      glass.style.transform = shapeOf(state.body, energy, state.axis, time, 0.1);
+      glass.style.transform = shape;
       // the finger's own point in the middle of the glass, wherever the glass hangs
       world.style.transform = `translate(${Math.round(width / 2 - ZOOM * (state.to.x + window.scrollX - left))}px, `
         + `${Math.round(LENS.height / 2 - ZOOM * (state.to.y + window.scrollY - top))}px) scale(${ZOOM})`;
@@ -185,8 +189,8 @@ function draw(state: Drop, time: number): boolean {
     const centred = bubble.hasAttribute("data-float") ? "" : "translateX(calc(-50% + var(--tip-shift, 0px))) ";
     bubble.style.transform = shape === "none" ? "" : centred + shape;
   }
-  return Math.hypot(state.body.vx, state.body.vy) > 6
-    || Math.hypot(goal.x - state.body.x, goal.y - state.body.y) > 0.5 || energy > 0.05;
+  return !calm && (Math.hypot(state.body.vx, state.body.vy) > 6
+    || Math.hypot(goal.x - state.body.x, goal.y - state.body.y) > 0.5 || energy > 0.05);
 }
 
 /** Runs while something moves. */

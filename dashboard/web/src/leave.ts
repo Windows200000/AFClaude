@@ -3,13 +3,13 @@
 // what is below moves up with the draining. One movement. A view only marks the part with `data-part`: the action
 // runs at once, and only a part that really goes is shown leaving; one that stays (a failure) just stays. Where
 // parts lie in one another, the outermost one that goes leaves. The room closes at once; what is around it then
-// moves by `translate`, and the paint by a clip path: nothing is laid out again while it runs (D-536).
-import { motionLevel, yieldTo } from "./motion.ts";
+// moves by `translate`, and the paint by a clip path: nothing is laid out again while it runs (D-536). That is
+// Vivid; under "minimal" there is no paint (D-628): the part fades, then what is below slides up.
+import { motionLevel, MS, yieldTo } from "./motion.ts";
 import { empty, flowWay, full, gone, liquid, paintMs, shapes, type Paint, type Spot } from "./ooze.ts";
 
 /** Filling and draining together. */
 export const LEAVE_MS = paintMs(800);
-const FADE_MS = 240;
 /** The share of the time until all is covered and the draining starts. */
 export const COVERED = 0.45;
 /** A press counts for this long: the answer that takes the part away may take its time. */
@@ -93,7 +93,8 @@ function remember(event: Event): void {
   }
   for (const one of pressed) if (one.button === button) pressed.delete(one);
   pressed.add({ button, label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
-    held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part) })), ink: inkOf(button),
+    held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part) })),
+    ink: motionLevel() === "vivid" ? inkOf(button) : "",
     scrolled: window.scrollY, scroll: window.scrollY, until: performance.now() + WAIT_MS });
   watch?.observe(document.body, { childList: true, subtree: true });
 }
@@ -143,13 +144,17 @@ function ghost(part: HTMLElement, top: Element, home: Element): HTMLElement {
 
 /** The part shown leaving from `box`, where it stood. */
 function show(one: Pressed, part: HTMLElement, box: Box, top: Element, home: Element): void {
-  const calm = motionLevel() === "minimal";
-  const ms = calm ? FADE_MS : LEAVE_MS;
   moving.get(part)?.cancel();
   const radius = getComputedStyle(part).borderRadius;
   const outer = ghost(part, top, home);
   setOver(part, box);
   part.style.zIndex = "5";
+  if (motionLevel() === "minimal") {
+    part.animate([{ opacity: 1 }, { opacity: 0 }], { duration: MS.quick, fill: "forwards" }).onfinish =
+      () => outer.remove();
+    return;
+  }
+  const ms = LEAVE_MS;
   const paint = document.createElement("div");
   paint.className = "leave-paint";
   paint.setAttribute("aria-hidden", "true");
@@ -161,11 +166,6 @@ function show(one: Pressed, part: HTMLElement, box: Box, top: Element, home: Ele
     paint.remove();
     outer.remove();
   };
-  if (calm) {
-    part.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, fill: "forwards" });
-    paint.animate([{ opacity: 0.65 }, { opacity: 0 }], { duration: ms, fill: "forwards" }).onfinish = done;
-    return;
-  }
   // gone once it is covered
   part.animate([{ opacity: 1 }, { opacity: 1, offset: COVERED }, { opacity: 0, offset: COVERED + 0.01 },
     { opacity: 0 }], { duration: ms, fill: "forwards" });
@@ -181,6 +181,9 @@ function show(one: Pressed, part: HTMLElement, box: Box, top: Element, home: Ele
 
 /** What is around stands where it stood until the draining, then comes to its place with it. */
 function close(places: readonly Place[], scrolled: number): void {
+  const calm = motionLevel() === "minimal";
+  // calm: the rest starts once the part has all but faded, so that no text lies on text
+  const [wait, ms] = calm ? [MS.quick - 50, MS.quick - 50 + MS.move] : [COVERED * LEAVE_MS, LEAVE_MS];
   const moves: [HTMLElement, number][] = [];
   for (const [element, was] of places) {
     if (!element.isConnected) continue;
@@ -190,8 +193,8 @@ function close(places: readonly Place[], scrolled: number): void {
   }
   for (const [element, by] of moves) {
     moving.set(element, element.animate([{ translate: `0 ${by}px`, easing: "linear" },
-      { translate: `0 ${by}px`, offset: COVERED, easing: "cubic-bezier(0.3, 0.2, 0.3, 1)" },
-      { translate: "0 0" }], { duration: LEAVE_MS }));
+      { translate: `0 ${by}px`, offset: wait / ms, easing: calm ? "ease" : "cubic-bezier(0.3, 0.2, 0.3, 1)" },
+      { translate: "0 0" }], { duration: ms }));
   }
 }
 
@@ -244,7 +247,7 @@ function went(records: readonly MutationRecord[]): void {
     if (motionLevel() !== "off" && typeof at.part.animate === "function") {
       show(one, at.part, { left: at.box.left, top: at.box.top - scrolled, width: at.box.width,
         height: at.box.height }, top, home);
-      if (motionLevel() !== "minimal") close(at.places, scrolled);
+      close(at.places, scrolled);
     }
     if (lost) focusAfter(at.places);
     announce(one.label);

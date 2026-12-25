@@ -2293,16 +2293,6 @@ select {
   pointer-events: none;
 }
 
-.welcome-splash--fade {
-  background: var(--accent);
-  animation: welcome-fade 380ms ease-out forwards;
-}
-
-@keyframes welcome-fade {
-  from { opacity: 0.55; }
-  to { opacity: 0; }
-}
-
 .bare[data-view="login"],
 .bare[data-view="setup"] {
   align-items: flex-start;
@@ -7055,8 +7045,6 @@ button.pl-patch { cursor: pointer; }
 
 :root[data-motion="vivid"] .pl-share { transition: clip-path calc(700ms * var(--paint-pace)) cubic-bezier(0.3, 0.7, 0.3, 1); }
 
-:root[data-motion="minimal"] .pl-share { transition: clip-path var(--m-soft); }
-
 .pl-share .pl-paint { position: absolute; inset: 0; --flow-fill: var(--p-fill); }
 
 .pl-letter { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
@@ -8827,4 +8815,150 @@ span.pr-chip[data-marked="true"] {
 
 .pp-where {
   margin-bottom: 0.6rem;
+}
+
+/* ---- Minimal (D-628, D-612): ordinary effects and nothing of the paint -------
+
+   No paint code runs under "minimal" (flow.ts, leave.ts, motion.ts and the rest stop short of it): what a
+   thing looks like is said above, and here it eases there with a short fade. Things keep their own colours. */
+
+/* a filled choice or an opened button: its fill is all there, and fades in and out */
+:root[data-motion="minimal"] :is(button,summary,.flow,.nav-link,.subnav-link,.preview-link,a[href],[role="button"])::before {
+  clip-path: none;
+  opacity: 0;
+  transition: opacity var(--m-quick) ease, background-color var(--m-quick) ease;
+}
+
+/* a shade under the pointer and under the press */
+@media (hover: hover) {
+  :root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):hover::before {
+    opacity: 0.25;
+  }
+}
+
+:root:root[data-motion="minimal"] :where(button,summary,a[href],[role="button"],.flow):where(:not(:disabled,[aria-disabled="true"])):where(:active,[data-pressing])::before {
+  opacity: 0.55;
+}
+
+:root:root:root[data-motion="minimal"] :is(.flow,.option,.nav-link,.verbose-toggle,.filetest-button):is([aria-pressed="true"],[aria-checked="true"],[aria-current],[data-on="true"])::before,
+:root:root:root[data-motion="minimal"] [aria-expanded="true"]::before,
+:root:root:root[data-motion="minimal"] details[open] > summary::before {
+  opacity: 1;
+}
+
+/* what is filled already takes its shade itself */
+:root[data-motion="minimal"] :is(button,summary,[role="button"]):not(.tile,:disabled,[aria-disabled="true"]) {
+  transition: filter var(--m-quick) ease, background-color var(--m-quick) ease, border-color var(--m-quick) ease,
+    color var(--m-quick) ease;
+}
+
+@media (hover: hover) {
+  :root[data-motion="minimal"] :is([aria-pressed="true"],[aria-checked="true"],[data-on="true"],[aria-expanded="true"],.toned):hover {
+    filter: brightness(1.1);
+  }
+}
+
+:root[data-motion="minimal"] :is([aria-pressed="true"],[aria-checked="true"],[data-on="true"],[aria-expanded="true"],.toned):is(:active,[data-pressing]) {
+  filter: brightness(0.85);
+}
+
+/* nothing gives way under a press */
+:root[data-motion="minimal"] .tile:active .tile-value,
+:root[data-motion="minimal"] .sw:is(:active, [data-pressing]) .sw-knob {
+  scale: none;
+}
+
+/* the switches: the knob slides, the colour fades */
+:root[data-motion="minimal"] :is(.ms-knob, .sw-knob) {
+  transition: translate var(--m-move) ease, background-color var(--m-move) ease;
+}
+
+:root[data-motion="minimal"] :is(.ms-paint, .sw-track, .sw-liquid) {
+  transition: background-color var(--m-move) ease;
+}
+
+/* the light bulb's purple fades in and out */
+:root[data-motion="minimal"] .bulb-paint {
+  transition: opacity var(--m-move) ease;
+}
+
+:root[data-motion="minimal"] .bulb[data-level="light"] .bulb-paint {
+  clip-path: none;
+  opacity: 0;
+}
+
+/* a chat's new status: its outline changes colour */
+:root[data-motion="minimal"] .chats .block-paint::after {
+  transition: border-color var(--m-soft) ease;
+}
+
+/* the list while a row is dragged: the others make room, plainly */
+:root[data-motion="minimal"] .pr--dragging .pr-row:not(.pr-row--taken) {
+  transition: transform var(--m-move) ease;
+}
+
+/* first show: bars, ring and dots are there, without filling or growing */
+:root[data-motion="minimal"] :is(.bar rect, .donut circle, .subtasks .dot) {
+  animation: none;
+}
+
+:root[data-motion="minimal"] .subtasks li {
+  animation-delay: 0s;
+}
+
+/* what opens or appears fades in */
+:root[data-motion="minimal"] :is(.pl-panel, .pr-value) {
+  animation: min-fade var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .pr-wait-one {
+  transition: opacity var(--m-soft) ease;
+  clip-path: inset(-40px);
+}
+
+@starting-style {
+  :root[data-motion="minimal"] .pr-wait-one {
+    clip-path: inset(-40px);
+    opacity: 0;
+  }
+}
+
+/* two names for one fade: a change from one role to the other starts it anew */
+:root[data-motion="minimal"] .pl-share--manager {
+  animation: min-fade var(--m-quick) ease;
+}
+
+:root[data-motion="minimal"] .pl-share--editor {
+  animation: min-fade-other var(--m-quick) ease;
+}
+
+/* set-up: a field and the trail change colour, nothing springs or sweeps */
+:root[data-motion="minimal"] .auth .entry :is(input, select) {
+  transition: box-shadow var(--m-soft) ease, background-color var(--m-soft) ease, border-color var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .bare .auth {
+  transition: box-shadow var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .trail-drop {
+  transition: background-color var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .trail-link::after {
+  transform: none;
+  opacity: 0;
+  transition: opacity var(--m-soft) ease;
+}
+
+:root[data-motion="minimal"] .trail-link.is-done::after {
+  opacity: 1;
+}
+
+@keyframes min-fade {
+  from { opacity: 0; }
+}
+
+@keyframes min-fade-other {
+  from { opacity: 0; }
 }
