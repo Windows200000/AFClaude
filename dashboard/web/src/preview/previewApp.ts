@@ -34,6 +34,7 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
   from "./previewAuth.ts";
 import { DecisionsDemo, NotesDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, NOTES_STATES, type DecisionState, type NotesState } from "./recordSamples.ts";
+import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
 import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
 import { STALLED_STATES, StalledDemo, type StalledState } from "./stalledDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
@@ -223,9 +224,6 @@ function watched(env: NavigationEnv, seen: (view: ViewName, path: string) => voi
 /** How long the preview takes to sort a message, so that the loading mark can be seen. */
 const SORT_MS = 1500;
 
-const VIEW_AS: readonly { readonly id: Role; readonly label: string }[] = [
-  { id: "owner", label: "as owner" }, { id: "editor", label: "as editor" }, { id: "viewer", label: "as viewer" },
-];
 
 /** Names for the projects the preview can invent. */
 const NEW_PROJECTS = ["Book club", "Photo sorter", "Budget sheet", "Language cards"];
@@ -255,6 +253,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [motion, setMotionChoice] = useState<MotionSetting>(motionLevel);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
+  const [generalState, setGeneralState] = useState<GeneralState>("normal");
   /** A new project whose own colour is still to be chosen. */
   const [asked, setAsked] = useState<string | null>(null);
   const [defaults, setDefaults] = useState<Readonly<Record<string, string>>>(() =>
@@ -333,8 +332,12 @@ export function PreviewApp(props: PreviewAppProps) {
         // the empty state shows that project's page, the others the list
         env.go(next === "empty" ? `${href("queue")}/${EMPTY_ID}` : href("queue"));
       } }
-    : view === "settings" ? { value: viewAs, options: VIEW_AS,
-      onChange: (next) => setViewAs(VIEW_AS.find((item) => item.id === next)?.id ?? viewAs) }
+    : view === "settings" ? { value: generalState, options: GENERAL_STATES,
+      onChange: (next) => {
+        const state = GENERAL_STATES.find((item) => item.id === next)?.id ?? "normal";
+        setGeneralState(state);
+        setViewAs(state === "editor" || state === "viewer" ? state : "owner");
+      } }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
@@ -394,6 +397,8 @@ export function PreviewApp(props: PreviewAppProps) {
         actions: projects.actions,
       }),
       settings: h(Fragment, null, [
+        h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
+          paused: data.paused !== null, hours: linkTo(href("window")) }),
         h(MotionSettingChoice, { value: motion, onChange: (next) => {
           // at once, before the redraw: the knob's own movement is already the chosen kind
           chooseMotion(next);

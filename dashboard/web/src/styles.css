@@ -5117,7 +5117,6 @@ a.pj-new {
 
 .hours h2 {
   margin: 0 0 0.3rem;
-  font-size: 18px;
 }
 
 .hours p {
@@ -5410,7 +5409,6 @@ a.pj-new {
 
 .stalled h2 {
   margin: 0 0 0.3rem;
-  font-size: 18px;
 }
 
 .stalled p {
@@ -5519,4 +5517,185 @@ a.pj-new {
 
 .dec-fixed small {
   color: var(--muted);
+}
+
+/* ---- settings, general ---------------------------------------------------- */
+.general {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: var(--column);
+  margin-bottom: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.general h2 {
+  margin: 0 0 0.3rem;
+}
+
+.general p {
+  margin: 0;
+}
+
+.gs-list {
+  margin: 0 0 0.5rem;
+}
+
+.gs-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  padding: 0.6rem 0 0.2rem;
+  border-top: 1px solid var(--border);
+}
+
+.gs-name {
+  margin: 0;
+  font-size: 15px;
+}
+
+.gs-muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.gs-mark {
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.gs-warn {
+  padding-left: 0.7rem;
+  border-left: 3px solid var(--status-warn);
+}
+
+/* its room is there before a change: nothing moves when "Saved" and "Undo" arrive */
+.gs-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.7rem;
+  min-height: 44px;
+}
+
+.gs-done,
+.gs-problem {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.6rem;
+}
+
+.gs-done {
+  margin-left: 0.5rem;
+  font-weight: 650;
+}
+
+.gs-problem {
+  padding-left: 0.7rem;
+  border-left: 3px solid var(--status-error);
+}
+
+.gs-step,
+.gs-auto,
+.gs-line,
+.gs-fixed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.gs-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.gs-log {
+  min-width: 9rem;
+}
+
+.button.gs-by {
+  min-width: 44px;
+  min-height: 36px;
+  font-size: 18px;
+}
+
+.gs-number,
+.gs-text {
+  min-height: 36px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: inherit;
+}
+
+.gs-number {
+  width: 6rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.gs-text {
+  max-width: 100%;
+}
+
+.chip.gs-switch {
+  min-width: 4.5rem;
+}
+
+.gs-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+.gs-group {
+  border-top: 1px solid var(--border);
+}
+
+.gs-group > summary {
+  min-height: 44px;
+  font-weight: 650;
+  line-height: 44px;
+  cursor: pointer;
+}
+
+.gs-count {
+  margin-left: 0.6rem;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gs-confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.gs-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.gs-all {
+  padding-top: 0.8rem;
+  border-top: 2px solid var(--border);
+}
+
+:root[data-input="touch"] .general .chip,
+:root[data-input="touch"] .general .button,
+:root[data-input="touch"] .general .link-button,
+:root[data-input="touch"] .general .gs-link,
+:root[data-input="touch"] .general .gs-number,
+:root[data-input="touch"] .general .gs-text {
+  min-height: 44px;
 }
