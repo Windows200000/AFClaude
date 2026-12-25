@@ -152,7 +152,8 @@ function standing(page: Document, element: Element, text: string, bare: boolean)
       const held = how === "touch" && at !== null;
       // a part is large: its words stand at the pointer, not around the whole of it
       if (!held) placeFloat(shown, bubble, at);
-      const paint = bare ? shown : element as HTMLElement;
+      // one entry's colour is its project's; a larger part has none of its own
+      const paint = element.matches?.("article, .item, .thread, .project") === true ? element as HTMLElement : shown;
       if (held) {
         page.documentElement.style.setProperty("--held", paintOf(paint).color);
         holdDrop(bubble, at, motionLevel() !== "off");
