@@ -40,7 +40,7 @@ export function flowOpen(menu: HTMLElement, clip: HTMLElement): void {
       { duration: ENTRY, easing: EASE });
     return;
   }
-  tipFlowOut(menu, box, colorOf(menu), from);
+  tipFlowOut(menu, from, colorOf(menu), null, () => null);
   clip.animate([{ scale: 1 }, { scale: 1.35, offset: 0.4 }, { scale: 0.92, offset: 0.75 }, { scale: 1 }],
     { duration: MS.soft, easing: EASE });
   const entries = [...menu.querySelectorAll<HTMLElement>("button")];

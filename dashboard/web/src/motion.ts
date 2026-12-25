@@ -249,12 +249,12 @@ const middleOf = (box: TipBox): readonly [number, number] => [box.left + box.wid
 const nearest = (value: number, least: number, most: number): number => Math.max(least, Math.min(value, most));
 
 /** The bubble comes out of the coloured part of what it explains, or over from the one before: as liquid
- * (liquid.ts). Under "calm" it only fades in. */
+ * (liquid.ts). Under "minimal" it only fades in. */
 export function tipFlowOut(bubble: HTMLElement, box: Pour["from"], color: string,
   last: Pour["last"], glass: Pour["glass"]): void {
   const level = motionLevel();
   if (level === "off" || typeof bubble.animate !== "function") return;
-  if (level === "calm") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
+  if (level === "minimal") run(bubble, [{ opacity: 0 }, { opacity: 1 }], { duration: MS.press, fill: "none" });
   else pour({ bubble, glass, from: box, color, last });
 }
 
