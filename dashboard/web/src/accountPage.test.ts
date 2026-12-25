@@ -404,8 +404,7 @@ test("in the app: the account page loads, confirms it's you, and signs out to th
   dialog?.querySelector("form")?.dispatch("submit");
   await page.until(() => page.text().includes("NEW1-NEW1"));
   assert.ok(!page.text().includes("Confirm it"));
-  page.field("saved").checked = true;
-  page.field("saved").dispatch("change");
+  await page.press(page.button("I saved them"));
   await page.until(() => page.button("Done").getAttribute("disabled") === null
     && !(page.button("Done") as unknown as { disabled: boolean }).disabled);
   await page.press(page.button("Done"));

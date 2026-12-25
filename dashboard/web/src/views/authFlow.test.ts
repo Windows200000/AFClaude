@@ -140,8 +140,7 @@ test("setup: the codes go on only after the saved tick, and busy steps send noth
   assert.equal(page.document.activeElement?.textContent, "Save your recovery codes");
   assert.ok(page.button("Done").getAttribute("disabled") !== null
     || (page.button("Done") as unknown as { disabled: boolean }).disabled);
-  page.field("saved").checked = true;
-  page.field("saved").dispatch("change");
+  await page.press(page.button("I saved them"));
   await settle();
   await page.press(page.button("Done"));
   // the end of set-up: what comes next, and from there on into the app
@@ -179,8 +178,7 @@ test("account: replacing the app can be cancelled; new codes are gone once saved
   assert.ok(!page.text().includes("Scan this") && page.text().includes("Replace"));
   await page.press(page.button("Make new codes"));
   assert.ok(page.text().includes("DEMO-AAAA"));
-  page.field("saved").checked = true;
-  page.field("saved").dispatch("change");
+  await page.press(page.button("I saved them"));
   await settle();
   await page.press(page.button("Done"));
   assert.ok(!page.text().includes("DEMO-AAAA") && page.text().includes("10 left"));

@@ -61,9 +61,7 @@ test("a good link: checked first, then name and password, the app's code, the re
   await page.send({ code: TOTP });
   await shows("AAAA-BBBB-CCCC-DDDD");
   assert.ok(!page.text().includes("ABCD EFGH"), "the seed is gone");
-  const saved = page.field("saved");
-  saved.checked = true;
-  saved.dispatch("change");
+  await page.press(page.button("I saved them"));
   await page.until(() => page.button("Done").getAttribute("disabled") === null);
   await page.press(page.button("Done"));
   await shows("Sign in");
