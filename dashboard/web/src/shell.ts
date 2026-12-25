@@ -5,6 +5,7 @@
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
 import { SlideTrack } from "./components/slideSwitch.ts";
 import { kw, say, type Text } from "./glossary.ts";
@@ -180,7 +181,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     h(Tooltip, {
       text: say`Uses the Claude usage you would leave unused: ${kw("afclaude", "AFClaude")} works on your projects while you are away. Here you watch and steer it.`,
       children: h("span", { className: "brand" }, [
-        h("span", { className: "brand-mark" }, "AF"),
+        h("span", { className: "brand-mark" }, h(AppIcon, {})),
         h("span", { className: "brand-name" }, "AFClaude"),
       ]),
     }),
