@@ -76,7 +76,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   settings: "Makes it yours: settings for the whole install and each project, and who may get in.",
   account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
   audit: "So changes can be traced: every one made here, with who and when.",
-  host: say`Warns you early of trouble with the server: the ${kw("hostChecks", "server checks")}.`,
+  host: say`So your work survives this server: its ${kw("backup", "safety copies")}, and moving to another one.`,
   login: "Sign in to use the dashboard.",
   setup: "The first steps after installing.",
 };
@@ -267,14 +267,14 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly home: Component
   readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
   readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
   readonly prompts: ComponentChildren; readonly driven: ComponentChildren;
-  readonly audit: ComponentChildren }) {
+  readonly audit: ComponentChildren; readonly server: ComponentChildren }) {
   const { view } = props.nav;
   const page = view === "account" ? props.account
     : !mayOpen(props.nav.role, view) ? undefined
     : view === "settings" ? props.settings : view === "window" ? props.hours
     : view === "status" ? props.health
     : view === "prompts" ? props.prompts : view === "driven" ? props.driven
-      : view === "audit" ? props.audit : undefined;
+    : view === "audit" ? props.audit : view === "host" ? props.server : undefined;
   if (page !== undefined) {
     return h("main", { className: "view", "data-view": view }, [
       around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
@@ -332,6 +332,8 @@ export interface ShellProps {
   readonly prompts?: ComponentChildren;
   readonly driven?: ComponentChildren;
   readonly audit?: ComponentChildren;
+  /** Settings, Server. */
+  readonly server?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
@@ -381,6 +383,6 @@ export function Shell(props: ShellProps) {
       h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
         decisions: props.decisions, notes: props.notes, projects: props.projects,
         hours: props.hours, stalled: props.stalled, health: props.health,
-        prompts: props.prompts, driven: props.driven, audit: props.audit })]),
+        prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server })]),
   ]);
 }

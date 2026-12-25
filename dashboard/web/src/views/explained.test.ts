@@ -4,6 +4,8 @@ import { HEALTH_STATES, healthRole, healthSample } from "../preview/healthDemo.t
 import { HealthPage } from "./health.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
+import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
+import { ServerPage, type ServerActions } from "./server.ts";
 import { SESSION_STATES, sessionsRole, sessionsSample, viewerProjects } from "../preview/sessionsDemo.ts";
 import { SessionsPage } from "./sessions.ts";
 import { HISTORY_STATES, historyRole, historySample } from "../preview/historyDemo.ts";
@@ -155,6 +157,14 @@ test("the History page explains everything in each of its states", () => {
     check(`history ${id}`, h(HistoryPage, { data: historySample(id, now, projects), clock: { now,
       timeZone: "Europe/Berlin" }, actions: { reload: nothing, older: nothing, undo: nothing },
       role: historyRole(id), projects: projects.slice(0, 1).map((project) => project.id) }));
+  }
+});
+
+test("the Server page explains everything in each of its states", () => {
+  const { now } = sample("typical");
+  for (const { id } of SERVER_STATES) {
+    check(`server ${id}`, h(ServerPage, { data: serverSample(id, now), actions: actions<ServerActions>(),
+      links: { health: { href: "/status" }, general: { href: "/settings" } }, clock: { now, timeZone: "Europe/Berlin" } }));
   }
 });
 

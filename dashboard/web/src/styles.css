@@ -6422,3 +6422,205 @@ a.pj-new {
 .hi-bad {
   border-color: var(--status-error);
 }
+
+/* ---- server: this server, its safety copies and moving, set apart by space, no boxes (D-442) ----- */
+.server {
+  display: flex;
+  flex-direction: column;
+  gap: 1.8rem;
+  max-width: var(--column);
+  margin-bottom: 1.5rem;
+  overflow-wrap: anywhere;
+}
+
+.sv-part {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.sv-part h2,
+.sv-part p {
+  margin: 0;
+}
+
+.sv-part h2 {
+  font-size: 16px;
+}
+
+.sv-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+  margin: 0;
+}
+
+.sv-facts dt,
+.sv-muted {
+  color: var(--muted);
+}
+
+.sv-facts dd {
+  margin: 0;
+}
+
+.sv-strong {
+  font-weight: 650;
+}
+
+/* one line on the left says how it stands; the words say the same */
+.sv-state,
+.sv-bad {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  border-left: 3px solid var(--status-info);
+  padding-left: 0.75rem;
+}
+
+.sv-state--ok {
+  border-left-color: var(--status-ok);
+}
+
+.sv-state--warn {
+  border-left-color: var(--status-warn);
+}
+
+.sv-state--error,
+.sv-bad {
+  border-left-color: var(--status-error);
+}
+
+.sv-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.sv-list,
+.sv-progress {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sv-list li {
+  padding: 0.3rem 0;
+}
+
+.sv-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.8rem;
+}
+
+.sv-progress li::before {
+  content: "○ ";
+}
+
+.sv-progress .sv-step--done::before {
+  content: "✓ ";
+  color: var(--status-ok);
+}
+
+.sv-progress .sv-step--now {
+  font-weight: 650;
+}
+
+.sv-progress .sv-step--now::before {
+  content: "● ";
+  color: var(--status-info);
+}
+
+.sv-progress .sv-step--later {
+  color: var(--muted);
+}
+
+.sv-fold {
+  align-self: stretch;
+}
+
+.sv-fold > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.sv-fold > summary::after {
+  content: "▸";
+  margin-left: 0.4rem;
+}
+
+.sv-fold[open] > summary::after {
+  content: "▾";
+}
+
+.sv-fold ol,
+.sv-lost ul {
+  margin: 0;
+  padding-left: 1.3rem;
+}
+
+.sv-fold ol li {
+  list-style: decimal;
+  margin-bottom: 0.3rem;
+}
+
+.sv-lost ul li {
+  list-style: disc;
+}
+
+.sv-fold input[type="datetime-local"] {
+  min-height: 44px;
+}
+
+.sv-lost,
+.sv-steps {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+/* a command to copy: it wraps, so nothing sticks out on a narrow screen */
+.sv-command {
+  margin: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  font-size: 12px;
+  border-left: 2px solid var(--muted);
+  padding-left: 0.6rem;
+  user-select: all;
+}
+
+.sv-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+/* the sign-in in the file is the risky part: red, ticked or not (D-174) */
+.sv-login .option.check {
+  --flow-fill: var(--status-error);
+  border-color: var(--status-error);
+}
+
+/* dark text on the light red, light text on the dark red: white is too faint on the dark theme's (C6) */
+.sv-login .option.check[aria-pressed="true"] {
+  --flow-ink: var(--bg);
+  color: var(--bg);
+}
+
+.sv-red {
+  color: var(--status-error);
+}
+
+/* a <details> does not lay its content out as a flex box everywhere, so the space is set here */
+.sv-part .sv-fold > * + * {
+  margin-top: 0.6rem;
+}

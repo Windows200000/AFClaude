@@ -192,8 +192,10 @@ export function RecoveryInput() {
 /** A yes or no as a button that fills while it is yes (guideline S2: no checkbox). The form reads it as
  * `name`: "on" while filled. */
 export function Check(props: { readonly name: string; readonly label: string; readonly tip: Text;
-  readonly onChange?: (checked: boolean) => void }) {
-  const [on, setOn] = useState(false);
+  readonly onChange?: (checked: boolean) => void;
+  /** Filled from the start. */
+  readonly initial?: boolean }) {
+  const [on, setOn] = useState(props.initial === true);
   return h(Fragment, null, [
     h(Tooltip, { text: props.tip, control: true, className: "tip-button tip-check", children: h("button", { type: "button",
       className: "option check", "aria-pressed": on ? "true" : "false", onClick: () => {
