@@ -8,6 +8,8 @@ export const NOT_DONE: readonly string[] = [
   "Tooltips that explain more, with keywords",
   "Sign-in and set-up as a big play of paint",
   "A check of every page against all the design wishes",
-  "The file menu fitted to your phone: waits for the result of the File test",
+  "The new file menu, with recording sound and a notice when something is refused",
+  "Colours: typing the code, status colours, colours only for you",
+  "Sliders for On / Paused and for the animations, and the new icon",
   "Really sending files: comes with the real dashboard",
 ];
