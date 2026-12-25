@@ -11,7 +11,6 @@ export const NOT_DONE: readonly string[] = [
   "Sign-in options: only SSO, its set-up, and which group gets which role",
   "Someone without a role sees an empty dashboard",
   "History: only what you could have seen yourself",
-  "Hours: move sessions over the whole scale, 08:00 to 16:00 the next day, with shadows on other days",
   "Files you send show with a preview, and Claude can send any file",
   "Computers on the Server page, with a short setup guide",
   "No cards on the other pages",

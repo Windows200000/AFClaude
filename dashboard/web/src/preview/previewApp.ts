@@ -36,7 +36,8 @@ import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS
 import { DecisionsDemo } from "./recordsDemo.ts";
 import { DECISION_STATES, type DecisionState } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
-import { HOURS_STATES, HoursDemo, type HoursState } from "./hoursDemo.ts";
+import { HOURS_STATES, HoursDemo, MIXED, type HoursState } from "./hoursDemo.ts";
+import { bars } from "../views/hoursModel.ts";
 import { CHATS_STATES, ChatsDemo, chatsRole, type ChatsState } from "./chatsDemo.ts";
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
 import { PEOPLE_STATES, PeopleDemo, peopleRole, type PeopleDemoState } from "./peopleDemo.ts";
@@ -199,12 +200,9 @@ function actionsFor(change: (action: PreviewAction) => void, reload: () => void)
 /** What the board's tiles show, from the made-up data. */
 function boardData(data: HomeData, projects: number): BoardData {
   const colors = data.projects.map((project) => project.color);
-  const night = (from: number): readonly { readonly from: number; readonly to: number }[] =>
-    [{ from, to: from + 0.21 }, { from: from + 0.23, to: from + 0.44 }];
   const stopped = data.problems.length > 0;
   return {
-    window: { days: [night(0.54), night(0.54), night(0.52), [{ from: 0.52, to: 0.62 }, { from: 0.63, to: 0.72 }],
-      night(0.08)], state: "today 23" },
+    window: { days: bars(MIXED), state: "today 23" },
     colors,
     host: { ok: !stopped, state: stopped ? "Needs you" : "All fine" },
     people: [{ name: "Sam", patches: colors.slice(0, 3).map((color, at) => ({ color, looks: at === 2 })) },
