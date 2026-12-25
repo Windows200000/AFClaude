@@ -2,106 +2,172 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
 import render from "preact-render-to-string";
-import { decisionSample, notesSample } from "../preview/recordSamples.ts";
-import { applyRecord, type Held } from "../preview/recordsDemo.ts";
+import { decisionSample, notesSample, typoFix } from "../preview/recordSamples.ts";
+import { answered, applyRecord, type Held, type RecordAction } from "../preview/recordsDemo.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
-import { byNewest, EVERYTHING, FOR_ALL, headline, mayEdit, search, topicsOf, type DecisionsActions }
-  from "./decisionModel.ts";
+import {
+  FOR_ALL, headline, listOf, mayEdit, progressOf, search, type DecisionsActions, type DecisionsData,
+} from "./decisionModel.ts";
 import { Decisions, PAGE } from "./decisions.ts";
 import { byDay } from "./notesModel.ts";
 import { Notes } from "./notes.ts";
+import { diffWords } from "./typoModel.ts";
 
 const nothing = (): void => {};
-const ACTIONS: DecisionsActions = { add: nothing, change: nothing, remove: nothing, settle: nothing, undo: nothing };
-const page = (state: Parameters<typeof decisionSample>[0]): string =>
-  render(h(Decisions, { data: decisionSample(state), actions: ACTIONS }) as VNode);
+const ACTIONS: DecisionsActions = { add: nothing, talk: nothing, revert: nothing, close: nothing, settle: nothing,
+  fix: nothing, retry: nothing, take: nothing, keep: nothing, takeAll: nothing, undo: nothing };
+const drawn = (data: DecisionsData, start?: string): string =>
+  render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }) }) as VNode);
+const after = (data: DecisionsData, ...actions: RecordAction[]): Held =>
+  actions.reduce(applyRecord, { data, before: null } as Held);
+const changes = (before: string, next: string) => diffWords(before, next)
+  .flatMap((part) => part.to === undefined ? [] : [[part.from, part.to]]);
+const of = (data: DecisionsData, title: string) => data.decisions.find((decision) => decision.title === title)!;
+const finished = (data: DecisionsData, project?: string): DecisionsData => {
+  let held = after(data, project === undefined ? { kind: "fix" } : { kind: "fix", project });
+  while (held.data.run!.at < held.data.run!.ids.length) held = applyRecord(held, { kind: "fixStep" });
+  return held.data;
+};
 
-test("search needs every word, and narrows by project and topic", () => {
-  const data = decisionSample("normal");
-  const titles = (query: Partial<typeof EVERYTHING>) => search(data, { ...EVERYTHING, ...query }).map((d) => d.title);
-  assert.equal(titles({}).length, data.decisions.length);
-  assert.deepEqual(titles({ text: "FLOUR glasses" }), ["Big text while cooking"]);
-  assert.deepEqual(titles({ text: "flour bikes" }), []);
-  assert.ok(search(data, { ...EVERYTHING, projects: ["bikes"] }).every((d) => d.project === "bikes"));
-  assert.ok(search(data, { ...EVERYTHING, projects: [FOR_ALL] }).every((d) => d.project === null));
-  assert.ok(search(data, { ...EVERYTHING, topics: ["money"] }).every((d) => d.topics.includes("money")));
-  assert.ok(topicsOf(data.decisions).length <= 8, "topics stay few (D-284)");
+test("two wordings differ word by word", () => {
+  assert.deepEqual(changes("The same words.", "The same words."), []);
+  assert.deepEqual(changes("Tell me abotu teh frost.", "Tell me about the frost."), [["abotu teh", "about the"]]);
+  assert.deepEqual(changes("abotu frost the evning", "about frost the evening"),
+    [["abotu", "about"], ["evning", "evening"]]);
+  // punctuation is a change of its own, and an apostrophe belongs to its word
+  assert.deepEqual(changes("Yes please, its late", "Yes, please, it's late"), [["", ","], ["its", "it's"]]);
+  assert.deepEqual(changes("Do it eachday.", "Do it each day."), [["eachday", "each day"]]);
+  assert.deepEqual(changes("Über die Bäume redn", "Über die Bäume reden"), [["redn", "reden"]]);
+  assert.deepEqual(changes("a b c", "a c"), [["b", ""]]);
+  assert.deepEqual(changes("", ""), []);
+  // what stays and what goes, with their blanks, make the old words again
+  const parts = diffWords("One  two\nthree, four", "One two three four five");
+  assert.equal(parts.map((part) => part.from === "" ? "" : part.space + part.from).join(""), "One  two\nthree, four");
 });
 
-test("the owner changes any decision, others their own, a guest nothing", () => {
+test("search needs every word, and finds the project's name", () => {
   const data = decisionSample("normal");
-  assert.ok(data.decisions.some((decision) => !decision.by.you));
+  assert.deepEqual(search(data, "FLOUR glasses").map((d) => d.title), ["Big text while cooking"]);
+  assert.deepEqual(search(data, "flour bikes"), []);
+  const html = drawn(data);
+  assert.ok(html.includes("For all projects"), "the list is the projects");
+  assert.ok(!html.includes("data-decision"), "none is open at the start");
+});
+
+test("the owner has any decision changed, others their own, a viewer nothing", () => {
+  const data = decisionSample("normal");
   for (const decision of data.decisions) assert.equal(mayEdit(data, decision), true);
   const editor = { ...data, role: "editor" as const, projects: data.projects.map((p) => ({ ...p, canWrite: true })) };
   for (const decision of data.decisions) {
     assert.equal(mayEdit(editor, decision), decision.by.you && decision.project !== null);
   }
   const guest = decisionSample("guest");
-  assert.ok(guest.decisions.length > 0);
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));
-  const html = page("guest");
-  for (const word of ["Add a decision", "Confirm</button>", "Keep as it is", ">Delete<"]) {
+  const html = drawn(guest, "garden");
+  for (const word of ["Fix typos", "What should hold now?", "Confirm</button>", "Keep as it is"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
   assert.ok(html.includes("Waiting for the owner"));
 });
 
-test("500 entries draw only the first ones", () => {
+test("500 decisions draw only the first ones of an open project", () => {
   const data = decisionSample("many");
   assert.equal(data.decisions.length, 500);
   assert.equal(new Set(data.decisions.map((decision) => decision.id)).size, 500);
-  const html = page("many");
+  const html = drawn(data, "garden");
   assert.equal(html.match(/data-decision=/g)?.length, PAGE);
-  assert.ok(html.includes("500 decisions") && html.includes("Show more"));
+  assert.ok(html.includes("Show more"));
 });
 
-test("a waiting change shows old and new, and either answer can be taken back", () => {
+test("a change to confirm comes first, and either answer can be taken back", () => {
   const data = decisionSample("waiting");
   const change = data.changes[0]!;
   const old = data.decisions.find((decision) => decision.id === change.decision)!;
-  const html = page("waiting");
-  assert.ok(html.includes(old.words) && html.includes(change.words) && html.includes("Keep as it is"));
-  const held: Held = { data, before: null };
-  const confirmed = applyRecord(held, { kind: "settle", change: change.id, accept: true });
+  assert.equal(listOf(data, "bikes", data.decisions)[0], old);
+  const html = drawn(data, "bikes");
+  assert.ok(html.includes("1 to confirm") && html.includes("<ins>kilometres</ins>") && html.includes("<del>miles"));
+  const confirmed = after(data, { kind: "settle", change: change.id, accept: true });
   const now = confirmed.data.decisions.find((decision) => decision.id === old.id)!;
-  assert.equal(now.words, change.words);
-  assert.equal(now.replaces, old.words);
-  assert.equal(confirmed.data.changes.length, 0);
+  assert.deepEqual([now.words, now.replaces, confirmed.data.changes.length], [change.words, old.words, 0]);
   assert.deepEqual(applyRecord(confirmed, { kind: "undo" }).data, data);
-  const kept = applyRecord(held, { kind: "settle", change: change.id, accept: false });
+  const kept = after(data, { kind: "settle", change: change.id, accept: false });
   assert.equal(kept.data.decisions.find((decision) => decision.id === old.id)!.words, old.words);
-  assert.equal(kept.data.changes.length, 0);
+  const editor = { ...data, role: "editor" as const };
+  assert.equal(after(editor, { kind: "settle", change: change.id, accept: true }).data, editor);
 });
 
-test("add, change and delete, each with undo; a deleted one keeps its place", () => {
+test("writing about a decision changes it at once, shown until closed, and can be taken back", () => {
   const data = decisionSample("normal");
-  const held: Held = { data, before: null };
-  const draft = { title: "T", words: " W. ", reason: "", project: "garden", topics: ["look"] };
-  const added = applyRecord(held, { kind: "add", draft });
-  assert.equal(byNewest(added.data.decisions)[0]!.words, "W.");
-  const mine = data.decisions.find((decision) => decision.by.you)!;
-  const free = data.decisions.find((decision) => !decision.fixed)!;
-  const changed = applyRecord(held, { kind: "change", id: free.id, draft });
-  assert.equal(changed.data.decisions.find((decision) => decision.id === free.id)!.replaces, free.words);
-  const removed = applyRecord(held, { kind: "remove", id: mine.id });
-  assert.ok(!removed.data.decisions.some((decision) => decision.id === mine.id));
-  assert.ok(render(h(Decisions, { data: removed.data, actions: ACTIONS }) as VNode).includes(`Deleted: ${mine.title}`));
-  assert.deepEqual(applyRecord(removed, { kind: "undo" }).data, data);
+  const beds = of(data, "Centimetres everywhere");
+  const held = after(data, { kind: "talk", id: beds.id, text: "Leave the old beds as they are" },
+    { kind: "answer", id: beds.id });
+  const now = of(held.data, beds.title);
+  assert.ok(now.words.includes("except for") && now.replaces === beds.words);
+  assert.equal(held.data.talks[beds.id]!.before, beds.words);
+  assert.deepEqual(held.data.talks[beds.id]!.messages.map((message) => message.from), ["you", "assistant"]);
+  const back = applyRecord(held, { kind: "revert", id: beds.id });
+  assert.equal(of(back.data, beds.title).words, beds.words);
+  assert.equal(back.data.talks[beds.id]!.before, null);
+  assert.equal(applyRecord(held, { kind: "close", id: beds.id }).data.talks[beds.id]!.before, null);
+  assert.equal(answered("Words.", "why is that?").words, "Words.");
+  // a new one is said in the box
+  const added = after(data, { kind: "add", project: "garden", words: "Water in the evening. Not at noon." });
+  const first = listOf(added.data, "garden", added.data.decisions)[0]!;
+  assert.deepEqual([first.title, first.words], ["Water in the evening", "Water in the evening. Not at noon."]);
+  assert.deepEqual(applyRecord(added, { kind: "undo" }).data, data);
 });
 
-test("an entry opens in place with its reason and links, and typing filters", async () => {
+test("a typo run counts up per project; corrections are taken, kept, tried again", () => {
   const data = decisionSample("normal");
-  const view = mount(h(Decisions, { data, actions: ACTIONS }));
+  const started = after(data, { kind: "fix" });
+  assert.deepEqual(progressOf(started.data, "garden"), {
+    done: 0, of: data.decisions.filter((decision) => decision.project === "garden").length });
+  const done = finished(data);
+  const frost = of(done, "Frost warnings by evening");
+  assert.ok(done.fixes[frost.id]!.words!.includes("about frost the evening"));
+  assert.equal(frost.words, of(data, frost.title).words, "nothing changes by itself");
+  const html = drawn(done, "garden");
+  assert.ok(html.includes("<rt>about</rt>") && html.includes("Take it") && html.includes("Keep mine"));
+  assert.equal(html.match(/data-decision=/g)!.length, 1, "the others step aside");
+  const taken = after(done, { kind: "take", id: frost.id });
+  assert.equal(of(taken.data, frost.title).words, done.fixes[frost.id]!.words);
+  assert.equal(of(applyRecord(taken, { kind: "undo" }).data, frost.title).words, frost.words);
+  assert.equal(after(done, { kind: "keep", id: frost.id }).data.fixes[frost.id], undefined);
+  const failed = Object.entries(done.fixes).find(([, fix]) => fix.words === null)!;
+  assert.ok(drawn(done, data.decisions.find((d) => d.id === Number(failed[0]))!.project ?? FOR_ALL)
+    .includes("Try again"));
+  const again = after(done, { kind: "retry", id: Number(failed[0]) });
+  assert.equal(typeof again.data.fixes[Number(failed[0])]!.words, "string");
+  const all = after(done, { kind: "takeAll" });
+  assert.ok(Object.values(all.data.fixes).every((fix) => fix.words === null));
+  assert.equal(typoFix("Nothing wrong here.", false), undefined);
+});
+
+test("a project opens into its decisions, a decision into its reason, and typing searches by project", async () => {
+  const data = decisionSample("normal");
+  const closed: number[] = [];
+  const view = mount(h(Decisions, { data, actions: { ...ACTIONS, close: (id: number) => closed.push(id) } }));
   const settle = () => new Promise((done) => setTimeout(done, 30));
-  const heads = () => view.root.all().filter((node: FakeElement) => node.localName === "button"
-    && node.className === "dec-head");
-  assert.equal(heads().length, data.decisions.length);
-  heads()[0]!.dispatch("click");
+  const buttons = (name: string) => view.root.all().filter((node: FakeElement) => node.localName === "button"
+    && node.className === name);
+  assert.equal(buttons("dec-say").length, 0);
+  buttons("block-link")[1]!.dispatch("click");
   await settle();
-  assert.equal(heads()[0]!.getAttribute("aria-expanded"), "true");
+  assert.equal(buttons("dec-say").length, data.decisions.filter((d) => d.project === "garden").length);
+  buttons("dec-say")[0]!.dispatch("click");
+  await settle();
+  assert.equal(buttons("dec-say")[0]!.getAttribute("aria-expanded"), "true");
   assert.ok(view.text().includes("Two of us grew up with different date orders."));
-  assert.ok(view.text().includes("Linked"));
+  buttons("dec-say")[0]!.dispatch("click");
+  await settle();
+  assert.equal(closed.length, 1);
+});
+
+test("nothing decided yet: one line and the box", () => {
+  const html = drawn(decisionSample("empty"));
+  assert.ok(html.includes("Nothing decided yet.") && html.includes("What should hold now?"));
+  assert.ok(!html.includes("Fix typos") && !html.includes("Search all"));
 });
 
 test("headlines for words without one, and days as headings", () => {
@@ -120,19 +186,4 @@ test("notes put the last run and what is next on top, and leave past notices out
   assert.ok(!notes("guest").includes("Past notices"));
   assert.ok(notes("empty").includes("Nothing written yet."));
   assert.ok(notes("long").includes("Show older"));
-});
-
-test("only the owner confirms a change; an owner's words are never rewritten", () => {
-  const data = decisionSample("waiting");
-  const editor = { ...data, role: "editor" as const };
-  const html = render(h(Decisions, { data: editor, actions: ACTIONS }) as VNode);
-  assert.ok(html.includes("Waiting for the owner"));
-  for (const word of ["Confirm</button>", "Keep as it is"]) assert.ok(!html.includes(word), word);
-  const settle = { kind: "settle" as const, change: data.changes[0]!.id, accept: true };
-  assert.equal(applyRecord({ data: editor, before: null }, settle).data, editor);
-  const mine = data.decisions.find((decision) => decision.fixed)!;
-  const draft = { title: "New headline", words: "Other words.", reason: "", project: mine.project, topics: [] };
-  const changed = applyRecord({ data, before: null }, { kind: "change", id: mine.id, draft })
-    .data.decisions.find((decision) => decision.id === mine.id)!;
-  assert.deepEqual([changed.title, changed.words], ["New headline", mine.words]);
 });
