@@ -1,6 +1,8 @@
-// The Prompts page (under Settings, owner only): every text AFClaude gives to Claude, by when it is used;
-// one opened to read, change and get back to the default (D-111, D-169, D-193, D-197).
-import { Fragment, h } from "preact";
+// The Prompts page (under Settings, owner only; 16_pages.md "Prompts"): every text AFClaude gives to Claude.
+// First the moments of a run as blocks in their order; a moment opens into its texts, a text opens under them
+// to read, change and get back to the default (D-111, D-169, D-193, D-197). Choosing a project fills its
+// values into the text itself.
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { litClass, litMark } from "../components/marked.ts";
@@ -8,7 +10,8 @@ import { formatFull } from "../format.ts";
 import { GLOSSARY, join, kw, say, type KeywordId, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
-import { changed, check, filled, grouped, lineDiff, MOMENTS, parts, sent, type Check, type Prompt,
+import { Block, Blocks, Chip, PageHead } from "./shapes.ts";
+import { changed, check, filled, grouped, lineDiff, parts, sent, type Check, type Prompt,
   type PromptProject, type Variable } from "./promptsModel.ts";
 
 export type PromptsData =
@@ -68,7 +71,7 @@ function Mark(props: { readonly name: string; readonly prompt: Prompt;
   const tip = variable === undefined ? "A placeholder AFClaude does not know."
     : `${variable.what}. ${own ? "Each project's settings say what goes here."
       : "AFClaude fills it in when it sends the text."}${variable.sample === "" ? "" : ` For example: ${variable.sample}`}`;
-  return note("span", marked(tip), { className: "pr-var" }, `{${name}}`, true);
+  return note("span", marked(tip), { className: `pr-var${own ? " pr-var--own" : ""}` }, `{${name}}`, true);
 }
 
 function Template(props: { readonly body: string; readonly prompt: Prompt;
@@ -108,6 +111,17 @@ function Warnings(props: { readonly found: Check }) {
     { key: line, className: "pr-warn" }, line)));
 }
 
+/** The lines that held a placeholder which the edit has lost, with it as a red patch where it stood. */
+function Gone(props: { readonly prompt: Prompt; readonly names: readonly string[] }) {
+  const lines = sent(props.prompt).split("\n")
+    .filter((line) => props.names.some((name) => line.includes(`{${name}}`)));
+  if (lines.length === 0) return null;
+  return note("div", "Where it stood: put it back there, or anywhere in the text.", { className: "pr-gone" },
+    lines.map((line, at) => h("p", { key: at }, (parts(line) ?? [{ text: line }]).map((part, index) =>
+      !("name" in part) ? part.text : h("span", { key: index,
+        className: props.names.includes(part.name) ? "pr-var pr-var--gone" : "pr-var" }, `{${part.name}}`)))));
+}
+
 function Problem(props: { readonly data: Loaded; readonly prompt: Prompt }) {
   const { data, prompt } = props;
   return data.problem?.key !== prompt.key ? null : h("div", { className: "pr-failed", role: "alert" },
@@ -131,6 +145,7 @@ function Editor(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
         rows: Math.max(8, draft.split("\n").length + 3),
         onInput: (event: Event) => setDraft((event.target as HTMLTextAreaElement).value) }) }),
     h(Warnings, { found }),
+    h(Gone, { prompt, names: found.missing }),
     found.missing.length === 0 ? null : h("div", { className: "actions" }, found.missing.map((name) => h(Press, {
       key: name, label: `Put {${name}} back`, className: "link-button",
       tip: "Adds it on a new line at the end; move it where you want it.",
@@ -175,8 +190,8 @@ function Reset(props: { readonly prompt: Prompt; readonly label: string; readonl
 function Newer(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions }) {
   const { prompt, data, actions } = props;
   return h("section", { className: "pr-newer" }, [
-    h("h3", null, note("span", "An update changed the text AFClaude comes with after you wrote yours.", {},
-      "The default has changed since your edit")),
+    h("h3", null, h(Chip, { tone: "warn", tip: "An update changed the text AFClaude comes with after you wrote yours.",
+      children: "Newer default" })),
     note("p", "Nothing is taken over by itself.", { className: "pr-muted" },
       "Claude still gets your text. This is the new default:"),
     h("div", { className: "pr-text pr-text--default" },
@@ -189,133 +204,146 @@ function Newer(props: { readonly prompt: Prompt; readonly data: Loaded; readonly
   ]);
 }
 
-function AsSent(props: { readonly prompt: Prompt; readonly data: Loaded }) {
-  const { prompt, data } = props;
-  const [id, setId] = useState(data.projects[0]?.id ?? "");
-  const project = data.projects.find((item) => item.id === id) ?? data.projects[0];
-  if (project === undefined) return null;
-  return h("details", { className: "pr-fold pr-sent" }, [
-    h("summary", null, h(Tooltip, { text: "Shows the text with everything filled in, for one project. Press to open.",
-      children: h("span", null, "As Claude gets it") })),
-    h("div", { className: "chips", role: "group", "data-one": true, "aria-label": "Which project's values" },
-      data.projects.map((item) => h(Tooltip, { key: item.id, control: true,
-        text: `Fills the text with what ${item.name} has set.`,
-        children: h("button", { type: "button", "aria-pressed": item.id === project.id,
-          ...themed(`chip flow${litClass(item)}`, item), onClick: () => setId(item.id) },
-          [item.name, litMark(item)]) }))),
-    note("div", "What would be sent. The underlined parts are filled in; those of the moment are examples.",
-      themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
-        "name" in part ? note("span", marked(`Filled in here: ${data.variables[part.name]?.what ?? part.name}.`), { key: at, className: "pr-value" },
-          part.value, true) : part.text)),
-  ]);
+/** The text with the chosen project's values flowed into their places; without one, the placeholders. */
+function Body(props: { readonly prompt: Prompt; readonly data: Loaded; readonly project: PromptProject | null }) {
+  const { prompt, data, project } = props;
+  if (project === null) {
+    return note("div", "The text as it stands. The patches are filled in when it is sent.", { className: "pr-text" },
+      h(Template, { body: sent(prompt), prompt, variables: data.variables }));
+  }
+  return note("div", "What would be sent for that project. The patches are filled in; those of the moment are examples.",
+    themed("pr-text pr-filled", project), filled(prompt, data.variables, project).map((part, at) =>
+      "name" in part ? note("span", marked(`Filled in here: ${data.variables[part.name]?.what ?? part.name}.`),
+        { key: `${project.id} ${at}`, className: `pr-var pr-value${prompt.project.includes(part.name) ? " pr-var--own" : ""}` },
+        part.value, true) : part.text));
+}
+
+/** One button per project, in its colour: pressed, its values are filled in; pressed again, out. */
+function Projects(props: { readonly data: Loaded; readonly chosen: string | null;
+  readonly onChoose: (id: string | null) => void }) {
+  return h("div", { className: "chips pr-projects", role: "group", "data-one": true, "aria-label": "Which project's values" },
+    props.data.projects.map((item) => h(Tooltip, { key: item.id, control: true,
+      text: `Fills the text with what ${item.name} has set. Press again for the placeholders.`,
+      children: h("button", { type: "button", "aria-pressed": item.id === props.chosen,
+        ...themed(`chip flow${litClass(item)}`, item),
+        onClick: () => props.onChoose(item.id === props.chosen ? null : item.id) },
+        [item.name, litMark(item)]) })));
 }
 
 function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions;
-  readonly onBack: () => void }) {
-  const { prompt, data, actions } = props;
-  const [draft, setDraft] = useState<string | null>(null);
-  const moment = MOMENTS.find((item) => item.id === prompt.moment)!;
+  readonly draft: string | null; readonly setDraft: (draft: string | null) => void }) {
+  const { prompt, data, actions, draft, setDraft } = props;
   const { override } = prompt;
-  return h("article", { className: "pr-one", "data-prompt": prompt.key }, [
-    h(Press, { label: "← All texts", className: "link-button pr-back", tip: "Back to the list of every text.",
-      onClick: () => {
-        actions.dismiss();
-        props.onBack();
-      } }),
-    h("header", null, [
-      h("h2", null, note("span", marked(moment.tip), {}, prompt.name)),
-      h("p", { className: "pr-muted" }, prompt.what),
-      override === null ? note("p", "You have not changed it, so it follows AFClaude's updates.",
-        { className: "pr-muted" }, "As AFClaude comes with it")
-        : note("p", `You changed it on ${formatFull(override.updatedAt, "UTC")}.`, { className: "pr-mark" },
-          "Changed by you"),
-    ]),
+  const [chosen, setChosen] = useState<string | null>(null);
+  const project = data.projects.find((item) => item.id === chosen) ?? null;
+  return h("article", { className: "pr-one", "data-prompt": prompt.key, "aria-label": prompt.name }, [
+    h("h2", null, note("span", marked(prompt.what), {}, prompt.name)),
     // its line has its room already, so that nothing moves when "Saved" and "Undo" arrive
-    h("div", { className: "pr-status" }, data.done?.key !== prompt.key ? null : h("span", { role: "status", "data-part": "" }, [
-      note("span", "Your change is in force.", {}, data.done.what),
-      data.done.what === "Undone" ? null : h(Press, { label: "Undo", className: "link-button",
-        tip: "Takes it back: the text is as before.", onClick: actions.undo }),
-    ])),
+    h("div", { className: "pr-status" }, [
+      override === null ? null : note("span", `You changed it on ${formatFull(override.updatedAt, "UTC")}.`,
+        { className: "pr-yours" }, "Changed by you"),
+      data.done?.key !== prompt.key ? null : h("span", { role: "status", "data-part": "" }, [
+        note("span", "Your change is in force.", {}, data.done.what),
+        data.done.what === "Undone" ? null : h(Press, { label: "Undo", className: "link-button",
+          tip: "Takes it back: the text is as before.", onClick: actions.undo }),
+      ]),
+    ]),
     override?.defaultChanged === true && draft === null ? h(Newer, { prompt, data, actions }) : null,
-    h("section", null, [
-      h("h3", null, h("span", {}, "The text")),
-      draft === null ? h(Fragment, null, [
-        note("div", "The text as it stands. The marked words are filled in when it is sent.", { className: "pr-text" },
-          h(Template, { body: sent(prompt), prompt, variables: data.variables })),
-        h("div", { className: "actions" }, [
-          h(Press, { label: "Edit", className: "button", tip: "Change the words Claude gets. Nothing counts until you save.",
-            onClick: () => {
-              actions.dismiss();
-              setDraft(sent(prompt));
-            } }),
-          override === null || override.defaultChanged ? null : h(Reset, { prompt, actions, label: "Back to default",
-            tip: "Gets AFClaude's own text back. Asks first." }),
-        ]),
-        h(Problem, { data, prompt }),
-      ]) : h(Editor, { prompt, data, actions, draft, setDraft }),
+    draft !== null ? h(Editor, { prompt, data, actions, draft, setDraft }) : h(Fragment, null, [
+      h(Projects, { data, chosen, onChoose: setChosen }),
+      h(Body, { prompt, data, project }),
+      h("div", { className: "actions" }, [
+        h(Press, { label: "Edit", className: "button", tip: "Change the words Claude gets. Nothing counts until you save.",
+          onClick: () => {
+            actions.dismiss();
+            setDraft(sent(prompt));
+          } }),
+        override === null || override.defaultChanged ? null : h(Reset, { prompt, actions, label: "Back to default",
+          tip: "Gets AFClaude's own text back. Asks first." }),
+      ]),
+      h(Problem, { data, prompt }),
     ]),
     override === null || draft !== null ? null : h("details", { className: "pr-fold", open: true }, [
       h("summary", null, h(Tooltip, { text: "Your text next to the default, line by line. Press to show or hide.",
         children: h("span", null, "What you changed") })),
       h(Diff, { before: prompt.text, after: override.body }),
     ]),
-    h("section", null, [
-      h("h3", null, h("span", {}, "Who gets it")),
-      h("ul", { className: "pr-uses" }, prompt.usedBy.map((use) => h("li", { key: use },
-        h("span", {}, use)))),
+    h("details", { className: "pr-fold" }, [
+      h("summary", null, h(Tooltip, { text: say`The kinds of ${kw("session", "session")} that are given this text. Press to open.`,
+        children: h("span", null, "Who gets it") })),
+      h("ul", { className: "pr-uses" }, prompt.usedBy.map((use) => h("li", { key: use }, h("span", {}, use)))),
     ]),
-    draft !== null ? null : h(AsSent, { prompt, data }),
   ]);
 }
 
-function List(props: { readonly data: Loaded; readonly search: string; readonly setSearch: (search: string) => void;
-  readonly onOpen: (key: string) => void }) {
-  const { data, search } = props;
-  const groups = grouped(data.prompts, search);
-  const count = data.prompts.filter(changed).length;
-  return h(Fragment, null, [
-    note("p", "Every text AFClaude gives to Claude is here. Yours count for all projects.", { className: "pr-muted" },
-      count === 0 ? "All as AFClaude comes with them" : `${count} changed by you`),
-    h(Tooltip, { text: "Shows only the texts with these words in their name or in the text itself.", control: true,
-      children: h("input", { type: "search", className: "pr-search", "aria-label": "Search the texts",
-        placeholder: "Search", value: search,
-        onInput: (event: Event) => props.setSearch((event.target as HTMLInputElement).value) }) }),
-    groups.length > 0 ? null : note("p", "No name and no text has these words.", { className: "pr-muted", role: "status" },
-      "Nothing found"),
-    ...groups.map((group) => h("section", { key: group.id, className: "pr-group" }, [
-      h("h2", null, note("span", marked(group.tip), {}, group.name)),
-      h("ul", { className: "pr-list" }, group.prompts.map((prompt) => h("li", { key: prompt.key,
-        className: `pr-item${changed(prompt) ? " pr-item--changed" : ""}` },
-        h(Tooltip, { control: true, text: marked(`${prompt.what} Press to read or change it.`),
-          children: h("button", { type: "button", className: "pr-open", onClick: () => props.onOpen(prompt.key) }, [
-            h("span", { className: "pr-name" }, prompt.name),
-            !changed(prompt) ? null : h("span", { className: "pr-mark" },
-              prompt.override!.defaultChanged ? "Changed · newer default" : "Changed"),
-            h("span", { className: "pr-what" }, prompt.what),
-          ]) })))),
-    ])),
-  ]);
-}
+/** From this many texts on, they can't all be seen and a search is worth its room. */
+const SEARCH_FROM = 20;
+
+const changedCount = (prompts: readonly Prompt[]): number => prompts.filter(changed).length;
 
 export function PromptsPage(props: { readonly data: PromptsData; readonly actions: PromptsActions;
-  /** The prompt shown at first, the list without one. */
+  /** The prompt shown at first, only the moments without one. */
   readonly open?: string }) {
   const { data, actions } = props;
+  const loaded = data.load === "ok" ? data.prompts : [];
   const [open, setOpen] = useState<string | null>(props.open ?? null);
+  const [moment, setMoment] = useState<string | null>(
+    () => loaded.find((item) => item.key === props.open)?.moment ?? null);
   const [search, setSearch] = useState("");
-  if (data.load === "loading") {
-    return h("div", { className: "prompts" },
-      h("p", { className: "pr-muted", role: "status" }, "Loading…"));
-  }
+  // kept per text: closing one, or a look at another, loses nothing typed
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const page = (...children: ComponentChildren[]) => h("div", { className: "prompts" },
+    [h(PageHead, { title: "Prompts" }), ...children]);
+  if (data.load === "loading") return page(h("p", { className: "pr-muted", role: "status" }, "Loading…"));
   if (data.load === "failed") {
-    return h("div", { className: "prompts" }, h("div", { className: "pr-failed", role: "alert" }, [
+    return page(h("div", { className: "pr-failed", role: "alert" }, [
       note("p", "So that no old text passes for the one in use, nothing is shown.", {},
         "The texts could not be loaded. Is the server up?"),
       h(Press, { label: "Try again", tip: "Asks the server once more.", onClick: actions.reload }),
     ]));
   }
-  const prompt = data.prompts.find((item) => item.key === open);
-  return h("div", { className: "prompts" }, prompt === undefined
-    ? h(List, { data, search, setSearch, onOpen: setOpen })
-    : h(Opened, { key: prompt.key, prompt, data, actions, onBack: () => setOpen(null) }));
+  const toggle = (id: string): void => {
+    actions.dismiss();
+    setOpen(null);
+    setMoment(moment === id ? null : id);
+  };
+  const groups = grouped(data.prompts, search);
+  return page(
+    data.prompts.length < SEARCH_FROM ? null : h(Tooltip, { text: "Shows only the texts with these words in their name or in the text itself.",
+      control: true, children: h("input", { type: "search", className: "pr-search", "aria-label": "Search the texts",
+        placeholder: "Search", value: search,
+        onInput: (event: Event) => setSearch((event.target as HTMLInputElement).value) }) }),
+    groups.length > 0 ? null : note("p", "No name and no text has these words.", { className: "pr-muted", role: "status" },
+      "Nothing found"),
+    h(Blocks, { kind: "column", choice: true }, groups.flatMap((group) => {
+      const count = changedCount(group.prompts);
+      const shown = moment === group.id;
+      const prompt = shown ? group.prompts.find((item) => item.key === open) : undefined;
+      return [
+        h(Block, { key: group.id, project: null, name: group.name, tip: marked(group.tip), open: shown,
+          look: moment === null || shown ? "full" : "unchosen", onOpen: () => toggle(group.id),
+          ...(count === 0 ? {} : { num: h("span", { className: "pr-count" }, `${count} changed`) }) }),
+        !shown ? null : h("div", { key: `${group.id} open`, className: "pr-moment" }, [
+          h("div", { className: "pr-texts" }, group.prompts.map((item) => h(Tooltip, { key: item.key, control: true,
+            text: marked(`${item.what} Press to read or change it.`),
+            children: h("button", { type: "button", className: "pr-pick flow", "aria-pressed": item.key === open,
+              "aria-expanded": item.key === open ? "true" : "false",
+              onClick: () => {
+                actions.dismiss();
+                setOpen(open === item.key ? null : item.key);
+              } }, [
+              h("span", { className: "pr-title" }, item.name),
+              !changed(item) ? null : h("span", { className: item.override!.defaultChanged ? "chip chip--warn" : "chip chip--plain" },
+                item.override!.defaultChanged ? "Newer default" : "Changed"),
+            ]) }))),
+          prompt === undefined ? null : h(Opened, { key: prompt.key, prompt, data, actions,
+            draft: drafts[prompt.key] ?? null,
+            setDraft: (draft: string | null) => setDrafts((all) => {
+              const { [prompt.key]: _, ...rest } = all;
+              return draft === null ? rest : { ...rest, [prompt.key]: draft };
+            }) }),
+        ]),
+      ];
+    })),
+  );
 }
