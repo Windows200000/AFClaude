@@ -140,7 +140,7 @@ export const SETTING_TEXTS: Readonly<Record<string, Meta>> = {
   host_disk_fail_gb: { name: "Fail when free space is below", unit: "GB", step: 0.5,
     about: "Below this free space the server check fails and you get an alert; work goes on. Keep it under the warning." },
   proposal_alert_hours: { name: "Tell you about waiting suggestions after", unit: "h", step: 6,
-    about: "A suggestion from Claude's helper chats waits for the project's manager chat. After this long you are told once. Lower tells you sooner." },
+    about: say`A suggestion from Claude's helper chats waits for the ${kw("taskManager", "task-manager")}. After this long you are told once. Lower tells you sooner.` },
   runner_start_catchup: { name: "Make up a missed start within", unit: "min", step: 5,
     about: "If the server was down at a start time, work still starts if it is back within this. Later than that AFClaude pauses and tells you." },
   picture_retention_days: { name: "Keep pictures for", unit: "days", step: 1,
