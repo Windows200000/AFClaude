@@ -2267,6 +2267,12 @@ select {
   background: var(--dot);
 }
 
+/* a finger on the slider or just beside it slides, and never moves the page */
+.cp-hue,
+.cp-hue * {
+  touch-action: none;
+}
+
 /* the slider's thumb is 26px wide: the marks' 0 and 360 are half of it inside */
 .cp-hue .cp-range {
   display: block;
@@ -2274,8 +2280,8 @@ select {
 
 .cp-range input {
   width: 100%;
-  height: 44px;
-  margin: 0;
+  height: 56px;
+  margin: -6px 0;
   background: transparent;
   appearance: none;
   cursor: pointer;
@@ -2324,8 +2330,15 @@ select {
   overflow: visible;
 }
 
+/* four lines, whatever the spot under the finger has to say: nothing below moves while sliding. The tooltip
+   has the whole of it */
 .cp-why {
-  min-height: 3em;
+  display: -webkit-box;
+  height: 5.6em;
+  overflow: hidden;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
 }
 
 .cp-why .tooltip {

@@ -246,7 +246,29 @@ test("a press picks, a move says what is there, an unavailable spot changes noth
   const x = AREA_WIDTH * 0.2;
   const y = AREA_HEIGHT / 2;
   await fire(area, "PointerMove", { clientX: x, clientY: y, pointerType: "mouse" });
-  assert.equal(chosen[0], positionHex(areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue)));
+  const there = positionHex(areaColor(x / AREA_WIDTH, y / AREA_HEIGHT, hue));
+  // the drag shows the colour at once and tells the caller only where it ends
+  assert.match(view.text(), new RegExp(there));
+  assert.equal(chosen.length, 0);
+  await fire(area, "PointerUp", { pointerId: 1 });
+  assert.deepEqual(chosen, [there]);
+});
+
+test("sliding the hue shows every step and tells the caller once", async () => {
+  const seen: string[] = [];
+  const chosen: string[] = [];
+  const view = mount(h(ColorPicker, { value: "#2a8fa8", others: OTHERS, onChange: (color) => chosen.push(color),
+    onPreview: (color) => seen.push(color) }));
+  const slider = view.root.all().find((element) => element.type === "range")!;
+  await fire(slider, "PointerDown", { pointerId: 1 });
+  for (const hue of ["30", "90"]) {
+    slider.value = hue;
+    await fire(slider, "input");
+  }
+  assert.equal(chosen.length, 0);
+  assert.ok(seen.length >= 2);
+  await fire(slider, "PointerUp", { pointerId: 1 });
+  assert.deepEqual(chosen, [seen.at(-1)]);
 });
 
 test("the hue slider keeps lightness and colourfulness", async () => {
