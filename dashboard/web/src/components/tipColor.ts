@@ -94,6 +94,17 @@ function mark(element: Element, style: CSSStyleDeclaration): string | null {
 /** The thing's colour: first a filled part, then a coloured line, then coloured words or marks; else the
  * project it belongs to, the app's purple in its own bars, or the neutral one. */
 export function paintOf(anchor: Element): Paint {
+  const found = find(anchor);
+  return { ...found, color: solid(found.color) };
+}
+
+/** A faint wash names its colour: the tooltip wears it in full. */
+export function solid(color: string): string {
+  const parsed = parseColor(color);
+  return parsed === null ? color : `rgb(${parsed.rgb.map(Math.round).join(", ")})`;
+}
+
+function find(anchor: Element): Paint {
   const parts = [anchor, ...anchor.querySelectorAll("*")]
     .filter((part) => part.closest(".tooltip-bubble, .attach-menu, .unseen") === null).slice(0, MOST_PARTS)
     .map((part) => ({ part, style: getComputedStyle(part), box: part.getBoundingClientRect() }))

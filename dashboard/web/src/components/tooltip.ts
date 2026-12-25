@@ -1,8 +1,9 @@
 // Custom tooltip + the "?" verbose toggle (D-230, D-249, D-458, docs/phase6a_plan.md §3.8). Built with
 // Preact's `h()` directly (no JSX/.tsx): keeps the toolchain to tsc + esbuild, nothing else.
-import { cloneElement, h, isValidElement, type ComponentChildren } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { tipFlowOut, tipFlowOver, tipPop, tipRipple, tipRippleStop } from "../motion.ts";
+import { cloneElement, createContext, h, isValidElement, type ComponentChildren } from "preact";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
+import { endDrop, glassBox, holdDrop, stirDrop, swingDrop } from "./lens.ts";
 import { clearOf, HINT_HEIGHT, hintPlace, inkFor, paintOf } from "./tipColor.ts";
 import { LONG_PRESS_MS, LongPress, type OpenedBy, type Point, REST_MS, type Selected, TipController,
   type TipHandle } from "./tipControl.ts";
@@ -124,7 +125,10 @@ function controllerOf(page: Document): TipController {
   listen("focusin", (event) => controller.focusIn(event.target,
     (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
   listen("focusout", (event) => controller.focusOut(event.target));
-  listen<KeyboardEvent>("keydown", (event) => controller.key(event.key));
+  listen<KeyboardEvent>("keydown", (event) => {
+    controller.key(event.key);
+    walk(page, event);
+  }, false);
   listen("input", (event) => controller.input(event.target));
   // scrolling under a resting mouse; a finger's scroll starts with a press, which closes by itself
   listen("wheel", () => controller.close());
@@ -161,6 +165,61 @@ function dodge(anchor: HTMLElement, bubble: HTMLElement): void {
   bubble.style.setProperty("left", `${Math.round(box.left)}px`);
 }
 
+/** Whether this is inside something that explains itself. */
+const Explained = createContext(false);
+
+// ---- one tab stop per section (roving) ----------------------------------------
+
+/** What holds a set of explanations that the keyboard walks with the arrow keys. */
+const GROUPS = "article, .item, .thread, .project, .tiles, .phases, .lineup, .notices, .inbox, .past, .topbar, "
+  + ".nav, dialog, section, main";
+
+/** Of each group's stops the one that takes Tab: the one last stood on, else the first. */
+export function tabStops<T>(stops: readonly T[], groupOf: (stop: T) => unknown, kept: (stop: T) => boolean):
+  Set<T> {
+  const chosen = new Map<unknown, T>();
+  for (const stop of stops) {
+    const group = groupOf(stop);
+    if (!chosen.has(group) || kept(stop)) chosen.set(group, stop);
+  }
+  return new Set(chosen.values());
+}
+
+const groupOf = (stop: Element): Element | null => stop.closest(GROUPS);
+let roving = false;
+
+/** Once after a redraw, however many tooltips it held. */
+function rove(page: Document): void {
+  if (roving || typeof page.querySelectorAll !== "function") return;
+  roving = true;
+  queueMicrotask(() => {
+    roving = false;
+    const stops = [...page.querySelectorAll<HTMLElement>("[data-stop]")];
+    if (stops.length === 0 || typeof stops[0]?.closest !== "function") return;
+    const chosen = tabStops(stops, groupOf, (stop) => stop.hasAttribute("data-kept"));
+    for (const stop of stops) stop.tabIndex = chosen.has(stop) ? 0 : -1;
+  });
+}
+
+const STEPS: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+
+/** The arrow keys on a stop go to its neighbour in the group, which takes Tab from then on. */
+function walk(page: Document, event: KeyboardEvent): void {
+  const target = event.target as HTMLElement | null;
+  const step = STEPS[event.key];
+  if (step === undefined || target?.hasAttribute?.("data-stop") !== true) return;
+  const group = groupOf(target);
+  const stops = [...page.querySelectorAll<HTMLElement>("[data-stop]")].filter((stop) => groupOf(stop) === group);
+  const next = stops[(stops.indexOf(target) + step + stops.length) % stops.length];
+  if (next === undefined || next === target) return;
+  event.preventDefault();
+  for (const stop of stops) {
+    stop.toggleAttribute("data-kept", stop === next);
+    stop.tabIndex = stop === next ? 0 : -1;
+  }
+  next.focus();
+}
+
 /** Where the last one stood, so that the next can flow over from there. */
 let trail: { readonly box: DOMRect; readonly color: string; readonly time: number } | null = null;
 const FLOW_OVER_MS = 200;
@@ -182,12 +241,18 @@ function dress(anchor: HTMLElement, bubble: HTMLElement, by: OpenedBy): void {
   const ceiling = bar === null || bar.contains(anchor) ? 0 : bar.getBoundingClientRect().bottom;
   const box = bubble.getBoundingClientRect();
   const hint = hintPlace(box, ceiling, document.documentElement.clientWidth);
-  bubble.setAttribute("data-hint", hint.side);
-  bubble.style.setProperty("--hint-shift", `${hint.shift}px`);
-  if (trail !== null && Date.now() - trail.time < FLOW_OVER_MS) {
-    tipFlowOver(bubble, box, color, trail);
-    tipRipple(bubble);
-  } else tipFlowOut(bubble, box, color, from);
+  // a held one's hint is on the far side from the magnifier (lens.ts), and it is never at an edge
+  if (!bubble.hasAttribute("data-held")) bubble.setAttribute("data-hint", hint.side);
+  bubble.style.setProperty("--hint-shift", `${bubble.hasAttribute("data-held") ? 0 : hint.shift}px`);
+  const last = trail !== null && Date.now() - trail.time < FLOW_OVER_MS ? trail : null;
+  if (last !== null) tipRecolor(bubble, color, last.color);
+  // a held one is already where the finger has it
+  if (bubble.hasAttribute("data-held")) return;
+  if (motionLevel() !== "off") {
+    swingDrop(bubble, last === null ? undefined : { x: last.box.left + last.box.width / 2 - box.left - box.width / 2,
+      y: last.box.top + last.box.height / 2 - box.top - box.height / 2 });
+  }
+  if (last === null) tipFlowOut(bubble, box, color, from);
 }
 
 export interface TooltipProps {
@@ -332,6 +397,11 @@ export function Tooltip(props: TooltipProps) {
   const control = props.control === true;
   const content = props.content === true;
   const id = useId();
+  const within = useContext(Explained);
+  /** Takes the keyboard's focus itself, not only through a control inside it. */
+  const stop = content ? props.focusable === true : !control;
+  // plain text inside something explained is read as it is: a description on each would only be noise
+  const described = !control && !(content && !stop && within);
   /** How it was opened, and where the pointer was. */
   const opened = useRef<{ by: OpenedBy; at: Point | null }>({ by: "mouse", at: null });
   const traits = useRef({ control, content, focusable: props.focusable === true });
@@ -355,31 +425,33 @@ export function Tooltip(props: TooltipProps) {
         opened.current = { by, at };
         setOpen(true);
       },
-      stir: () => {
-        const bubble = bubbleOf(anchor);
-        if (bubble !== null) tipRipple(bubble);
-      },
+      stir: (at, energy, axis) => stirDrop(at, energy, axis),
       dodge: () => {
         const bubble = bubbleOf(anchor);
-        if (bubble !== null) dodge(anchor, bubble);
+        // a held one stands clear of the finger already; its glass hides itself
+        if (bubble !== null && !bubble.hasAttribute("data-held")) dodge(anchor, bubble);
       },
       hide: (why) => {
         const bubble = bubbleOf(anchor);
         if (typeof bubble?.getBoundingClientRect === "function" && bubble.style?.getPropertyValue !== undefined) {
           const box = bubble.getBoundingClientRect();
           const color = bubble.style.getPropertyValue("--tip");
-          if (why === "pop") {
+          const popped = why === "pop" || why === "burst";
+          if (popped) {
             bubble.setAttribute("data-pop", "true");
-            tipPop(box, color);
+            tipPop(box, color, why === "burst", glassBox());
           }
-          trail = why === "pop" ? null : { box, color, time: Date.now() };
-          tipRippleStop();
+          trail = popped ? null : { box, color, time: Date.now() };
+          // the next one takes the drop and its glass over
+          if (why !== "moved") endDrop();
         }
         setOpen(false);
       },
     };
     handles.set(anchor, handle);
+    if (stop) rove(document);
     return () => {
+      if (stop) rove(document);
       handles.delete(anchor);
       controller.forget(handle);
     };
@@ -388,7 +460,10 @@ export function Tooltip(props: TooltipProps) {
   useLayoutEffect(() => {
     const anchor = ref.current;
     if (!open || anchor === null) return undefined;
-    const float = content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null;
+    const { by, at } = opened.current;
+    // a finger's stands past its magnifier, wherever the thing itself is
+    const held = by === "touch" && at !== null && typeof anchor.closest === "function";
+    const float = !held && (content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null);
     const bubble = bubbleOf(anchor);
     const move = (): void => {
       if (float && bubble !== null) placeFloat(anchor, bubble, opened.current.at);
@@ -396,14 +471,19 @@ export function Tooltip(props: TooltipProps) {
     if (float) {
       move();
       document.addEventListener("scroll", move, true);
-    } else if (typeof anchor.closest === "function") place(anchor);
+    } else if (!held && typeof anchor.closest === "function") place(anchor);
     if (bubble !== null) {
-      if (opened.current.by === "touch" && typeof anchor.closest === "function") dodge(anchor, bubble);
-      dress(anchor, bubble, opened.current.by);
+      if (held && at !== null) {
+        // the colour first: the magnifier's rim takes it
+        document.documentElement.style.setProperty("--held", paintOf(anchor).color);
+        holdDrop(bubble, at, motionLevel() !== "off");
+      }
+      dress(anchor, bubble, by);
     }
     return () => {
       if (float) document.removeEventListener("scroll", move, true);
       if (bubble?.matches(":popover-open") === true) bubble.hidePopover();
+      bubble?.removeAttribute("data-held");
     };
   }, [open, text]);
 
@@ -416,9 +496,11 @@ export function Tooltip(props: TooltipProps) {
       className: [content ? "tooltip--content" : "tooltip", props.className ?? ""]
         .filter((name) => name !== "").join(" "),
       "data-tooltip-open": open ? "true" : undefined,
-      tabIndex: content ? (props.focusable === true ? 0 : undefined) : control ? undefined : 0,
-      "aria-describedby": control ? undefined : id,
+      tabIndex: stop ? 0 : undefined,
+      "data-stop": stop ? true : undefined,
+      "aria-describedby": described ? id : undefined,
     },
-    [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)],
+    h(Explained.Provider, { value: true },
+      [children, h("span", { id, className: "tooltip-bubble", role: "tooltip" }, text)]),
   );
 }

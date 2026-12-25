@@ -2,33 +2,81 @@
 // the hint and the colour go.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { motionLevel, ripplePath, setMotion, tipFlowOut, tipFlowOver, tipPop, tipRipple } from "../motion.ts";
-import { clearOf, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb }
+import { flight, motionLevel, setMotion, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
+import { dropStep, FINGER, LENS, shapeOf, stackAt, stretch, Wobble } from "./drop.ts";
+import { clearOf, contrast, HINT_HEIGHT, HINT_WIDTH, hintPlace, inkFor, isColour, mix, parseColor, type Rgb, solid }
   from "./tipColor.ts";
-import { LONG_PRESS_MS, QUIET_MS, REST_MS, ShakeDetector, SHAKE_MS, TipController, type TipHandle, WARM_MS,
-  WARM_REST_MS } from "./tipControl.ts";
+import { LONG_PRESS_MS, QUIET_MS, REST_MS, SHAKING_MS, TipController, type TipHandle, WARM_MS, WARM_REST_MS }
+  from "./tipControl.ts";
 
-/** Positions 40 ms apart; whether any of them made a shake. */
-function shaken(points: readonly (readonly [number, number])[], step = 40): boolean {
-  const detector = new ShakeDetector();
-  return points.map(([x, y], index) => detector.add(x, y, index * step)).includes(true);
+/** Positions this far apart in time; whether any of them burst it, and how much it wobbled at most. */
+function moved(points: readonly (readonly [number, number])[], step = 40): { burst: boolean; most: number } {
+  const wobble = new Wobble();
+  let [burst, most] = [false, 0];
+  points.forEach(([x, y], index) => {
+    burst = wobble.add(x, y, index * step) || burst;
+    most = Math.max(most, wobble.energy(index * step));
+  });
+  return { burst, most };
 }
 
 const xs = (...values: number[]): (readonly [number, number])[] => values.map((x) => [x, 100] as const);
 
-test("a quick back and forth is a shake, sideways or up and down", () => {
-  assert.equal(shaken(xs(100, 140, 100, 140, 100)), true);
-  assert.equal(shaken(xs(100, 140, 100, 140, 100).map(([x, y]) => [y, x] as const)), true);
+test("a fast zigzag bursts it, sideways or up and down", () => {
+  assert.equal(moved(xs(100, 140, 100, 140, 100)).burst, true);
+  assert.equal(moved(xs(100, 140, 100, 140, 100).map(([x, y]) => [y, x] as const)).burst, true);
   // small steps on the way, as real events come
-  assert.equal(shaken(xs(100, 115, 130, 145, 125, 105, 120, 140, 118, 100), 30), true);
+  assert.equal(moved(xs(100, 115, 130, 145, 125, 105, 120, 140, 118, 100), 30).burst, true);
 });
 
-test("normal movement is not a shake: reading, going to a neighbour and back, trembling, slowness", () => {
-  assert.equal(shaken(xs(10, 60, 120, 180, 240, 300, 360)), false, "along a line");
-  assert.equal(shaken(xs(360, 200, 20, 90, 180, 300)), false, "the eyes' way back to the next line");
-  assert.equal(shaken(xs(100, 160, 100, 160)), false, "to the next button, back and there again");
-  assert.equal(shaken(xs(100, 112, 101, 113, 100, 114, 102, 112, 100)), false, "an unsteady hand");
-  assert.equal(shaken(xs(100, 140, 100, 140, 100, 140, 100), SHAKE_MS / 2), false, "slowly");
+test("one swipe, a curve, reading, a neighbour and back, trembling, slowness: little wobble and no burst", () => {
+  const curve = Array.from({ length: 20 }, (_, index) =>
+    [200 + 80 * Math.cos(index / 12), 200 + 80 * Math.sin(index / 12)] as const);
+  for (const [name, points, step, most] of [
+    ["one swipe", xs(10, 60, 120, 180, 240, 300, 360), 30, 0],
+    ["a curve", curve, 30, 0.2],
+    ["the eyes' way back to the next line", xs(20, 120, 260, 360, 200, 20, 90, 180), 60, 1.8],
+    ["to the next button, back and there again", xs(100, 160, 100, 160), 40, 1.9],
+    ["an unsteady hand", xs(100, 112, 101, 113, 100, 114, 102, 112, 100), 40, 0.5],
+    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 250, 1.95],
+  ] as const) {
+    const found = moved(points, step);
+    assert.equal(found.burst, false, name);
+    assert.ok(found.most <= most, `${name}: ${found.most}`);
+  }
+});
+
+test("the drop lags, overshoots once and rests; it stretches along its way and keeps its volume", () => {
+  const body = { x: 0, y: 0, vx: 0, vy: 0 };
+  let furthest = 0;
+  for (let frame = 0; frame < 60; frame += 1) {
+    dropStep(body, 100, 0, 0.016);
+    if (frame === 1) assert.ok(body.x < 50, "lags");
+    furthest = Math.max(furthest, body.x);
+  }
+  assert.ok(furthest > 101 && furthest < 115, `one soft swing: ${furthest}`);
+  assert.ok(Math.abs(body.x - 100) < 0.5 && Math.abs(body.vx) < 3, "rests");
+  assert.equal(stretch(0, 0), "none");
+  assert.equal(stretch(0, 0.25), "rotate(0.000rad) scale(1.250, 0.800) rotate(0.000rad)");
+  assert.equal(shapeOf({ x: 0, y: 0, vx: 0, vy: 0 }, 0, [1, 0], 0, 0.1), "none");
+});
+
+test("finger, magnifier and tooltip: clear of the finger, on the screen, not flipping to and fro", () => {
+  const screen = { width: 390, ceiling: 60, floor: 780 };
+  const bubble = { width: 240, height: 80 };
+  const high = stackAt({ x: 200, y: 600 }, bubble, screen, null);
+  assert.equal(high.side, "above");
+  assert.equal(high.lens.y + LENS / 2, 600 - FINGER);
+  assert.ok(high.bubble.top + bubble.height < high.lens.y - LENS / 2);
+  assert.equal(high.lens.x, 200);
+  const low = stackAt({ x: 5, y: 150 }, bubble, screen, "above");
+  assert.equal(low.side, "below");
+  assert.equal(low.lens.y - LENS / 2, 150 + FINGER);
+  assert.deepEqual([low.lens.x, low.bubble.left], [8 + LENS / 2, 8]);
+  // right at the edge between the two it stays as it was
+  const edge = 60 + FINGER + LENS + 24 + bubble.height;
+  assert.equal(stackAt({ x: 200, y: edge + 10 }, bubble, screen, "below").side, "below");
+  assert.equal(stackAt({ x: 200, y: edge + 10 }, bubble, screen, "above").side, "above");
 });
 
 function setup(t: TestContext) {
@@ -133,7 +181,7 @@ test("shaking pops it, under a finger and under a mouse, and it stays away for a
   s.controller.pointerDown(s.at("a"));
   s.tick(LONG_PRESS_MS);
   s.shake((x) => s.at("a", x));
-  assert.deepEqual(s.log, ["show a touch", "hide a pop"]);
+  assert.deepEqual(s.log, ["show a touch", "hide a burst"]);
   s.controller.pointerUp(s.at("a"));
   assert.equal(click(s.controller, "a"), true, "still no press");
 
@@ -141,7 +189,7 @@ test("shaking pops it, under a finger and under a mouse, and it stays away for a
   s.tick(QUIET_MS);
   s.controller.pointerOver(s.mouse("b"));
   s.shake((x) => s.mouse("b", x));
-  assert.deepEqual(s.log, ["show b mouse", "hide b pop"]);
+  assert.deepEqual(s.log, ["show b mouse", "hide b burst"]);
   s.controller.pointerOver(s.mouse("a"));
   assert.equal(s.log.length, 2, "quiet right after");
   s.tick(QUIET_MS);
@@ -229,13 +277,13 @@ test("a shake that drags the selection along gives back what was selected when i
   s.controller.pointerMove(s.at("text", 10));
   s.select("word and more");
   s.controller.selectionChanged();
-  s.tick(SHAKE_MS);
+  s.tick(SHAKING_MS);
   s.controller.pointerMove(s.at("text", 0));
   s.shake((x) => {
     if (x > 0) s.select("word and more, dragged");
     return s.at("text", x);
   });
-  assert.equal(s.log.at(-1), "hide text pop");
+  assert.equal(s.log.at(-1), "hide text burst");
   assert.equal(s.selected(), "word and more");
   s.select("word and more, dragged");
   s.controller.pointerUp(s.at("text"));
@@ -291,38 +339,25 @@ test("a tooltip's words and hint read at 4.5:1 whatever the thing's colour", () 
       assert.ok(contrast(ink, rgb(look.page)) >= 4.5, `hint ${colour}`);
     }
   }
+  assert.equal(solid("rgba(56, 189, 248, 0.14)"), "rgb(56, 189, 248)");
   assert.equal(isColour("rgb(236, 236, 244)"), false);
   assert.equal(isColour("rgb(169, 169, 189)"), false);
   assert.equal(isColour("rgba(0, 0, 0, 0)"), false);
   assert.equal(isColour("color(srgb 0.46 0.33 1 / 0.15)"), true);
 });
 
-test("a rippling outline stays within its waves of the box and closes on itself", () => {
-  const points = (amplitude: number) => ripplePath(200, 60, 10, amplitude, 1).slice(1, -1).split("L")
-    .map((point) => point.split(" ").map(Number) as [number, number]);
-  for (const amplitude of [0, 2.5]) {
-    for (const [x, y] of points(amplitude)) {
-      assert.ok(x >= -amplitude - 0.1 && x <= 200 + amplitude + 0.1 && y >= -amplitude - 0.1
-        && y <= 60 + amplitude + 0.1, `${x} ${y}`);
-    }
-  }
-  assert.notDeepEqual(points(2.5), points(0));
-});
-
 test("with animations off or reduced motion a tooltip only appears and goes", (t) => {
   t.after(() => setMotion("on"));
   let animated = 0;
-  const bubble = { animate: () => { animated += 1; return {}; }, append: () => { animated += 1; } } as
-    unknown as HTMLElement;
+  const bubble = { animate: () => { animated += 1; return {}; } } as unknown as HTMLElement;
   const box = { left: 0, top: 0, width: 100, height: 40 };
   setMotion("off");
   assert.equal(motionLevel(), "off");
   // no document: anything that drew would throw
   tipFlowOut(bubble, box, "#fff", box);
-  tipFlowOver(bubble, box, "#fff", { box, color: "#000" });
-  tipRipple(bubble);
-  tipPop(box, "#fff");
-  setMotion("calm");
-  tipPop(box, "#fff");
+  tipRecolor(bubble, "#fff", "#000");
+  tipPop(box, "#fff", true, box);
   assert.equal(animated, 0);
+  // a thrown drop flies out and falls
+  assert.deepEqual(flight(0, 0, 0, 40, 1).map(Math.round), [40, 46]);
 });

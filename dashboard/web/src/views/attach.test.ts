@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
-import { formatSize, shortName, SOURCES } from "../components/attach.ts";
+import { decodeInTurn, fileDrop, fileId, formatSize, guardDrops, shortName, SOURCES }
+  from "../components/attach.ts";
 import { applyAction, names } from "../preview/previewActions.ts";
 import { sample } from "../preview/samples.ts";
 import type { FakeElement } from "../testing/dom.ts";
@@ -112,4 +113,51 @@ test("sizes and long names are short", () => {
   assert.deepEqual([formatSize(512), formatSize(48_000), formatSize(3_400_000)], ["512 B", "48 kB", "3.4 MB"]);
   const short = shortName("a-very-long-holiday-picture-from-the-garden.jpeg");
   assert.ok(short.length <= 24 && short.endsWith(".jpeg") && short.includes("…"), short);
+});
+
+test("pictures are decoded small and one after the other, and not those taken off", async (t) => {
+  const order: string[] = [];
+  let running = 0;
+  Object.assign(globalThis, { createImageBitmap: async (file: File, options: { resizeHeight: number }) => {
+    assert.equal(running, 0, file.name);
+    running += 1;
+    await later();
+    running -= 1;
+    order.push(`${file.name} ${options.resizeHeight}`);
+    return { close: nothing };
+  } });
+  t.after(() => { delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap; });
+  const decode = (name: string, wanted = true): Promise<unknown> =>
+    decodeInTurn(new File(["1"], name), () => wanted, nothing, nothing);
+  decode("a");
+  decode("b", false);
+  await decode("c");
+  assert.deepEqual(order, ["a 128", "c 128"]);
+});
+
+test("a file keeps its id; pasted words stay words; a drop beside a box does not leave the page", () => {
+  const [one, two] = [new File(["1"], "x"), new File(["1"], "x")];
+  assert.equal(fileId(one), fileId(one));
+  assert.notEqual(fileId(one), fileId(two));
+
+  Object.assign(globalThis, { window: { matchMedia: () => ({ matches: false }) } });
+  const taken: File[] = [];
+  let prevented = 0;
+  const paste = (types: string[]): void => fileDrop((files) => taken.push(...files)).onPaste?.({
+    clipboardData: { types, files: [new File(["1"], "p.png", { type: "image/png" })] },
+    preventDefault: () => { prevented += 1; } } as unknown as ClipboardEvent);
+  paste(["text/plain", "Files"]);
+  assert.deepEqual([taken.length, prevented], [0, 0]);
+  paste(["Files"]);
+  assert.deepEqual([taken.length, prevented], [1, 1]);
+
+  const listeners = new Map<string, (event: object) => void>();
+  guardDrops({ addEventListener: (type: string, run: (event: object) => void) => listeners.set(type, run) } as
+    unknown as Document);
+  for (const type of ["dragover", "drop"]) {
+    const transfer = { types: ["Files"], dropEffect: "copy" };
+    let stopped = false;
+    listeners.get(type)?.({ defaultPrevented: false, dataTransfer: transfer, preventDefault: () => { stopped = true; } });
+    assert.deepEqual([stopped, transfer.dropEffect], [true, "none"], type);
+  }
 });

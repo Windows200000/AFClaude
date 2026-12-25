@@ -1,6 +1,7 @@
 // Who is explained, and when: one set of listeners for the whole page (no handler per element) decides which
 // tooltip is open. A resting mouse, a held finger that may slide on to the next thing, a shake that puts the
 // explanation away (D-230, D-458). No DOM of its own: the page tells it what was hit.
+import { Wobble } from "./drop.ts";
 
 export const LONG_PRESS_MS = 450;
 /** A finger that moved this far is scrolling, not holding. */
@@ -14,59 +15,8 @@ export const WARM_MS = 500;
 export const WARM_REST_MS = 60;
 /** After a shake nothing comes up for this long. */
 export const QUIET_MS = 600;
-/** A shake: this many changes of direction, each swing at least this long, within this time. */
-export const SHAKE_TURNS = 3;
-export const SHAKE_SWING = 24;
-export const SHAKE_MS = 500;
-
-/** One axis: where the current swing got to and when it turned. */
-class Swing {
-  private readonly from: number;
-  private far: number;
-  private way = 0;
-  private turns: number[] = [];
-
-  constructor(at: number) {
-    this.from = at;
-    this.far = at;
-  }
-
-  /** Whether this position completes a shake. */
-  add(at: number, time: number): boolean {
-    if (this.way === 0) {
-      if (Math.abs(at - this.from) >= SHAKE_SWING) {
-        this.way = Math.sign(at - this.from);
-        this.far = at;
-      }
-      return false;
-    }
-    if ((at - this.far) * this.way > 0) {
-      this.far = at;
-    } else if ((this.far - at) * this.way >= SHAKE_SWING) {
-      this.way = -this.way;
-      this.far = at;
-      this.turns = [...this.turns.filter((turn) => time - turn < SHAKE_MS), time];
-      return this.turns.length >= SHAKE_TURNS;
-    }
-    return false;
-  }
-}
-
-export class ShakeDetector {
-  private axes: readonly Swing[] = [];
-
-  reset(): void {
-    this.axes = [];
-  }
-
-  add(x: number, y: number, time: number): boolean {
-    if (this.axes.length === 0) this.axes = [new Swing(x), new Swing(y)];
-    // both axes are fed, whichever answers
-    const shaken = [this.axes[0]!.add(x, time), this.axes[1]!.add(y, time)].some(Boolean);
-    if (shaken) this.reset();
-    return shaken;
-  }
-}
+/** A selection changed within this time before a burst was dragged along by the shake. */
+export const SHAKING_MS = 500;
 
 /** A finger or pen held still (D-458): `onLong` after a moment. The click such a press may end in is not one. */
 export class LongPress {
@@ -128,7 +78,7 @@ export class LongPress {
 /** "touch": a held finger. "tap": a short one, which leaves it up. */
 export type OpenedBy = "mouse" | "touch" | "tap" | "keys";
 /** "pop": let go or shaken, it bursts like a bubble. "moved": another one takes over. */
-export type ClosedBy = "plain" | "pop" | "moved";
+export type ClosedBy = "plain" | "pop" | "burst" | "moved";
 
 export interface Point {
   readonly x: number;
@@ -148,8 +98,8 @@ export interface TipHandle {
   inBubble(node: unknown): boolean;
   show(by: OpenedBy, at: Point | null): void;
   hide(why: ClosedBy): void;
-  /** The finger is moving while it is up. */
-  stir(): void;
+  /** The pointer moved while it is up: where it is and how shaken. */
+  stir(at: Point, energy: number, axis: readonly [number, number]): void;
   /** Some text is selected: the bubble keeps off it and off the browser's own menu. */
   dodge(): void;
 }
@@ -185,7 +135,7 @@ interface Stoppable {
 export class TipController {
   private readonly page: Page;
   private readonly press: LongPress;
-  private readonly shake = new ShakeDetector();
+  private readonly shake = new Wobble();
   private open: TipHandle | null = null;
   private openedBy: OpenedBy = "mouse";
   private closedAt = -Infinity;
@@ -264,7 +214,7 @@ export class TipController {
   /** A shake drags a selection along: what was selected when it began comes back. A slow change before it is
    * the person's own. */
   private keepSelection(): void {
-    const since = this.page.now() - SHAKE_MS;
+    const since = this.page.now() - SHAKING_MS;
     let from = 0;
     for (let index = 0; index < this.seen.length; index += 1) if (this.seen[index]!.time <= since) from = index;
     const held = this.seen.slice(from).find((entry) => entry.selected !== null)?.selected ?? null;
@@ -282,6 +232,10 @@ export class TipController {
     if (this.openedBy === "touch" && this.page.selection() !== null) this.open?.dodge();
   }
 
+  private stir(at: Point): void {
+    this.open?.stir(at, this.shake.energy(this.page.now()), this.shake.axis);
+  }
+
   private note(): void {
     this.seen.push({ time: this.page.now(), selected: this.page.selection() });
     if (this.seen.length > 60) this.seen.shift();
@@ -289,7 +243,7 @@ export class TipController {
 
   private shaken(): void {
     this.muted = { on: this.open, until: this.page.now() + QUIET_MS };
-    this.close("pop");
+    this.close("burst");
     this.closedAt = -Infinity;
     this.over = null;
   }
@@ -356,7 +310,10 @@ export class TipController {
       if (this.muted !== null && time >= this.muted.until && time - this.movedAt >= REST_MS) this.muted = null;
       this.movedAt = time;
       if (this.open !== null && this.shake.add(x, y, time)) this.shaken();
-      else this.point(this.page.anchorOf(event.target), { x, y });
+      else {
+        this.stir({ x, y });
+        this.point(this.page.anchorOf(event.target), { x, y });
+      }
       return;
     }
     this.at = { x, y };
@@ -371,9 +328,9 @@ export class TipController {
       return;
     }
     this.note();
+    this.stir({ x, y });
     if (Math.hypot(x - this.probed.x, y - this.probed.y) < 4) return;
     this.probed = { x, y };
-    this.open?.stir();
     const under = this.page.anchorOf(this.page.hit(x, y));
     if (under !== null && !this.quiet(under)) this.show(under, "touch", this.at);
   }

@@ -5,7 +5,7 @@ import render from "preact-render-to-string";
 import { ROUTES, type NavigationEnv } from "./router.ts";
 import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LABELS } from "./shell.ts";
 import type { Role } from "./views/types.ts";
-import { isVerboseTooltips, LONG_PRESS_MS, LongPress, setVerboseTooltips, Tooltip } from "./components/tooltip.ts";
+import { isVerboseTooltips, LONG_PRESS_MS, LongPress, setVerboseTooltips, tabStops, Tooltip } from "./components/tooltip.ts";
 
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
@@ -164,3 +164,12 @@ test("a finger held still opens a tooltip and takes its click; a moved one and a
   assert.equal(opened, 1);
   assert.equal(press.takeClick(), false);
 });
+
+test("Tab stops once per section, on the one last stood on; plain text inside an explanation adds no description",
+  () => {
+    const stops = ["a1", "a2", "b1", "b2"];
+    assert.deepEqual([...tabStops(stops, (stop) => stop[0], (stop) => stop === "b2")], ["a1", "b2"]);
+    const html = render(h(Tooltip, { short: "Section.", verbose: "At length.", as: "div", content: true,
+      children: h(Tooltip, { short: "Text.", verbose: "At length.", as: "p", content: true, children: "words" }) }));
+    assert.equal((html.match(/aria-describedby/g) ?? []).length, 1);
+  });
