@@ -1761,6 +1761,8 @@ button {
 .preview-play {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 0.5rem;
 }
 

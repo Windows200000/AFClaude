@@ -122,7 +122,7 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
               "New project")),
           explained("Whose popup the new project shows: both steps, only the one for everyone, or only your own.",
             h("select", { "aria-label": "New project's popup", onChange: (event: Event) => {
-              const next = NEW_PROJECT_AS.find((item) => item.id === (event.target as HTMLSelectElement).value);
+              const next = NEW_PROJECT_AS.find((item) => item.id === (event.currentTarget as HTMLSelectElement).value);
               if (next !== undefined) setNewAs(next.id);
             } }, NEW_PROJECT_AS.map((item) =>
               h("option", { key: item.id, value: item.id, selected: item.id === newAs }, item.label)))),

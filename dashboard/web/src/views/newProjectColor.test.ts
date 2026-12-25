@@ -4,9 +4,10 @@ import { test } from "node:test";
 import { h } from "preact";
 import { suggest, type CheckId } from "../colorMath.ts";
 import { DEFAULT_PALETTE, statusColors, type Colors } from "../palette.ts";
+import { PreviewApp } from "../preview/previewApp.ts";
 import { sample } from "../preview/samples.ts";
 import type { FakeElement } from "../testing/dom.ts";
-import { mount } from "../testing/mount.ts";
+import { browser, mount } from "../testing/mount.ts";
 import { NewProjectColor } from "./newProjectColor.ts";
 import type { Role } from "./types.ts";
 
@@ -159,4 +160,24 @@ test("each step changes its own checks", async () => {
   assert.equal(checked.at(-1)!.own, true);
   await press("Back");
   assert.equal(check("tritan").getAttribute("aria-pressed"), "true");
+});
+
+test("the preview's \"New project\" shows each of the three cases, chosen in its own bar", async () => {
+  const view = mount(h(PreviewApp, { env: browser("/settings").env }));
+  const all = () => view.root.all();
+  const press = async (text: string) => view.press(all().find((node) => node.localName === "button"
+    && node.textContent === text)!);
+  const cases = [["both", /1 of 2For everyone/], ["everyone", /For everyoneEveryone will see/],
+    ["own", /Only for youThe colour for everyone was chosen already/]] as const;
+  for (const [id, words] of cases) {
+    const select = all().find((node) => node.getAttribute("aria-label") === "New project's popup")!;
+    select.value = id;
+    select.dispatch("change");
+    await new Promise((done) => setTimeout(done, 20));
+    await press("New project");
+    has(view, words);
+    if (id !== "both") assert.doesNotMatch(view.text(), /of 2/);
+    await press("Close");
+    assert.ok(!all().some((node) => node.localName === "dialog"), id);
+  }
 });
