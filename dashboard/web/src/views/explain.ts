@@ -15,6 +15,8 @@ interface Clock {
 export function note(as: string, text: Text, attrs: Readonly<Record<string, unknown>>,
   children: ComponentChildren, focusable = false) {
   const { className, key, ...rest } = attrs;
+  // nothing to say: the element alone
+  if (text === "") return h(as, attrs, children);
   return h(Tooltip, { ...(key === undefined ? {} : { key: key as string }), text, as, content: true, focusable,
     attrs: rest, ...(typeof className === "string" ? { className } : {}), children });
 }

@@ -55,12 +55,17 @@ const SCREENS = [
   { name: "chats", label: "Chats" },
   { name: "settings", label: "Settings" },
   { name: "window", label: "Hours" },
-  { name: "colours", label: "Colours" },
+  { name: "colors", label: "Colours" },
   { name: "host", label: "Server" },
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
 ] as const;
+
+/** Who the Colours page can be shown to. */
+const COLOR_ROLES: readonly { readonly id: Role; readonly label: string }[] = [
+  { id: "owner", label: "owner" }, { id: "editor", label: "editor" }, { id: "viewer", label: "viewer" },
+];
 
 /** Not one of the app's routes: a page of the preview alone. */
 const FILE_TEST = "/filetest";
@@ -104,13 +109,14 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
   return note("div", "This line belongs to the preview, not the dashboard. Everything below is made up and nothing is sent.",
   { className: "preview-banner", role: "note" }, [
     h("span", null, "Preview with made-up data"),
-    h("nav", { "aria-label": "Preview screens" }, SCREENS.map((screen) => explained(`Show the screen "${screen.label}". Only the preview has these links.`, h("a", {
+    h("nav", { "aria-label": "Preview screens" }, [...SCREENS.map((screen) => h("a", {
+      key: screen.name,
       className: "preview-link",
       "aria-current": props.view === screen.name ? "page" : undefined,
       // a plain link: following it changes the fragment, which the router hears
       href: props.linkTo(href(screen.name)),
-    }, screen.label), screen.name)).concat(explained("Try the ways of choosing files. Only the preview has this page.",
-      h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest"))),
+    }, screen.label)), explained("Try the ways of choosing files. Only the preview has this page.",
+      h("a", { className: "preview-link", href: props.linkTo(FILE_TEST) }, "File test"), "filetest")]),
     explained("Show what the phone sends for a touch. For finding a fault only a real phone has.",
       h("button", { type: "button", className: "link-button", onClick: toggleTouchLog }, "Touch log"), "touchlog"),
     explained("Show this screen in another situation. A normal day, something wrong, a guest, and so on.",
@@ -142,7 +148,7 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       explained("Starts the guide as set-up ends with it: it starts over when let go too early; Escape gives it up.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
-      props.view === "colours"
+      props.view === "colors"
         ? h(Fragment, null, [
           explained("A new project appears. To see how it gets its colour.",
             h("button", { type: "button", className: "link-button", onClick: () => props.play!.newProject(newAs) },
@@ -201,7 +207,7 @@ function boardData(data: HomeData, projects: number): BoardData {
   return {
     window: { days: [night(0.54), night(0.54), night(0.52), [{ from: 0.52, to: 0.62 }, { from: 0.63, to: 0.72 }],
       night(0.08)], state: "today 23" },
-    colours: colors,
+    colors,
     host: { ok: !stopped, state: stopped ? "Needs you" : "All fine" },
     people: [{ name: "Sam", patches: colors.slice(0, 3).map((color, at) => ({ color, looks: at === 2 })) },
       { name: "Kim", patches: colors.slice(0, 1).map((color) => ({ color, looks: true })) }],
@@ -396,6 +402,8 @@ export function PreviewApp(props: PreviewAppProps) {
         setGeneralState(state);
         setViewAs(state === "editor" || state === "viewer" ? state : "owner");
       } }
+    : view === "colors" ? { value: viewAs, options: COLOR_ROLES,
+      onChange: (next) => setViewAs(COLOR_ROLES.find((item) => item.id === next)?.id ?? "owner") }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const setZone = (timeZone: string): void => setData((current) => ({ ...current, timeZone }));
   return h(Fragment, null, [
@@ -424,6 +432,7 @@ export function PreviewApp(props: PreviewAppProps) {
         : view === "chats" && sessionState !== "normal" ? { ...shellState(data), role: sessionsRole(sessionState) }
         : view === "audit" ? { ...shellState(data), role: historyRole(historyState) }
         : view === "people" ? { ...shellState(data), role: peopleRole(peopleState) }
+        : view === "colors" ? { ...shellState(data), role: viewAs }
         : view === "host" ? { ...shellState(data), role: healthRole(healthState),
           ...(healthState === "broken" ? { backupFailing: "1d" } : {}) }
         : shellState(data),
@@ -453,7 +462,7 @@ export function PreviewApp(props: PreviewAppProps) {
         } }),
       setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer,
         next: { onProject: () => env.go(`${href("queue")}/${NEW_PATH}`), onSettings: () => env.go(href("settings")),
-          onColors: () => env.go(href("colours")), onSkip: () => env.go(href("inbox")) } }),
+          onColors: () => env.go(href("colors")), onSkip: () => env.go(href("inbox")) } }),
       account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {
@@ -473,18 +482,18 @@ export function PreviewApp(props: PreviewAppProps) {
       priority: h(PriorityDemo, { key: priorityState, state: priorityState,
         colors: (list) => projectsSeen(colors, list) as typeof list,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
-      settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
-        paused: data.paused !== null, hours: linkTo(href("window")) }),
-      board: boardData(seen, projects.data.projects.length),
-      colours: h(Fragment, null, [
+      settings: h(Fragment, null, [
+        h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
+          paused: data.paused !== null, hours: linkTo(href("window")) }),
         h(MotionSettingChoice, { value: motion, onChange: (next) => {
           // at once, before the redraw: the knob's own movement is already the chosen kind
           chooseMotion(next);
           setMotionChoice(next);
         } }),
-        h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
-          onColor: (project, color) => change({ kind: "color", project, color }) }),
       ]),
+      board: boardData(seen, projects.data.projects.length),
+      colors: h(ProjectSettings, { projects: data.projects, colors, onColors: setColors, defaults, role: viewAs,
+        onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
     askedProject === undefined ? null : h(NewProjectColor, {
       key: askedProject.id,

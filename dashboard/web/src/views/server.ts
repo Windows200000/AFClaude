@@ -100,11 +100,13 @@ function Copies(props: { readonly data: ServerState; readonly actions: ServerAct
         : "Make a copy to try again. If it fails again, open Health."]
     : last === undefined ? ["warn", "No safety copy yet", "Until there is one, a mistake can't be undone. Make one now."]
     : ["ok", `Last good copy ${formatAge(last.at, clock.now)} ago`, "It was checked after it was made and it can be restored."];
+  // the state's own sentence is shown below the heading, except when all is well: then it is the explanation
+  const said = !(data.failed === null && last !== undefined && !data.copying);
   return h("section", { className: "sv-part" }, [
     head("Safety copies", say`Each ${kw("backup", "safety copy")} holds everything AFClaude knows, to get it back.`),
     h("div", { className: `sv-state sv-state--${state[0]}`, role: state[0] === "error" ? "alert" : "status" }, [
-      note("p", state[2]!, { className: "sv-strong" }, state[1]!),
-      data.failed === null && last !== undefined && !data.copying ? null : note("p", state[2]!, {}, state[2]!),
+      note("p", said ? "" : state[2]!, { className: "sv-strong" }, state[1]!),
+      said ? h("p", null, state[2]!) : null,
       data.failed !== null && last !== undefined
         ? note("p", "Older copies stay as they are when a new one fails.", { className: "sv-muted" },
           `Last good copy ${formatAge(last.at, clock.now)} ago`) : null,
@@ -116,8 +118,7 @@ function Copies(props: { readonly data: ServerState; readonly actions: ServerAct
       onClick: actions.copyNow }),
     last === undefined ? null : list(shown),
     rest.length === 0 ? null : h("details", { className: "sv-fold" }, [
-      h("summary", null, h(Tooltip, { text: "The older copies. Press to open or close.",
-        children: h("span", null, `Older copies (${rest.length})`) })),
+      h("summary", null, `Older copies (${rest.length})`),
       list(rest),
     ]),
     h("p", null, link("How long they are kept", "Opens General settings, where you choose how many copies stay and how far back you can go.",
@@ -257,7 +258,7 @@ function Guide(props: { readonly data: ServerState; readonly login: boolean }) {
   const { data } = props;
   const steps: readonly (readonly [string, Text])[] = [
     [`Install Docker, tmux, Claude Code ${data.claudeVersion} or newer, SSH and AFClaude's bridge.`,
-      "What AFClaude needs to run there."],
+      ""],
     [`Start AFClaude ${data.server.version} or newer at the same web address, with a new, empty data folder.`,
       say`${kw("passkey", "Passkeys")} belong to the address: at another one you set them up again.`],
     ["Run setup, choose to restore from a file, give it this file and its password.", "The setup asks for both."],
@@ -283,7 +284,7 @@ function MovePart(props: { readonly data: ServerState; readonly actions: ServerA
       h("ol", { className: "sv-progress" }, MOVE_STEPS.map((name, index) => {
         const [word, state] = index < move.step ? ["done", "done"] : index === move.step ? ["now", "now"] : ["to come", "later"];
         return h("li", { key: name, className: `sv-step--${state}` },
-          note("span", `This step is ${word === "now" ? "running" : word}.`, {}, `${name} (${word})`));
+          h("span", {}, `${name} (${word})`));
       })),
     ]) : null,
     move.phase === "ready" ? h(Fragment, null, [
@@ -315,7 +316,7 @@ export function ServerPage(props: { readonly data: ServerData; readonly actions:
   const { data, actions, clock, links } = props;
   if (data.load === "loading") {
     return h("div", { className: "server" },
-      note("p", "What the server says about itself is on its way.", { className: "sv-muted", role: "status" }, "Loading…"));
+      h("p", { className: "sv-muted", role: "status" }, "Loading…"));
   }
   if (data.load === "failed") {
     return h("div", { className: "server" }, h("div", { className: "sv-bad", role: "alert" }, [

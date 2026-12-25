@@ -137,7 +137,7 @@ function Waiting(props: { readonly change: Change; readonly data: DecisionsData;
           h("p", null, change.words),
         ]),
     ]),
-    note("p", "Why AFClaude asks.", { className: "waiting-why" }, change.why),
+    h("p", { className: "waiting-why" }, change.why),
     h("div", { className: "actions" }, [
       may ? h(Action, { label: "Confirm", tip: "The suggestion replaces the old words and counts from now on.",
         onClick: () => actions.settle(change.id, true) }) : null,
@@ -172,7 +172,7 @@ function Body(props: { readonly decision: Decision; readonly data: DecisionsData
   return h("div", { className: "dec-more" }, [
     h("dl", null, [
       decision.reason === null ? null : fact("Why", "The reason it was decided.",
-        note("span", "The reason, as recorded with it.", {}, decision.reason)),
+        h("span", {}, decision.reason)),
       decision.replaces === null ? null : fact("Before", "What held before this one replaced it.",
         note("span", "The earlier wording. It no longer counts.", { className: "dec-before" }, decision.replaces)),
       links.length === 0 ? null : fact("Linked", "Other decisions that belong to this one.",
@@ -367,7 +367,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
       : found.length === 0 ? note("p", "No entry has all of these words in the chosen projects and topics.",
         { className: "empty" }, "Nothing found.") : null,
     ...groups.map((group) => h("section", { key: group.name, className: "dec-group" }, [
-      h("h2", { className: "quiet-head" }, note("span", "Newest first.", {}, group.name)),
+      h("h2", { className: "quiet-head" }, h("span", {}, group.name)),
       h("ul", { className: "dec-list" }, group.items.map((decision) => h(Entry, {
         key: decision.id, decision, data, clock, actions, topics, open: open === decision.id,
         onToggle: () => setOpen((current) => current === decision.id ? null : decision.id),

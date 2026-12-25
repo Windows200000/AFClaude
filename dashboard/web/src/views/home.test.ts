@@ -601,7 +601,7 @@ test("everything of a project carries its colour, what concerns all of them stay
   }
 });
 
-test("a project's colour is changed under Settings and everything of it follows", () => {
+test("a project's colour is changed under Settings, Colours, and everything of it follows", () => {
   const settings = page("typical", "/settings/colours");
   assert.ok(settings.includes("Hide Garden planner"));
   assert.ok(settings.includes('class="cp"'), "the picker is there at once");

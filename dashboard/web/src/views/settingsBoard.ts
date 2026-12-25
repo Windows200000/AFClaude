@@ -7,14 +7,14 @@ import type { Text } from "../glossary.ts";
 import { projectVars } from "../projectColor.ts";
 import { openOut, PageHead, type LinkTo } from "./shapes.ts";
 
-export type TileName = "window" | "colours" | "host" | "people" | "account" | "audit" | "prompts" | "general";
+export type TileName = "window" | "colors" | "host" | "people" | "account" | "audit" | "prompts" | "general";
 
 export interface BoardData {
   /** A row per day, its session windows as shares of the row. */
   readonly window?: { readonly days: readonly (readonly { readonly from: number; readonly to: number }[])[];
     readonly state: string };
   /** The projects' colours. */
-  readonly colours?: readonly string[];
+  readonly colors?: readonly string[];
   readonly host?: { readonly ok: boolean; readonly state: string };
   /** A person's patches: a project's colour (null = everything), filled unless they only look. */
   readonly people?: readonly { readonly name: string;
@@ -47,9 +47,9 @@ function content(name: TileName, data: BoardData): ComponentChildren {
       return data.window === undefined ? null : h("span", { className: "door-week" }, data.window.days.map((day, at) =>
         h("span", { key: at }, day.map((piece, index) => h("i", { key: index,
           style: { left: share(piece.from), width: share(piece.to - piece.from) } })))));
-    case "colours":
-      return data.colours === undefined ? null : h("span", { className: "door-colours" },
-        data.colours.slice(0, 8).map((color, at) => h("span", { key: at, className: "themed",
+    case "colors":
+      return data.colors === undefined ? null : h("span", { className: "door-colours" },
+        data.colors.slice(0, 8).map((color, at) => h("span", { key: at, className: "themed",
           style: projectVars(color) })));
     case "people":
       return data.people === undefined ? null : h("span", { className: "door-people" },
@@ -77,14 +77,13 @@ function content(name: TileName, data: BoardData): ComponentChildren {
 }
 
 function stateOf(name: TileName, data: BoardData): string | null {
-  const held = name === "colours" || name === "people" ? undefined : data[name];
+  const held = name === "colors" || name === "people" ? undefined : data[name];
   return held === undefined ? null : held.state;
 }
 
-export function SettingsBoard(props: { readonly pages: readonly BoardPage[]; readonly data: BoardData;
-  readonly tip: Text }) {
+export function SettingsBoard(props: { readonly pages: readonly BoardPage[]; readonly data: BoardData }) {
   return h("div", { className: "settings-board" }, [
-    h(PageHead, { title: "Settings", tip: props.tip }),
+    h(PageHead, { title: "Settings" }),
     h("div", { className: "board" }, props.pages.map((page) => {
       const state = stateOf(page.name, props.data);
       const tone = page.name === "host" && props.data.host !== undefined

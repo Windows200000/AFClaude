@@ -105,8 +105,10 @@ page for, never from the fields the server has.
 
 ### Tooltips and explanations
 
-- E1. Nearly everything has one, on mouse hover or tap-then-hold (D-458), but none that says nothing: no "This page", no
-  "A part of this page". Where there is nothing to say, it is "nothing here..." (D-514).
+- E1. Everything one can press, and every number, state, sign and special word, has one, on mouse hover or
+  tap-then-hold (D-458). Plain headings, sentences and areas don't need one; where there is none, the background's
+  "nothing here..." answers (D-514). Never one that says nothing: not one that names the kind of thing ("A heading"),
+  says where it is ("This page") or repeats its own label. When in doubt, none. `npm test` checks this.
 - E2. One text per thing, always the long one; no short version and no switch for length (D-464).
 - E3. Purpose first, then how it works, then how it stands now (D-466). A control says what it does and what happens
   next. Plain words (D-263), no colour names (people change colours): name the thing or its state.

@@ -174,8 +174,7 @@ export function AccountLoading(props: { readonly problem: Failure | Refused | nu
     h(ErrorText, { of: props.problem,
       text: props.problem === null ? null : failureText(props.problem, "That didn't work.") }),
     h("div", { className: "account-row" }, [
-      props.busy ? note("span", "Your account is being fetched; this takes a moment.",
-        { className: "empty", role: "status" }, "Loading…")
+      props.busy ? h("span", { className: "empty", role: "status" }, "Loading…")
         : h(Button, { text: "Try again", tip: "Loads your account once more. Nothing else changes.", quiet: false, onClick: props.onRetry }),
       h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so nobody else here can act as you.", busy: props.busy, onClick: props.onSignOut }),
     ]),
@@ -245,7 +244,7 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         codes?.step === "failed" ? h(ErrorText, { of: codes.error, text: failureText(codes.error, "") }) : null,
       ]) }),
     h(Part, { title: "Passkeys", tip: say`So you never type a password: a ${kw("passkey", "passkey")} on your phone, computer or security key.`, children: h("div", null, [
-      data.passkeys.length === 0 ? note("p", say`No ${kw("passkey", "passkey")} yet. Add one with the button below to sign in without typing.`,
+      data.passkeys.length === 0 ? note("p", say`Add one with the button below to sign in without typing.`,
         { className: "empty" }, "No passkey yet.")
         : h("ul", { className: "devices" }, data.passkeys.map((passkey) =>
           h(Passkey, { key: passkey.id, passkey, clock, busy, actions }))),

@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../components/icons.ts";
 import { MARKED_HOST, Splatter } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import { kw, say } from "../glossary.ts";
 import { motionLevel } from "../motion.ts";
 import { note } from "./explain.ts";
 import { themed } from "./parts.ts";
@@ -94,6 +95,14 @@ function glide(root: Element | null, before: ReadonlyMap<string, number>): void 
 
 const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? "" : "s"}`;
 
+/** Closes the explanation that stands open (a hover over the grip), as the Escape key does: it would cover
+ * the list being dragged. */
+function hush(from: EventTarget | null): void {
+  if (typeof KeyboardEvent === "function") {
+    from?.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
+}
+
 /** A row's name, and the small line with it. */
 function words(row: Row, leaves: readonly Leaf[], project: ProjectInfo): { readonly name: string;
   readonly sub: string | null } {
@@ -129,15 +138,15 @@ function MarkButton(props: { readonly project: ProjectInfo; readonly on: boolean
 }
 
 /** The marked, on top: the repeating ones together, then the others in the list's order. */
-function Now(props: { readonly data: PriorityData; readonly may: boolean;
+function Now(props: { readonly data: PriorityData; readonly may: boolean; readonly fresh: string | null;
   readonly of: (id: string) => ProjectInfo; readonly onMark: (id: string, on: boolean, event: Event) => void }) {
   const { data, of } = props;
   const first = runsFirst(data.order, data.projects.filter((project) => project.background !== null)
     .map((project) => project.id), data.marked);
   if (first.together.length === 0 && first.leaves.length === 0) return null;
-  const card = (project: ProjectInfo, key: string, sub: string | null) => h("li", { key,
+  const card = (project: ProjectInfo, key: string, part: number, sub: string | null) => h("li", { key,
     "data-key": `now:${key}`, ...themed(`pr-card ${MARKED_HOST}`, project) }, [
-    h(Splatter, { on: true, seed: `now ${key}` }),
+    h(Splatter, { on: true, seed: `${project.name} ${part}`, fresh: props.fresh === project.id }),
     note("span", `${project.name} is marked, so it runs before everything that is not.`, { className: "pr-words" },
       [h("span", { className: "pr-name" }, project.name),
         sub === null ? null : h("span", { className: "pr-sub" }, sub)]),
@@ -150,9 +159,10 @@ function Now(props: { readonly data: PriorityData; readonly may: boolean;
       children: "First, for now",
     })),
     first.together.length === 0 ? null : h("ul", { className: "pr-together", "data-many": String(first.together.length) },
-      first.together.map((id) => card(of(id), id, first.together.length > 1 ? "At the same time" : "Repeating"))),
-    h("ol", { className: "pr-next" }, runsOf(first.leaves).map((run) => card(of(run.project),
-      first.leaves[run.start]!.id, partWords(first.leaves, run)))),
+      first.together.map((id) => card(of(id), id, 0, first.together.length > 1 ? "At the same time" : "Repeating"))),
+    h("ol", { className: "pr-next" }, runsOf(first.leaves).map((run, index, all) => card(of(run.project),
+      first.leaves[run.start]!.id, all.slice(0, index).filter((other) => other.project === run.project).length,
+      partWords(first.leaves, run)))),
   ]);
 }
 
@@ -166,6 +176,8 @@ export function PriorityPage(props: PriorityProps) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
   const [said, setSaid] = useState("");
+  /** The one marked last: only its paint grows in, what was marked before just stands there. */
+  const [fresh, setFresh] = useState<string | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   const before = useRef<ReadonlyMap<string, number> | null>(null);
   const focus = useRef<string | null>(null);
@@ -243,6 +255,7 @@ export function PriorityPage(props: PriorityProps) {
     const items = [...root.current?.querySelectorAll<HTMLElement>(".pr-list > [data-key]") ?? []];
     if (items.length !== rows.length) return;
     event.preventDefault();
+    hush(event.currentTarget);
     (event.currentTarget as Element).setPointerCapture?.(event.pointerId);
     (event.currentTarget as HTMLElement).focus?.({ preventScroll: true });
     const measured = items.map((item, index): Measured => {
@@ -269,6 +282,7 @@ export function PriorityPage(props: PriorityProps) {
     live.current.y = event.clientY;
     const dy = event.clientY + window.scrollY - now.from;
     const land = landing(now.rows, now.taken, now.places, now.top + dy);
+    hush(event.currentTarget);
     // the places on screen now, the finger's offset included: what moves glides on from there
     keep();
     stop();
@@ -299,6 +313,7 @@ export function PriorityPage(props: PriorityProps) {
     const pressed = event.currentTarget as HTMLElement | null;
     const at = pressed?.getBoundingClientRect?.().top;
     actions.mark(id, on);
+    setFresh(on ? id : null);
     setSaid(on ? `${of(id).name} is marked and runs first.` : `${of(id).name} is no longer marked.`);
     if (pressed !== null && at !== undefined && window.scrollY > 80) {
       requestAnimationFrame(() => {
@@ -336,21 +351,18 @@ export function PriorityPage(props: PriorityProps) {
     const { name, sub } = words(row, leaves, project);
     const taken = drag !== null && inside(row.start, drag.taken);
     const by = drag === null || !drag.moved ? 0 : taken ? drag.dy : land!.shifts[index]!;
-    const below = count(takenFrom(leaves, row.start).end - row.start - 1, "other piece");
-    const item = themed(`pr-row pr-row--${row.kind} ${MARKED_HOST}${taken ? " pr-row--taken" : ""}`, project);
+    const item = themed(`pr-row pr-row--${row.kind}${taken ? " pr-row--taken" : ""}`, project);
     return h("li", {
       key: row.key,
       "data-key": row.key,
       "data-first": first ? "true" : "false",
       "data-last": last ? "true" : "false",
+      "data-marked": marked ? "true" : "false",
       ...item,
       style: { ...item.style, ...(by === 0 ? {} : { transform: `translateY(${by}px)` }) },
     }, [
-      h(Splatter, { on: marked, seed: `list ${row.key}`,
-        edges: [...(first ? ["top" as const] : []), "left", "right", ...(last ? ["bottom" as const] : [])] }),
       may ? h(Tooltip, {
-        text: `Drag to move ${name}. Everything of ${project.name} directly below goes along${
-          takenFrom(leaves, row.start).end - row.start > 1 ? `, here ${below}` : ""}. With the keyboard: up and down, Home and End.`,
+        text: `Drag to move ${name}. What of ${project.name} lies directly below it goes along. With the keyboard: up and down, Home and End.`,
         control: true,
         className: "pr-grip-wrap",
         children: h("button", {
@@ -366,7 +378,7 @@ export function PriorityPage(props: PriorityProps) {
         }, h(Icon, { name: "grip" })),
       }) : null,
       row.expandable ? h(Tooltip, {
-        text: row.kind === "run" ? `Shows or hides the phases in this part of ${project.name}.`
+        text: row.kind === "run" ? say`Shows or hides the ${kw("phase", "phases")} in this part of ${project.name}.`
           : `Shows or hides the tasks of ${name}.`,
         control: true,
         className: "pr-open-wrap",
@@ -382,7 +394,7 @@ export function PriorityPage(props: PriorityProps) {
         }, h(Icon, { name: "chevron" })),
       }) : h("span", { className: "pr-icon pr-none", "aria-hidden": "true" }),
       note("span", row.kind === "run" ? `${project.name}: ${sub}. What is higher in the list is worked on first.`
-        : row.kind === "phase" ? `A phase of ${project.name}. It is worked on in the place it has here.`
+        : row.kind === "phase" ? say`A ${kw("phase", "phase")} of ${project.name}. It is worked on in the place it has here.`
           : `A task of ${project.name}. It is worked on in the place it has here.`, { className: "pr-words" }, [
         h("span", { className: "pr-name" }, name),
         sub === null ? null : h("span", { className: "pr-sub" }, sub),
@@ -403,23 +415,22 @@ export function PriorityPage(props: PriorityProps) {
     ]),
     may ? null : note("p", "Only owners and managers change the order or mark a project.", { className: "pr-note" },
       "You can look, not change."),
-    h(Now, { data, may, of, onMark: mark }),
+    h(Now, { data, may, fresh, of, onMark: mark }),
     repeating.length === 0 ? null : h("section", { className: "pr-repeating", "data-key": "repeating" }, [
       note("p", "Repeating projects have their own times, so they are not in the list. When one is due it goes before everything here.",
         { className: "pr-note" }, "Repeating ones run before the list whenever they are due."),
       h("ul", { className: "pr-chips" }, repeating.map((project) => {
         const on = data.marked.has(project.id);
-        const inner = [h(Splatter, { on, seed: `chip ${project.id}` }), h("span", null, project.name),
-          may ? h(Icon, { name: "drop" }) : null];
+        const inner = [h("span", null, project.name), may ? h(Icon, { name: "drop" }) : null];
         return h("li", { key: project.id }, h(Tooltip, {
           text: !may ? `${project.name} repeats${on ? " and is marked, so it runs first" : ""}.`
             : on ? `Takes the mark off ${project.name}: it runs at its own times again.`
               : `Marks ${project.name}: it then runs first, together with other marked repeating ones.`,
           control: may,
-          children: may ? h("button", { type: "button", ...themed(`pr-chip ${MARKED_HOST}`, project),
+          children: may ? h("button", { type: "button", ...themed("pr-chip", project),
             "aria-pressed": on ? "true" : "false", "aria-label": `Mark ${project.name}`,
             onClick: (event: Event) => mark(project.id, !on, event) }, inner)
-            : h("span", themed(`pr-chip ${MARKED_HOST}`, project), inner),
+            : h("span", { ...themed("pr-chip", project), "data-marked": on ? "true" : "false" }, inner),
         }));
       })),
     ]),
@@ -431,7 +442,7 @@ export function PriorityPage(props: PriorityProps) {
           "aria-hidden": "true", style: { ...themed("", dragged!).style,
             top: `${land.top - drag!.rows[0]!.top}px`, height: `${land.height}px` } }),
       ]),
-    undo === null ? null : h("div", { className: "pr-undo" }, [
+    undo === null || drag !== null ? null : h("div", { className: "pr-undo" }, [
       note("span", "The list is changed. Undo puts it back as it was before this move.", {}, undo.words),
       h(Tooltip, { text: "Puts the list back as it was before the last move.", control: true,
         children: h("button", { type: "button", className: "button button--quiet", onClick: () => {

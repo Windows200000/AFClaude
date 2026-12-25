@@ -72,10 +72,10 @@ function Head(props: PageProps) {
     project.builtIn || !manage
       ? note("h1", project.builtIn
         ? "AFClaude's own project, on every install. It can't be renamed or deleted."
-        : "The project's name. Those who run it can change it.", { className: "pj-title" }, project.name)
+        : "", { className: "pj-title" }, project.name)
       : h(Editable, {
         key: "name", as: "h1", className: "pj-title", value: project.name, what: "name",
-        tip: "The project's name, shown everywhere and told to Claude. Press Rename to change it.",
+        tip: "",
         button: "Rename", required: true, onSave: (name) => actions.rename(project.id, name),
       }),
     h("div", { className: "pj-controls" }, [
@@ -180,7 +180,7 @@ function Flow(props: PageProps & { readonly background: Background }) {
   const clock: Clock = { now: data.now, timeZone: data.timeZone };
   const { last, schedule, nextAt, latestAfterDays } = background;
   const fact = (name: string, tip: string, value: ComponentChildren) => h("div", { className: "pj-fact" }, [
-    h("dt", null, h(Tooltip, { text: tip, children: name })),
+    h("dt", null, tip === "" ? name : h(Tooltip, { text: tip, children: name })),
     h("dd", null, value),
   ]);
   return h(Section, {
@@ -192,23 +192,22 @@ function Flow(props: PageProps & { readonly background: Background }) {
           children: step })))),
       h("dl", { className: "pj-facts" }, [
         fact("Runs", schedule === null ? "It never starts by itself: only when somebody presses Run now."
-          : "When it starts by itself. More important work may go first.", note("span",
-          schedule === null ? "It never starts by itself." : "Its schedule.", {},
+          : "When it starts by itself. More important work may go first.", h("span", {},
           schedule ?? "Only when you press the button")),
         latestAfterDays === null || schedule === null ? null : fact("Waits",
           "It lets more important work go first, but not for ever.", note("span",
           "After this long it is started even if other work waits.", {},
           `at the latest after ${latestAfterDays} days`)),
-        fact("Last run", "How it went the last time.", last === null
-          ? note("span", "It has not run yet.", {}, "Never yet")
+        fact("Last run", "", last === null
+          ? h("span", {}, "Never yet")
           : h("span", { className: "pj-last" }, [
             h(Age, { at: last.at, clock }),
             note("span", last.ok ? "All its steps were done." : "It stopped early.",
               { className: last.ok ? "status-ok" : "status-error" }, last.ok ? "✓ Went well" : "✕ Failed"),
-            note("span", "What it found.", { className: "pj-found" }, last.text),
+            h("span", { className: "pj-found" }, last.text),
           ])),
         nextAt === null || schedule === null || project.paused ? null : fact("Next",
-          "When it is due again.", [h(TimeAt, { at: nextAt, clock }), note("span", "How long until then.",
+          "", [h(TimeAt, { at: nextAt, clock }), note("span", "Time left until it is due.",
             { className: "pj-aside" }, `in ${formatDuration(Date.parse(nextAt) - Date.parse(data.now))}`)]),
       ]),
       mayManage(data, project) ? h(RunNow, props) : null,
@@ -216,20 +215,17 @@ function Flow(props: PageProps & { readonly background: Background }) {
   });
 }
 
-function Colour(props: PageProps & { readonly settings: LinkProps }) {
-  const { project, data, settings } = props;
+function Colour(props: PageProps & { readonly colours: LinkProps }) {
+  const { project, data, colours } = props;
   return h("div", { className: "pj-colour" }, [
-    h(Tooltip, {
-      text: `The project's colour, ${colorName(project.color)}: how you know what is its own, everywhere.`,
-      children: h("span", { className: "pj-swatch-line" }, [
-        h("span", { className: "pj-swatch", "aria-hidden": "true" }),
-        h("code", null, project.color),
-      ]),
-    }),
+    h("span", { className: "pj-swatch-line" }, [
+      h("span", { className: "pj-swatch", "aria-hidden": "true" }),
+      h("code", null, project.color),
+    ]),
     mayManage(data, project) ? h(Tooltip, {
       text: "Opens the colour picker, where every project's colour is chosen.",
       control: true,
-      children: h("a", { className: "link-button", ...settings }, "Change colour"),
+      children: h("a", { className: "link-button", ...colours }, "Change colour"),
     }) : null,
   ]);
 }
@@ -243,8 +239,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
       String(count))]),
   });
   return h("article", themed("pj-page", project), [
-    h(Tooltip, { text: "Back to all projects.", control: true, className: "pj-back",
-      children: h("a", { className: "link-button", ...back }, "‹ All projects") }),
+    h("span", { className: "pj-back" }, h("a", { className: "link-button", ...back }, "‹ All projects")),
     h(Head, props),
     h(About, props),
     h("div", { className: "pj-columns" }, [
@@ -256,7 +251,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
         h("nav", { className: "pj-links", "aria-label": `More of ${project.name}` }, [
           link("decisions", "Decisions", project.decisions, "What was settled for this project, in the words used."),
         ]),
-        h(Colour, { ...props, settings: page("colours") }),
+        h(Colour, { ...props, colours: page("colors") }),
       ]),
     ]),
   ]);
