@@ -1,7 +1,7 @@
-// The shape of the paint that oozes over a button (D-498): thick liquid that creeps in from a corner, or from a
-// whole side, in rounded tongues of its own width, start and pace, which merge. It has two edges, a front and a
-// back, both pushed forward, so it fills (front), drains (back) or passes through (both). Pure: flow.ts gives it
-// to the browser.
+// The shape of the paint that oozes over a button (D-498): thick liquid that creeps out from a spot on its edge
+// (D-517), or across from a whole side, in rounded tongues of its own width, start and pace, which merge. It has
+// two edges. The front fills from nothing and, going back, drains into where it came from; the back, pushed
+// forward, lets it pass through (a choice leaving for the next). Pure: flow.ts gives it to the browser.
 
 export interface Spot {
   readonly x: number;
@@ -13,26 +13,18 @@ export interface Size {
   readonly h: number;
 }
 
-/** A corner: 1 for the right and for the bottom. */
-export interface Corner {
-  readonly right: 0 | 1;
-  readonly bottom: 0 | 1;
-}
+/** The places paint may come from: corners and places along the edges, as shares of the width and height. */
+export const SPOTS: readonly Spot[] = [{ x: 0, y: 1 }, { x: 0.7, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 0.5 },
+  { x: 1, y: 0 }, { x: 0.3, y: 1 }, { x: 0, y: 0 }, { x: 1, y: 0.5 }];
 
 export type Side = "left" | "right" | "top" | "bottom";
 
 /** Where the paint comes from. */
-export type Origin = Corner | Side;
+export type Origin = Spot | Side;
 
 export interface Box extends Size {
   readonly left: number;
   readonly top: number;
-}
-
-/** The corner nearest to `spot`; a press by key has none and starts at the bottom left. */
-export function cornerFor(size: Size, spot: Spot | null): Corner {
-  if (spot === null) return { right: 0, bottom: 1 };
-  return { right: spot.x > size.w / 2 ? 1 : 0, bottom: spot.y > size.h / 2 ? 1 : 0 };
 }
 
 /** A choice moves from the button at `old` to the one at `next`: the side of `next` that faces `old`. Paint
@@ -55,9 +47,9 @@ interface Tongue {
 export interface Liquid {
   readonly size: Size;
   readonly origin: Origin;
-  /** The way's slant: from a corner towards the far one, from a side straight across. */
-  readonly cos: number;
-  readonly sin: number;
+  /** From a spot: `u` is the distance from `x`, `y`, and `v` the angle round it from `from`, as far along a circle
+   * of radius `radius`. */
+  readonly round?: { readonly x: number; readonly y: number; readonly from: number; readonly radius: number };
   /** How far along the way the button reaches. */
   readonly length: number;
   /** The middle of the button, along and across. */
@@ -96,22 +88,39 @@ export function dice(seed: number): () => number {
   };
 }
 
+/** The way of a liquid from a spot: all the directions from it into the button. */
+function roundSpot({ w, h }: Size, spot: Spot):
+{ readonly round: NonNullable<Liquid["round"]>; readonly span: number; readonly length: number;
+  readonly middle: Liquid["middle"] } {
+  // a little outside the button, so that its border is covered too
+  const x = spot.x * w + (spot.x === 0 ? -OVER : spot.x === 1 ? OVER : 0);
+  const y = spot.y * h + (spot.y === 0 ? -OVER : spot.y === 1 ? OVER : 0);
+  const corner = (spot.x === 0 || spot.x === 1) && (spot.y === 0 || spot.y === 1);
+  const quarter = Math.PI / 2;
+  const from = corner ? quarter * (spot.y === 0 ? spot.x === 0 ? 0 : 1 : spot.x === 1 ? 2 : 3)
+    : quarter * (spot.y === 0 ? 0 : spot.x === 1 ? 1 : spot.y === 1 ? 2 : -1);
+  const far = (at: number, size: number): number => Math.max(at, size - at) + OVER;
+  const length = Math.hypot(far(x, w), far(y, h));
+  const radius = length * 0.45;
+  const turn = Math.atan2(h / 2 - y, w / 2 - x) - from;
+  const angle = (turn % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+  return { round: { x, y, from, radius }, span: (corner ? quarter : Math.PI) * radius, length,
+    middle: { u: Math.hypot(w / 2 - x, h / 2 - y), v: angle * radius } };
+}
+
 export function liquid(size: Size, origin: Origin, seed: number): Liquid {
   const { w, h } = size;
-  const side = typeof origin === "string";
   const upright = origin === "top" || origin === "bottom";
   // along the way and across it
   const [far, wide] = upright ? [h, w] : [w, h];
-  // towards the far corner: across a wide button nearly level, across a round one slanted
-  const angle = side ? 0 : clamp(Math.atan2(h, w), 0.2, Math.PI / 4);
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const least = -(far + OVER) * sin - OVER;
-  const most = (wide + OVER) * cos + OVER;
+  const spot = typeof origin === "string" ? null : roundSpot(size, origin);
+  const least = -OVER;
+  const most = (spot === null ? wide : spot.span) + OVER;
   const spacing = clamp(Math.min(h, w) * 0.36, 11, 22);
   const random = dice(seed);
-  // one tongue starts right where the paint comes from
-  const first = side ? wide / 2 : 0;
+  const middle = spot === null ? { u: far / 2, v: wide / 2 } : spot.middle;
+  // one tongue starts right where the paint comes from, towards the middle
+  const first = middle.v;
   const tongues = (): Tongue[] => {
     const found: Tongue[] = [];
     for (let at = least + random() * spacing * 0.5; at < most + spacing * 0.5; at += spacing * (0.65 + random() * 0.7)) {
@@ -122,8 +131,8 @@ export function liquid(size: Size, origin: Origin, seed: number): Liquid {
     return found;
   };
   const count = Math.round(clamp((most - least) / 2.5, 24, 64));
-  return { size, origin, cos, sin, length: (far + OVER) * cos + (side ? 0 : (wide + OVER) * sin),
-    middle: { u: far / 2 * cos + wide / 2 * sin, v: wide / 2 * cos - far / 2 * sin },
+  return { size, origin, ...spot === null ? {} : { round: spot.round },
+    length: spot === null ? far + OVER : spot.length, middle,
     reach: clamp(Math.min(h, w) * 0.55, 14, 28),
     across: [...Array(count).keys()].map((at) => least + (most - least) * at / (count - 1)),
     front: tongues(), back: tongues() };
@@ -157,12 +166,15 @@ function edge(reach: number, tongues: readonly Tongue[], heads: readonly number[
 const soft = (tongues: readonly Tongue[]): number => SOFT * Math.log(tongues.length);
 
 /** The edges before the button and past it. */
-const before = (tongues: readonly Tongue[]): number[] => tongues.map(() => -soft(tongues) - 2);
+const before = (of: Liquid, tongues: readonly Tongue[]): number[] =>
+  // (a spot lies just outside the button: from there on the paint is seen at once)
+  tongues.map(() => -soft(tongues) - 2 + (of.round === undefined ? 0 : OVER));
 const past = (of: Liquid, tongues: readonly Tongue[]): number[] =>
   tongues.map(() => of.length + of.reach * 0.55 + OVER);
 
 /** No paint yet, all of the button covered, and all of it gone out at the far side. */
-export const empty = (of: Liquid): Paint => ({ front: before(of.front), back: before(of.back).map((u) => u - 1) });
+export const empty = (of: Liquid): Paint =>
+  ({ front: before(of, of.front), back: before(of, of.back).map((u) => u - 1) });
 export const full = (of: Liquid): Paint => ({ front: past(of, of.front), back: empty(of).back });
 export const gone = (of: Liquid): Paint => ({ front: past(of, of.front), back: past(of, of.back) });
 
@@ -171,10 +183,11 @@ export const duration = (size: Size): number => clamp(700 + 1.4 * Math.hypot(siz
 
 /** Each tongue's own pace over the movement's share `x`: a late start or an early arrival, and a hesitation on
  * the way. It never stops altogether, and the first starts at once. */
-function paces(count: number, random: () => number, first: number): ((x: number) => number)[] {
+function paces(count: number, random: () => number, first: number, home = false): ((x: number) => number)[] {
   return [...Array(count).keys()].map((at) => {
     const start = at === first ? 0 : random() * 0.3;
-    const end = at === (first + 1) % count ? 1 : 0.66 + random() * 0.34;
+    // going home, the one by the spot is the last to arrive
+    const end = at === (home ? first : (first + 1) % count) ? 1 : 0.66 + random() * (home ? 0.24 : 0.34);
     const often = random() < 0.5 ? 1 : 2;
     const phase = random() * 2 * Math.PI;
     const chance = random();
@@ -198,24 +211,42 @@ function nearest(tongues: readonly Tongue[], v: number): number {
   return best;
 }
 
-/** The tongue beside the corner (at 0 across), or in the middle of a side. */
-const leading = (of: Liquid, tongues: readonly Tongue[]): number =>
-  nearest(tongues, typeof of.origin === "string" ? of.middle.v : 0);
+/** The tongue that heads for the middle. */
+const leading = (of: Liquid, tongues: readonly Tongue[]): number => nearest(tongues, of.middle.v);
 
-/** The paint's way from `from` to `to`, one state per step: every tongue goes on from where it is. `trail`:
- * the share of the time the back edge waits before it follows (0: both at once). */
-export function flowWay(of: Liquid, from: Paint, to: Paint, ms: number, seed: number, trail = 0): Paint[] {
+/** The paint's way from `from` to `to`, one state per step: every tongue goes on from where it is. */
+export function flowWay(of: Liquid, from: Paint, to: Paint, ms: number, seed: number): Paint[] {
   const random = dice(seed);
-  const front = paces(of.front.length, random, leading(of, of.front));
+  const lead = leading(of, of.front);
+  const front = paces(of.front.length, random, lead, to.front[lead]! < from.front[lead]!);
   const back = paces(of.back.length, random, leading(of, of.back));
   const steps = Math.max(2, Math.round(ms / STEP_MS));
   return [...Array(steps + 1).keys()].map((step) => {
     const x = step / steps;
-    const ahead = trail === 0 ? x : Math.min(1, x / (1 - trail * 0.8));
-    const behind = trail === 0 ? x : Math.max(0, (x - trail) / (1 - trail));
-    const move = (a: readonly number[], b: readonly number[], pace: readonly ((x: number) => number)[], at: number) =>
-      a.map((value, index) => at >= 1 ? b[index]! : value + (b[index]! - value) * pace[index]!(at));
-    return { front: move(from.front, to.front, front, ahead), back: move(from.back, to.back, back, behind) };
+    const move = (a: readonly number[], b: readonly number[], pace: readonly ((x: number) => number)[]) =>
+      a.map((value, at) => x >= 1 ? b[at]! : value + (b[at]! - value) * pace[at]!(x));
+    return { front: move(from.front, to.front, front), back: move(from.back, to.back, back) };
+  });
+}
+
+/** Over the button and back where it came from, in one movement: each tongue turns round in its own time, slowing
+ * into the turn and gathering pace out of it. */
+export function washWay(of: Liquid, from: Paint, ms: number, seed: number): Paint[] {
+  const random = dice(seed);
+  const turns = of.front.map(() => 0.4 + random() * 0.2);
+  const lead = leading(of, of.front);
+  const { back, front: none } = empty(of);
+  // only just over the far end: the top is where it turns, not a place to stay
+  const top = of.front.map(() => of.length);
+  const steps = Math.max(2, Math.round(ms / STEP_MS));
+  return [...Array(steps + 1).keys()].map((step) => {
+    const x = step / steps;
+    const front = from.front.map((value, at) => {
+      const turn = at === lead ? 0.4 : turns[at]!;
+      if (x < turn) return value + (top[at]! - value) * Math.sin(Math.PI / 2 * x / turn);
+      return none[at]! + (top[at]! - none[at]!) * (x >= 1 ? 0 : Math.cos(Math.PI / 2 * (x - turn) / (1 - turn)));
+    });
+    return { front, back };
   });
 }
 
@@ -228,21 +259,31 @@ export function overMiddle(of: Liquid, paint: Paint): boolean {
 /** The outlines of a way, as clip paths, all with the same number of points so that the browser moves one into
  * the next. An edge that does not move is worked out once. */
 export function shapes(of: Liquid, way: readonly Paint[]): string[] {
-  const { size: { w, h }, origin, cos, sin, across, reach } = of;
+  const { size: { w, h }, origin, round, across, reach } = of;
+  const rays = new Map<number, readonly [number, number]>();
+  const ray = (v: number): readonly [number, number] => {
+    let found = rays.get(v);
+    if (found === undefined) {
+      const angle = round!.from + v / round!.radius;
+      rays.set(v, found = [Math.cos(angle), Math.sin(angle)]);
+    }
+    return found;
+  };
   const point = (u: number, v: number): string => {
-    const along = u * cos - v * sin;
-    const down = u * sin + v * cos;
     let x: number;
     let y: number;
-    if (typeof origin !== "string") {
-      x = origin.right === 1 ? w - along : along;
-      y = origin.bottom === 1 ? h - down : down;
+    if (round !== undefined) {
+      // nothing lies behind the spot
+      const out = Math.max(0, u);
+      const [cos, sin] = ray(v);
+      x = round.x + out * cos;
+      y = round.y + out * sin;
     } else if (origin === "left" || origin === "right") {
-      x = origin === "right" ? w - along : along;
-      y = down;
+      x = origin === "right" ? w - u : u;
+      y = v;
     } else {
-      x = down;
-      y = origin === "bottom" ? h - along : along;
+      x = v;
+      y = origin === "bottom" ? h - u : u;
     }
     // toFixed is the slowest part of a shape
     return `${Math.round(x * 10) / 10}px ${Math.round(y * 10) / 10}px`;
