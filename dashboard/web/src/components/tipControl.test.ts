@@ -24,6 +24,7 @@ const xs = (...values: number[]): (readonly [number, number])[] => values.map((x
 
 test("a fast zigzag bursts it, sideways or up and down", () => {
   assert.equal(moved(xs(100, 140, 100, 140, 100)).burst, true);
+  assert.equal(moved(xs(100, 160, 100, 160), 80).burst, true, "two quick turns are enough");
   assert.equal(moved(xs(100, 140, 100, 140, 100).map(([x, y]) => [y, x] as const)).burst, true);
   // small steps on the way, as real events come
   assert.equal(moved(xs(100, 115, 130, 145, 125, 105, 120, 140, 118, 100), 30).burst, true);
@@ -35,10 +36,9 @@ test("one swipe, a curve, reading, a neighbour and back, trembling, slowness: li
   for (const [name, points, step, most] of [
     ["one swipe", xs(10, 60, 120, 180, 240, 300, 360), 30, 0],
     ["a curve", curve, 30, 0.2],
-    ["the eyes' way back to the next line", xs(20, 120, 260, 360, 200, 20, 90, 180), 60, 1.8],
-    ["to the next button, back and there again", xs(100, 160, 100, 160), 40, 1.9],
+    ["the eyes' way back to the next line", xs(20, 120, 260, 360, 200, 20, 90, 180), 60, 1.2],
     ["an unsteady hand", xs(100, 112, 101, 113, 100, 114, 102, 112, 100), 40, 0.5],
-    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 250, 1.95],
+    ["slowly to and fro", xs(100, 140, 100, 140, 100, 140, 100, 140, 100), 250, 1.42],
   ] as const) {
     const found = moved(points, step);
     assert.equal(found.burst, false, name);
@@ -66,15 +66,16 @@ test("finger, magnifier and tooltip: clear of the finger, on the screen, not fli
   const bubble = { width: 240, height: 80 };
   const high = stackAt({ x: 200, y: 600 }, bubble, screen, null);
   assert.equal(high.side, "above");
-  assert.equal(high.lens.y + LENS / 2, 600 - FINGER);
-  assert.ok(high.bubble.top + bubble.height < high.lens.y - LENS / 2);
+  assert.equal(high.lens.y + LENS.height / 2, 600 - FINGER);
+  assert.ok(high.bubble.top + bubble.height < high.lens.y - LENS.height / 2);
+  assert.equal(stackAt({ x: 100, y: 600 }, bubble, { ...screen, width: 200 }, null).lens.width, 184);
   assert.equal(high.lens.x, 200);
   const low = stackAt({ x: 5, y: 150 }, bubble, screen, "above");
   assert.equal(low.side, "below");
-  assert.equal(low.lens.y - LENS / 2, 150 + FINGER);
-  assert.deepEqual([low.lens.x, low.bubble.left], [8 + LENS / 2, 8]);
+  assert.equal(low.lens.y - LENS.height / 2, 150 + FINGER);
+  assert.deepEqual([low.lens.x, low.bubble.left], [8 + LENS.width / 2, 8]);
   // right at the edge between the two it stays as it was
-  const edge = 60 + FINGER + LENS + 24 + bubble.height;
+  const edge = 60 + FINGER + LENS.height + 24 + bubble.height;
   assert.equal(stackAt({ x: 200, y: edge + 10 }, bubble, screen, "below").side, "below");
   assert.equal(stackAt({ x: 200, y: edge + 10 }, bubble, screen, "above").side, "above");
 });

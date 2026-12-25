@@ -340,20 +340,27 @@ export function flight(x: number, y: number, angle: number, speed: number, share
 }
 
 /** The empty skin of a bubble or of the magnifier, where it stood. */
-function skinOf(box: TipBox, color: string, round: boolean, into: HTMLElement): HTMLElement {
+function skinOf(box: TipBox, color: string, radius: number, into: HTMLElement): HTMLElement {
   const skin = document.createElement("div");
   skin.className = "motion-skin";
   skin.style.setProperty("--drop", color);
   Object.assign(skin.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
-    height: `${box.height}px`, borderRadius: round ? "50%" : "" });
+    height: `${box.height}px`, borderRadius: `${radius}px` });
   into.append(skin);
   return skin;
 }
 
+/** The point of a box's edge that way from its middle: what is thrown leaves from the shape's own outline. */
+export function onEdge(width: number, height: number, angle: number): readonly [number, number] {
+  const [x, y] = [Math.cos(angle), Math.sin(angle)];
+  const far = Math.min(width / 2 / Math.abs(x), height / 2 / Math.abs(y));
+  return [x * far, y * far];
+}
+
 /** A skin of paint swells, tears, and flies apart: drops of many sizes from all round its edge, a few leaving
  * small splats, and a short ring. `big`: a burst from shaking. */
-function popOne(box: TipBox, color: string, big: boolean, round: boolean, into: HTMLElement): void {
-  const skin = skinOf(box, color, round, into);
+function popOne(box: TipBox, color: string, big: boolean, radius: number, into: HTMLElement): void {
+  const skin = skinOf(box, color, radius, into);
   // the last swell, then it is gone at once
   run(skin, [{ transform: "scale(1)", opacity: 1 }, { transform: "scale(1.14, 1.22)", opacity: 1, offset: 0.98 },
     { transform: "scale(1.14, 1.22)", opacity: 0 }], { duration: 62, fill: "forwards", easing: "ease-in" });
@@ -361,7 +368,8 @@ function popOne(box: TipBox, color: string, big: boolean, round: boolean, into: 
   const svg = svgPart("svg", { class: "motion-paint", width: 1, height: 1 });
   Object.assign(svg.style, { left: `${x}px`, top: `${y}px`, color });
   into.append(svg);
-  const ring = svgPart("ellipse", { cx: 0, cy: 0, rx: box.width / 2, ry: box.height / 2, fill: "none",
+  const ring = svgPart("rect", { x: -box.width / 2, y: -box.height / 2, width: box.width, height: box.height,
+    rx: radius, fill: "none",
     stroke: "currentColor", "stroke-width": big ? 4 : 2.5, opacity: 0 });
   svg.append(ring);
   run(ring, [{ transform: "scale(1)", opacity: 0.9 }, { transform: "scale(1.45)", opacity: 0 }],
@@ -369,7 +377,7 @@ function popOne(box: TipBox, color: string, big: boolean, round: boolean, into: 
   const count = big ? 28 : 16;
   for (let index = 0; index < count; index += 1) {
     const angle = (index + Math.random() * 0.8) / count * 2 * Math.PI;
-    const [cx, cy] = [Math.cos(angle) * box.width / 2, Math.sin(angle) * box.height / 2];
+    const [cx, cy] = onEdge(box.width, box.height, angle);
     const speed = (big ? 46 : 30) + Math.random() * (big ? 70 : 40);
     const r = index % 5 === 0 ? 5 + Math.random() * 4 : 2 + Math.random() * 3;
     const drop = svgPart("circle", { cx: 0, cy: 0, r, fill: "currentColor", opacity: 0 });
@@ -401,12 +409,12 @@ export function tipPop(box: TipBox, color: string, big: boolean, glass: TipBox |
   popping?.remove();
   const into = popping = layer("over", MS.pop);
   if (level === "calm") {
-    run(skinOf(box, color, false, into), [{ transform: "scale(1)", opacity: 1 },
+    run(skinOf(box, color, 10, into), [{ transform: "scale(1)", opacity: 1 },
       { transform: "scale(0.6)", opacity: 0 }], { duration: MS.quick, fill: "forwards" });
     return;
   }
-  popOne(box, color, big, false, into);
-  if (glass !== null) popOne(glass, color, big, true, into);
+  popOne(box, color, big, 10, into);
+  if (glass !== null) popOne(glass, color, big, 24, into);
 }
 
 // ---- what a redraw changed --------------------------------------------------
