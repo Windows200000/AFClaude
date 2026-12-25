@@ -5,6 +5,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 
 import { plain, renderText, type Text } from "../glossary.ts";
 import { motionLevel, tipFlowOut, tipPop, tipRecolor } from "../motion.ts";
 import { areaOf, NOTHING } from "./areas.ts";
+import { inputKind, watchInput } from "./input.ts";
 import { collapse, hasWords, keyWords, onTheWay, openWord, restOn, wordAt } from "./keywords.ts";
 import { endGuide, guideAllows, guideClosed, guideKeeps, guideOpened, guideReading, guiding, startGuide } from "./guide.ts";
 import { endDrop, glassBox, glassOf, holdDrop, restDrop, stayDrop, stirDrop, swingDrop } from "./lens.ts";
@@ -63,12 +64,8 @@ export function VerboseToggle() {
   );
 }
 
-function hasHover(): boolean {
-  // no `window` under node:test (no DOM at all): treat that, and a browser with no hover
-  // pointer, as "tap to show" rather than "hover to show".
-  return typeof window !== "undefined" && window.matchMedia !== undefined
-    && window.matchMedia("(hover: hover)").matches;
-}
+/** A click or a focus by something that can rest on a thing without pressing it. */
+const rests = (pointerType?: string): boolean => inputKind(pointerType) === "mouse";
 
 export { LONG_PRESS_MS, LongPress, REST_MS };
 
@@ -249,6 +246,7 @@ function controllerOf(page: Document): TipController {
     focusesItself: typeof window !== "undefined" && "GestureEvent" in window,
   });
   controllers.set(page, controller);
+  watchInput(page);
   const listen = <E extends Event>(type: string, run: (event: E) => void, passive = true): void =>
     page.addEventListener(type, run as (event: Event) => void, { capture: true, passive });
   listen<PointerEvent>("pointerover", (event) => {
@@ -296,10 +294,10 @@ function controllerOf(page: Document): TipController {
     if (reach(event)) {
       event.preventDefault();
       event.stopPropagation();
-    } else controller.click(event, hasHover());
+    } else controller.click(event, rests(event.pointerType));
   }, false);
   listen("focusin", (event) => controller.focusIn(event.target,
-    (event.target as Element | null)?.matches?.(":focus-visible") === true, hasHover()));
+    (event.target as Element | null)?.matches?.(":focus-visible") === true, rests()));
   listen("focusout", (event) => controller.focusOut(event.target));
   listen<KeyboardEvent>("keydown", (event) => {
     controller.key(event.key);
@@ -500,7 +498,7 @@ function place(anchor: HTMLElement): void {
     { top: ceiling + EDGE, bottom: (inBar ? window.innerHeight : floorOf()) - EDGE }, keep);
   show(picked.side);
   // only on a touch screen: under a mouse the page would move away from the pointer
-  if (tile && picked.scroll !== 0 && !hasHover()) window.scrollBy(0, picked.scroll);
+  if (tile && picked.scroll !== 0 && !rests()) window.scrollBy(0, picked.scroll);
 }
 
 /** For an explanation that must not be cut off (a text, or one in a list that scrolls or in a dialog): in the
@@ -522,7 +520,7 @@ function placeFloat(anchor: HTMLElement, bubble: HTMLElement, at: { readonly x: 
   const fitsAbove = above - HINT_HEIGHT >= ceiling;
   const fitsBelow = below + size.height <= floor;
   let top: number;
-  if (fitsBelow && (!hasHover() || !fitsAbove)) top = below;
+  if (fitsBelow && (!rests() || !fitsAbove)) top = below;
   else if (fitsAbove) top = above;
   else {
     const y = at?.y ?? Math.max(rect.top, ceiling);

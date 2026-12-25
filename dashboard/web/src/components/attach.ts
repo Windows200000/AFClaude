@@ -2,6 +2,7 @@
 // of chosen files, and on a computer dropping and pasting. No browser is told apart: every browser gets the
 // same menu, each entry asking in the way that opened something on all phones tried, and features are asked
 // for at the moment of use. Nothing is uploaded here; a field hands the chosen files to its onSend.
+import { hasFinger, inputKind } from "./input.ts";
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { note } from "../views/explain.ts";
@@ -102,11 +103,6 @@ type Picker = (options: { multiple: boolean }) => Promise<readonly { getFile(): 
 const picker = (): Picker | undefined => typeof window === "undefined" ? undefined
   : (window as unknown as { showOpenFilePicker?: Picker }).showOpenFilePicker?.bind(window);
 
-export function hasTouch(): boolean {
-  return typeof window !== "undefined" && window.matchMedia !== undefined
-    && window.matchMedia("(pointer: coarse)").matches;
-}
-
 export function formatSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
   if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} kB`;
@@ -168,7 +164,7 @@ export function useAttach(onFiles: (files: readonly File[]) => void,
   const add = useRef(onFiles);
   add.current = onFiles;
   const id = useId();
-  const touch = hasTouch();
+  const touch = hasFinger();
   const sources = SOURCES.filter((source) => touch || source.touchOnly !== true);
   const clip = (): HTMLButtonElement | null => root.current?.querySelector("button") ?? null;
 
@@ -493,7 +489,7 @@ export function guardDrops(page: Document): void {
 
 /** On a computer: files dragged onto a box and pictures pasted into it. To spread into the box's props. */
 export function fileDrop(onFiles: (files: readonly File[]) => void, onNothing?: () => void) {
-  if (hasTouch()) return {};
+  if (inputKind() === "touch") return {};
   const take = (event: Event, files: readonly File[]): void => {
     if (files.length === 0) return;
     event.preventDefault();
