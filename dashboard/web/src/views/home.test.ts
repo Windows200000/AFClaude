@@ -603,19 +603,25 @@ test("no explanation sits inside another one, and every one has a longer text (D
 });
 
 test("holding a button explains it and does not press it (D-458)", async (t) => {
-  const { root, container } = fakeDom();
-  let pressed = 0;
+  const { document, root, container } = fakeDom();
   preactRender(h(Tooltip, { short: "Explains.", verbose: "At length.", control: true,
-    children: h("button", { onClick: () => { pressed += 1; } }, "Go") }), container);
+    children: h("button", null, "Go") }), container);
   const wrapper = root.all()[0] as FakeElement;
+  const target = wrapper.all().find((element) => element.localName === "button");
+  const at = { target, pointerType: "touch", clientX: 5, clientY: 5 };
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  wrapper.dispatch("pointerdown");
+  document.dispatch("pointerdown", at);
   t.mock.timers.tick(LONG_PRESS_MS);
   t.mock.timers.reset();
   await settle();
   assert.equal(wrapper.attrs.get("data-tooltip-open"), "true");
+  document.dispatch("pointerup", at);
+  let stopped = 0;
+  document.dispatch("click", { target, preventDefault: () => { stopped += 1; }, stopPropagation: () => { stopped += 1; } });
+  assert.equal(stopped, 2, "the click that ends the hold reaches nothing");
+  await settle();
+  assert.equal(wrapper.attrs.get("data-tooltip-open"), undefined, "letting go closes it");
   preactRender(null, container);
-  assert.equal(pressed, 0);
 });
 
 test("a phase tile opens only with parts, and counts them only while some are done (D-453)", () => {
