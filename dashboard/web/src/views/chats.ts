@@ -10,7 +10,6 @@ import { join, kw, say, type Text } from "../glossary.ts";
 import { motionLevel, MS } from "../motion.ts";
 import { effective, ordered, split, visible, waits, type Handoff, type Rule, type Session, type SessionKind,
   type SessionState, type Stopped, type Verdict } from "./chatsModel.ts";
-import { note } from "./explain.ts";
 import type { Clock } from "./parts.ts";
 import { Block, BlockButton, Blocks, PageHead, type Look } from "./shapes.ts";
 import type { Role } from "./types.ts";
@@ -144,10 +143,10 @@ function Stop(props: StopProps) {
       h("span", { key: "go", className: "ch-go flow", "data-on": goes && !props.other ? "true" : "false",
         "aria-hidden": "true" }),
       !open ? null : h("div", { key: "more", className: "ch-more" }, [
-        note("p", "The folder it ran in.", { className: "ch-folder" }, chat.folder),
-        note("p", "How long it has been stopped, and whose rule answers it.", {}, `Stopped ${formatAge(chat.stoppedAt, clock.now)} ago${
+        h("p", { className: "ch-folder" }, chat.folder),
+        h("p", null, `Stopped ${formatAge(chat.stoppedAt, clock.now)} ago${
           rule === null ? "" : rule.scope === "project" ? `, your rule for ${rule.match}` : ", your rule for this chat"}`),
-        chat.remote ? note("p", "AFClaude never takes over a chat that is open there.", {}, "Open in Remote Control: continue it in the Claude app.") : null,
+        chat.remote ? h("p", null, "Open in Remote Control: continue it in the Claude app.") : null,
         chat.remote ? null : h("div", { className: "ch-row" }, [
           upper ? null : answers,
           verdict === "ignore" || props.paused ? null : h(BlockButton, { label: "Run now",
@@ -161,14 +160,14 @@ function Stop(props: StopProps) {
 
 function Notes(props: { readonly handoff: Handoff | null }) {
   const { handoff } = props;
-  if (handoff === null) return note("p", "The chat itself still has everything.", {}, "It has saved no notes yet.");
+  if (handoff === null) return h("p", null, "It has saved no notes yet.");
   const parts = ([["Done", handoff.done], ["In the middle of", handoff.doing], ["Next", handoff.next]] as const)
     .filter(([, lines]) => lines.length > 0);
   return h("div", { className: "ch-notes" }, [
-    note("p", "The latest notes it saved for the chat that goes on.", { className: "ch-said" }, handoff.summary),
+    h("p", { className: "ch-said" }, handoff.summary),
     parts.map(([name, lines]) => h("section", { key: name }, [
-      note("h3", "From its saved notes.", {}, name),
-      h("ul", null, lines.map((line) => h("li", { key: line }, note("span", "From its saved notes.", {}, line)))),
+      h("h3", null, name),
+      h("ul", null, lines.map((line) => h("li", { key: line }, line))),
     ])),
   ]);
 }
@@ -198,9 +197,9 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
       tip: "What it noted last, when it began and its name in Claude.", onPress: props.onToggle }) } : {}),
     children: !open ? null : h("div", { className: "ch-more" }, [
       h(Notes, { handoff: session.handoff }),
-      note("p", "Since when AFClaude is in it, and when it last did something.", {}, `Began ${formatAge(session.startedAt, clock.now)} ago (${
+      h("p", null, `Began ${formatAge(session.startedAt, clock.now)} ago (${
         formatFull(session.startedAt, clock.timeZone)}), last active ${formatAge(session.lastAt, clock.now)} ago.`),
-      note("p", "How Claude lists it.", { className: "ch-folder" }, url === null ? `Find it in Claude by this name: ${session.claudeName}`
+      h("p", { className: "ch-folder" }, url === null ? `Find it in Claude by this name: ${session.claudeName}`
         : session.claudeName),
       done ? external : null,
     ]),
@@ -287,27 +286,25 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
   return h("div", { className: "chats", ref: root }, [
     h(PageHead, {
       title: "Chats",
-      tip: owner ? say`Your ${kw("stalled", "stalled chats")} to decide on, and the chats AFClaude is in.`
-        : "The chats AFClaude is in for your projects.",
+      ...(owner ? { tip: say`Your ${kw("stalled", "stalled chats")} to decide on, and the chats AFClaude is in.` } : {}),
       ...(waiting.length > 1 ? { action: { label: "Continue all",
         tip: "Continues every chat that waits for your answer.",
         onPress: () => actions.decide(waiting, "continue") } } : {}),
     }),
     data.problem === null || !owner ? null : h("div", { className: "ch-problem", role: "alert" }, [
-      note("span", "Your change is not in force.", {}, data.problem),
+      h("span", null, data.problem),
       h(Tooltip, { control: true, text: "Puts this notice away.",
         children: h("button", { type: "button", className: "button button--quiet", onClick: actions.dismiss },
           "Dismiss") }),
     ]),
     listed.length === 0 && open.length === 0
-      ? note("p", "A chat shows here when it stops at a limit, or while AFClaude is in it.", { className: "ch-empty" },
-        "Nothing stopped, nothing running.") : null,
+      ? h("p", { className: "ch-empty" }, "Nothing stopped, nothing running.") : null,
     listed.length === 0 ? null : h(Blocks, { kind: "column", choice: true, className: "ch-stops" },
       listed.map((chat) => h(Stop, { key: chat.id, chat, upper: upper.has(chat.id), open: opened === chat.id,
         other: among(listed.map((item) => item.id), chat.id), rules: data.rules, paused: data.paused, clock, actions,
         onToggle: () => toggle(chat.id) }))),
     open.length === 0 ? null : h("section", null, [
-      note("h2", "The chats that are still there. Press one to open it in Claude.", { className: "ch-h" }, "Running"),
+      h("h2", { className: "ch-h" }, "Running"),
       chats(open),
     ]),
     done.length === 0 ? null : h(Fold, { title: "Finished", count: done.length,
@@ -328,7 +325,7 @@ function Page(props: { readonly data: Loaded; readonly actions: ChatsActions; re
               onPress: () => actions.removeRule(rule.id) }) });
         }),
         data.removed === null ? null : h("div", { key: "undo", className: "ch-undo", role: "status" }, [
-          note("span", "You just removed it.", {}, "Rule removed."),
+          h("span", null, "Rule removed."),
           h(Tooltip, { control: true, text: "Puts the rule back.", children: h("button", { type: "button",
             className: "button button--quiet", onClick: actions.restoreRule }, "Undo") }),
         ]),
@@ -343,11 +340,10 @@ export function ChatsPage(props: { readonly data: ChatsData; readonly actions: C
   const { data } = props;
   if (data.load === "ok") return h(Page, { ...props, data });
   return h("div", { className: "chats" }, [
-    h(PageHead, { title: "Chats", tip: "The chats AFClaude is in." }),
-    data.load === "loading" ? note("p", "The list of chats is on its way.", { className: "ch-empty", role: "status" }, "Loading…")
+    h(PageHead, { title: "Chats" }),
+    data.load === "loading" ? h("p", { className: "ch-empty", role: "status" }, "Loading…")
       : h("div", { className: "ch-problem", role: "alert" }, [
-        note("span", "So that no old list passes for how things are now, nothing is shown.", {},
-          "The chats could not be loaded. Is the server up?"),
+        h("span", null, "The chats could not be loaded. Is the server up?"),
         h(Tooltip, { control: true, text: "Asks the server once more.",
           children: h("button", { type: "button", className: "button button--quiet", onClick: props.actions.reload },
             "Try again") }),

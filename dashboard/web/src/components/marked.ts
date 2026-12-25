@@ -1,14 +1,13 @@
-// The look of a marked (highlighted) project (D-503): its colour area leaks. An uneven paint edge, a run or
-// two, a splat at a corner, a few drops outside. It stands still; only the change between plain and marked
+// The look of a marked (highlighted) project (D-503): its colour area leaks. Straight edges with a swell here
+// and there, a few runs from the lower one, a splat at a corner, round drops beside it. It stands still; only the change between plain and marked
 // moves (styles.css "marked": vivid grows it out of the edges, minimal fades, off jumps).
 //
 // Use: give any element that has a project's colour (`themed()`) the class MARKED_HOST and put
-// `h(Splatter, { on, seed })` in it as a child. Keep it there while the thing can be marked and switch `on`,
+// `h(Splatter, { on, seed: name })` in it as a child (`small` for a chip). Keep it there while the thing can be marked and switch `on`,
 // so that the change can move. It is drawn behind the element's content and outside its box: no text is
 // covered and no layout moves. The element must not clip (no overflow: hidden) and is best filled solid.
 import { h } from "preact";
 import { useId } from "preact/hooks";
-import { splatShapes } from "../motion.ts";
 
 export const MARKED_HOST = "marked-host";
 
@@ -26,50 +25,88 @@ export function seeded(seed: string): () => number {
   };
 }
 
-/** Half the thickness of an edge strip, and how long its pattern is before it repeats. */
-const BAND = 6;
-const PERIOD = 137;
-
-/** Bumps along an edge: circles centred on it, so that half of each stands out. */
-export function bumps(random: () => number): readonly (readonly [number, number])[] {
-  const found: [number, number][] = [];
-  for (let at = 5; at < PERIOD - 5;) {
-    const r = 1.2 + random() ** 2 * (BAND - 1.4);
-    found.push([Math.round(Math.min(at, PERIOD - r)), Math.round(r * 10) / 10]);
-    at += r + 3 + random() * 9;
-  }
-  return found;
+/** A run of paint `long` deep and `wide`: it widens where it leaves the edge and ends in a heavy round bead. */
+function run(long: number, wide: number): readonly [string, number] {
+  const bead = wide / 2 + 1.6;
+  const [left, right] = [14 - wide / 2, 14 + wide / 2];
+  const stop = long - bead;
+  return [`M${left - 7} 0Q${left} 1 ${left} 8C${left} ${stop * 0.6} ${left + 0.8} ${stop * 0.8} ${14 - bead} ${stop}`
+    + `A${bead} ${bead} 0 1 0 ${14 + bead} ${stop}C${right - 0.8} ${stop * 0.8} ${right} ${stop * 0.6} ${right} 8`
+    + `Q${right} 1 ${right + 7} 0Z`, bead];
 }
 
-export function Splatter(props: { readonly on: boolean; readonly seed: string; readonly edges?: readonly Edge[] }) {
-  const id = useId();
+/** A low, long swell of an edge: flat where it joins it, fatter to one side. `upright` for a side's edge,
+ * with its joint on the right. */
+function swell(random: () => number, upright: boolean): string {
+  const peak = 30 + Math.round(random() * 40);
+  const at = (along: number, up: number): string => upright ? `${up} ${along}` : `${along} ${up}`;
+  return `M${at(0, 10)}C${at(peak * 0.4, 10)} ${at(peak * 0.5, 0)} ${at(peak, 0)}`
+    + `C${at(peak + (100 - peak) * 0.55, 0)} ${at(peak + (100 - peak) * 0.5, 10)} ${at(100, 10)}Z`;
+}
+
+export interface SplatterProps {
+  readonly on: boolean;
+  /** The thing's name: its own shape, the same every time. */
+  readonly seed: string;
+  readonly edges?: readonly Edge[];
+  /** A chip: one run and a drop or two. */
+  readonly small?: boolean;
+  /** It has just been marked and was not here before: grow in all the same. */
+  readonly fresh?: boolean;
+}
+
+export function Splatter(props: SplatterProps) {
   const edges = props.edges ?? EVERY;
+  const small = props.small === true;
   const random = seeded(props.seed);
   const between = (low: number, high: number): number => Math.round(low + random() * (high - low));
-  const strips = edges.map((edge) => {
+  const px = (value: number): string => `${value}px`;
+
+  // the edges stay mostly straight: a swell here and there
+  const swells = edges.filter((edge) => !small && (edge === "bottom" || random() < 0.7)).map((edge) => {
     const flat = edge === "top" || edge === "bottom";
-    const pattern = `${id}-${edge}`;
-    return h("svg", { key: edge, className: `mk-edge mk-edge--${edge}`, focusable: "false" }, [
-      h("pattern", { id: pattern, patternUnits: "userSpaceOnUse", x: flat ? between(0, PERIOD) : 0,
-        y: flat ? 0 : between(0, PERIOD), width: flat ? PERIOD : 2 * BAND, height: flat ? 2 * BAND : PERIOD },
-      bumps(random).map(([at, r]) => h("circle", { cx: flat ? at : BAND, cy: flat ? BAND : at, r }))),
-      h("rect", { width: "100%", height: "100%", fill: `url(#${pattern})` }),
-    ]);
+    const length = between(22, flat ? 40 : 60);
+    const at = between(6, 94 - length);
+    const deep = between(3, flat ? 6 : 5);
+    return h("svg", { key: `swell-${edge}`, className: `mk-swell mk-swell--${edge}`,
+      viewBox: flat ? "0 0 100 10" : "0 0 10 100", preserveAspectRatio: "none", focusable: "false",
+      style: flat ? { left: `${at}%`, width: `${length}%`, height: px(deep) }
+        : { top: `${at}%`, height: `${length}%`, width: px(deep) } },
+    h("path", { d: swell(random, !flat) }));
   });
-  const splat = splatShapes(random);
-  const corner = edges.includes("top")
-    ? h("svg", { className: "mk-splat", viewBox: "-70 -70 140 140", focusable: "false" },
-      [h("path", { d: splat.pool }), ...splat.fingers.map((d, at) => h("path", { key: at, d }))])
-    : null;
-  const runs = edges.includes("bottom") ? [between(12, 34), between(62, 84)].map((left, at) => h("span", {
-    key: `run${at}`, className: "mk-run", style: { left: `${left}%`, "--mk-long": `${between(8, 16) - at * 3}px` },
-  })) : [];
-  const drops = [
-    edges.includes("top") ? { left: `${between(48, 74)}%`, top: `${-between(9, 11)}px`, size: between(4, 6) } : null,
-    edges.includes("left") ? { left: `${-between(9, 11)}px`, top: `${between(48, 76)}%`, size: between(4, 5) } : null,
-    edges.includes("right") ? { right: `${-between(9, 12)}px`, top: `${between(40, 70)}%`, size: between(4, 6) } : null,
-  ].filter((drop) => drop !== null).map(({ size, ...at }, index) => h("span", { key: `drop${index}`,
-    className: "mk-drop", style: { ...at, width: `${size}px`, height: `${size}px` } }));
-  return h("span", { className: "mk", "data-on": props.on ? "true" : "false", "aria-hidden": "true" },
-    [...strips, corner, ...runs, ...drops]);
+
+  // runs of clearly different lengths, apart from each other; which lane has the long one differs
+  const lanes = small ? [between(18, 70)] : [between(10, 22), between(40, 56), between(72, 86)];
+  const from = between(0, lanes.length - 1);
+  const longs = small ? [between(12, 15)] : [between(20, 25), between(9, 12), between(14, 17)];
+  const runs = edges.includes("bottom") ? longs.slice(0, small ? 1 : between(2, 3)).map((long, index) => {
+    const left = lanes[(from + index) % lanes.length]!;
+    const [d] = run(long, index === 0 ? between(6, 7) : between(4, 5));
+    return h("svg", { key: `run${index}`, className: "mk-run", width: "28", height: long, focusable: "false",
+      style: { left: `calc(${left}% - 14px)` } }, h("path", { d }));
+  }) : [];
+
+  // one splat at a top corner, with a few round drops of different sizes beside it
+  const side = random() < 0.5 ? "left" : "right";
+  const way = side === "left" ? 1 : -1;
+  const splat = edges.includes("top") && !small
+    ? h("svg", { className: `mk-splat mk-splat--${side}`, width: "44", height: "34", viewBox: "-22 -17 44 34",
+      focusable: "false" }, [
+      h("circle", { cx: 0, cy: 0, r: between(9, 11) }),
+      h("ellipse", { cx: way * between(9, 12), cy: -between(1, 3), rx: between(7, 9), ry: between(5, 6) }),
+      h("circle", { cx: -way * between(3, 5), cy: between(7, 9), r: between(5, 7) }),
+    ]) : null;
+  const sizes = small ? [between(6, 7), between(3, 4)] : [between(9, 10), between(5, 6), 3];
+  const places = small
+    ? [{ [side]: px(-between(7, 9)), top: px(-between(5, 7)) },
+      { [side]: px(between(6, 14)), top: px(-between(7, 9)) }]
+    : [{ [side]: px(between(32, 40)), top: px(-between(11, 13)) },
+      { [side]: px(-between(10, 12)), top: px(between(24, 30)) },
+      { [side]: px(between(54, 66)), top: px(-between(7, 9)) }];
+  const drops = edges.includes("top") ? places.slice(0, between(small ? 1 : 3, places.length)).map((at, index) =>
+    h("span", { key: `drop${index}`, className: "mk-drop",
+      style: { ...at, width: px(sizes[index]!), height: px(sizes[index]!) } })) : [];
+
+  return h("span", { className: `mk${props.fresh === true ? " mk--fresh" : ""}`,
+    "data-on": props.on ? "true" : "false", "aria-hidden": "true" }, [...swells, splat, ...runs, ...drops]);
 }

@@ -20,7 +20,7 @@ export function KindNote() {
 export function SyncedWarning(props: { readonly warning: string; readonly keep: string; readonly drop: string;
   readonly busy?: boolean | undefined; readonly onKeep: () => void; readonly onDrop: () => void }) {
   return h(Dialog, { title: "This passkey can be copied", onClose: props.onDrop, children: [
-    note("p", "Read this before you choose below: it says how safe this key is.", {}, props.warning),
+    h("p", {}, props.warning),
     h("div", { className: "actions" }, [
       h(Button, { text: props.keep, tip: say`Keeps this ${kw("passkey", "passkey")}, knowing what it means.`, quiet: false, busy: props.busy, onClick: props.onKeep }),
       h(Button, { text: props.drop, tip: say`Does not use this ${kw("passkey", "passkey")}; nothing is kept.`, busy: props.busy, onClick: props.onDrop }),

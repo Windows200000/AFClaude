@@ -57,7 +57,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   settings: "Settings",
   general: "General",
   window: "Hours",
-  colours: "Colours",
+  colors: "Colours",
   people: "People",
   account: "Account",
   prompts: "Prompts",
@@ -76,7 +76,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   settings: "Makes it yours: every setting of the install, and who may get in.",
   general: "The many settings of how AFClaude works, for the whole install and each project.",
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
-  colours: "So each project is known at a glance: the colours of projects and states.",
+  colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
   account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
   prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
@@ -91,11 +91,11 @@ const MAIN_PAGES = ["inbox", "queue", "priority", "chats", "decisions", "setting
 
 /** The pages behind the Settings board, in the order of their line on a wide screen. */
 export const SETTINGS_PAGES: readonly KnownView[] = [
-  "general", "window", "colours", "people", "account", "prompts", "host", "audit",
+  "general", "window", "colors", "people", "account", "prompts", "host", "audit",
 ];
 
 /** The board's tiles: what one looks at most first (D-075). */
-const TILES: readonly TileName[] = ["window", "colours", "host", "people", "account", "audit", "prompts", "general"];
+const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "audit", "prompts", "general"];
 
 /** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
  * A manager also needs General, to let people into a project (D-192). The other pages show each reader their
@@ -272,7 +272,7 @@ function pageOf(view: ViewName, role: Role | null, views: Views): ComponentChild
   switch (view) {
     case "general": return views.settings;
     case "window": return views.hours;
-    case "colours": return views.colours;
+    case "colors": return views.colors;
     case "people": return views.people;
     case "account": return views.account;
     case "prompts": return views.prompts;
@@ -298,13 +298,13 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
   if (view === "not_found" || !allowed) {
     const unknown = !allowed && nav.role === null;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
-      unknown ? empty("The page is fetching its data and shows nothing until that is here.", "Not loaded yet.")
-        : empty("There is nothing at this address. Use the menu to get to a page.", "No such page."));
+      unknown ? empty("", "Not loaded yet.")
+        : empty("", "No such page."));
   }
   const placeholder = () => empty(NOT_READY, "This page isn't ready yet.");
   if (view === "inbox") {
     return views.home === undefined ? h("main", { className: "view", "data-view": view }, [
-      h(PageHead, { title: VIEW_LABELS.inbox, tip: VIEW_TIPS.inbox, fallback: true }), placeholder()])
+      h(PageHead, { title: VIEW_LABELS.inbox, fallback: true }), placeholder()])
       : h("main", { className: "view view--home", "data-view": view }, views.home);
   }
   // Projects and Priority draw their own headings
@@ -318,7 +318,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
     const tiles = TILES.filter((name) => mayOpen(nav.role, name)).map((name) => ({ name, label: VIEW_LABELS[name],
       tip: VIEW_TIPS[name], link: nav.link(name) }));
     return h("main", { className: "view", "data-view": view },
-      h(SettingsBoard, { pages: tiles, data: views.board ?? {}, tip: VIEW_TIPS.settings }));
+      h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
   }
   // every other view shows what it was given, under a plain heading until it draws its own (PageHead);
   // without it, a placeholder until 6c and phase 7 build it
@@ -327,7 +327,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
   return h("main", { className: under ? "view view--setting" : "view", "data-view": view }, [
     under ? h(SettingsNav, { nav }) : null,
     h(SettingsBack.Provider, { value: under ? nav.link("settings") : null, children: [
-      h(PageHead, { title: VIEW_LABELS[known], tip: VIEW_TIPS[known], fallback: true }),
+      h(PageHead, { title: VIEW_LABELS[known], fallback: true }),
       pageOf(view, nav.role, views) ?? placeholder(),
     ] }),
   ]);
@@ -346,7 +346,7 @@ export interface ShellProps {
   /** Settings, General. */
   readonly settings?: ComponentChildren;
   /** Settings, Colours. */
-  readonly colours?: ComponentChildren;
+  readonly colors?: ComponentChildren;
   /** What the tiles of the Settings board show. */
   readonly board?: BoardData;
   /** Chats in one; without it the stopped and the running ones below each other. */

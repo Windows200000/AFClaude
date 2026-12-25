@@ -13,7 +13,7 @@ export type ViewName =
   | "prompts"     // F8
   | "settings"    // F10, the board of its pages
   | "general"     // F10, the settings themselves
-  | "colours"     // F10, the colours of projects and states
+  | "colors"      // Settings, Colours (D-511)
   | "account"     // F11
   | "people"      // F10, who may get in and do what
   | "audit"       // F12
@@ -39,7 +39,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "prompts", path: "/prompts" },
   { name: "settings", path: "/settings" },
   { name: "general", path: "/settings/general" },
-  { name: "colours", path: "/settings/colours" },
+  { name: "colors", path: "/settings/colours" },
   { name: "account", path: "/account" },
   { name: "people", path: "/people" },
   { name: "audit", path: "/audit" },
@@ -53,7 +53,7 @@ const BY_NAME: ReadonlyMap<KnownView, string> = new Map(ROUTES.map((route) => [r
 
 /** The addresses of pages that became part of another one (16_pages.md): old links and bookmarks lead on. */
 export const MOVED: Readonly<Record<string, string>> = {
-  "/stalled": "/chats", "/driven": "/chats", "/status": "/host", "/docs": "/",
+  "/stalled": "/chats", "/driven": "/chats", "/status": "/host", "/docs": "/", "/colours": "/settings/colours",
 };
 
 /** A project's own page hangs under the projects' address: "/queue/<id>". */

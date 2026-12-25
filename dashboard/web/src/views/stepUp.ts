@@ -22,7 +22,7 @@ export interface StepUpActions {
   readonly cancel: () => void;
 }
 
-const WHAT_NOW = "Where the check stands and what to do. Nothing changes until it has worked.";
+const WHAT_NOW = "Nothing changes until the check has worked.";
 
 function pairName(pair: FactorPair): string {
   if (pair.kind === null) return "password and passkey";

@@ -110,7 +110,7 @@ function Warnings(props: { readonly found: Check }) {
 function Problem(props: { readonly data: Loaded; readonly prompt: Prompt }) {
   const { data, prompt } = props;
   return data.problem?.key !== prompt.key ? null : h("div", { className: "pr-failed", role: "alert" },
-    note("span", "Why your change is not in force, and what to do.", {}, data.problem.text));
+    h("span", {}, data.problem.text));
 }
 
 function Editor(props: { readonly prompt: Prompt; readonly data: Loaded; readonly actions: PromptsActions;
@@ -158,7 +158,7 @@ function Reset(props: { readonly prompt: Prompt; readonly label: string; readonl
   const [asked, setAsked] = useState(false);
   if (!asked) return h(Press, { label: props.label, tip: props.tip, onClick: () => setAsked(true) });
   return h("div", { className: "pr-confirm", role: "group", "aria-label": "Confirm going back" }, [
-    note("p", "What happens to your text.", { className: "pr-warn" },
+    h("p", { className: "pr-warn" },
       "Your text is dropped and Claude gets the default again. You can undo it."),
     h("div", { className: "actions" }, [
       h(Press, { label: "Yes, use the default", className: "button", tip: "Drops your text. Undo brings it back.",
@@ -178,7 +178,7 @@ function Newer(props: { readonly prompt: Prompt; readonly data: Loaded; readonly
       "The default has changed since your edit")),
     note("p", "Nothing is taken over by itself.", { className: "pr-muted" },
       "Claude still gets your text. This is the new default:"),
-    note("div", "The default as it is now.", { className: "pr-text pr-text--default" },
+    h("div", { className: "pr-text pr-text--default" },
       h(Template, { body: prompt.text, prompt, variables: data.variables })),
     h("div", { className: "actions" }, [
       h(Press, { label: "Keep my text", className: "button", tip: "Your text stays, and this note goes away.",
@@ -222,7 +222,7 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
       } }),
     h("header", null, [
       h("h2", null, note("span", marked(moment.tip), {}, prompt.name)),
-      note("p", "What this text is for.", { className: "pr-muted" }, prompt.what),
+      h("p", { className: "pr-muted" }, prompt.what),
       override === null ? note("p", "You have not changed it, so it follows AFClaude's updates.",
         { className: "pr-muted" }, "As AFClaude comes with it")
         : note("p", `You changed it on ${formatFull(override.updatedAt, "UTC")}.`, { className: "pr-mark" },
@@ -236,7 +236,7 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
     ])),
     override?.defaultChanged === true && draft === null ? h(Newer, { prompt, data, actions }) : null,
     h("section", null, [
-      h("h3", null, note("span", "What Claude is sent, before anything is filled in.", {}, "The text")),
+      h("h3", null, h("span", {}, "The text")),
       draft === null ? h(Fragment, null, [
         note("div", "The text as it stands. The marked words are filled in when it is sent.", { className: "pr-text" },
           h(Template, { body: sent(prompt), prompt, variables: data.variables })),
@@ -258,9 +258,9 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
       h(Diff, { before: prompt.text, after: override.body }),
     ]),
     h("section", null, [
-      h("h3", null, note("span", "Which of Claude's chats are given this text.", {}, "Who gets it")),
+      h("h3", null, h("span", {}, "Who gets it")),
       h("ul", { className: "pr-uses" }, prompt.usedBy.map((use) => h("li", { key: use },
-        note("span", "A kind of chat that is sent this text.", {}, use)))),
+        h("span", {}, use)))),
     ]),
     draft !== null ? null : h(AsSent, { prompt, data }),
   ]);
@@ -303,7 +303,7 @@ export function PromptsPage(props: { readonly data: PromptsData; readonly action
   const [search, setSearch] = useState("");
   if (data.load === "loading") {
     return h("div", { className: "prompts" },
-      note("p", "The texts are on their way.", { className: "pr-muted", role: "status" }, "Loading…"));
+      h("p", { className: "pr-muted", role: "status" }, "Loading…"));
   }
   if (data.load === "failed") {
     return h("div", { className: "prompts" }, h("div", { className: "pr-failed", role: "alert" }, [

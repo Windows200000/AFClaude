@@ -142,7 +142,7 @@ function Row(props: { readonly day: Day; readonly hours: DayHours | null; readon
     h("div", { className: "hr-head" }, [
       h(Choice, { on: props.reached, label: shortDay(day), className: "hr-day",
         name: `${DAY_NAMES[day]}, ${hours === null ? "off" : span(hours)}${props.selected ? ", chosen" : ""}`,
-        tip: `Chooses ${DAY_NAMES[day]} to change below. Filled days change along with it.`,
+        tip: `Shows ${DAY_NAMES[day]} below to change it. Filled days change along with it.`,
         onPress: props.onSelect }),
       note("span", hours === null ? `On ${DAY_NAMES[day]} AFClaude does not start by itself.`
         : `From ${DAY_NAMES[day]} ${clock(hours.start)} for ${hoursOf(hours.n)}, until ${clock(endOf(hours))}${
@@ -241,7 +241,7 @@ function Editor(props: { readonly data: HoursData; readonly day: Day; readonly s
   };
   return h("section", { className: "hr-editor", "aria-label": `Hours on ${DAY_NAMES[day]}` }, [
     h("div", { className: "hr-title" }, [
-      h("h2", null, note("span", "The day chosen in the week above.", {}, DAY_NAMES[day])),
+      h("h2", null, h("span", {}, DAY_NAMES[day])),
       props.status,
     ]),
     h("div", { className: "chips", role: "group", "aria-label": "Which days change" }, [
@@ -337,7 +337,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
   const problem = refused ?? data.problem;
   const status = problem !== null
     ? h("div", { className: "hr-problem", role: "alert" }, [
-      note("span", "Why your change is not in force, and what to do.", {}, problem),
+      h("span", {}, problem),
       h(Button, { label: "Dismiss", link: true, tip: "Puts this notice away.", onClick: () => {
         setRefused(null);
         actions.dismiss();

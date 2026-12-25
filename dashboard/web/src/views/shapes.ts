@@ -166,7 +166,7 @@ export interface HeadAction {
 
 /** A page's heading, its New button beside it (D-507). Draw it on any page: it replaces the shell's plain one.
  * `fallback` is the shell's own. */
-export function PageHead(props: { readonly title: string; readonly tip: Text; readonly action?: HeadAction;
+export function PageHead(props: { readonly title: string; readonly tip?: Text; readonly action?: HeadAction;
   readonly fallback?: boolean; readonly children?: ComponentChildren }) {
   const back = useContext(SettingsBack);
   const { action } = props;
@@ -175,7 +175,8 @@ export function PageHead(props: { readonly title: string; readonly tip: Text; re
     .join(" ") }, [
     back === null ? null : h(Tooltip, { text: "Back to all the settings.", control: true, className: "page-back",
       children: h("a", { href: back.href, onClick: back.onClick }, "‹ Settings") }),
-    h("h1", null, h(Tooltip, { text: props.tip, children: props.title })),
+    // a plain heading says itself (D-514): a tooltip only where there is something to tell
+    h("h1", null, props.tip === undefined ? props.title : h(Tooltip, { text: props.tip, children: props.title })),
     action === undefined ? null : h(Tooltip, { text: action.tip, control: true, children: action.link === undefined
       ? h("button", { type: "button", className: "head-button", onClick: action.onPress }, action.label)
       : h("a", { className: "head-button", href: action.link.href, onClick: action.link.onClick,
