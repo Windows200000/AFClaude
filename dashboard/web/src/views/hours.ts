@@ -158,7 +158,8 @@ function Row(props: { readonly day: Day; readonly hours: DayHours | null; readon
       hours === null ? null : h("div", { className: "hr-block",
         style: { "--at": percent(hours.start), "--len": percent(hours.n * SESSION_MINUTES) } }, [
         h(Tooltip, {
-          text: say`When AFClaude may work on ${DAY_NAMES[day]}: each piece is one ${kw("session", "session")}. Drag to move, or use the arrow keys: left and right move it, up and down add or take a piece.`,
+          // no marked word here: such a bubble can be pointed into, and then takes a press meant for the block
+          text: `When AFClaude may work on ${DAY_NAMES[day]}: each piece is 5 hours, one full limit of Claude's. Drag to move, or use the arrow keys: left and right move it, up and down add or take a piece.`,
           control: true,
           className: "hr-grab",
           children: h("button", {
@@ -225,25 +226,33 @@ function Unadvised(props: { readonly data: HoursData; readonly days: readonly Da
 }
 
 function Editor(props: { readonly data: HoursData; readonly day: Day; readonly scope: Scope;
-  readonly onScope: (scope: Scope) => void; readonly apply: (hours: DayHours | null) => void }) {
+  readonly onScope: (scope: Scope) => void; readonly apply: (hours: DayHours | null) => void;
+  /** What became of the last change, and its way back: beside the day's name, so nothing moves. */
+  readonly status: ComponentChildren }) {
   const { data, day, apply } = props;
   const hours = data.week[day];
   const same = daysFor(data.week, day, "same");
-  const days = daysFor(data.week, day, props.scope);
+  // "alike" without a day alike is this day alone, and shows as that
+  const scope: Scope = props.scope === "same" && same.length === 1 ? "day"
+    : props.scope === "same" && same.length === 7 ? "week" : props.scope;
+  const days = daysFor(data.week, day, scope);
   const step = (by: number): void => {
     if (hours === null) return;
     apply({ ...hours, start: Math.min(24 * 60 - STEP, Math.max(0, hours.start + by)) });
   };
   return h("section", { className: "hr-editor", "aria-label": `Hours on ${DAY_NAMES[day]}` }, [
-    h("h2", null, note("span", "The day chosen in the week above.", {}, DAY_NAMES[day])),
+    h("div", { className: "hr-title" }, [
+      h("h2", null, note("span", "The day chosen in the week above.", {}, DAY_NAMES[day])),
+      props.status,
+    ]),
     h("div", { className: "chips", role: "group", "aria-label": "Which days change" }, [
-      h(Choice, { key: "day", on: props.scope === "day", label: `Only ${shortDay(day)}`,
+      h(Choice, { key: "day", on: scope === "day", label: `Only ${shortDay(day)}`,
         tip: `Changes ${DAY_NAMES[day]} alone. It then has hours of its own.`, onPress: () => props.onScope("day") }),
-      same.length > 1 && same.length < 7 ? h(Choice, { key: "same", on: props.scope === "same",
+      same.length > 1 && same.length < 7 ? h(Choice, { key: "same", on: scope === "same",
         label: `${same.map(shortDay).join(", ")} alike`,
         tip: "Changes all the days that have these same hours, together.", onPress: () => props.onScope("same") })
         : null,
-      h(Choice, { key: "week", on: props.scope === "week" || (props.scope === "same" && same.length === 7),
+      h(Choice, { key: "week", on: scope === "week",
         label: "Every day", tip: "Gives all seven days the same hours.", onPress: () => props.onScope("week") }),
     ]),
     h("div", { className: "chips", role: "group", "aria-label": "Length" }, [
@@ -326,21 +335,20 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
   const shown = (other: Day): DayHours | null => drag !== null && drag.moved
     && daysFor(data.week, drag.day, scope).includes(other) ? drag.to : data.week[other];
   const problem = refused ?? data.problem;
+  const status = problem !== null
+    ? h("div", { className: "hr-problem", role: "alert" }, [
+      note("span", "Why your change is not in force, and what to do.", {}, problem),
+      h(Button, { label: "Dismiss", link: true, tip: "Puts this notice away.", onClick: () => {
+        setRefused(null);
+        actions.dismiss();
+      } }),
+    ])
+    : data.done === null ? null : h("div", { className: "hr-done", role: "status" }, [
+      note("span", say`What you just saved, in force now: ${data.done}`, {}, "Saved."),
+      h(Button, { label: "Undo", link: true, tip: "Takes it back: the hours are as before.", onClick: actions.undo }),
+    ]);
   return h("div", { className: "hours" }, [
     h(Next, { data }),
-    h("div", { className: "hr-status" }, problem !== null
-      ? h("div", { className: "hr-problem", role: "alert" }, [
-        note("span", "Why your change is not in force, and what to do.", {}, problem),
-        h(Button, { label: "Dismiss", link: true, tip: "Puts this notice away.", onClick: () => {
-          setRefused(null);
-          actions.dismiss();
-        } }),
-      ])
-      : data.done !== null ? h("div", { className: "hr-done", role: "status" }, [
-        note("span", "What you just saved. It is in force now.", {}, `Saved. ${data.done}`),
-        h(Button, { label: "Undo", link: true, tip: "Takes it back: the hours are as before.",
-          onClick: actions.undo }),
-      ]) : null),
     h("div", { className: "hr-week" }, [
       h("div", { className: "hr-axis", "aria-hidden": "true" }, TICKS.map((hour) => h("span", {
         key: hour, style: { "--at": percent(hour * 60) } }, String(hour % 24)))),
@@ -358,7 +366,7 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
             "you usually use Claude"],
         ]),
     ]),
-    h(Editor, { data, day, scope, onScope: setScope, apply: (hours) => applyTo(day, hours) }),
+    h(Editor, { data, day, scope, onScope: setScope, apply: (hours) => applyTo(day, hours), status }),
     note("p", say`So nothing is left unused: what is left of your ${kw("week", "week")} is lost at its ${kw("reset", "reset")}.`, { className: "hr-exception" },
       "One exception: in the last hours before your week resets, AFClaude also works outside these hours."),
     h("section", { className: "hr-zone" }, [
