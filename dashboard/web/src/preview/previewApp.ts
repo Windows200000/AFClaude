@@ -23,7 +23,7 @@ import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
 import { PRIORITY_STATES, PriorityDemo, type PriorityState } from "./priorityDemo.ts";
 import { useProjectsPreview } from "./projectPreview.ts";
-import { EMPTY_ID, isProjectsState, PROJECT_STATES } from "./projectSamples.ts";
+import { EMPTY_ID, isProjectsState, PROJECT_STATES, projectSample } from "./projectSamples.ts";
 import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
 import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
@@ -274,7 +274,8 @@ export function PreviewApp(props: PreviewAppProps) {
   }));
   const projects = useProjectsPreview();
   // what is highlighted on the Priority page: the one place every page of the preview reads it from (D-537)
-  const [marks, setMarks] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const [marks, setMarks] = useState<ReadonlySet<string>>(() => new Set(
+    projectSample("typical").projects.filter((project) => project.highlighted === true).map((project) => project.id)));
   const [scenario, setScenario] = useState<Scenario>(props.scenario ?? "typical");
   const [data, setData] = useState<HomeData>(() => sample(props.scenario ?? "typical"));
   const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
@@ -465,7 +466,8 @@ export function PreviewApp(props: PreviewAppProps) {
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {
         key: projects.state,
-        data: { ...projects.data, projects: projectsSeen(colors, projects.data.projects) as typeof projects.data.projects },
+        data: { ...projects.data, projects: (projectsSeen(colors, projects.data.projects) as typeof projects.data.projects)
+          .map((project) => ({ ...project, highlighted: marks.has(project.id) })) },
         open: openProject,
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`),
         page: (name) => linkTo(href(name)),

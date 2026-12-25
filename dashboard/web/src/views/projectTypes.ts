@@ -14,6 +14,34 @@ export interface Run {
   readonly text: string;
 }
 
+export interface Done {
+  readonly id: string;
+  readonly at: string;
+  readonly text: string;
+}
+
+export type GoalState = "done" | "doing" | "open";
+
+export interface Goal {
+  readonly id: string;
+  readonly text: string;
+  readonly state: GoalState;
+}
+
+export type Passage = { readonly heading: string } | { readonly text: string } | { readonly list: readonly string[] };
+
+export interface Report {
+  readonly id: string;
+  readonly title: string;
+  readonly at: string;
+  readonly blocks: readonly Passage[];
+}
+
+export interface Suggestion {
+  readonly id: string;
+  readonly text: string;
+}
+
 /** A project whose work repeats a fixed flow (D-485, D-486). */
 export interface Background {
   readonly steps: readonly string[];
@@ -35,8 +63,16 @@ export interface ProjectInfo extends Project {
   readonly phases: readonly Phase[];
   /** Null: an ordinary project, worked through phase by phase. */
   readonly background: Background | null;
+  /** Marked on the Priority page: it goes before everything else (D-503). */
+  readonly highlighted?: boolean;
   readonly decisions: number;
-  readonly notes: number;
+  /** What was done, newest first. */
+  readonly lately: readonly Done[];
+  readonly goals: readonly Goal[];
+  /** Every document of the project: its reports and whatever else was written down (D-084). */
+  readonly reports: readonly Report[];
+  /** What its agents propose and nobody has answered yet. */
+  readonly suggestions: readonly Suggestion[];
 }
 
 export interface ProjectsData {
@@ -63,6 +99,7 @@ export interface ProjectsActions {
   describe(projectId: string, about: string): void;
   setPaused(projectId: string, paused: boolean): void;
   runNow(projectId: string): void;
+  decideSuggestion(projectId: string, suggestionId: string, take: boolean): void;
   /** Returns the new project's id. */
   create(project: NewProject): string;
 }
@@ -80,12 +117,3 @@ export function progress(phases: readonly Phase[]): { readonly done: number; rea
     total: phases.length };
 }
 
-/** The phase that ends next, of those with an estimate. */
-export function nextFinish(phases: readonly Phase[]): { readonly phase: Phase; readonly etaMs: number } | null {
-  let found: { phase: Phase; etaMs: number } | null = null;
-  for (const phase of phases) {
-    if (phase.state === "done" || phase.etaMs === null) continue;
-    if (found === null || phase.etaMs < found.etaMs) found = { phase, etaMs: phase.etaMs };
-  }
-  return found;
-}
