@@ -60,7 +60,7 @@ function turnsToBurst(wide: number, turns: number, angle = 0, oval = 0.2, second
   return null;
 }
 
-test("shakes of 40, 150 and 380 px at 3 to 6 turns a second burst it after two or three turns", () => {
+test("D-524: shakes of 40, 150 and 380 px at 3 to 6 turns a second burst it after two or three turns", () => {
   for (const wide of [40, 150, 380]) {
     for (const turns of [3, 4, 5, 6]) {
       for (const angle of [0, Math.PI / 2, 0.7]) {
@@ -94,7 +94,7 @@ test("the drop lags, overshoots once and rests; it stretches along its way and k
   assert.equal(shapeOf({ x: 0, y: 0, vx: 0, vy: 0 }, 0, [1, 0], 0, 0.1), "none");
 });
 
-test("finger, magnifier and tooltip: clear of the finger, on the screen, not flipping to and fro", () => {
+test("D-521: finger, magnifier and tooltip: clear of the finger, on the screen, not flipping to and fro", () => {
   const screen = { width: 390, ceiling: 60, floor: 780 };
   const bubble = { width: 240, height: 80 };
   const high = stackAt({ x: 200, y: 600 }, bubble, screen, null);
@@ -173,7 +173,7 @@ function click(controller: TipController, target: unknown, hover = false): boole
   return stopped;
 }
 
-test("a held finger slides from one thing to the next, pops on letting go and presses nothing", (t) => {
+test("D-520 D-552: a held finger slides from one thing to the next, pops on letting go and presses nothing", (t) => {
   const s = setup(t);
   s.make("a", { control: true });
   s.make("b", { content: true });
@@ -189,7 +189,7 @@ test("a held finger slides from one thing to the next, pops on letting go and pr
   assert.equal(click(s.controller, "a"), false, "the next tap presses");
 });
 
-test("letting go always closes it, marked words or not, and a tap opens nothing", (t) => {
+test("D-552: letting go always closes it, marked words or not, and a tap opens nothing", (t) => {
   const s = setup(t);
   s.make("a", { content: true });
   s.make("b");
@@ -232,7 +232,7 @@ test("a finger that moves before the long press scrolls as usual", (t) => {
   assert.deepEqual(s.log, []);
 });
 
-test("shaking pops it, under a finger and under a mouse, and it stays away for a moment", (t) => {
+test("D-552 D-520: shaking pops it, under a finger and under a mouse, and it stays away for a moment", (t) => {
   const s = setup(t);
   s.make("a", { control: true });
   s.make("b", { control: true });
@@ -372,7 +372,7 @@ test("where the browser takes the touch over, it follows the touch's own moves a
 });
 
 for (const end of ["lifted", "given up"] as const) {
-  test(`the hint closes the moment the touch ends: ${end}`, (t) => {
+  test(`D-552: the hint closes the moment the touch ends: ${end}`, (t) => {
     const s = setup(t);
     s.make("a", { content: true });
     s.tapHold("a");

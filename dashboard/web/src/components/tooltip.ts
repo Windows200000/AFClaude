@@ -172,15 +172,16 @@ function standing(page: Document, element: Element, text: Text, bare: boolean): 
 /** The coloured part the one showing came out of, and goes back into. */
 let source: Box | null = null;
 
-/** The bubble goes: it pops, or leaves its drop to the next. */
-function leave(bubble: HTMLElement, why: ClosedBy): void {
+/** The bubble goes: let go of or shaken it pops with its splatter (D-552), making way it leaves its drop to the
+ * next, else it flows back into its element (D-501). */
+export function leave(bubble: HTMLElement, why: ClosedBy): void {
   if (bubble.style?.getPropertyValue === undefined) return;
   const box = bubble.getBoundingClientRect();
   const color = bubble.style.getPropertyValue("--tip");
   // only one that makes way for another is travelled from
   trail = why === "moved" ? { box, color, time: Date.now() } : null;
-  // shaken, it bursts; let go of, it flows back into its element (D-501); making way, its paint goes on
-  if (why === "burst") {
+  const popped = why === "pop" || why === "burst";
+  if (popped) {
     stopPour();
     bubble.setAttribute("data-pop", "true");
     tipPop(box, color, true, glassBox());
@@ -188,6 +189,9 @@ function leave(bubble: HTMLElement, why: ClosedBy): void {
     if (motionLevel() === "vivid" && source !== null) flowBack(bubble, source);
     else stopPour();
   }
+  // Gone at once, not faded: a held one loses its place below and would be seen at the top of the screen for
+  // the length of the fade.
+  if (why !== "plain" || bubble.hasAttribute("data-held")) bubble.setAttribute("data-gone", "true");
   // the next one takes the drop and its glass over
   if (why !== "moved") endDrop();
 }
