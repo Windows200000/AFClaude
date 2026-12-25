@@ -3,9 +3,10 @@
 import { VerboseToggle } from "../components/tooltip.ts";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { formatSize, shortName } from "../components/attach.ts";
+import { formatSize, shortName, type Source } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { note, tip } from "../views/explain.ts";
+import { Field } from "../views/parts.ts";
 import { asks, BROWSERS, browserText, CHOICES, detect, NOT_TRIED, pack, summary, toggled, unpack, VARIANTS,
   type Result, type Saved, type Variant } from "./fileTestModel.ts";
 import { SoundTest } from "./soundTest.ts";
@@ -112,7 +113,7 @@ interface UserAgentData {
 export function FileTest() {
   const nav = typeof navigator === "undefined" ? undefined : navigator as Navigator & UserAgentData;
   const found = detect(nav?.userAgent ?? "", nav?.userAgentData?.brands?.map((item) => item.brand) ?? []);
-  const fresh: Saved = { browser: found.sure, results: {}, recording: NOT_TRIED };
+  const fresh: Saved = { browser: found.sure, results: {}, recording: NOT_TRIED, menu: {} };
   const [start] = useState(load);
   const [saved, setSaved] = useState<Saved>(start.saved ?? fresh);
   const [unsaved, setUnsaved] = useState(start.failed);
@@ -130,7 +131,7 @@ export function FileTest() {
     setCopied("");
     setSaved((now) => ({ ...now, ...part(now) }));
   };
-  const line = summary(browserText(found, browser), results, recording);
+  const line = summary(browserText(found, browser), results, recording, saved.menu);
   const copy = (): void => {
     const failed = (): void => setCopied("Copying failed: select the line by hand.");
     if (navigator.clipboard === undefined) failed();
@@ -153,6 +154,16 @@ export function FileTest() {
       browserText(found, browser)),
     !unsaved ? null : note("p", tip("This browser does not let the page store.", ""), { role: "status" },
       "Entries are lost on reload."),
+    h("section", { className: "filetest-item" }, [
+      note("h2", tip("The message box as it is now.", "Tap the paperclip and try the entries you want."), {},
+        "The new menu itself"),
+      h(Field, { key: round, placeholder: "Try the paperclip", button: "Send", onSend: () => {},
+        onOutcome: (of: Source, outcome: string) => change((now) => ({ menu: { ...now.menu, [of.label]: outcome } })) }),
+      saved.menu === undefined || Object.keys(saved.menu).length === 0 ? null : note("ul", tip("What came of each entry.", "It is part of the line below."),
+        {}, Object.entries(saved.menu).map(([entry, outcome]) => h("li", { key: entry }, `${entry}: ${outcome}`))),
+    ]),
+    note("h2", tip("Single ways, to compare with the first round.", "Note below each what you saw."), {},
+      "Single ways"),
     ...VARIANTS.map((variant) => h(Item, {
       key: `${round} ${variant.n}`,
       variant,
