@@ -182,7 +182,7 @@ export function Files(props: { readonly files?: readonly SentFile[] | undefined;
       return note("li", tip, { key: file.src, className: small ? "file file--picture" : "file", "data-part": "" }, [
         preview(file, kind),
         h("div", { className: "file-line" }, [
-          h("span", { className: "file-name" }, shortName(file.name, small ? 16 : 32)),
+          h("span", { className: "file-name" }, shortName(file.name, small ? 13 : 32)),
           small ? null : h("span", { className: "age" }, `${kindName(file.name, file.type)} · ${formatSize(file.size)}`),
           choosing || small ? null : h(Tooltip, {
             text: kind === "pdf" ? "Opens it in the browser's own PDF view." : "Saves the file to your device.",
