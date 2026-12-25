@@ -43,6 +43,12 @@ function timeOf(at: string, timeZone: string): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit" }).format(new Date(at));
 }
 
+/** "10m ago", and "just now" under a minute. */
+function agoWords(at: string, now: string): string {
+  const age = formatAge(at, now);
+  return age === "now" ? "just now" : `${age} ago`;
+}
+
 function Values(props: { readonly change: Change }) {
   const { detail } = props.change;
   if (detail.kind === "secret") {
@@ -70,7 +76,7 @@ function TakeBack(props: { readonly change: Change; readonly clock: Clock; reado
   const { undo, undone, since } = change;
   if (undone !== null) {
     return note("p", `It was taken back on ${formatFull(undone.at, clock.timeZone)}. That is a change of its own.`,
-      { className: "hi-done", role: "status" }, `Undone by ${undone.by} ${formatAge(undone.at, clock.now)} ago`);
+      { className: "hi-done", role: "status" }, `Undone by ${undone.by} ${agoWords(undone.at, clock.now)}`);
   }
   if (!undo.can) return note("p", "So there is no button to take it back here.", { className: "hi-muted" }, undo.why);
   if (undoing?.state === "running") {
@@ -79,7 +85,7 @@ function TakeBack(props: { readonly change: Change; readonly clock: Clock; reado
   }
   const overwrite = since !== null;
   const later = since === null ? null
-    : `Changed again since: now ${since.value}, by ${since.by}, ${formatAge(since.at, clock.now)} ago.`;
+    : `Changed again since: now ${since.value}, by ${since.by}, ${agoWords(since.at, clock.now)}.`;
   return h("div", { className: "hi-undo" }, [
     undoing === undefined ? null : h("div", { role: "alert" }, note("p",
       "Nothing was changed by the try: it is still as this change left it.", { className: "hi-bad" },

@@ -6243,6 +6243,21 @@ a.pj-new {
 .hi-search {
   width: 100%;
   min-height: 44px;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.7rem;
+}
+
+.hi-search:focus {
+  border-color: var(--accent);
+}
+
+:where([data-finger]) .history .chip {
+  min-height: 44px;
 }
 
 .history > .button,
@@ -6268,6 +6283,7 @@ a.pj-new {
 }
 
 .hi-item summary {
+  padding: 0.1rem 0;
   display: block;
   min-height: 44px;
   cursor: pointer;
@@ -6404,5 +6420,5 @@ a.pj-new {
 }
 
 .hi-bad {
-  border-color: var(--status-alert);
+  border-color: var(--status-error);
 }
