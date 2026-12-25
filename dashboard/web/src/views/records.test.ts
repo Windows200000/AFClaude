@@ -65,7 +65,7 @@ test("the owner has any decision changed, others their own, a viewer nothing", (
   const guest = decisionSample("guest");
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));
   const html = drawn(guest, "garden");
-  for (const word of ["Fix typos", "Say what should hold", "Confirm</button>", "Keep as it is"]) {
+  for (const word of ["Fix typos", "What should hold now?", "Confirm</button>", "Keep as it is"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
   assert.ok(html.includes("Waiting for the owner"));
@@ -166,7 +166,7 @@ test("a project opens into its decisions, a decision into its reason, and typing
 
 test("nothing decided yet: one line and the box", () => {
   const html = drawn(decisionSample("empty"));
-  assert.ok(html.includes("Nothing decided yet.") && html.includes("Say what should hold from now on"));
+  assert.ok(html.includes("Nothing decided yet.") && html.includes("What should hold now?"));
   assert.ok(!html.includes("Fix typos") && !html.includes("Search all"));
 });
 

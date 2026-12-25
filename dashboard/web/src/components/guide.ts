@@ -1,7 +1,8 @@
-// The short guide behind the "?" (D-249, D-458): the person does it themselves. A finger or a mouse pointer
+// The short guide behind the "?" (D-249, D-458): the person does it themselves. A drop of paint
 // (guideShow.ts) shows where to hold, then where to slide, then how to shake; the real tooltips open, with two words of
 // their own, and each waits until a fast reader has read them. Behind "?" it never blocks the page; the one at
 // the end of set-up (startSetupGuide) has to be finished, and starts over when it is let go before that.
+// Its caption stands at the top of the screen, over every other layer, the whole time (D-516).
 // `Guide` is the steps alone; the rest draws them.
 import { motionLevel, splat } from "../motion.ts";
 import { showScene, type Scene, type Show } from "./guideShow.ts";
@@ -22,8 +23,9 @@ export const SETUP_WORDS: Words = { first: "Tooltips can help you when you're lo
 /** Just long enough for a fast reader. */
 export const readMs = (text: string): number => Math.max(700, 60 * text.length);
 
-/** What the caption asks for; `touch`: a finger, else a mouse. */
-export function caption(step: Step, touch: boolean): string {
+/** What the caption asks for; `touch`: a finger, else a mouse. `reading`: the words up are still being read. */
+export function caption(step: Step, touch: boolean, reading = false): string {
+  if (reading) return touch ? "Keep holding" : "Stay a moment";
   if (step === "first") return touch ? "Tap, then hold" : "Hold your mouse still here";
   if (step === "second") return "Now slowly slide to here";
   return step === "shake" ? "Shake to pop it" : "";
@@ -166,7 +168,7 @@ export function endGuide(): void {
 
 const centre = (box: DOMRect): readonly [number, number] => [box.left + box.width / 2, box.top + box.height / 2];
 
-/** Ring and caption where the current step is. */
+/** Ring and caption as the current step wants them. */
 function show(): void {
   const state = run;
   if (state === null) return;
@@ -183,8 +185,7 @@ function show(): void {
   state.caption.style.setProperty("--ring", color);
   // while the words are read nothing else asks to be looked at
   state.ring.hidden = reading || state.steps.step === "shake";
-  state.caption.hidden = reading;
-  state.caption.textContent = caption(state.steps.step, state.touch);
+  state.caption.textContent = caption(state.steps.step, state.touch, reading);
   state.show?.stop();
   state.show = null;
   settle(state, target);
@@ -200,25 +201,19 @@ const SCENES: Readonly<Record<Exclude<Step, "done">, Scene>> = { first: "hold", 
 
 const elementOf = (state: Run): Element => state.steps.step === "first" ? state.first : state.second;
 
-/** Ring and caption where their element is now, and what is shown goes along. */
+/** The ring where its element is now, and what is shown goes along. */
 function settle(state: Run, target: Element): void {
   const box = target.getBoundingClientRect();
   if (state.show !== null && state.shownAt !== null) state.show.move(box.top - state.shownAt.top, box.left - state.shownAt.left);
   Object.assign(state.ring.style, { left: `${box.left - 4}px`, top: `${box.top - 4}px`, width: `${box.width + 8}px`,
     height: `${box.height + 8}px` });
-  // under the element, past the hand that reaches in from below; what opens stands above. Where the window
-  // ends first, at its foot, to the side of the hand
-  const size = state.caption.getBoundingClientRect();
-  const width = document.documentElement.clientWidth;
-  const gap = state.touch ? 96 : 68;
-  const foot = window.innerHeight - 62 - size.height;
-  const middle = box.left + box.width / 2;
-  let top = Math.min(box.bottom + gap, foot);
-  let left = middle - size.width / 2;
-  if (top < box.bottom + gap) left = middle < width / 2 ? middle + 56 : middle - 56 - size.width;
-  if (top < box.top) top = box.top - gap - size.height;
-  state.caption.style.left = `${Math.max(8, Math.min(left, width - 8 - size.width))}px`;
-  state.caption.style.top = `${top}px`;
+}
+
+/** Over every other layer: what enters the browser's top layer last is on top, so it enters again. */
+function raise(line: HTMLElement): void {
+  if (typeof line.showPopover !== "function" || !line.isConnected) return;
+  if (line.matches(":popover-open")) line.hidePopover();
+  line.showPopover();
 }
 
 const ROOM = 240;
@@ -247,7 +242,7 @@ function pick(buttons: boolean): readonly [HTMLElement, HTMLElement] | null {
   const [list, first] = seen.length >= 2 ? [seen, seen[0]] : [low, low[0]];
   // a page with little on it: its parts explain themselves too
   if (first === undefined || list.length < 2) {
-    const parts = [...document.querySelectorAll<HTMLElement>(".topbar, main, .auth, form, section")];
+    const parts = [...document.querySelectorAll<HTMLElement>("main, .auth, form, section")];
     const one = first?.element ?? parts[parts.length - 1];
     const other = parts.find((part) => part !== one && !part.contains(one ?? null));
     return one === undefined || other === undefined ? null : [one, other];
@@ -287,19 +282,18 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   const line = document.createElement("div");
   line.className = "guide-caption";
   line.setAttribute("role", "status");
+  line.popover = "manual";
   const ring = document.createElement("div");
   ring.className = "guide-ring";
   ring.setAttribute("aria-hidden", "true");
   document.body.append(ring, line);
+  raise(line);
   const stop = new AbortController();
   if (pair === null) {
     ring.remove();
     line.textContent = keyboard ? "Tab to something to see what it is. The arrow keys go to the next."
       : "Nothing to explain here.";
-    const box = from.getBoundingClientRect();
-    line.style.top = `${box.bottom + 8}px`;
-    line.style.right = "8px";
-  }
+  } else line.textContent = caption("first", touch);
   const [first, second] = pair ?? [from, from];
   const strict = done !== null && pair !== null;
   run = { steps: new Guide(strict ? SETUP_WORDS : WORDS, strict), touch, first, second, from, caption: line, ring,
@@ -326,18 +320,33 @@ function start(from: HTMLElement, keyboard: boolean, done: (() => void) | null):
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") finish();
   }, options);
-  // the gentle scroll to the first element takes them along
+  // a bubble, a magnifier or a dialog that opens comes to lie over the caption: it goes up again
+  document.addEventListener("toggle", (event) => {
+    if (event.target !== line && (event as ToggleEvent).newState === "open") raise(line);
+  }, options);
+  // the gentle scroll to the first element takes them along. Set-up's cannot be scrolled away from
+  let back: ReturnType<typeof setTimeout> | undefined;
   document.addEventListener("scroll", () => {
     if (run?.shownFor != null) settle(run, elementOf(run));
-  }, options);
-  // one's own finger on the first: the one shown makes room for it
+    if (!strict) return;
+    clearTimeout(back);
+    back = setTimeout(() => {
+      if (run === null || stop.signal.aborted) return;
+      const target = elementOf(run);
+      const box = target.getBoundingClientRect();
+      if (box.top < line.getBoundingClientRect().bottom + 8 || box.bottom > window.innerHeight) {
+        target.scrollIntoView({ block: "center", behavior: motionLevel() === "off" ? "auto" : "smooth" });
+      }
+    }, 600);
+  }, { ...options, passive: true });
+  // one's own finger on the first: the drop shown makes room for it
   document.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "mouse" && run?.steps.step === "first" && first.contains(event.target as Node)) run.show?.dim(true);
   }, options);
   for (const type of ["pointerup", "pointercancel"]) {
     document.addEventListener(type, () => run?.show?.dim(false), options);
   }
-  // the page scrolled by hand
+  // the reader scrolls the page
   if (!strict) document.addEventListener("wheel", endGuide, options);
   document.addEventListener("pointercancel", (event) => {
     if (!strict && event.pointerType === "touch" && !document.querySelector("[data-held]")) endGuide();

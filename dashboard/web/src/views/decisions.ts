@@ -237,7 +237,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
       ...(waiting === 0 ? {} : { status: h(Chip, { tone: "wait", children: `${waiting} to confirm` }) }) });
   };
   /** Where a new decision is said. */
-  const box = (item: Project | null) => h(Field, { key: "box", placeholder: "Say what should hold from now on",
+  const box = (item: Project | null) => h(Field, { key: "box", placeholder: "What should hold now?",
     label: `A new decision, ${projectName(item).toLowerCase()}`, button: "Send",
     tip: "Kept word for word as a decision, and followed from now on.",
     onSend: (words: string) => actions.add(item === null ? null : item.id, words) });
@@ -289,7 +289,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     : pending.length > 0 ? `${pending.length} to look at.`
     : failed > 0 ? `${failed} could not be checked.` : "No typos left.";
   return h("div", { className: "decisions", ref: root }, [
-    h(PageHead, { title: "Decisions", tip: "What was said about how things should be done, by project.",
+    h(PageHead, { title: "Decisions",
       ...(canAdd && data.decisions.length > 0 ? { action: { label: "Fix typos",
         tip: "Looks for mistyped words in all decisions. Nothing changes until you take a correction.",
         onPress: () => {

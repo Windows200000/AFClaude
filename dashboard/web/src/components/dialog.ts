@@ -30,6 +30,6 @@ export function Dialog(props: DialogProps) {
       event.preventDefault();
       props.onClose();
     },
-  }, [around("A question to answer before you go on. Escape closes it without a change.",
+  }, [around("Escape closes it without a change.",
     h("h2", { id }, props.title)), props.children]);
 }

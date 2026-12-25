@@ -7,8 +7,6 @@ import { BARE_PAGES, mayOpen, PLACEHOLDER_STATE, SETTINGS_PAGES, Shell, VIEW_LAB
 import type { Role } from "./views/types.ts";
 import { LONG_PRESS_MS, LongPress, tabStops, Tooltip } from "./components/tooltip.ts";
 
-/** Reached by a button on another page, not by the menu. */
-const INNER = ["/priority"];
 const APP_ROUTES = ROUTES.filter((route) => !BARE_PAGES.includes(route.name));
 
 test("sign-in and setup are shown without the frame", () => {
@@ -43,47 +41,48 @@ function links(html: string, label: string): [string, string | null][] {
   ]);
 }
 
-test("the menu holds the main pages, the others sit under Settings", () => {
+/** The tiles of the board, by where they lead. */
+const tiles = (html: string): string[] => [...html.matchAll(/<a class="door [^"]*" href="([^"]*)"/g)].map((match) => match[1]!);
+
+test("the menu holds the main pages, the others are tiles on the Settings board", () => {
   const home = shell("/");
   assert.deepEqual(links(home, "Pages").map(([path]) => path),
-    ["/", "/queue", "/stalled", "/decisions", "/docs", "/settings"]);
+    ["/", "/queue", "/priority", "/chats", "/decisions", "/settings"]);
   assert.deepEqual(links(home, "Settings pages"), []);
   assert.ok(!home.includes(">More<"));
-  // every route is reachable from one of the two
-  const settings = shell("/settings");
-  const reachable = [...links(settings, "Pages"), ...links(settings, "Settings pages")].map(([path]) => path);
-  for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
-    assert.ok(reachable.includes(route.path), `no link to ${route.name}`);
-  }
+  // every route is reachable from the menu or the board
+  const board = shell("/settings");
+  assert.deepEqual(links(board, "Settings pages"), []);
+  const reachable = [...links(board, "Pages").map(([path]) => path), ...tiles(board)];
+  for (const route of APP_ROUTES) assert.ok(reachable.includes(route.path), `no link to ${route.name}`);
 });
 
-test("a page under Settings marks Settings and itself", () => {
+test("a page behind the board marks Settings and itself, and has the way back", () => {
   for (const route of ROUTES.filter((entry) => SETTINGS_PAGES.includes(entry.name))) {
     const html = shell(route.path);
     assert.deepEqual(links(html, "Pages").filter(([, current]) => current !== null),
-      [["/settings", route.name === "settings" ? "page" : "true"]], route.name);
+      [["/settings", "true"]], route.name);
     assert.deepEqual(links(html, "Settings pages").filter(([, current]) => current !== null),
       [[route.path, "page"]], route.name);
-    assert.ok(html.includes("<h1>Settings</h1>"));
-    if (route.name !== "settings") assert.ok(html.includes(`>${VIEW_LABELS[route.name]}<`));
+    assert.ok(html.includes("‹ Settings"));
+    assert.ok(html.includes(`>${VIEW_LABELS[route.name]}<`));
   }
 });
 
-test("nobody but an owner gets the pages about the whole install, in the menu or by address (D-298, D-299)", () => {
-  const owners = ["/stalled", "/window", "/status", "/prompts", "/host"];
-  const noRoles = ["/settings", "/people"];
-  for (const [role, hidden, first] of [
-    ["manager", owners, "/settings"],
-    ["editor", [...owners, ...noRoles], "/account"],
-    ["viewer", [...owners, ...noRoles], "/account"],
+test("nobody but an owner gets the pages about the whole install, in the menu, on the board or by address (D-298, D-299)", () => {
+  const owners = ["/window", "/prompts", "/host"];
+  const noRoles = ["/settings/general", "/people"];
+  for (const [role, hidden] of [
+    ["manager", owners],
+    ["editor", [...owners, ...noRoles]],
+    ["viewer", [...owners, ...noRoles]],
   ] as const) {
     const main = links(shell("/", role), "Pages").map(([path]) => path);
-    assert.deepEqual(main, ["/", "/queue", "/decisions", "/docs", first], role);
-    const under = links(shell(first, role), "Settings pages").map(([path]) => path);
-    assert.ok(under.includes(first), role);
-    for (const route of APP_ROUTES.filter((entry) => !INNER.includes(entry.path))) {
+    assert.deepEqual(main, ["/", "/queue", "/priority", "/chats", "/decisions", "/settings"], role);
+    const on = tiles(shell("/settings", role));
+    for (const route of APP_ROUTES) {
       const isHidden = hidden.some((path) => path === route.path);
-      assert.equal(!main.includes(route.path) && !under.includes(route.path), isHidden, `${role}: ${route.name}`);
+      assert.equal(!main.includes(route.path) && !on.includes(route.path), isHidden, `${role}: ${route.name}`);
       const page = shell(route.path, role);
       assert.equal(page.includes("No such page."), isHidden, `${role}: ${route.path}`);
       assert.equal(page.includes(`data-view="${route.name}"`), !isHidden, `${role}: ${route.path}`);
@@ -91,13 +90,21 @@ test("nobody but an owner gets the pages about the whole install, in the menu or
   }
 });
 
+test("on Chats only the owner gets the stopped ones; everyone the running ones (D-299)", () => {
+  for (const role of ["owner", "manager", "viewer"] as const) {
+    const html = render(h(Shell, { env: fakeEnv("/chats"), state: { ...PLACEHOLDER_STATE, role },
+      stalled: h("p", null, "the stopped"), driven: h("p", null, "the running") }));
+    assert.equal(html.includes("the stopped"), role === "owner", role);
+    assert.ok(html.includes("the running"), role);
+  }
+});
+
 test("while the role isn't known, nothing of the owner's is offered and its address says so", () => {
   assert.equal(PLACEHOLDER_STATE.role, null);
   assert.deepEqual(ROUTES.filter((route) => !mayOpen(null, route.name)).map((route) => route.name).sort(),
-    ["host", "people", "prompts", "settings", "stalled", "status", "window"]);
-  const html = shell("/stalled", null);
+    ["general", "host", "people", "prompts", "window"]);
+  const html = shell("/window", null);
   assert.ok(html.includes("Not loaded yet.") && !html.includes("No such page."));
-  assert.ok(!links(html, "Pages").some(([path]) => path === "/stalled"));
 });
 
 test("without data the top bar shows no value, no switch and no count", () => {
@@ -114,8 +121,8 @@ test("an unknown path renders the not_found view, not a crash", () => {
 });
 
 test("a known path renders its view placeholder", () => {
-  const html = shell("/stalled");
-  assert.ok(html.includes('data-view="stalled"'));
+  const html = shell("/chats");
+  assert.ok(html.includes('data-view="chats"'));
   assert.ok(html.includes("ready yet."));
 });
 

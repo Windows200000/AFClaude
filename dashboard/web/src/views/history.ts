@@ -55,12 +55,8 @@ function Values(props: { readonly change: Change }) {
     return note("p", "Passwords, tokens and keys are never kept here, so only the fact of the change shows.",
       { className: "hi-muted" }, "It changed. The value is never shown.");
   }
-  return h("dl", { className: "hi-values" }, ([["Before", detail.before, "How it stood before this change."],
-    ["After", detail.after, "What this change made it."]] as const).map(([word, value, tip]) =>
-    h("div", { key: word }, [
-      h("dt", null, note("span", tip, {}, word)),
-      h("dd", null, note("span", tip, {}, value)),
-    ])));
+  return h("dl", { className: "hi-values" }, ([["Before", detail.before], ["After", detail.after]] as const).map(([word, value]) =>
+    h("div", { key: word }, [h("dt", null, word), h("dd", null, value)])));
 }
 
 function Press(props: { readonly tip: Text; readonly label: string; readonly quiet?: boolean;
@@ -96,7 +92,7 @@ function TakeBack(props: { readonly change: Change; readonly clock: Clock; reado
       ? h(Press, { label: undoing === undefined ? "Undo…" : "Try undo again…", quiet: true,
         tip: "Shows first what taking it back would do. Nothing changes yet.", onPress: () => setAsking(true) })
       : h("div", { className: "hi-ask" }, [
-        note("p", "Read this before you go on.", { className: "hi-does" },
+        h("p", { className: "hi-does" },
           overwrite ? `${undo.does} The later change is lost.` : undo.does),
         h("div", { className: "hi-buttons" }, [
           h(Press, { label: overwrite ? "Overwrite it" : "Take it back",
@@ -166,7 +162,7 @@ export function HistoryPage(props: { readonly data: HistoryData; readonly action
   const [project, setProject] = useState<string | null>(null);
   if (data.load === "loading") {
     return h("div", { className: "history" },
-      note("p", "The list of changes is on its way.", { className: "hi-muted", role: "status" }, "Loading…"));
+      h("p", { className: "hi-muted", role: "status" }, "Loading…"));
   }
   if (data.load === "failed") {
     return h("div", { className: "history" }, h("div", { className: "hi-failed", role: "alert" }, [
@@ -208,7 +204,7 @@ export function HistoryPage(props: { readonly data: HistoryData; readonly action
         undoing: data.undoing[change.id], actions }))),
     ])),
     !data.older ? null : data.fetching
-      ? note("p", "They are on their way.", { className: "hi-muted", role: "status" }, "Loading older changes…")
+      ? h("p", { className: "hi-muted", role: "status" }, "Loading older changes…")
       : h(Press, { label: "Show older", quiet: true, tip: "Asks for the changes before the last one here.",
         onPress: actions.older }),
   ]);

@@ -1,7 +1,7 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
 // (automation with its state, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
-// bar on a phone; the less used pages sit under Settings, D-075; only the pages the reader's role may
-// open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
+// bar on a phone; the less used pages are tiles on the Settings board, D-075/D-512; only the pages the
+// reader's role may open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -14,7 +14,9 @@ import { Tooltip, VerboseToggle } from "./components/tooltip.ts";
 import { recolor } from "./motion.ts";
 import { ROUTES, Router, type NavigationEnv, type RouteEntry, type ViewName } from "./router.ts";
 import { chooseTheme, storedTheme, type Theme } from "./theme.ts";
-import { around, note } from "./views/explain.ts";
+import { note } from "./views/explain.ts";
+import { SettingsBoard, type BoardData, type TileName } from "./views/settingsBoard.ts";
+import { PageHead, SettingsBack } from "./views/shapes.ts";
 import type { Role } from "./views/types.ts";
 
 export interface ShellState {
@@ -48,64 +50,62 @@ type KnownView = RouteEntry["name"];
 /** The name each view goes by on screen. */
 export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   inbox: "Home",
-  stalled: "Stopped",
   queue: "Projects",
   priority: "Priority",
-  window: "Hours",
-  status: "Health",
-  driven: "Sessions",
+  chats: "Chats",
   decisions: "Decisions",
-  prompts: "Prompts",
-  docs: "Notes",
   settings: "Settings",
-  account: "Account",
+  general: "General",
+  window: "Hours",
+  colors: "Colours",
   people: "People",
-  audit: "History",
+  account: "Account",
+  prompts: "Prompts",
   host: "Server",
+  audit: "History",
   login: "Sign in",
   setup: "Set up",
 };
 
 const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   inbox: "Your start page: what needs you first, then usage, plans and a message box per project.",
-  stalled: say`So your own chats don't sit idle: each ${kw("stalled", "stalled chat")} that waits for usage.`,
-  queue: say`Shows what comes when: your ${kw("project", "projects")} ranked by you, worked from the top.`,
+  queue: say`Shows how all your ${kw("project", "projects")} stand, and takes you into one.`,
   priority: "So the right thing comes first: the order your projects are worked in, and what to do now.",
-  window: "Keeps your day yours: set the hours in which AFClaude may start work.",
-  status: "So you can rely on it: whether AFClaude itself is all right, and what to do if not.",
-  driven: "So nothing happens unseen: every Claude chat AFClaude started, and what for.",
+  chats: say`So nothing is left lying or happens unseen: ${kw("stalled", "stopped chats")} to go on with, and the ones Claude is in.`,
   decisions: say`So you are not asked twice: your ${kw("decision", "decisions")}, kept in your own words.`,
-  prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
-  docs: "To catch up: each project's goals, progress and what went wrong.",
-  settings: "Makes it yours: settings for the whole install and each project, and who may get in.",
-  account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
+  settings: "Makes it yours: every setting of the install, and who may get in.",
+  general: "The many settings of how AFClaude works, for the whole install and each project.",
+  window: "Keeps your day yours: set the hours in which AFClaude may start work.",
+  colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
-  audit: "So changes can be traced: every one made here, with who and when.",
-  host: say`So your work survives this server: its ${kw("backup", "safety copies")}, and moving to another one.`,
+  account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, ${kw("secondStep", "second step")} and signed-in devices.`,
+  prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
+  host: say`So your work survives: whether AFClaude is all right, its ${kw("backup", "safety copies")}, and moving to another server.`,
+  audit: "So changes can be traced and taken back: every one made here, with who and when.",
   login: "Sign in to use the dashboard.",
   setup: "The first steps after installing.",
 };
 
 /** The main menu, and the phone's tab bar. */
-const MAIN_PAGES = ["inbox", "queue", "stalled", "decisions", "docs", "settings"] as const;
+const MAIN_PAGES = ["inbox", "queue", "priority", "chats", "decisions", "settings"] as const;
 
-/** The pages under Settings, most used first (D-075). Their routes stay their own. */
+/** The pages behind the Settings board, in the order of their line on a wide screen. */
 export const SETTINGS_PAGES: readonly KnownView[] = [
-  "settings", "window", "status", "account", "people", "prompts", "driven", "host", "audit",
+  "general", "window", "colors", "people", "account", "prompts", "host", "audit",
 ];
 
-/** The pages about the whole install are the owner's: stopped chats (D-299), the hours, the budget and the
- * server (D-149, D-298). A manager also needs General, to let people into a project (D-192). The other
- * pages show each reader their own projects. This only keeps the menu honest: what a page holds is
- * decided by the server, per request (dashboard/routes.py: every endpoint declares its role, the default
- * is owner). */
+/** The board's tiles: what one looks at most first (D-075). */
+const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "audit", "prompts", "general"];
+
+/** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
+ * A manager also needs General, to let people into a project (D-192). The other pages show each reader their
+ * own projects. This only keeps the menu honest: what a page holds is decided by the server, per request
+ * (dashboard/routes.py: every endpoint declares its role, the default is owner). */
 const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
-  stalled: ["owner"],
   window: ["owner"],
-  status: ["owner"],
   prompts: ["owner"],
   host: ["owner"],
-  settings: ["owner", "manager"],
+  general: ["owner", "manager"],
   people: ["owner", "manager"],
 };
 
@@ -117,12 +117,15 @@ export function mayOpen(role: Role | null, name: ViewName): boolean {
   return roles === undefined || (role !== null && roles.includes(role));
 }
 
+/** The stopped part of Chats is the owner's alone (D-299); everyone has the running chats of their projects. */
+export const mayStopped = (role: Role | null): boolean => role === "owner";
+
 const PAGE_ICONS: Readonly<Record<(typeof MAIN_PAGES)[number], IconName>> = {
   inbox: "home",
   queue: "queue",
-  stalled: "stuck",
+  priority: "order",
+  chats: "chat",
   decisions: "rules",
-  docs: "docs",
   settings: "settings",
 };
 
@@ -165,7 +168,6 @@ function Automation(props: { readonly state: ShellState; readonly onTogglePause:
 }
 
 const NOT_READY = "This part of the dashboard is still being built. It will appear here once it is done.";
-const PAGE_HEAD = "The page you are on. The menu takes you to the others.";
 
 function empty(text: Text, words: string) {
   return note("p", text, { className: "empty" }, words);
@@ -234,90 +236,100 @@ function ThemeSwitch() {
 function Nav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
   const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
-  // Settings opens the first of its pages the reader may see
-  const settings = SETTINGS_PAGES.find((name) => mayOpen(nav.role, name)) ?? "account";
-  const pages = MAIN_PAGES.filter((name) => name === "settings" || mayOpen(nav.role, name));
+  const pages = MAIN_PAGES.filter((name) => mayOpen(nav.role, name));
   return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
-    text: VIEW_TIPS[name === "settings" ? settings : name],
+    text: VIEW_TIPS[name],
     control: true,
     className: "nav-item",
     children: h("a", {
       className: "nav-link",
       // Settings stays marked while one of its pages is open
-      "aria-current": nav.view === name ? "page"
-        : (name === "settings" && inSettings) || (name === "queue" && nav.view === "priority") ? "true" : undefined,
-      ...nav.link(name === "settings" ? settings : name),
+      "aria-current": nav.view === name ? "page" : name === "settings" && inSettings ? "true" : undefined,
+      ...nav.link(name),
     }, [h(Icon, { name: PAGE_ICONS[name] }), h("span", null, VIEW_LABELS[name])]),
   })), h(ThemeSwitch, { key: "theme" })]);
 }
 
-/** The pages under Settings, as a row of links on each of them. */
+/** The names of the pages behind the board, in one line above the open one (wide screens; a phone has
+ * "‹ Settings" beside the heading instead). */
 function SettingsNav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
   const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
-  return h("nav", { className: "subnav", "aria-label": "Settings pages" }, pages.map((name) => h(Tooltip, {
+  return h("nav", { className: "subnav", "aria-label": "Settings pages", "data-one": "true" }, pages.map((name) => h(Tooltip, {
     key: name,
     text: VIEW_TIPS[name],
     control: true,
-    children: h("a", { className: "subnav-link", "aria-current": nav.view === name ? "page" : undefined,
-      ...nav.link(name) }, name === "settings" ? "General" : VIEW_LABELS[name]),
+    children: h("a", { className: "subnav-link flow", "aria-current": nav.view === name ? "page" : undefined,
+      ...nav.link(name) }, VIEW_LABELS[name]),
   })));
 }
 
-function ViewOutlet(props: { readonly nav: LinkContext; readonly home: ComponentChildren;
-  readonly account: ComponentChildren; readonly settings: ComponentChildren;
-  readonly decisions: ComponentChildren; readonly notes: ComponentChildren;
-  readonly projects: ComponentChildren; readonly hours: ComponentChildren; readonly stalled: ComponentChildren; readonly health: ComponentChildren;
-  readonly prompts: ComponentChildren; readonly driven: ComponentChildren;
-  readonly audit: ComponentChildren; readonly server: ComponentChildren;
-  readonly people: ComponentChildren; readonly priority: ComponentChildren }) {
-  const { view } = props.nav;
-  const page = view === "account" ? props.account
-    : !mayOpen(props.nav.role, view) ? undefined
-    : view === "settings" ? props.settings : view === "window" ? props.hours
-    : view === "status" ? props.health
-    : view === "prompts" ? props.prompts : view === "driven" ? props.driven
-    : view === "audit" ? props.audit : view === "people" ? props.people : view === "host" ? props.server : undefined;
-  if (page !== undefined) {
-    return h("main", { className: "view", "data-view": view }, [
-      around(PAGE_HEAD, h("h1", null, VIEW_LABELS.settings)),
-      h(SettingsNav, { nav: props.nav }),
-      page,
-    ]);
+/** What the views of the frame show; absent ones are placeholders. */
+type Views = Omit<ShellProps, "env" | "state" | "login" | "setup" | "onTogglePause">;
+
+function pageOf(view: ViewName, role: Role | null, views: Views): ComponentChildren {
+  switch (view) {
+    case "general": return views.settings;
+    case "window": return views.hours;
+    case "colors": return views.colors;
+    case "people": return views.people;
+    case "account": return views.account;
+    case "prompts": return views.prompts;
+    case "audit": return views.audit;
+    case "decisions": return views.decisions;
+    // until one page does both: health under server, stopped over running
+    case "host": return views.health === undefined ? views.server
+      : [h("div", { key: "health" }, views.health), h("div", { key: "server" }, views.server)];
+    case "chats": {
+      const stopped = mayStopped(role) ? views.stalled : undefined;
+      return views.chats ?? (stopped === undefined ? views.driven
+        : [h("div", { key: "stopped" }, stopped), h("div", { key: "running" }, views.driven)]);
+    }
+    default: return undefined;
   }
-  if (view === "inbox" && props.home !== undefined) {
-    return h("main", { className: "view view--home", "data-view": view }, props.home);
-  }
-  const records = view === "decisions" ? props.decisions : view === "docs" ? props.notes
-    : view === "stalled" && mayOpen(props.nav.role, view) ? props.stalled : undefined;
-  if (records !== undefined) {
-    return h("main", { className: "view", "data-view": view }, [
-      around(PAGE_HEAD, h("h1", null, VIEW_LABELS[view as KnownView])),
-      records,
-    ]);
-  }
-  if (view === "priority" && props.priority !== undefined) {
-    return h("main", { className: "view", "data-view": view }, props.priority);
-  }
-  // Projects draws its own headings: each project's page is named after it
-  if (view === "queue" && props.projects !== undefined) {
-    return h("main", { className: "view view--projects", "data-view": view }, props.projects);
-  }
+}
+
+function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views }) {
+  const { nav, views } = props;
+  const { view } = nav;
   // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
-  const allowed = mayOpen(props.nav.role, view);
+  const allowed = mayOpen(nav.role, view);
   if (view === "not_found" || !allowed) {
-    const unknown = !allowed && props.nav.role === null;
+    const unknown = !allowed && nav.role === null;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
-      unknown ? empty("The page is fetching its data and shows nothing until that is here.", "Not loaded yet.")
-        : empty("There is nothing at this address. Use the menu to get to a page.", "No such page."));
+      unknown ? empty("", "Not loaded yet.")
+        : empty("", "No such page."));
   }
-  const inSettings = SETTINGS_PAGES.includes(view);
-  // every other view is a placeholder route until 6c and phase 7 build it
-  return h("main", { className: "view", "data-view": view }, [
-    around(PAGE_HEAD, h("h1", null, VIEW_LABELS[inSettings ? "settings" : view])),
-    inSettings ? h(SettingsNav, { nav: props.nav }) : null,
-    empty(NOT_READY, "This page isn't ready yet."),
+  const placeholder = () => empty(NOT_READY, "This page isn't ready yet.");
+  if (view === "inbox") {
+    return views.home === undefined ? h("main", { className: "view", "data-view": view }, [
+      h(PageHead, { title: VIEW_LABELS.inbox, fallback: true }), placeholder()])
+      : h("main", { className: "view view--home", "data-view": view }, views.home);
+  }
+  // Projects and Priority draw their own headings
+  if (view === "priority" && views.priority !== undefined) {
+    return h("main", { className: "view", "data-view": view }, views.priority);
+  }
+  if (view === "queue" && views.projects !== undefined) {
+    return h("main", { className: "view view--projects", "data-view": view }, views.projects);
+  }
+  if (view === "settings") {
+    const tiles = TILES.filter((name) => mayOpen(nav.role, name)).map((name) => ({ name, label: VIEW_LABELS[name],
+      tip: VIEW_TIPS[name], link: nav.link(name) }));
+    return h("main", { className: "view", "data-view": view },
+      h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
+  }
+  // every other view shows what it was given, under a plain heading until it draws its own (PageHead);
+  // without it, a placeholder until 6c and phase 7 build it
+  const under = SETTINGS_PAGES.some((name) => name === view);
+  const known = view as KnownView;
+  return h("main", { className: under ? "view view--setting" : "view", "data-view": view }, [
+    under ? h(SettingsNav, { nav }) : null,
+    h(SettingsBack.Provider, { value: under ? nav.link("settings") : null, children: [
+      h(PageHead, { title: VIEW_LABELS[known], fallback: true }),
+      pageOf(view, nav.role, views) ?? placeholder(),
+    ] }),
   ]);
 }
 
@@ -333,8 +345,13 @@ export interface ShellProps {
   readonly priority?: ComponentChildren;
   /** Settings, General. */
   readonly settings?: ComponentChildren;
+  /** Settings, Colours. */
+  readonly colors?: ComponentChildren;
+  /** What the tiles of the Settings board show. */
+  readonly board?: BoardData;
+  /** Chats in one; without it the stopped and the running ones below each other. */
+  readonly chats?: ComponentChildren;
   readonly decisions?: ComponentChildren;
-  readonly notes?: ComponentChildren;
   readonly hours?: ComponentChildren;
   readonly stalled?: ComponentChildren;
   readonly health?: ComponentChildren;
@@ -391,9 +408,6 @@ export function Shell(props: ShellProps) {
       ]),
     h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
-      h(ViewOutlet, { nav, home: props.home, account: props.account, settings: props.settings,
-        decisions: props.decisions, notes: props.notes, priority: props.priority, projects: props.projects,
-        hours: props.hours, stalled: props.stalled, health: props.health,
-        prompts: props.prompts, driven: props.driven, audit: props.audit, server: props.server, people: props.people })]),
+      h(ViewOutlet, { nav, views: props })]),
   ]);
 }
