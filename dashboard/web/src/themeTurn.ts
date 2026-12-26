@@ -1,24 +1,24 @@
 // The change between light and dark (D-543): light paint pours over the page from the top left to the bottom
-// right, the page already in its light look inside it; to dark it drains back the way it came. The paint's edge is
-// the buttons' liquid (ooze.ts), run along the page's diagonal. A View Transition gives the two pictures of the
-// page: the new one is live under or over a still of the old one, and only the clip of one of them moves, so
-// nothing is redrawn or computed while it runs. A press while it runs turns it round. The theme's own switch stays
-// live above the paint, so that its knob answers at once. Without View Transitions the colours fade into each
-// other (motion.ts); "minimal" crossfades; "off" changes at once.
+// right and the page comes up in its light look in it; to dark the same runs backwards. Nothing of the page is
+// pictured, moved or laid out anew (D-576, D-664): the paint is one flat sheet in the light background's colour
+// lying over the live page, and only its outline and its opacity change. A pour ends with the whole window
+// covered; under that the page takes its new look, and the sheet fades from it. A View Transition is not used:
+// on a phone whose browser has bars of its own it drew the page's picture squashed. The edge is the buttons'
+// liquid (ooze.ts), run along the page's diagonal. A press while it runs turns it round. Under "minimal" the
+// colours fade into each other (motion.ts); "off" changes at once.
 import { motionLevel, recolor } from "./motion.ts";
 import { empty, flowWay, full, liquid, paintMs, shapes, STEP_MS } from "./ooze.ts";
-import { keepTheme, showTheme, type Theme } from "./theme.ts";
+import { keepTheme, showTheme, THEME_COLORS, type Theme } from "./theme.ts";
 
 /** How long the liquid's whole way takes; what of it changes nothing on the page is cut off. */
 export const TURN_MS = paintMs(1100);
-const FADE_MS = 200;
+/** How long the sheet lies over the whole window, and how long it then takes to fade. */
+export const HOLD_MS = 80;
+export const FADE_MS = 200;
 /** How much larger than a button's the tongues of a page's paint are. */
 const SCALE = 4;
 /** A page's coverage is judged at this many places along each side. */
 const PROBES = 12;
-const SWITCH = ".nav-item--theme button";
-/** What may stick to an edge of the window (styles.css: every `position: sticky`). */
-const STICKY = ".topbar, .nav, .account-problem, .cp-new-buttons, .pr-wait";
 
 /** How many of the points spread over a page of this size lie inside an outline. */
 export function covered(shape: string, w: number, h: number): number {
@@ -41,79 +41,88 @@ export function covered(shape: string, w: number, h: number): number {
   return count;
 }
 
-/** The outlines of the light look as it pours over (`to` light) or drains off a page of this size. */
-export function pageShapes(w: number, h: number, to: Theme, seed: number): string[] {
+/** The outlines of the light paint as it pours over a page of this size. */
+export function pageShapes(w: number, h: number, seed: number): string[] {
   const long = Math.hypot(w, h);
   // how wide a page is across its diagonal: from the top right corner to the bottom left one
   const wide = 2 * w * h / long;
   const of = liquid({ w: long / SCALE, h: wide / SCALE }, "left", seed);
-  const [from, goal] = to === "light" ? [empty(of), full(of)] : [full(of), empty(of)];
-  const way = shapes(of, flowWay(of, from, goal, TURN_MS, seed), (x, y) => {
+  const way = shapes(of, flowWay(of, empty(of), full(of), TURN_MS, seed), (x, y) => {
     const along = x * SCALE;
     const across = y * SCALE - wide / 2;
     return [(along * w - across * h) / long, (along * h + across * w) / long];
   });
   // without the steps before anything is to be seen and after all of it has changed: the paint never stands still
-  const all = (PROBES + 1) ** 2;
   const counts = way.map((shape) => covered(shape, w, h));
-  const [none, whole] = to === "light" ? [0, all] : [all, 0];
-  const last = counts.indexOf(whole);
-  return way.slice(Math.max(0, counts.lastIndexOf(none)), last < 0 ? way.length : last + 1);
+  const last = counts.indexOf((PROBES + 1) ** 2);
+  return way.slice(Math.max(0, counts.lastIndexOf(0)), last < 0 ? way.length : last + 1);
+}
+
+/** The sheet's whole timeline towards light: it pours, lies over everything, and fades. To dark it is played
+ * backwards. `switchAt` is where on it the page under the sheet changes its look. */
+export function sheetFrames(outlines: readonly string[]): { frames: Keyframe[]; duration: number; switchAt: number } {
+  const pour = (outlines.length - 1) * STEP_MS;
+  const duration = pour + HOLD_MS + FADE_MS;
+  const whole = outlines[outlines.length - 1]!;
+  const frames: Keyframe[] = outlines.map((clipPath, at) => ({ clipPath, opacity: 1, offset: at * STEP_MS / duration }));
+  frames.push({ clipPath: whole, opacity: 1, offset: (pour + HOLD_MS) / duration },
+    { clipPath: whole, opacity: 0, offset: 1 });
+  return { frames, duration, switchAt: pour + HOLD_MS / 2 };
 }
 
 interface Turn {
-  /** The look the page under the paint has, and the one it is to end with. */
-  readonly shown: Theme;
   wanted: Theme;
-  movement: Animation | null;
+  /** The look the turn was started towards. */
+  readonly first: Theme;
+  readonly movement: Animation;
 }
 
 let turning: Turn | null = null;
 let seed = 1;
 
-/** A press while the pictures stand over the page reaches the page as a whole, not what was pressed: one on the
- * switch's place is passed on to it. */
-function pressThrough(event: MouseEvent): void {
-  if (event.target !== document.documentElement) return;
-  const button = document.querySelector<HTMLElement>(SWITCH);
-  const box = button?.getBoundingClientRect();
-  if (box !== undefined && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top
-    && event.clientY <= box.bottom) button!.click();
-}
-
-/** Holds what sticks to the window where it is, as a plain offset, and returns how to let it go. While pictures of
- * the page are taken, Chromium on Android measures a sticky part against their area, which reaches under the
- * browser's bars: the part would jump by a bar's height. */
-export function holdSticky(): () => void {
-  const held = [...document.querySelectorAll<HTMLElement>(STICKY)]
-    .filter((part) => getComputedStyle(part).position === "sticky")
-    // measured before any of them is changed
-    .map((part) => ({ part, at: part.getBoundingClientRect().top }));
-  for (const { part, at } of held) {
-    part.style.position = "relative";
-    part.style.top = "0px";
-    part.style.bottom = "auto";
-    part.style.top = `${at - part.getBoundingClientRect().top}px`;
+/** The paint: a flat sheet over the whole window that takes no press. In the top layer, so it lies over an open
+ * dialog as well. Its size is what the styles give it: nothing is asked of the window or its bars. */
+function laySheet(): HTMLElement {
+  const sheet = document.createElement("div");
+  sheet.className = "turn-paint";
+  sheet.setAttribute("aria-hidden", "true");
+  sheet.style.backgroundColor = THEME_COLORS.light;
+  document.body.append(sheet);
+  if (typeof sheet.showPopover === "function") {
+    sheet.popover = "manual";
+    sheet.showPopover();
   }
-  return () => {
-    for (const { part } of held) for (const name of ["position", "top", "bottom"]) part.style.removeProperty(name);
-  };
+  return sheet;
 }
 
-function move(turn: Turn, level: "vivid" | "minimal"): Animation {
+function pour(next: Theme): void {
   const root = document.documentElement;
-  if (level === "minimal") {
-    return root.animate([{ opacity: 0 }, { opacity: 1 }],
-      { duration: FADE_MS, fill: "both", id: "theme", pseudoElement: "::view-transition-new(root)" });
-  }
+  const sheet = laySheet();
   seed += 1;
-  // the pictures are as large as all the browser can show, its own bars' places included: the paint covers that
-  const { width, height } = getComputedStyle(root, "::view-transition-group(root)");
-  const frames = pageShapes(parseFloat(width), parseFloat(height), turn.shown, seed)
-    .map((clipPath) => ({ clipPath }));
-  // the light look is the one that is clipped: coming, it is the new picture; going, the old one, which lies on top
-  return root.animate(frames, { duration: (frames.length - 1) * STEP_MS, fill: "both", id: "theme",
-    pseudoElement: turn.shown === "light" ? "::view-transition-new(root)" : "::view-transition-old(root)" });
+  const { frames, duration, switchAt } = sheetFrames(pageShapes(sheet.clientWidth, sheet.clientHeight, seed));
+  const movement = sheet.animate(frames,
+    { duration, fill: "both", id: "theme", direction: next === "light" ? "normal" : "reverse" });
+  const turn: Turn = { wanted: next, first: next, movement };
+  turning = turn;
+  root.setAttribute("data-turn", "");
+  let shown: Theme = next === "light" ? "dark" : "light";
+  const show = (theme: Theme): void => {
+    if (theme !== shown) showTheme(shown = theme);
+  };
+  const follow = (): void => {
+    if (turning !== turn) return;
+    const at = Number(movement.currentTime ?? 0);
+    show((turn.first === "light" ? at : duration - at) >= switchAt ? "light" : "dark");
+    requestAnimationFrame(follow);
+  };
+  requestAnimationFrame(follow);
+  // at either end: turned round, it ends where it began
+  movement.onfinish = () => {
+    show(turn.wanted);
+    root.removeAttribute("data-turn");
+    sheet.remove();
+    turning = null;
+  };
 }
 
 /** Keeps the choice at once and brings the page to it. */
@@ -123,39 +132,13 @@ export function turnTheme(next: Theme): void {
   if (turning !== null) {
     if (next === turning.wanted) return;
     turning.wanted = next;
-    turning.movement?.reverse();
+    turning.movement.reverse();
     return;
   }
-  const level = motionLevel();
-  if (level === "off" || typeof document.startViewTransition !== "function") {
+  if (motionLevel() === "vivid") {
+    pour(next);
+  } else {
     recolor();
     showTheme(next);
-    return;
   }
-  const root = document.documentElement;
-  const turn: Turn = { shown: next, wanted: next, movement: null };
-  turning = turn;
-  root.setAttribute("data-turn", level === "vivid" ? next : "fade");
-  const letGo = holdSticky();
-  document.addEventListener("click", pressThrough, true);
-  const done = (): void => {
-    showTheme(turn.wanted);
-    root.removeAttribute("data-turn");
-    letGo();
-    // its last outline is held on the page and would lie on the next turn's pictures
-    turn.movement?.cancel();
-    document.removeEventListener("click", pressThrough, true);
-    turning = null;
-  };
-  const transition = document.startViewTransition(() => showTheme(next));
-  transition.ready.then(() => {
-    // pressed back before anything was seen
-    if (turn.wanted !== turn.shown) return transition.skipTransition();
-    turn.movement = move(turn, level);
-    // turned round, it ends where it began: the page under it follows before the pictures are taken away
-    turn.movement.onfinish = () => showTheme(turn.wanted);
-  }, () => {
-    // the browser skipped it (a hidden or resized page): the look is changed all the same
-  });
-  transition.finished.then(done, done);
 }

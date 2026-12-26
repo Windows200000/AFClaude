@@ -2718,8 +2718,8 @@ body:has(.welcome-pool) .preview-banner,
     z-index: 60;
   }
 
-  /* the bar goes on below the window: where a phone draws it higher for a moment (while its own bars move, or in
-     the pictures of themeTurn.ts), no page shows under it */
+  /* the bar goes on below the window: where a phone draws it higher for a moment (while its own bars move), no
+     page shows under it */
   .nav::after {
     content: "";
     position: absolute;
@@ -9002,31 +9002,24 @@ span.pr-chip[data-marked="true"] {
 
 /* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
 
-/* the two pictures of the page only stand there: themeTurn.ts moves the one that is clipped */
-:root[data-turn]::view-transition-group(*),
-:root[data-turn]::view-transition-old(*),
-:root[data-turn]::view-transition-new(*) {
-  animation: none;
-  mix-blend-mode: normal;
+/* the paint: one flat sheet over the live page; only its outline and opacity move. As tall as the window is with the
+   browser's bars away, so nothing shows past it. (The rest undoes what a popover comes with.) */
+.turn-paint {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 100;
+  width: 100%;
+  height: 100vh;
+  height: max(100vh, 100lvh);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
 }
 
-/* draining to dark, the light picture of before lies on top */
-:root[data-turn="dark"]::view-transition-old(root) {
-  z-index: 1;
-}
-
-/* the new look is complete inside the paint from the first frame on */
+/* the new look is complete under the paint at once */
 :root[data-turn] body * {
   transition: none !important;
-}
-
-/* the switch stays live above the paint: its bulb answers the press at once */
-:root[data-turn] .nav-item--theme .bulb {
-  view-transition-name: theme-knob;
-}
-
-:root[data-turn]::view-transition-old(theme-knob) {
-  display: none;
 }
 
 /* a part that is put away (leave.ts): the paint over it, and what a screen reader is told */
