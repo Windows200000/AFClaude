@@ -3763,6 +3763,11 @@ button.pdf-open {
   background: none;
 }
 
+/* a white page on a light ground still has its edge */
+.pdf-thumb--drawn canvas {
+  box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent);
+}
+
 .pdf-thumb canvas {
   display: block;
   max-width: 100%;
