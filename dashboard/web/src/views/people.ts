@@ -12,7 +12,8 @@ import { themed, type Clock } from "./parts.ts";
 import { Chip, PageHead } from "./shapes.ts";
 import { describe, grantBlock, isComputer, lacking, offered, ownerBlock, readerOf, removeBlock, ROLE_LETTER, ROLE_MEANS,
   ROLE_WORDS, roleIn, STEERS, steers, visiblePeople, visibleProjects, waiting, type Change, type Grant, type Invite,
-  type Member, type PeopleProject, type PeopleState, type ProjectRole, type Secret, intoServerBy, movable, onServer, projectName, STEERS_OWN } from "./peopleModel.ts";
+  type Member, type PeopleProject, type PeopleState, type ProjectRole, type Secret, intoServerBy, movable, nameOf, onServer, projectName, STEERS_OWN } from "./peopleModel.ts";
+import { Warning } from "../components/dialog.ts";
 import { intoServer, listed, PLACE_MEANS } from "./places.ts";
 
 /** The one change under way or just made. */
@@ -184,10 +185,12 @@ function asker(ctx: Ctx, change: Change): { readonly open: boolean; readonly onP
   return { open, onPress: () => ctx.ask(open ? null : change) };
 }
 
-/** Said before somebody gets a way into the server through a project's chats (D-455). */
-const IntoServer = (props: { readonly who: readonly string[]; readonly projects: string }) =>
-  note("p", PLACE_MEANS.server, { className: "pl-warn pl-into", role: "alert" },
-    intoServer(props.who, `Chats of ${props.projects} run on the server itself, so what is written there can reach everything on it.`));
+/** What the warning says before somebody gets a way into the server through a project's chats (D-455). */
+const intoServerSays = (who: string, projects: string) => [
+  h("p", { key: "into", className: "danger-lead" }, intoServer([who],
+    `Chats of ${projects} run on the server itself, so what is written there can reach everything on it.`)),
+  h("p", { key: "means" }, `${PLACE_MEANS.server} Taking the right back later does not undo what they already ran.`),
+];
 
 /** The question before a change, or what became of one. */
 function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: string }) {
@@ -200,17 +203,29 @@ function Below(props: { readonly ctx: Ctx; readonly id: string; readonly spot: s
     const into = intoServerBy(data, asking);
     const names = into === null ? "" : listed(into.projects.map((project) => projectName(data, project)));
     const move = into !== null && asking.kind === "grant" && movable(data, into.projects);
+    const owning = asking.kind === "owner" && asking.to;
+    // a new way into the server, or a new owner: the red warning, and nothing beside it (D-662)
+    if (into !== null || owning) {
+      return h(Warning, { key: "ask", onClose: () => ask(null),
+        title: owning ? `Make ${nameOf(data, asking.who)} an owner?` : `Let ${into!.name} into this server?`,
+        keep: { label: "Keep as it is", tip: "Closes this and changes nothing." },
+        go: [!move ? null : { label: `${go}, and give ${names} its own space`, safe: true,
+          tip: `${says} ${PLACE_MEANS.own} Checks that it is you, then makes both changes.`,
+          onPress: () => actions.act({ ...asking, ownSpace: true }) },
+        { label: into === null ? go : `${go} anyway`, tip: `${says} Checks that it is you, then makes the change.`,
+          onPress: () => actions.act(asking) }],
+        children: into !== null ? intoServerSays(into.name, names) : [
+          h("p", { key: "says", className: "danger-lead" }, says),
+          h("p", { key: "steers" }, `${STEERS} Taking it away later does not undo what they already did.`),
+        ] });
+    }
     return h("div", { key: "ask", className: "pl-ask", "data-part": "" }, [
       // one sentence where the change hands out steering
-      into !== null ? h(IntoServer, { who: [into.name], projects: names })
-        : warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
+      warn ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
           asking.kind === "grant" && !onServer(data, asking.project) ? STEERS_OWN : STEERS)
           : h("p", { className: "pl-strong" }, says),
       h("div", { className: "pl-buttons" }, [
-        !move ? null : h(Press, { label: `${go}, and give ${names} its own space`, quiet: false,
-          tip: `${says} ${PLACE_MEANS.own} Checks that it is you, then makes both changes.`,
-          onPress: () => { ask(null); actions.act({ ...asking, ownSpace: true }); } }),
-        h(Press, { label: into === null ? go : `${go} anyway`, spot: "go", quiet: move,
+          h(Press, { label: go, spot: "go", quiet: false,
           tip: `${says} Checks that it is you, then makes the change.`,
           onPress: () => { ask(null); actions.act(asking); } }),
         h(Press, { label: "Keep as it is", tip: "Closes this and changes nothing.", onPress: () => ask(null) }),
@@ -431,6 +446,8 @@ function InviteForm(props: { readonly ctx: Ctx }) {
   const into = intoServerBy(data, { ...invite, name: name.trim() === "" ? "This person" : name.trim() });
   const intoNames = into === null ? "" : listed(into.projects.map((project) => projectName(data, project)));
   const move = into !== null && movable(data, into.projects);
+  const risky = owner || into !== null;
+  const [warning, setWarning] = useState(false);
   const patches: ComponentChildren[] = [];
   if (!owner) {
     for (const project of data.projects) {
@@ -463,19 +480,28 @@ function InviteForm(props: { readonly ctx: Ctx }) {
       ]),
     ]),
     owner ? null : h("div", { className: "pl-patches" }, patches),
-    into !== null ? h(IntoServer, { who: [into.name], projects: intoNames })
-      : owner || grants.some((grant) => steers(grant.role))
-        ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
-          owner || grants.some((grant) => steers(grant.role) && onServer(data, grant.project)) ? STEERS : STEERS_OWN)
-        : null,
+    !risky && grants.some((grant) => steers(grant.role))
+      ? note("p", "What they write reaches a Claude that runs commands without asking first.", { className: "pl-warn" },
+        STEERS_OWN)
+      : null,
     h("div", { className: "pl-buttons" }, [
-      !move ? null : h(Press, { label: `Make the link, and give ${intoNames} its own space`, quiet: false, busy: !ready,
-        tip: ready ? `${PLACE_MEANS.own} Checks that it is you, then shows the link once.` : "Give a name first.",
-        onPress: () => actions.act({ ...invite, ownSpace: true }) }),
-      h(Press, { label: into === null ? "Make the link" : "Make the link anyway", spot: "link", quiet: move, busy: !ready,
+      h(Press, { label: "Make the link", spot: "link", quiet: false, busy: !ready,
         tip: ready ? "Checks that it is you, then shows the link once." : "Give a name first.",
-        onPress: () => actions.act(invite) }),
+        onPress: () => (risky ? setWarning(true) : actions.act(invite)) }),
     ]),
+    !warning || !risky ? null : h(Warning, { onClose: () => setWarning(false),
+      title: owner ? `Make ${invite.name} an owner?` : `Let ${invite.name} into this server?`,
+      keep: { label: "Keep as it is", tip: "Closes this; no link is made." },
+      go: [!move ? null : { label: `Make the link, and give ${intoNames} its own space`, safe: true,
+        tip: `${PLACE_MEANS.own} Checks that it is you, then shows the link once.`,
+        onPress: () => actions.act({ ...invite, ownSpace: true }) },
+      { label: into === null ? "Make the link" : "Make the link anyway",
+        tip: "Checks that it is you, then shows the link once.", onPress: () => actions.act(invite) }],
+      children: into !== null ? intoServerSays(invite.name, intoNames) : [
+        h("p", { key: "says", className: "danger-lead" },
+          `${invite.name} becomes an owner: everything, in every project, and can remove you too.`),
+        h("p", { key: "steers" }, `${STEERS} Taking it away later does not undo what they already did.`),
+      ] }),
   ]);
 }
 

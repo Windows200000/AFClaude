@@ -22,6 +22,8 @@ type Place = readonly [element: HTMLElement, top: number, after: boolean];
 interface Held {
   readonly part: HTMLElement;
   readonly box: Box;
+  /** A popup's: what dims the page behind it. */
+  readonly dim: string;
   readonly places: readonly Place[];
 }
 
@@ -38,6 +40,7 @@ interface Pressed {
 }
 
 const pressed = new Set<Pressed>();
+let latest: { readonly box: Box; readonly until: number } | null = null;
 const moving = new WeakMap<Element, Animation>();
 let watch: MutationObserver | null = null;
 let said: HTMLElement | null = null;
@@ -82,6 +85,7 @@ function inkOf(button: Element): string {
 function remember(event: Event): void {
   const target = event.target instanceof Element ? event.target : null;
   const button = target?.closest("button") ?? null;
+  if (button !== null) latest = { box: button.getBoundingClientRect(), until: performance.now() + WAIT_MS };
   const parts: HTMLElement[] = [];
   for (let at = button?.closest<HTMLElement>("[data-part]"); at; at = at.parentElement?.closest<HTMLElement>("[data-part]")) {
     parts.push(at);
@@ -93,7 +97,8 @@ function remember(event: Event): void {
   }
   for (const one of pressed) if (one.button === button) pressed.delete(one);
   pressed.add({ button, label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
-    held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part) })),
+    held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part),
+      dim: part.localName === "dialog" ? getComputedStyle(part, "::backdrop").backgroundColor : "" })),
     ink: motionLevel() === "vivid" ? inkOf(button) : "",
     scrolled: window.scrollY, scroll: window.scrollY, until: performance.now() + WAIT_MS });
   watch?.observe(document.body, { childList: true, subtree: true });
@@ -136,16 +141,40 @@ function ghost(part: HTMLElement, top: Element, home: Element): HTMLElement {
     element.removeAttribute("id");
     element.removeAttribute("data-part");
   }
-  // a dialog taken off the page was closed with it
-  if (part.localName === "dialog") part.setAttribute("open", "");
+  // a dialog taken off the page was closed with it. It stays on the top layer, above a popup that the same
+  // press opened
+  const raised = part.localName === "dialog" && typeof part.showPopover === "function";
+  if (raised) part.setAttribute("popover", "manual");
+  else if (part.localName === "dialog") part.setAttribute("open", "");
   home.append(outer);
+  if (raised) part.showPopover();
   return outer;
 }
 
+/** The dimming behind a popup goes with it, not at once. */
+function lift(dim: string, home: Element): void {
+  const veil = document.createElement("div");
+  veil.className = "leave-veil";
+  veil.setAttribute("aria-hidden", "true");
+  veil.setAttribute("data-leaving", "");
+  veil.style.background = dim;
+  home.append(veil);
+  if (typeof veil.showPopover === "function") {
+    veil.setAttribute("popover", "manual");
+    veil.showPopover();
+  }
+  veil.animate([{ opacity: 1 }, { opacity: 0 }],
+    { duration: motionLevel() === "minimal" ? MS.quick : LEAVE_MS, fill: "forwards" }).onfinish = () => veil.remove();
+}
+
+/** The button last pressed, while what it opens may still come. */
+export const pressedBox = (): Box | null => latest !== null && performance.now() < latest.until ? latest.box : null;
+
 /** The part shown leaving from `box`, where it stood. */
-function show(one: Pressed, part: HTMLElement, box: Box, top: Element, home: Element): void {
+function show(one: Pressed, part: HTMLElement, box: Box, dim: string, top: Element, home: Element): void {
   moving.get(part)?.cancel();
   const radius = getComputedStyle(part).borderRadius;
+  if (part.localName === "dialog") lift(dim, home);
   const outer = ghost(part, top, home);
   setOver(part, box);
   part.style.zIndex = "5";
@@ -161,6 +190,10 @@ function show(one: Pressed, part: HTMLElement, box: Box, top: Element, home: Ele
   paint.setAttribute("data-leaving", "");
   Object.assign(paint.style, { background: one.ink, borderRadius: radius, zIndex: "6" });
   home.append(paint);
+  if (part.localName === "dialog" && typeof paint.showPopover === "function") {
+    paint.setAttribute("popover", "manual");
+    paint.showPopover();
+  }
   setOver(paint, box);
   const done = (): void => {
     paint.remove();
@@ -226,7 +259,9 @@ function announce(label: string): void {
 function went(records: readonly MutationRecord[]): void {
   const now = performance.now();
   for (const one of pressed) {
-    const at = [...one.held].reverse().find((held) => !held.part.isConnected);
+    // a popup leaves as itself, whatever goes with it: the paint runs over all of it (D-662)
+    const at = one.held.find((held) => held.part.localName === "dialog" && !held.part.isConnected)
+      ?? [...one.held].reverse().find((held) => !held.part.isConnected);
     if (at === undefined) {
       if (now > one.until) pressed.delete(one);
       continue;
@@ -246,7 +281,7 @@ function went(records: readonly MutationRecord[]): void {
     const scrolled = one.scroll - one.scrolled;
     if (motionLevel() !== "off" && typeof at.part.animate === "function") {
       show(one, at.part, { left: at.box.left, top: at.box.top - scrolled, width: at.box.width,
-        height: at.box.height }, top, home);
+        height: at.box.height }, at.dim, top, home);
       close(at.places, scrolled);
     }
     if (lost) focusAfter(at.places);
@@ -259,6 +294,7 @@ function went(records: readonly MutationRecord[]): void {
 export function installLeave(): void {
   if (typeof MutationObserver !== "function" || typeof document.addEventListener !== "function") return;
   pressed.clear();
+  latest = null;
   watch = new MutationObserver(went);
   if (typeof document.createElement === "function") {
     said = document.createElement("div");

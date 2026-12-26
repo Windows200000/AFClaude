@@ -4,7 +4,7 @@
 // do there and never does them.
 import { Fragment, h } from "preact";
 import { useState } from "preact/hooks";
-import { Dialog } from "../components/dialog.ts";
+import { Warning } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull } from "../format.ts";
 import { kw, say, type Text } from "../glossary.ts";
@@ -263,21 +263,15 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
         busy: !moved, tip: "Warns you first, then checks it is you and shows what would be lost and the steps to do on the server.",
         onClick: () => setWarning(true) })),
     ]),
-    !warning ? null : h(Dialog, { title: "Go back in time?", danger: true, onClose: () => setWarning(false), children: [
-      h("p", { className: "danger-lead" }, ["Everything AFClaude has recorded after ",
-        h("strong", null, `${words.day}, ${words.hour}:${words.minutes}`), " is taken out of its records."]),
-      h("p", null, "Chats that ran and code already sent stay as they are, so the records no longer match them."),
-      h("div", { className: "danger-buttons" }, [
-        h(Tooltip, { control: true, text: "Closes this and changes nothing.",
-          children: h("button", { type: "button", className: "button button--quiet",
-            onClick: () => setWarning(false) }, "Keep as it is") }),
-        h(Tooltip, { control: true, text: "Checks it is you, then shows what would be lost and the steps to do on the server.",
-          children: h("button", { type: "button", className: "button danger-go", onClick: () => {
-            setWarning(false);
-            void go();
-          } }, "Yes, go back") }),
-      ]),
-    ] }),
+    !warning ? null : h(Warning, { title: "Go back in time?", onClose: () => setWarning(false),
+      keep: { label: "Keep as it is", tip: "Closes this and changes nothing." },
+      go: [{ label: "Yes, go back", tip: "Checks it is you, then shows what would be lost and the steps to do on the server.",
+        onPress: () => { void go(); } }],
+      children: [
+        h("p", { className: "danger-lead" }, ["Everything AFClaude has recorded after ",
+          h("strong", null, `${words.day}, ${words.hour}:${words.minutes}`), " is taken out of its records."]),
+        h("p", null, "Chats that ran and code already sent stay as they are, so the records no longer match them."),
+      ] }),
     looked === null || bar === null ? null
       : h(Steps, { looked, copy: copyAt(bar, looked.at)?.id ?? null, timeZone: facts.timeZone }),
   ]);
@@ -416,18 +410,17 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
         ]),
       ],
     }),
-    choices === null ? null : h(Dialog, { title: "Move AFClaude away?", onClose: () => setChoices(null), children: [
-      note("p", "So two servers never work on the same projects with one Claude account.", {},
-        "This server stops working for good once the file is made. Only an owner can unlock it, on the server."),
-      h("p", { className: "sv-buttons" }, [
-        h(Button, { text: "Yes, move", quiet: false, tip: "Checks it is you, then starts making the file.", onClick: () => {
-          setChoices(null);
-          setStep(null);
-          actions.makeMove(choices);
-        } }),
-        h(Button, { text: "Keep it here", tip: "Closes this; nothing changes.", onClick: () => setChoices(null) }),
-      ]),
-    ] }),
+    choices === null ? null : h(Warning, { title: "Move AFClaude away?", onClose: () => setChoices(null),
+      keep: { label: "Keep it here", tip: "Closes this; nothing changes." },
+      go: [{ label: "Yes, move", tip: "Checks it is you, then starts making the file.", onPress: () => {
+        setStep(null);
+        actions.makeMove(choices);
+      } }],
+      children: [
+        h("p", { className: "danger-lead" }, "This server stops working for good once the file is made."),
+        note("p", "So two servers never work on the same projects with one Claude account.", {},
+          "Only an owner can unlock it, with a command on the server."),
+      ] }),
   ]);
 }
 

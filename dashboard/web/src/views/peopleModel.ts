@@ -231,7 +231,7 @@ export function allowed(state: PeopleState, change: Change): boolean {
 /** Changes that give or take rights ask for a fresh check that it is you (design §09). */
 export const needsStepUp = (change: Change): boolean => change.kind !== "rename";
 
-const nameOf = (state: PeopleState, id: string): string => {
+export const nameOf = (state: PeopleState, id: string): string => {
   if (id === state.you) return "you";
   return find(state, id)?.name ?? "this one";
 };
