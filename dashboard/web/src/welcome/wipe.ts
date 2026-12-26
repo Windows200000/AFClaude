@@ -94,9 +94,10 @@ function sweep(card: HTMLElement, old: Picture, backwards: boolean, color: strin
   const leftEnd = Math.min(rect.left, old.rect.left) - REACH;
   const from = backwards ? leftEnd : right;
   const to = backwards ? right : leftEnd;
+  // beside the cards only, so that it reads as their change and not the window's
   const top = Math.min(rect.top, old.rect.top) - REACH;
   const bottom = Math.max(rect.bottom, old.rect.bottom) + REACH;
-  const ys = Array.from({ length: 17 }, (_, at) => top + (bottom - top) * at / 16);
+  const ys = Array.from({ length: 33 }, (_, at) => top + (bottom - top) * at / 32);
   const steps = Array.from({ length: 13 }, (_, at) => at / 12);
   const polygon = (points: readonly (readonly [number, number])[]): string =>
     `polygon(${points.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
@@ -115,7 +116,9 @@ function sweep(card: HTMLElement, old: Picture, backwards: boolean, color: strin
   const paint: Keyframe[] = steps.map((t) => {
     const half = BAND * Math.sin(Math.PI * t);
     const seam = at(t);
-    const wide = (y: number): number => half * (1 + 0.35 * Math.sin(y * 0.031 - t * 11));
+    // thinning to a tip at both ends, like a stroke of paint
+    const wide = (y: number): number => half * (1 + 0.35 * Math.sin(y * 0.031 - t * 11))
+      * Math.sqrt(Math.max(0, Math.sin(Math.PI * (y - top) / (bottom - top))));
     return { offset: t, clipPath: polygon([...seam.map(([x, y]) => [x + wide(y), y] as const),
       ...seam.map(([x, y]) => [x - wide(y), y] as const).reverse()]) };
   });
