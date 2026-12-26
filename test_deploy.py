@@ -2,6 +2,8 @@
 """Tests for tools/deploy.py (D-257, the 21.10. incident; three services since phase 5b K4): the
 container-quiet wait logic, the three-service flow and the health wait, with fake `docker` output, stub
 subprocess calls and a fake clock/sleep (no docker, no real waiting)."""
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -21,12 +23,16 @@ import schedule  # noqa: E402
 
 CHECK_HOST_KIT = deploy.check_host_kit      # KitGuardTest's; every other test runs main() without asking a kit
 CHECK_MACHINE_HOST = deploy.check_machine_host      # MachineHostTest's; main() elsewhere must never write the real docker/.env
+CHECK_BUILD_MEMORY = deploy.check_build_memory      # BuildMemoryTest's; no other test depends on this host's free memory
 
 
 def setUpModule():
     p = mock.patch.object(deploy, "check_host_kit", return_value=True)
     p.start()
     unittest.addModuleCleanup(p.stop)
+    m = mock.patch.object(deploy, "check_build_memory", return_value=True)
+    m.start()
+    unittest.addModuleCleanup(m.stop)
     q = mock.patch.object(deploy, "check_machine_host", return_value=True)
     q.start()
     unittest.addModuleCleanup(q.stop)
@@ -49,6 +55,46 @@ class FakeCompleted:
         self.stdout = stdout
         self.stderr = stderr
         self.returncode = returncode
+
+
+class BuildMemoryTest(unittest.TestCase):
+    """D-659: no build on a host short of memory, and nothing is drained for it."""
+
+    def meminfo(self, text):
+        fd, path = tempfile.mkstemp()
+        os.close(fd)
+        self.addCleanup(os.unlink, path)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def check(self, path):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return CHECK_BUILD_MEMORY(path), out.getvalue()
+
+    def test_four_gb_available_is_the_least(self):
+        self.assertEqual(self.check(self.meminfo("MemTotal: 999 kB\nMemAvailable:    4194304 kB\n")), (True, ""))
+        ok, out = self.check(self.meminfo("MemFree: 9000000 kB\nMemAvailable:    4194303 kB\n"))
+        self.assertFalse(ok)
+        self.assertIn("deploy refused: the host has only", out)
+
+    def test_an_unreadable_value_refuses(self):
+        for path in ("/nonexistent/meminfo", self.meminfo("MemFree: 1 kB\n")):
+            ok, out = self.check(path)
+            self.assertFalse(ok)
+            self.assertIn("could not be read", out)
+
+    def test_main_refuses_before_anything_is_drained_even_with_force(self):
+        with mock.patch.object(deploy, "check_build_memory", return_value=False), \
+             mock.patch.object(deploy, "check_scheduler_mode", return_value=True), \
+             mock.patch.object(deploy, "check_host_kit", return_value=True), \
+             mock.patch.object(deploy, "layout", return_value="single"), \
+             mock.patch.object(deploy, "drain") as drain, mock.patch.object(deploy.store, "connect") as connect, \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.main(["--force"]), 1)
+        drain.assert_not_called()
+        connect.assert_not_called()
 
 
 class BusyTest(unittest.TestCase):

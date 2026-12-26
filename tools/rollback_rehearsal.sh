@@ -82,11 +82,13 @@ unq() { local v="${1#\"}"; printf '%s' "${v%\"}"; }
 epoch_of() { date -u -d "$1" +%s; }
 iso_of() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
+# every one-off container: the runner's limits, no swap, ended first when the host runs short (D-659)
+LIMITS=(--memory 2g --memory-swap 2g --pids-limit 512 --oom-score-adj 500)
 # dock NAME DOCKER-ARGS... IMAGE SCRIPT-ARGS...: a one-off container of the runner's image; stdout to $S/log/NAME.json,
 # stderr to $S/log/NAME.err, both copied to the log; returns the exit code
 dock() {
     local name="$1"; shift
-    local -a cmd=(docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 "$@")
+    local -a cmd=(docker run --rm "${LIMITS[@]}" --user "$(id -u):$(id -g)" --entrypoint python3 "$@")
     note "--- $name: ${cmd[*]}"
     local rc=0
     "${cmd[@]}" >"$S/log/$name.json" 2>"$S/log/$name.err" || rc=$?
@@ -129,15 +131,15 @@ if [ "$PRINT_ONLY" -eq 1 ]; then
 S=$S
 docker inspect -f '{{.Config.Image}}' $RUNNER            # IMAGE
 docker inspect -f '{{range .Mounts}}...{{end}}' $RUNNER   # LIVE_DATA (source of /app/data)
-docker run --rm --entrypoint python3 -v $PLACE_LIVE:/app/data:ro $PLACE_IMG -c 'import rollback; print(rollback.window_start_near())'
-docker run --rm --entrypoint python3 -v $PLACE_LIVE:/app/data:ro -v $S:/scratch $PLACE_IMG backup.py create --out /scratch/out --with-wal-archive --db /app/data/afclaude.db
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py verify /scratch/out/<bundle>
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py restore /scratch/out/<bundle> --into /scratch/copy
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <moment> --dry-run
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <moment>
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py maintenance status --db /scratch/copy/afclaude.db
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <earlier moment>
-docker run --rm --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py maintenance status --db /scratch/copy/afclaude.db
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $PLACE_LIVE:/app/data:ro $PLACE_IMG -c 'import rollback; print(rollback.window_start_near())'
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $PLACE_LIVE:/app/data:ro -v $S:/scratch $PLACE_IMG backup.py create --out /scratch/out --with-wal-archive --db /app/data/afclaude.db
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py verify /scratch/out/<bundle>
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py restore /scratch/out/<bundle> --into /scratch/copy
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <moment> --dry-run
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <moment>
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py maintenance status --db /scratch/copy/afclaude.db
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py rollback --db /scratch/copy/afclaude.db --at <earlier moment>
+docker run --rm ${LIMITS[*]} --entrypoint python3 -v $S:/scratch $PLACE_IMG backup.py maintenance status --db /scratch/copy/afclaude.db
 EOF
     exit 0
 fi
@@ -172,7 +174,7 @@ fi
 
 # the real guard: a session-window start within 30 minutes (the live schedule settings, read through a read-only mount)
 near_err="$(mktemp)"
-near="$(docker run --rm --user "$(id -u):$(id -g)" --entrypoint python3 -v "$LIVE_DATA":/app/data:ro "$IMAGE" -c \
+near="$(docker run --rm "${LIMITS[@]}" --user "$(id -u):$(id -g)" --entrypoint python3 -v "$LIVE_DATA":/app/data:ro "$IMAGE" -c \
     'import rollback; n = rollback.window_start_near(); print(n.strftime("%Y-%m-%dT%H:%M:%SZ") if n else "")' 2>"$near_err")" \
     || { say "Step 1: FAILED: could not read the session-window schedule: $(tail -n 2 "$near_err" | tr '\n' ' ')"; rm -f "$near_err"; exit 1; }
 rm -f "$near_err"

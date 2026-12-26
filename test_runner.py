@@ -667,6 +667,54 @@ class SignalGuard(unittest.TestCase):
         self.assertEqual(p.wait(10), -signal.SIGKILL)
 
 
+class OomScore(unittest.TestCase):
+    """D-659: a job child is the kernel's victim before the runner."""
+
+    def file(self, text: str) -> str:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        path = os.path.join(d, "oom_score_adj")
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+
+    def read(self, path: str) -> str:
+        with open(path) as fh:
+            return fh.read().strip()
+
+    def test_raised_to_500_and_never_lowered(self):
+        for before, after in (("0\n", "500"), ("-100\n", "500"), ("900\n", "900")):
+            path = self.file(before)
+            runner_jobs.prefer_oom_victim(path)
+            self.assertEqual(self.read(path), after, before)
+
+    def test_no_such_file_is_fine_and_any_other_failure_is_an_error(self):
+        runner_jobs.prefer_oom_victim("/nonexistent/oom_score_adj")
+        path = self.file("0\n")
+        real = open
+
+        def refusing(name, mode="r", *a, **kw):
+            if name == path and "w" in mode:
+                raise PermissionError(13, "Permission denied", name)
+            return real(name, mode, *a, **kw)
+
+        with mock.patch("builtins.open", refusing), self.assertRaises(PermissionError):
+            runner_jobs.prefer_oom_victim(path)
+
+    def test_the_job_raises_it_before_it_runs_and_its_children_inherit_it(self):
+        with mock.patch.object(runner_jobs, "prefer_oom_victim", side_effect=PermissionError("no")), \
+             mock.patch.object(runner_jobs, "run") as run, self.assertRaises(PermissionError):
+            runner_jobs.main(["sampler"])
+        run.assert_not_called()
+        if not os.path.exists(runner_jobs.OOM_SCORE_FILE):
+            self.skipTest("no oom_score_adj here")
+        code = ("import subprocess, sys; sys.path.insert(0, sys.argv[1]); import runner_jobs; runner_jobs.prefer_oom_victim(); "
+                "sys.stdout.write(subprocess.check_output(['cat', '/proc/self/oom_score_adj'], text=True))")
+        r = subprocess.run([sys.executable, "-c", code, runner_jobs.HERE], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        self.assertGreaterEqual(int(r.stdout), runner_jobs.JOB_OOM_SCORE_ADJ)
+
+
 class ChildSide(unittest.TestCase):
     """runner_jobs.py itself: the result line, the exit codes, the lock, the log file."""
     def run_job(self, script, lock=""):
