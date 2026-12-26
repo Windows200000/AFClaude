@@ -13,6 +13,7 @@ import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
 import { PlacesSetup } from "../views/placesSetup.ts";
+import { signUp } from "../welcome/wipe.ts";
 import { WhatsNext, type WhatsNextProps } from "../views/whatsNext.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";
@@ -155,6 +156,8 @@ function signInClient(answer: Answer): Client {
 }
 
 export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
+  // left in the middle of the set-up demo: this one is a plain sign-in
+  useState(() => signUp(false));
   const [session] = useState(() => new SignInSession(signInClient(props.answer),
     { step: "password", error: null, busy: false }, {
       credentials: sampleAuthenticator(props.answer === "passkey_cancelled"),

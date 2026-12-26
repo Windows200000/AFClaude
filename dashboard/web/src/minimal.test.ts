@@ -21,6 +21,7 @@ import {
 import { turnTheme } from "./themeTurn.ts";
 import { openOut } from "./views/shapes.ts";
 import { splash } from "./welcome/pool.ts";
+import { keepOld, signUp, wipeIn } from "./welcome/wipe.ts";
 import { ThemeBulb } from "./components/themeBulb.ts";
 
 // ---- the stand-in page ---------------------------------------------------------
@@ -354,6 +355,18 @@ const PLACES: readonly Place[] = [
     paintFrames();
     frames.length = 0;
   } },
+  { id: "a set-up step", paint: true, drive: () => {
+    signUp(true);
+    const step = (key: string): void => {
+      const card = put(new El("auth"));
+      Object.assign(card, { isConnected: true, cloneNode: () => put(new El("auth")) });
+      wipeIn(card as never, key, "#111");
+      keepOld("next");
+    };
+    step("one");
+    step("two");
+    signUp(false);
+  } },
   { id: "a page opening out of its block", paint: false, drive: () => {
     openOut(put(new El("tile")) as never);
     paintFrames();
@@ -377,6 +390,7 @@ const PAINT_FUNCTIONS: Readonly<Record<string, readonly string[]>> = {
   "/src/components/slide.ts": ["travel", "liquidShapes", "knobPose", "knobFrames"],
   "/src/components/drop.ts": ["dropStep", "shapeOf"],
   "/src/components/guideShow.ts": ["liquid", "hold", "slide", "shake"],
+  "/src/welcome/wipe.ts": ["sweep", "edge"],
   "/src/welcome/pool.ts": ["ragged", "splashAt", "draw", "step", "fieldOf", "outline"],
 };
 
@@ -474,6 +488,7 @@ const MOVERS: Readonly<Record<string, number>> = {
   "views/priority.ts": 3, // the list's rows: a fade in, a slide to the new place; scrolling while dragging
   "views/projectPage.ts": 1, // the drawer: "vivid" only
   "views/shapes.ts": 2, "welcome/pool.ts": 5,
+  "welcome/wipe.ts": 3, // "vivid" only: the change of card in set-up
 };
 
 test("every place in the source that moves something is known", async () => {

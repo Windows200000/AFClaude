@@ -5,6 +5,7 @@
 // It stops when nothing has happened for a while and while the page is hidden.
 import { paintMs } from "../ooze.ts";
 import { motionLevel } from "../motion.ts";
+import { inSignUp, signUp } from "./wipe.ts";
 
 export const PAINT = ["#7654ff", "#e0479e", "#ff7a3d", "#14b8a6", "#3b82f6"] as const;
 /** The colour of set-up's steps; the end is the app's own. */
@@ -339,8 +340,10 @@ export function holdPool(): () => void {
       state.canvas.remove();
       pool = null;
       // gone after sending something that was not refused: the way in is open
-      if (sent) splash();
+      if (sent && !inSignUp()) splash();
       sent = false;
+      // no screen before the app is left, so no set-up either
+      signUp(false);
     }, 0);
   };
 }
@@ -350,11 +353,12 @@ export function sendingNow(): void {
   sent = true;
 }
 
-/** The next step is here: if what was sent led to it, the paint bursts and opens onto it (D-627). */
+/** The next step is here: if what was sent led to it, the paint bursts and opens onto it (D-627). Not
+ * during set-up, where the card is wiped and the burst comes once, at the end (D-669). */
 export function moved(): void {
   if (!sent) return;
   sent = false;
-  splash();
+  if (!inSignUp()) splash();
 }
 
 /** The drops circle while the answer is awaited. */
