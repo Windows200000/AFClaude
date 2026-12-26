@@ -65,13 +65,12 @@ export async function openWith(library: PdfLibrary, data: Uint8Array, from: URL,
     canvasMaxAreaInBytes: PAGE_PIXELS * 4,
     ...more,
   });
-  const close = (): void => void task.destroy().catch((error: unknown) => console.error(error));
+  const close = (): void => void task.destroy();
   try {
     return { doc: await task.promise, close };
   } catch (error) {
     close();
-    console.error(error);
-    throw new PdfTrouble((error as Error | null)?.name === "PasswordException" ? LOCKED : BROKEN);
+    throw new PdfTrouble((error as Error | null)?.name === "PasswordException" ? LOCKED : BROKEN, { cause: error });
   }
 }
 
@@ -97,10 +96,7 @@ async function load(): Promise<Opener> {
   const port = new Worker(policy === undefined ? script : policy.createScriptURL(script), { type: "module" });
   // a worker that can't start answers nothing: without this an opening would wait for ever
   const failed = new Promise<never>((_, reject) => {
-    port.onerror = (event) => {
-      console.error(event);
-      reject(new PdfTrouble(NO_VIEWER));
-    };
+    port.onerror = (event) => reject(new PdfTrouble(NO_VIEWER, { cause: event }));
   });
   failed.catch(() => {});
   const worker = new library.PDFWorker({ port });
@@ -126,16 +122,14 @@ export async function openPdf(source: { readonly body?: Blob | undefined; readon
     open = await opener;
   } catch (error) {
     opener = null;
-    console.error(error);
-    throw new PdfTrouble(NO_VIEWER);
+    throw new PdfTrouble(NO_VIEWER, { cause: error });
   }
   let data: ArrayBuffer;
   try {
     // a file of this device is at hand; one from the server is fetched from its address
     data = await (source.body ?? await (await fetch(source.src)).blob()).arrayBuffer();
   } catch (error) {
-    console.error(error);
-    throw new PdfTrouble(BROKEN);
+    throw new PdfTrouble(BROKEN, { cause: error });
   }
   return open(new Uint8Array(data));
 }

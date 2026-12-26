@@ -44,10 +44,10 @@ function useSniffed(files: readonly SentFile[]): (file: SentFile) => Kind {
     let gone = false;
     for (const file of unsure) {
       const body = file.body!;
-      body.slice(0, 8).text().then((start) => {
+      void body.slice(0, 8).text().then((start) => {
         sniffed.set(body, start.includes("%PDF-"));
         if (!gone) setSeen((n) => n + 1);
-      }, (error: unknown) => console.error(error));
+      });
     }
     return () => { gone = true; };
   }, [unsure.map((file) => file.src).join(" ")]);

@@ -10,17 +10,13 @@ import { Tooltip } from "./tooltip.ts";
 const THUMB = 72;
 const thumbs = queue();
 
-const said = (error: unknown): string => {
-  if (error instanceof PdfTrouble) return error.message;
-  console.error(error);
-  return BROKEN;
-};
+/** What the row or the large view says of a PDF that failed. */
+const said = (error: unknown): string => error instanceof PdfTrouble ? error.message : BROKEN;
 
 /** Draws the first page once the row comes near the screen. */
 function useFirstPage(file: SentFile) {
   const box = useRef<HTMLSpanElement | null>(null);
   const [trouble, setTrouble] = useState("");
-  const [shown, setShown] = useState(false);
   useEffect(() => {
     let gone = false;
     const draw = (): void => void thumbs(async () => {
@@ -29,7 +25,6 @@ function useFirstPage(file: SentFile) {
       try {
         const canvas = box.current?.querySelector?.("canvas");
         if (!gone && canvas) await drawPage(opened.doc, 1, canvas, THUMB);
-        if (!gone) setShown(true);
       } finally {
         opened.close();
       }
@@ -51,18 +46,18 @@ function useFirstPage(file: SentFile) {
       watch?.disconnect();
     };
   }, [file.src]);
-  return { box, trouble, shown };
+  return { box, trouble };
 }
 
 /** The row of one PDF. `about` is its kind and size, `after` the buttons beside it. */
 export function PdfRow(props: { readonly file: SentFile; readonly name: string; readonly about: string;
   readonly download: boolean; readonly after: ComponentChildren }) {
   const { file } = props;
-  const { box, trouble, shown } = useFirstPage(file);
+  const { box, trouble } = useFirstPage(file);
   const shut = useRef<(() => void) | null>(null);
   useEffect(() => () => shut.current?.(), []);
   // the room of the page is held before it is drawn
-  const thumb = h("span", { ref: box, className: shown ? "pdf-thumb pdf-thumb--drawn" : "pdf-thumb",
+  const thumb = h("span", { ref: box, className: "pdf-thumb",
     "aria-hidden": "true" }, trouble === "" ? h("canvas", null) : "PDF");
   const words = h("span", { className: "pdf-words" }, [
     h("span", { className: "file-name" }, props.name),
@@ -108,8 +103,7 @@ function Pages(props: { readonly doc: PdfDocument; readonly name: string }) {
       if (gone || !view.drawn().includes(n)) return;
       holder.appendChild(canvas);
       setRatios((now) => new Map(now).set(n, ratio));
-    }).catch((error: unknown) => {
-      console.error(error);
+    }).catch(() => {
       if (!gone) setFailed((now) => new Set(now).add(n));
     }), (n) => {
       const canvas = page(n)?.querySelector("canvas");
