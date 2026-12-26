@@ -1076,7 +1076,8 @@ def decision_write(conn, args):
                                                 "interpretation", "slug") if getattr(args, k) is not None}
         r = act(conn, "decision.edit", decision=args.id, version=args.version, **fields)
     elif dc == "expire":
-        r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version)
+        r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version, words=args.words,
+                ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     elif dc == "delete":
         r = act(conn, "decision.delete", decision=args.id, reason=args.reason, version=args.version)
     elif dc == "confirm":
@@ -2207,6 +2208,9 @@ def parser():
     q = dcs.add_parser("expire", parents=[js], help="an expired one-off leaves the list for the change history")
     q.add_argument("id")
     q.add_argument("--reason", help="added to 'expired' in the audit row")
+    q.add_argument("--words", help="the owner's yes, exactly as written (an autonomous task-manager, for an owner's "
+                                   "entry; with --from)")
+    q.add_argument("--from", dest="ref", metavar="inbox:N", help="the owner message the words are from")
     q.add_argument("--version", type=int)
     q = dcs.add_parser("delete", parents=[js], help="remove a decision that no longer applies (audited, old text kept)")
     q.add_argument("id")

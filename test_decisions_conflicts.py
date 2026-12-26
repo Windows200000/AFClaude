@@ -397,6 +397,57 @@ class TitleEdit(Env):
         self.assertEqual(self.get("D-001")["title"], "Changed")
 
 
+class ExpireOnTheOwnersYes(Env):
+    """D-286 / D-104: an autonomous task-manager moves an owner's entry to the history on the owner's own yes."""
+    YES = "Yes, move all ten to the history"
+
+    def setUp(self):
+        super().setUp()
+        self.add()
+        self.q = store.ask_question(self.conn, "May they go to the history?", "AFClaude", SID, "Ten old decisions")
+
+    def message(self, created_by="owner", **kw):
+        m = store.add_inbox(self.conn, self.YES, SID, created_by, **kw)
+        self.conn.commit()
+        return f"inbox:{m['id']}"
+
+    def expire(self, ref, words=YES, **who):
+        return self.do("decision.expire", decision="D-001", words=words, ref=ref, **(who or MCP))
+
+    def moved(self, origin):
+        r = self.expire(self.message(question_id=self.q["id"], origin=origin))
+        for part in ("expired: owner", self.YES, f"question #{self.q['id']}"):
+            self.assertIn(part, r["reason"])
+        row = store.audit_log(self.conn, 1)[0]
+        self.assertEqual((row["before"]["words"], row["after"]["reason"]), (OLD, r["reason"]))
+        self.assertIsNone(self.get("D-001"))
+
+    def test_the_owners_typed_words_move_it_and_the_audit_row_says_why(self):
+        self.moved("typed")
+
+    def test_the_owners_answer_click_counts_too(self):
+        self.moved("option")
+
+    def test_refused_without_the_owners_own_words(self):
+        mine, other = self.message(), self.message(created_by="cli-not-owner")
+        for ref, words in ((mine, "Yes, move all eleven"), (other, self.YES), ("inbox:999", self.YES)):
+            with self.assertRaises(actions.Forbidden, msg=(ref, words)):
+                self.expire(ref, words)
+        with self.assertRaisesRegex(actions.Forbidden, "D-278"):
+            self.do("decision.expire", decision="D-001", **MCP)
+        with self.assertRaisesRegex(ValueError, "together"):
+            self.do("decision.expire", decision="D-001", words=self.YES, **MCP)
+        self.assertIsNotNone(self.get("D-001"))
+
+    def test_a_worker_and_an_unnamed_session_never(self):
+        ref = self.message()
+        with self.assertRaises(actions.Proposed):
+            self.expire(ref, actor=f"agent:{SID}:w1", via="cli", autonomous=True, session=SID)
+        with self.assertRaisesRegex(actions.Forbidden, "task-manager's alone"):
+            self.expire(ref, actor="cli", via="cli", autonomous=True)
+        self.assertIsNotNone(self.get("D-001"))
+
+
 class Writing(Env):
     LONG = "The export button is always green and never red, on the list page and on every other one, always"
 

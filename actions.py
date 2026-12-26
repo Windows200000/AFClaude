@@ -5253,17 +5253,36 @@ def decision_delete(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: A
 
 @action("decision.expire", "decision")
 def decision_expire(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: Any = None,
-                    version: Any = None) -> Result:
-    """An expired one-off leaves the list for the change history (D-286): deleted with the reason "expired"
-    (plus `reason`) in the audit row. An autonomous session may do this only to an entry whose Status says
-    "active until <date>" with that date past (D-278); any other owner's entry is the owner's to remove."""
+                    version: Any = None, words: Any = None, ref: Any = None, session: Any = None) -> Result:
+    """An expired one-off or a finished entry leaves the list for the change history (D-286): deleted with the reason
+    "expired" (plus `reason`) in the audit row. An autonomous session may do this to an owner's (or confirmed) entry
+    only when its Status says "active until <date>" with that date past (D-278), or as a task-manager on the owner's
+    yes (D-104): `words` from the owner's message `ref` (inbox:N, their answer click included), checked like every
+    owner quote; words, source and the answered question go into the reason."""
     cur = _decision_row(conn, decision)
-    if _protected(cur) and decision_autonomous(conn, ctx):
+    quote, src = store._text(words, "words"), store._text(ref, "from")
+    extra = store._text(reason, "reason")
+    if (quote is None) != (src is None):
+        raise ValueError("the owner's yes is words and from together (--words \"...\" --from inbox:N)")
+    autonomous = _protected(cur) and decision_autonomous(conn, ctx)
+    if quote is not None:
+        if not autonomous:
+            raise ValueError("words and from are an autonomous session's proof for an owner's entry: not used here")
+        if not ctx.actor.startswith("task-manager:"):
+            raise Forbidden(f"decision.expire of {cur['id']} on the owner's words is the task-manager's alone")
+        ev = _owner_evidence(conn, ctx, f"decision.expire of {cur['id']}", [quote], session, src, option_ok=True)
+        said = f'owner: "{owner_words.normalise(quote)}" ({ev.label}'
+        row = conn.execute("SELECT question_id FROM inbox_messages WHERE id = ?",
+                           (int(ev.ref.split(":")[1]),)).fetchone() if ev.ref.startswith("inbox:") else None
+        if row is not None and row[0] is not None:
+            said += f", answers question #{row[0]}"
+        extra = "; ".join(x for x in (extra, said + ")") if x)
+    elif autonomous:
         until = decisions.until_of(cur["status"] or "")
         if until is None or datetime.now(decisions.BERLIN) < until:
             raise Forbidden(f"decision.expire of {cur['id']} is not allowed for an autonomous AFClaude session: "
-                            "its Status is not an 'active until <date>' that has passed (D-278, D-286)")
-    extra = store._text(reason, "reason")
+                            "its Status is not an 'active until <date>' that has passed (D-278, D-286). With the "
+                            "owner's yes: the task-manager gives it as words and from (--words, --from inbox:N)")
     return _decision_remove(conn, ctx, cur, version, "expired" + (f": {extra}" if extra else ""))
 
 
