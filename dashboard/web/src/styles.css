@@ -2144,6 +2144,51 @@ select {
   background: rgba(0, 0, 0, 0.6);
 }
 
+/* A popup grows out of the pressed button in its colour (D-662, liquid.ts); on its way out it stays on the
+   top layer (leave.ts). Minimal: it and the dimming simply fade in; off: nothing */
+.dialog {
+  --tip: var(--accent);
+}
+
+.dialog.dialog--danger {
+  --tip: var(--status-error);
+}
+
+.dialog.dialog[data-pouring] {
+  overflow: visible;
+  isolation: isolate;
+}
+
+.dialog:popover-open {
+  display: flex;
+}
+
+.leave-veil,
+.leave-paint {
+  border: 0;
+  padding: 0;
+}
+
+.leave-veil {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  pointer-events: none;
+}
+
+:root:not([data-motion="off"]) .dialog[open]::backdrop,
+:root[data-motion="minimal"] .dialog[open] {
+  animation: dialog-in var(--m-soft) ease;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+  }
+}
+
 /* a serious warning (D-613): a red frame, a red head across it, and the dimmed page behind tinted red */
 .dialog--danger {
   --danger: #b3151c;

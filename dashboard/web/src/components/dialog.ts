@@ -2,9 +2,15 @@
 // it back afterwards, and Escape closes it.
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
+import { pressedBox } from "../leave.ts";
+import { motionLevel } from "../motion.ts";
+import { paintMs } from "../ooze.ts";
 import { around } from "../views/explain.ts";
 import { Icon } from "./icons.ts";
+import { pour, stopPour } from "./liquid.ts";
 import { Tooltip } from "./tooltip.ts";
+
+const GROW_MS = paintMs(600);
 
 export interface DialogProps {
   readonly title: string;
@@ -22,9 +28,20 @@ export function Dialog(props: DialogProps) {
   const id = useId();
   useLayoutEffect(() => {
     const dialog = ref.current;
-    if (dialog !== null && !dialog.open) dialog.showModal();
+    if (dialog !== null && !dialog.open) {
+      dialog.showModal();
+      // it grows out of the button that was pressed, in paint (D-662); Minimal's fade is the style sheet's
+      const from = pressedBox();
+      if (from !== null && motionLevel() === "vivid") {
+        stopPour();
+        pour({ bubble: dialog, from, ms: GROW_MS });
+      }
+    }
     // only close() hands the focus back; taking the element away doesn't
-    return () => dialog?.close();
+    return () => {
+      stopPour();
+      dialog?.close();
+    };
   }, []);
   return h("dialog", {
     ref,
