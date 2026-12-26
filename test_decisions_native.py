@@ -600,6 +600,20 @@ class Edit(Env):
         self.assertEqual(r["title"], "Reworded")
 
 
+class Topics(Env):
+    def test_the_task_manager_changes_the_topics_of_an_owners_entry(self):
+        """D-665: topics are a recall aid, like keywords; one must stay (D-284)."""
+        self.task_manager("abc")
+        self.add()
+        who = dict(actor="task-manager:abc", via="cli", autonomous=True)
+        self.do("decision.topics", decision="D-001", op="add", topics=["backend"], **who)
+        self.do("decision.topics", decision="D-001", op="remove", topics=["lists"], **who)
+        self.assertEqual(store.get_decision_entry(self.conn, "D-001")["topics"], ["backend"])
+        self.assertEqual(self.audit("decision.topics")[0]["after"]["topics"], ["backend"])
+        with self.assertRaisesRegex(ValueError, "at least one topic"):
+            self.do("decision.topics", decision="D-001", op="remove", topics=["backend"], **who)
+
+
 class Remove(Env):
     def setUp(self):
         super().setUp()

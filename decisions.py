@@ -380,7 +380,9 @@ HOW_FULL = ("Writing a decision: record each thing the owner states at once, eve
             "it is a conflict; it is open only where they add that something else might be better or that Claude may "
             "find something better. Title: a few words on where it is relevant (area, thing), never the "
             f"rule, at most {TITLE_MAX} characters. Good: 'Export button colour'. Bad: 'The export button is "
-            "always green, never red'. Keywords: other words one would search for. Judge each close entry listed: "
+            "always green, never red'. Keywords: other words one would search for. Topics and keywords only help to find "
+            "it: it holds wherever its words fit, never leave one aside for its topics; one about the page that also "
+            "says what the server must do gets the topic backend too. Judge each close entry listed: "
             "fits, refines, replaces:QUOTE, conflicts. Only the owner settles a conflict. Load your area once at "
             "session start (area TOPIC).")
 
