@@ -307,7 +307,7 @@ test("the waiting list opens on a press and closes on Escape or a press outside 
   document.dispatch("keydown", { key: "Escape" });
   await settle();
   assert.equal(list(), undefined);
-  assert.equal(document.activeElement, button(), "the focus goes back to the line");
+  assert.ok(document.activeElement === button(), "the focus goes back to the line");
   await open();
   document.dispatch("pointerdown", { target: list() });
   await settle();

@@ -1,5 +1,5 @@
 // The end of set-up (D-475): "What's next?" with the things to do, and the tooltip guide in front of them
-// (components/guide.ts): nothing can be pressed until a tooltip has been opened and shaken away.
+// (components/guide.ts): nothing can be pressed until it is finished, and it can't be skipped (D-624).
 import { h } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { endGuide, startSetupGuide } from "../components/guide.ts";
@@ -26,7 +26,7 @@ interface Choice {
 const CHOICES: readonly Choice[] = [
   { name: "project", title: "Create your first project", line: "It gets its own colour.",
     tip: "Start something for Claude to work on. A project has its own colour and messages." },
-  { name: "settings", title: "Look into the settings", line: "How much it moves, and more.",
+  { name: "settings", title: "Dive into settings", line: "How much it moves, and more.",
     tip: "How the dashboard behaves. Everything here can be changed later." },
   { name: "colors", title: "Choose your colours", line: "Every colour can be yours.",
     tip: "Change what the colours look like. The meaning colours and your projects." },
