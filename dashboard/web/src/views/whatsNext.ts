@@ -5,7 +5,8 @@ import { useEffect, useRef } from "preact/hooks";
 import { endGuide, startSetupGuide } from "../components/guide.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { ROLE_COLORS } from "../palette.ts";
-import { lastByKey } from "../welcome/pool.ts";
+import { lastByKey, splash } from "../welcome/pool.ts";
+import { signUp } from "../welcome/wipe.ts";
 import { AuthCard } from "./auth.ts";
 import { note } from "./explain.ts";
 
@@ -46,11 +47,17 @@ export function WhatsNext(props: WhatsNextProps) {
       endGuide();
     };
   }, []);
+  // set up: the paint bursts, once, and what was chosen is behind it (D-669)
+  const finish = (go: () => void) => (): void => {
+    signUp(false);
+    splash();
+    go();
+  };
   const press = { project: props.onProject, settings: props.onSettings, colors: props.onColors };
   return h("div", { ref, className: "next" }, h(AuthCard, { title: "What's next?", children: [
     h("div", { className: "next-choices" }, CHOICES.map((choice) => h(Tooltip, { key: choice.name, text: choice.tip,
       control: true, className: "tip-button", children: h("button", { type: "button",
-        className: `next-choice next-choice--${choice.name}`, onClick: press[choice.name] }, [
+        className: `next-choice next-choice--${choice.name}`, onClick: finish(press[choice.name]) }, [
         h("span", { className: "next-drop", "aria-hidden": "true" }),
         h("span", { className: "next-text" }, [h("strong", null, choice.title), h("span", null, choice.line)]),
       ]) }))),
@@ -64,7 +71,7 @@ export function WhatsNext(props: WhatsNextProps) {
         h("span", { className: "next-word" }, role.id === "app" ? "AFClaude" : role.label),
       ] }))),
     h("p", { className: "auth-links" }, h(Tooltip, { text: "Straight to the dashboard; nothing is lost by it.",
-      control: true, children: h("button", { type: "button", className: "link-button", onClick: props.onSkip },
+      control: true, children: h("button", { type: "button", className: "link-button", onClick: finish(props.onSkip) },
         "Go to the dashboard") })),
   ] }));
 }
