@@ -1,7 +1,7 @@
 // Pictures that come with a question, a notice or a reply (D-428): small ones in the text, with their room
 // held before they load, and one large view over the whole page. There: arrows or a swipe to the next one,
 // pinch or double tap to look closer; Escape, the back gesture or the cross closes it.
-import { h, render } from "preact";
+import { h, render, type ComponentChild } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { motionLevel } from "../motion.ts";
 import { note } from "../views/explain.ts";
@@ -63,6 +63,34 @@ export function held(view: View, width: number, height: number): View {
 
 const BACK = "afclaudePicture";
 
+/** The back gesture closes a large view: an entry of its own in the history, taken out again when it closes
+ * otherwise. */
+export function useBackCloses(onClose: () => void): void {
+  useEffect(() => {
+    if (typeof history === "undefined" || typeof window === "undefined") return undefined;
+    history.pushState({ [BACK]: true }, "");
+    const back = (): void => onClose();
+    window.addEventListener("popstate", back);
+    return () => {
+      window.removeEventListener("popstate", back);
+      if ((history.state as Record<string, unknown> | null)?.[BACK] === true) history.back();
+    };
+  }, []);
+}
+
+/** What opens large comes out of the small one (M6). */
+export function growFrom(large: Element, small: DOMRect | null): void {
+  const element = large as HTMLElement;
+  if (small === null || motionLevel() === "off" || typeof element.animate !== "function") return;
+  const to = element.getBoundingClientRect();
+  const shrunk = motionLevel() === "vivid" && to.width > 0
+    ? `translate(${small.left + small.width / 2 - to.left - to.width / 2}px, ${
+      small.top + small.height / 2 - to.top - to.height / 2}px) scale(${small.width / to.width})`
+    : "none";
+  element.animate([{ transform: shrunk, opacity: 0.2 }, { transform: "none", opacity: 1 }],
+    { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+}
+
 interface Finger {
   x: number;
   y: number;
@@ -96,32 +124,11 @@ function Viewer(props: { readonly pictures: readonly Picture[]; readonly first: 
   useLayoutEffect(() => {
     const box = dialog.current;
     if (box !== null && !box.open) box.showModal();
-    // out of the small one (M6)
-    const img = image.current;
-    if (img !== null && props.from !== null && motionLevel() !== "off" && typeof img.animate === "function") {
-      const to = img.getBoundingClientRect();
-      const small = props.from;
-      const shrunk = motionLevel() === "vivid" && to.width > 0
-        ? `translate(${small.left + small.width / 2 - to.left - to.width / 2}px, ${
-          small.top + small.height / 2 - to.top - to.height / 2}px) scale(${small.width / to.width})`
-        : "none";
-      img.animate([{ transform: shrunk, opacity: 0.2 }, { transform: "none", opacity: 1 }],
-        { duration: 260, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
-    }
+    if (image.current !== null) growFrom(image.current, props.from);
     return () => box?.close();
   }, []);
 
-  // the back gesture closes it: an entry of its own in the history, taken out again when it closes otherwise
-  useEffect(() => {
-    if (typeof history === "undefined" || typeof window === "undefined") return undefined;
-    history.pushState({ [BACK]: true }, "");
-    const back = (): void => props.onClose();
-    window.addEventListener("popstate", back);
-    return () => {
-      window.removeEventListener("popstate", back);
-      if ((history.state as Record<string, unknown> | null)?.[BACK] === true) history.back();
-    };
-  }, []);
+  useBackCloses(props.onClose);
 
   const centred = (event: { clientX: number; clientY: number }): readonly [number, number, number, number] => {
     const stage = image.current!.parentElement!.getBoundingClientRect();
@@ -235,9 +242,9 @@ function Viewer(props: { readonly pictures: readonly Picture[]; readonly first: 
   ]);
 }
 
-/** The large view stands at the end of the page, not inside its card: pointing into it must not explain the
+/** A large view stands at the end of the page, not inside its card: pointing into it must not explain the
  * card behind it. Returns what closes it. */
-function openViewer(pictures: readonly Picture[], first: number, from: DOMRect | null): () => void {
+export function openOver(view: (close: () => void) => ComponentChild): () => void {
   const host = document.createElement("div");
   document.body.appendChild(host);
   let open = true;
@@ -247,7 +254,7 @@ function openViewer(pictures: readonly Picture[], first: number, from: DOMRect |
     render(null, host);
     host.remove();
   };
-  render(h(Viewer, { pictures, first, from, onClose: close }), host);
+  render(view(close), host);
   return close;
 }
 
@@ -274,7 +281,9 @@ export function useViewer(pictures: readonly Picture[], onBroken?: (src: string)
         onClick: (event: MouseEvent) => {
           const button = event.currentTarget as Element;
           shut.current?.();
-          shut.current = openViewer(there, there.indexOf(picture), button.getBoundingClientRect?.() ?? null);
+          const from = button.getBoundingClientRect?.() ?? null;
+          const first = there.indexOf(picture);
+          shut.current = openOver((close) => h(Viewer, { pictures: there, first, from, onClose: close }));
         },
       }, [
         // the button says what it shows
