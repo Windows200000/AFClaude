@@ -4,7 +4,9 @@ import { VerboseToggle } from "../components/tooltip.ts";
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { formatSize, shortName, type Source } from "../components/attach.ts";
+import { fileOf, Files, kindOf } from "../components/files.ts";
 import { Tooltip } from "../components/tooltip.ts";
+import type { SentFile } from "../views/types.ts";
 import { note } from "../views/explain.ts";
 import { Field } from "../views/parts.ts";
 import { asks, BROWSERS, browserText, CHOICES, detect, NOT_TRIED, pack, summary, toggled, unpack, VARIANTS,
@@ -43,8 +45,12 @@ function Item(props: { readonly variant: Variant; readonly result: Result;
   const opened = result.opened ?? [];
   const input = useRef<HTMLInputElement | null>(null);
   const missing = variant.picker === true && picker() === undefined;
-  const got = (files: readonly File[]): void => props.onChange({
-    files: files.map((file) => ({ name: file.name, type: file.type, size: file.size })), error: undefined });
+  const [pdfs, setPdfs] = useState<readonly SentFile[]>([]);
+  const got = (files: readonly File[]): void => {
+    setPdfs(files.filter((file) => kindOf(file.name, file.type) === "pdf").map(fileOf));
+    props.onChange({ files: files.map((file) => ({ name: file.name, type: file.type, size: file.size })),
+      error: undefined });
+  };
   const open = (): void => {
     const choose = variant.picker === true ? picker() : undefined;
     if (choose === undefined) {
@@ -81,6 +87,8 @@ function Item(props: { readonly variant: Variant; readonly result: Result;
         got(files);
       },
     }),
+    // one's own PDF can be looked at here too
+    pdfs.length === 0 ? null : h(Files, { files: pdfs }),
     missing ? note("p", "This browser has no such window.", {}, "Not in this browser") : null,
     result.files === undefined ? null : note("ul", "What came back: name, kind and size.", {},
       result.files.length === 0 ? h("li", null, "Closed without a file")

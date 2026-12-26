@@ -5,6 +5,10 @@ import render from "preact-render-to-string";
 import { sample } from "../preview/samples.ts";
 import { mount } from "../testing/mount.ts";
 import { fileOf, Files, kindOf } from "./files.ts";
+import { BROKEN, PdfTrouble, setPdfLoader } from "./pdfDraw.ts";
+
+// no worker and no canvas here: pdf.test.ts has the PDFs
+setPdfLoader(() => Promise.resolve(() => Promise.reject(new PdfTrouble(BROKEN))));
 
 const later = (): Promise<void> => new Promise((done) => setTimeout(done, 150));
 const of = (name: string, type: string, body = "1") => fileOf(new File([body], name, { type }));
@@ -16,7 +20,7 @@ test("what a file is shown as", () => {
   assert.deepEqual(kinds, ["picture", "text", "text", "text", "text", "video", "sound", "pdf", "other", "other"]);
 });
 
-test("nothing of a file runs: markup is text, and only a PDF can be opened", async () => {
+test("nothing of a file runs: markup is text, and nothing opens in the browser itself", async () => {
   const view = mount(h(Files, { files: [of("page.html", "text/html", "<script>alert(1)</script>"),
     of("a.zip", "application/zip"), of("b.pdf", "application/pdf")] }));
   await later();
@@ -24,7 +28,7 @@ test("nothing of a file runs: markup is text, and only a PDF can be opened", asy
   assert.ok(view.text().includes("<script>alert(1)</script>"));
   const links = view.root.querySelectorAll("a").map((link) => [link.getAttribute("download"),
     link.getAttribute("target")]);
-  assert.deepEqual(links, [["page.html", null], ["a.zip", null], [null, "_blank"]]);
+  assert.deepEqual(links, [["page.html", null], ["a.zip", null], ["b.pdf", null]]);
 });
 
 test("each kind has its preview; no autoplay; a removed file says so", () => {
