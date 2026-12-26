@@ -5,7 +5,8 @@ import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { motionLevel } from "../motion.ts";
 import { projectVars } from "../projectColor.ts";
-import { holdPool, moved, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
+import { APP_PAINT, holdPool, moved, refused, sendingNow, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
+import { keepOld, signUp, wipeBack, wipeIn } from "../welcome/wipe.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { AppIcon } from "../components/appIcon.ts";
@@ -26,11 +27,17 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
   const ref = useRef<HTMLDivElement | null>(null);
   const stage = props.stage;
   const color = stage === undefined ? null : STEP_COLORS[stage];
+  // while the render runs, the page still shows the step before
+  const key = `${props.title}/${stage ?? ""}`;
+  keepOld(key);
+  // and a screen of another kind takes its place: the picture is taken as this one goes
+  useLayoutEffect(() => () => keepOld(null), []);
   useLayoutEffect(holdPool, []);
   useLayoutEffect(() => {
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
-    arrive(ref.current);
+    // one movement per step: the wipe, or else the parts coming in
+    if (ref.current === null || !wipeIn(ref.current, key, color ?? APP_PAINT)) arrive(ref.current);
     // declared before the refusal's effect, and a refused screen keeps its title: no burst for a refusal
     moved();
   }, [props.title, stage]);
@@ -219,8 +226,10 @@ export function SecondStep(props: SecondStepProps) {
               setChosen(recovery ? "totp" : "recovery_code");
             } }, recovery ? "Use the authenticator app" : "Use a recovery code") }),
         h(Tooltip, { text: "Back to the first step. What you typed is not kept.", control: true,
-          children: h("button", { type: "button", className: "link-button", onClick: props.onStartOver },
-            "Start over") }),
+          children: h("button", { type: "button", className: "link-button", onClick: () => {
+            wipeBack();
+            props.onStartOver();
+          } }, "Start over") }),
       ]),
     ],
   });
@@ -343,10 +352,12 @@ const TO_SIGN_IN = "Goes to the sign-in, to use what you just set up.";
 
 export function Setup(props: SetupProps) {
   const state = props.state;
-  // set up: the paint bursts, and what comes next is behind it
-  const finish = (): void => {
-    splash();
-    props.onDone();
+  // from here to the end of set-up the cards wipe (D-669); a link that opens nothing sets nothing up
+  if (["offer", "account", "app", "done", "codes"].includes(state.step)) signUp(true);
+  else if (state.step !== "checking") signUp(false);
+  const startOver = (): void => {
+    wipeBack();
+    props.onStartOver();
   };
   switch (state.step) {
     case "checking": {
@@ -436,7 +447,10 @@ export function Setup(props: SetupProps) {
           }),
           state.passkey === true ? h("p", { className: "auth-links" },
             h(Tooltip, { text: "Sets up the other way instead; either one gets you a sign-in.", control: true,
-            children: h("button", { type: "button", className: "link-button", onClick: () => props.onChoose(true) },
+            children: h("button", { type: "button", className: "link-button", onClick: () => {
+              wipeBack();
+              props.onChoose(true);
+            } },
               "Use a passkey instead") })) : null,
         ],
       });
@@ -444,9 +458,9 @@ export function Setup(props: SetupProps) {
     case "app":
       return h(AuthCard, { title: "Add your app", stage: 1, busy: props.busy, problem: state.error, children: [
         state.warning === undefined ? null
-          : h(SetupWarning, { warning: state.warning, onDrop: props.onStartOver }),
+          : h(SetupWarning, { warning: state.warning, onDrop: startOver }),
         h(AppStep, { app: state.app, button: "Next", busy: props.busy, onCode: props.onCode,
-          back: { text: "Start over", onClick: props.onStartOver },
+          back: { text: "Start over", onClick: startOver },
           ...(state.error === undefined ? {} : { error: state.error }) }),
       ] });
     case "done":
@@ -454,11 +468,11 @@ export function Setup(props: SetupProps) {
         note("p", WHAT_NOW, {}, state.unsure === true
           ? "AFClaude's answer got lost, and the link is used up: your passkey should be saved. Sign in with it."
           : "Sign in with it from now on."),
-        h(Button, { text: "Sign in", tip: TO_SIGN_IN, quiet: false, onClick: finish }),
+        h(Button, { text: "Sign in", tip: TO_SIGN_IN, quiet: false, onClick: props.onDone }),
       ] });
     case "codes":
       return h(AuthCard, { title: "Save your recovery codes", stage: 2,
-        children: h(RecoveryCodes, { codes: state.codes, onDone: finish }) });
+        children: h(RecoveryCodes, { codes: state.codes, onDone: props.onDone }) });
   }
 }
 
@@ -473,6 +487,8 @@ function SetupWarning(props: { readonly warning: string; readonly onDrop: () => 
 export function NoAccess(props: { readonly error?: Failure | null; readonly busy?: boolean | undefined;
   readonly onSignOut: () => void }) {
   const error = props.error ?? null;
+  // nothing follows: a set-up that ends here ends with the splash
+  signUp(false);
   return h(AuthCard, { title: "No access yet", children: [
     note("p", WHAT_NOW, {}, "You're signed in. An owner has to give you access."),
     h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
