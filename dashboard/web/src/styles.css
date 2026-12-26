@@ -2189,6 +2189,12 @@ select {
   }
 }
 
+/* the warning's head is the same on every page, whatever that page's headings are */
+.dialog.dialog--danger h2 {
+  font-size: 13px;
+  letter-spacing: 0.06em;
+}
+
 /* a serious warning (D-613): a red frame, a red head across it, and the dimmed page behind tinted red */
 .dialog--danger {
   --danger: #b3151c;
