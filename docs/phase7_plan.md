@@ -18,6 +18,121 @@ Binding inputs: D-154 (one write path with audit), D-184 / D-190 / D-192 (manage
 - **No direct doc edits from the dashboard.** §8's write table has none, and goals reach a project through the instruction box (D-230); the task-manager keeps the docs (D-182's reason). Adding a goals editor later is one endpoint on the built `doc.set`.
 - **Restore stays a setup-only path** (§11.3, 5c/5d); 7b offers backup, export, download and the rollback to a moment, not a restore into a running install.
 
+## 0a. Decisions that bind the server (D-665)
+
+Many decisions were made while looking at a page, and still say what the server must do: hiding something in the page alone
+doesn't fulfil them. A decision holds wherever its words fit, whatever its topics. This list is what was still open on
+26.12.2026; each line belongs to a step of this phase before that step starts, and the phase isn't done while one is open.
+It is only a list to find them: read each decision in full first (`tasks.py decision show D-NNN`).
+"contradicts" = today's code does the opposite: `notice.dismiss` is one switch for everybody (D-635), and a reply to a
+dismissed notice is refused (D-636). Both are changed first.
+
+**Who sees what**
+
+- D-620 (not yet): Filter every history item on the server to what the user could have seen by watching the change.
+- D-634 (not yet): Keep per-user unswiped postbox entries (other users' decisions and answers since last login, only visible ones).
+- D-635 (contradicts): Store a notice's dismissal per user; a task-manager's withdrawal removes it for all.
+- D-636 (contradicts): Show others' replies within visibility and bring a dismissed notice back on a new reply by Claude or another user.
+- D-637 (not yet): Give a user no notices or postbox entries from before their first login.
+- D-436 (not yet): Send added users the signed-out warning but not the backup-failing warning.
+- D-452 (partly): Deliver each notice's project with it.
+- D-472 (not yet): Store colour overrides per user.
+- D-557 (not yet): Know per user with own colours which new projects still need their colour pick.
+- D-496 (not yet): Store the project colour for all and the chooser's own colour separately.
+- D-457 (not yet): Store one colour per project.
+- D-526 (not yet): Remember per user whether the set-up guide was completed (restart it if not).
+- D-624 (not yet): Remember per user that the first sign-up guide was finished.
+- D-455 (not yet): Compute and return who gains indirect server access before a project moves or a member is added.
+
+**Who may do what**
+
+- D-622 (partly): Offer SSO-only sign-in and group-to-role mapping; a user without a role can sign in, sees nothing and creates nothing.
+- D-473 (not yet): Limit global colour edits to roles with that permission.
+- D-439 (partly): Never let Claude chats (machine users) create sign-in reset links.
+- D-448 (not yet): Cap a chat's Claude at the lowest role that may write to it.
+- D-449 (not yet): Isolate project chats others can write to from the host.
+- D-571 (partly): Let a project's manager add writers to a server-access project, after the warning.
+- D-455 (not yet): Offer server or isolated environment per project, chosen at setup, one environment per isolated project.
+- D-456 (not yet): On this server set up both, general server as default.
+- D-513 (not yet): Change decisions through a chat with Claude rather than direct user edits (owner said maybe).
+- D-578 (not yet): A change asked for in the decision chat counts at once, with undo.
+- D-509 (not yet): Run a Haiku typo pass per project or all and apply only accepted corrections.
+- D-599 (not yet): Store per-word proposals: take, rewrite or dismiss one, dismissed ones not proposed again.
+- D-440 (not yet): Carry optional suggested answers with a chat reply, each naming what it approves.
+
+**Runs and order**
+
+- D-575 (not yet): Replace high/medium/low by one ordered list of projects and steps.
+- D-502 (not yet): Keep one plain ordered list; repeating projects outside it run first.
+- D-503 (not yet): Run a highlighted project in full before anything else.
+- D-505 (not yet): Allow several highlights; highlighted repeating ones first and at once; list order kept underneath.
+- D-594 (not yet): Order: highlighted repeating, highlighted others, repeating, rest.
+- D-644 (not yet): Run several due highlighted repeating projects at once, others one after another; they may ask questions.
+- D-490 (not yet): Let a project's later phases wait behind another project.
+- D-491 (not yet): One list in which a project can be split into two entries.
+- D-488 (not yet): One priority order for background and normal projects.
+- D-504 (not yet): New projects start at the bottom; moving a block takes the same project's entries below it.
+- D-484 (partly): Support empty projects holding only decisions.
+- D-485 (not yet): Support projects that run checks or background tasks on a schedule.
+- D-486 (not yet): Give background projects a flow, schedule and priority.
+- D-487 (not yet): Allow a background project to run only on a button press.
+- D-535 (not yet): After a phase-order change show it as waiting and tell the task-manager at its next window to review.
+- D-541 (partly): Always give a run at least one full session; drop the smallest-budget setting.
+- D-148 (partly): Windows are N x session length, time zone from the browser at first login, changeable.
+- D-446 (not yet): Ask each owner the time zone at first sign-in; only the first sets the run zone.
+- D-582 (not yet): Let sessions start anywhere on the scale, also past midnight into the next day.
+- D-583 (not yet): Accept starts from 08:00 to 16:00 the next day.
+- D-608 (not yet): Clear each project at its own calculated point and report it.
+- D-606 (not yet): Measure the fresh-start overhead per project continuously.
+- D-603 (not yet): Deliver per project the overhead of a fresh start.
+- D-618 (not yet): Deliver each project's clearing point for the context colour (amber 25,000 before).
+- D-652 (partly): Deliver the task-manager's context size with the usage tiles.
+- D-268 (partly): Sessions need not be launched with claude rc on the final build.
+
+**Notices and questions (messages)**
+
+- D-444 (not yet): One input box per project; triage decides now or next run.
+- D-230 (not yet): Allow input to any project.
+- D-237 (partly): Report whether an input causes a full context re-read and its cost.
+
+**Decisions store**
+
+- D-569 (partly): Deliver everything a decision carries (words, links, keywords).
+- D-508 (partly): List decisions by project.
+
+**Files**
+
+- D-451 (not yet): Accept files and images sent from the dashboard.
+- D-579 (not yet): Store any file type both ways and serve previews.
+- D-560 (not yet): Accept any file type from any browser's picker.
+- D-174 (partly): Export includes Claude credentials by default, can be unticked.
+- D-065 (not yet): Seed backlog into the DB locally only, after the dashboard.
+
+**Sign-in**
+
+- D-150 (partly): Generic OIDC with groups, or password with mandatory 2FA.
+- D-071 (partly): Generic SSO plus username/password.
+- D-157 (partly): Internet-reachable only behind login and after the review gates.
+
+**Settings**
+
+- D-075 (partly): Every setting has default, per setting/page/all reset with warning, undo and explanation.
+- D-479 (not yet): Flag not-recommended values and say why.
+- D-111 (partly): Show all prompts with AFClaude's as defaults.
+- D-574 (not yet): Report connected computers so the Server page can list them.
+
+**Other (Claude behaviour, data, process)**
+
+- D-630 (partly): After the listed wishes, no UI change without the owner's approval.
+- D-617 (partly): Change settings design only where the owner allowed it.
+- D-562 (partly): Never undo what the owner settled.
+- D-430 (not yet): The next usage review checks the colour limits for the next message's cost.
+- D-168 (not yet): Gate 8 checks roles and tries escalation.
+- D-145 (not yet): Gate 8a checks docs and decisions against code.
+- D-137 (partly): Monitor session vs weekly ratio, split AFClaude/user, surface it.
+- D-164 (partly): Sessions on the host; dashboard validates tmux, claude and login.
+- D-167 (not yet): Multi-account via claude-accounts (later).
+
 ## 1. Today (as-is inventory)
 
 | write | today | entry points | role check |
@@ -57,14 +172,14 @@ Roles: **O** owners, **M** the project's managers, **E** its editors (E+ = edito
 | retry a failed message | `POST messages/{id}/retry` | `inbox.retry` (built) | the sender, or M+ of its project | no | 409 unless `error` | as above | 4b Q4 |
 | add task | `POST tasks` | `task.add` | E+ | no | key | the project's task list | — |
 | edit task (title, description, priority, `estimated_sessions`, project) | `PATCH tasks/{id}` | `task.edit` | E+ (a project change: E+ in both) | no | version | the task | — |
-| stage priority / stage position | `POST tasks/{id}/priority`, `POST tasks/{id}/move` | `task.priority`, `task.move` | E+ | no | version | F3 | — |
+| place in the one ordered list (projects and their steps) | `POST order/move` | one ordered list replaces high / medium / low for stages and whole projects (D-575, D-502, D-504); highlights are kept apart from it (D-505, D-594) | within a project E+, across projects O | no | version | Priority page | — |
 | cancel / reopen | `POST tasks/{id}/cancel`, `…/reopen` | `task.cancel`, `task.reopen` | E+ | no | version; 409 on state | F3 | — |
 | add project | `POST projects` | `project.add` | O | no | key; unique name | F3 (the task-manager session follows at its first start, D-281) | — |
-| edit project: name, description | `PATCH projects/{id}` | `project.edit` | E+ | no | version | F3; a description change also queues the task-manager's one-time "description updated" note (D-301, §3.3a) | — |
-| edit project: path, task-manager session | `PATCH projects/{id}/placement` | `project.edit` | O | yes (the path is where sessions run with the guards bypassed) | version | F3 | 6b P7 |
+| edit project: name, description | `PATCH projects/{id}` | `project.edit` | M+ (D-334: "Keep all project edits manager-only") | no | version | F3; a description change also queues the task-manager's one-time "description updated" note (D-301, §3.3a) | — |
+| edit project: path, task-manager session | `PATCH projects/{id}/placement` | `project.edit` | M+ (D-334) | yes (the path is where sessions run with the guards bypassed) | version | F3 | 6b P7 |
 | project rank | `POST projects/{id}/move` | `project.move` | O (cross-project order) | no | version | F3 | — |
-| whole project to a priority | `POST projects/{id}/priority` | `project.priority` | E+ (D-064) | no | naturally idempotent | F3 | — |
-| add / edit a decision | `POST decisions`, `PATCH decisions/{id}` | `decision.add`, `decision.edit` (4b Q1) | E+ project, O install-wide | yes | key / version | F7 | 4b Q1, 6b P7 |
+| highlight a project | `POST projects/{id}/highlight` {on} | new; temporary, never changes the order (D-503, D-505, D-594) | across projects: O | no | naturally idempotent | Priority page | — |
+| ask for a change of a decision | through the decision's chat (D-513, D-578) | the task-manager writes it (`decision.add`, `decision.edit`, conflicts as D-588) | E+ project, O install-wide | no | key | F7 | 4b Q1, 6b P7 |
 | expire / delete a decision | `POST decisions/{id}/expire`, `DELETE decisions/{id}` | `decision.expire`, `decision.delete` | as above | yes | version | F7 | 4b Q1 |
 | decision links, keywords | `POST decisions/{id}/links`, `PUT decisions/{id}/keywords` | `decision.link`, `decision.keywords` (built) | as above | no | unique link; version | F7 | 4b Q1 |
 | review an agent proposal | `POST proposals/{id}/review` {approve \| edit \| reject, note, payload?} | `proposal.review` (5a A4) | E+ (D-190) | when the proposal's action is high-impact (a decision) | 409 unless `proposed`; the payload's version | F9 queue | 5a A4 |
