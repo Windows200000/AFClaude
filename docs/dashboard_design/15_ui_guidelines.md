@@ -178,7 +178,7 @@ How their words are written: [18_hint_writing.md](18_hint_writing.md).
 | How much may move | `motionLevel()` (`motion.ts`), CSS `:root[data-motion=...]`; test it before animating |
 | Light and dark turning into each other (paint over the page, D-543) | `turnTheme()` (`themeTurn.ts`) |
 | The theme switch: a light bulb, full of purple in dark, empty and white in light (D-580) | `ThemeBulb` (`components/themeBulb.ts`) |
-| A part that a press puts away | `data-part` on it (`leave.ts`); give it a `key` where a sibling has the same tag, so that it is really removed |
+| A part that a press puts away | `data-part` on it (`leave.ts`); give it a `key` where a sibling has the same tag, so that it is really removed. One press makes one movement: a popup answered leaves alone, what goes behind it is just gone, and a popup that follows one only fades in (D-671) |
 | Splat, smear, colour change | `splat()`, `smear()`, `recolor()` in `motion.ts` |
 | A message leaving, a part closing | `sending()`, `leaving()` in `motion.ts`; redraws animate by themselves |
 | A tooltip on a control | `Tooltip` with `control: true` and `text` (`components/tooltip.ts`) |
