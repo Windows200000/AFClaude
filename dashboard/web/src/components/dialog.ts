@@ -2,7 +2,7 @@
 // it back afterwards, and Escape closes it.
 import { h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef } from "preact/hooks";
-import { pressedBox } from "../leave.ts";
+import { popupLeft, pressedBox } from "../leave.ts";
 import { motionLevel } from "../motion.ts";
 import { paintMs } from "../ooze.ts";
 import { around } from "../views/explain.ts";
@@ -30,7 +30,9 @@ export function Dialog(props: DialogProps) {
     const dialog = ref.current;
     if (dialog !== null && !dialog.open) {
       dialog.showModal();
-      // it grows out of the button that was pressed, in paint (D-662); Minimal's fade is the style sheet's
+      // it grows out of the button that was pressed, in paint (D-662); Minimal's fade is the style sheet's. After
+      // a popup it just fades in where that one leaves (D-671)
+      if (popupLeft()) dialog.setAttribute("data-follows", "true");
       const from = pressedBox();
       if (from !== null && motionLevel() === "vivid") {
         stopPour();
