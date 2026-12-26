@@ -329,8 +329,6 @@ export function holdPool(): () => void {
   const state = pool;
   if (state === null) return () => {};
   state.users += 1;
-  // a new screen: what was sent before has been answered
-  sent = false;
   wake();
   return () => {
     state.users -= 1;
@@ -350,6 +348,13 @@ export function holdPool(): () => void {
 /** Something was sent (name and password, a code, the passkey asked for). */
 export function sendingNow(): void {
   sent = true;
+}
+
+/** The next step is here: if what was sent led to it, the paint bursts and opens onto it (D-627). */
+export function moved(): void {
+  if (!sent) return;
+  sent = false;
+  splash();
 }
 
 /** The drops circle while the answer is awaited. */
@@ -421,6 +426,8 @@ function ragged(context: CanvasRenderingContext2D, x: number, y: number, radius:
 /** The paint runs together, bursts over the window and opens: what is underneath is there already and takes
  * presses all along. Vivid only. */
 export function splash(at?: { readonly x: number; readonly y: number }): void {
+  // one burst for one answer
+  sent = false;
   if (!alive() || motionLevel() !== "vivid") return;
   const canvas = document.createElement("canvas");
   const context = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;

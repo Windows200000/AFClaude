@@ -1,7 +1,8 @@
 // The paint behind the screens before the app (pool.ts): the outline of the drops and how the end opens.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fieldOf, LEVEL, newBlobs, outline, splashAt, step } from "./pool.ts";
+import { setMotion } from "../motion.ts";
+import { fieldOf, LEVEL, moved, newBlobs, outline, refused, sendingNow, splash, splashAt, step } from "./pool.ts";
 
 /** The points of the outline's polygons. */
 function points(lumps: readonly { x: number; y: number; r: number }[]): [number, number][] {
@@ -41,4 +42,37 @@ test("the end: paint spreads first, then opens to nothing over the whole window"
   assert.equal(splashAt(0.42).paint, 1);
   assert.ok(splashAt(0.42).hole < 0.01);
   assert.equal(splashAt(1).hole, 1);
+});
+
+test("a next step bursts only when something sent led to it, once, and only in Vivid", (t) => {
+  let bursts = 0;
+  const canvas = { getContext: () => ({}), setAttribute: () => {}, remove: () => {}, className: "" };
+  Object.assign(globalThis, {
+    requestAnimationFrame: () => 0, window: { innerWidth: 400, innerHeight: 800 },
+    document: { createElement: () => canvas, body: { append: () => { bursts += 1; } } },
+  });
+  t.after(() => Object.assign(globalThis, { requestAnimationFrame: undefined, window: undefined,
+    document: undefined }));
+  t.after(() => setMotion(null));
+  setMotion("vivid");
+  moved();
+  assert.equal(bursts, 0, "nothing was sent");
+  sendingNow();
+  refused(false);
+  moved();
+  assert.equal(bursts, 0, "refused");
+  sendingNow();
+  moved();
+  moved();
+  assert.equal(bursts, 1);
+  sendingNow();
+  splash();
+  moved();
+  assert.equal(bursts, 2, "the set-up's own burst is not doubled");
+  for (const quiet of ["minimal", "off"] as const) {
+    setMotion(quiet);
+    sendingNow();
+    moved();
+  }
+  assert.equal(bursts, 2);
 });

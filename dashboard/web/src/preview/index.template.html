@@ -11,7 +11,7 @@
      carry frame-ancestors (the spec ignores it there), so that directive is left to whatever
      serves this file from /private, not restated here where it would silently do nothing. -->
 <!-- media-src blob: only here, not in dashboard/security.py: the File test plays back its recording -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; connect-src 'none'; font-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'none'; font-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'" />
 <title>AFClaude (preview)</title>
 <script src="__THEME_JS__"></script>
 <link rel="icon" href="__ICON__" />

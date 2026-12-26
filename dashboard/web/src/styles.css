@@ -3465,28 +3465,6 @@ body:has(.welcome-pool) .preview-banner,
   min-width: 0;
 }
 
-.chosen li {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-height: 36px;
-  font-size: 13.5px;
-}
-
-.chosen canvas {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-}
-
-.chosen-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .chosen-remove {
   width: 36px;
   height: 36px;
@@ -3568,72 +3546,128 @@ body:has(.welcome-pool) .preview-banner,
   color: var(--p);
 }
 
-.listen {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.listen-button {
-  position: relative;
-  overflow: hidden;
-  min-width: 4rem;
-  min-height: 36px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
-  background: none;
-  color: var(--fg);
-  font-size: 13px;
-}
-
-.themed .listen-button {
-  border-color: var(--p);
-}
-
-.listen-paint {
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--accent) 35%, transparent);
-  transform-origin: left;
-  animation: listen linear both;
-}
-
-.themed .listen-paint {
-  background: color-mix(in srgb, var(--p) 35%, transparent);
-}
-
-.listen-word {
-  position: relative;
-}
-
-@keyframes listen {
-  from { scale: 0 1; }
-}
-
-:root[data-motion="off"] .listen-paint {
-  display: none;
-}
-
-:root[data-motion="off"] .listen-paint {
-  display: none;
-}
-
-:where([data-finger]) .listen-button,
 :where([data-finger]) .attach-way {
   min-height: 44px;
 }
 
-.bubble-files {
+/* the files of a message (files.ts): no box around any, the preview is the thing (D-577) */
+.files {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.files > ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem 0.75rem;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 13px;
+  font-size: 13.5px;
+}
+
+.file {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.file--picture {
+  flex: 0 0 6.5rem;
+}
+
+/* a square held before the picture is read */
+.file--picture .picture img {
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+.file-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-height: 36px;
+}
+
+.file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
+}
+
+/* one line under its square */
+.file--picture .file-name {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-said {
+  margin: 0;
+  color: var(--muted);
+}
+
+/* six lines, held before the text is read, so nothing jumps */
+.file-lines {
+  height: 9em;
+  margin: 0 0 0.25rem;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.bubble-files li::before {
-  content: "+ " / "";
+:where([data-finger]) .player-play,
+:where([data-finger]) .file-more,
+:where([data-finger]) .file-open {
+  min-height: 44px;
+}
+
+.file-lines--all {
+  height: auto;
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.player {
+  width: min(100%, 22rem);
+}
+
+/* its room is held before the video says its size */
+.player video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
+
+.player-seek {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--p-fill, var(--accent));
+}
+
+.player-time {
+  font-variant-numeric: tabular-nums;
+}
+
+a.file-open {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 :where([data-finger]) .attach-button,
@@ -3658,7 +3692,7 @@ body:has(.welcome-pool) .preview-banner,
 
 /* a menu or chosen files inside the waiting list are not lines of that list */
 .queued-list .attach .attach-menu li,
-.queued-list .chosen li {
+.queued-list .chosen .file {
   padding: 0;
   border: 0;
 }
@@ -3808,10 +3842,13 @@ body:has(.welcome-pool) .preview-banner,
 .guide-caption:popover-open {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 0.7rem;
 }
 
-.guide-skip {
+.guide-skip,
+.guide-step {
   flex: none;
   min-height: 44px;
   padding: 0 0.8rem;
@@ -3822,6 +3859,22 @@ body:has(.welcome-pool) .preview-banner,
   font: inherit;
   cursor: pointer;
   pointer-events: auto;
+}
+
+/* set-up's button for a keyboard or a screen reader: there for them, seen only once it has the focus */
+.guide-step:not(.guide-step--shown, :focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.guide-step[aria-disabled="true"] {
+  opacity: 0.6;
 }
 
 .guide-ring {

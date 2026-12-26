@@ -5,7 +5,7 @@ import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { motionLevel } from "../motion.ts";
 import { projectVars } from "../projectColor.ts";
-import { holdPool, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
+import { holdPool, moved, refused, sendingNow, splash, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { AppIcon } from "../components/appIcon.ts";
@@ -31,6 +31,8 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
     arrive(ref.current);
+    // declared before the refusal's effect, and a refused screen keeps its title: no burst for a refusal
+    moved();
   }, [props.title, stage]);
   useLayoutEffect(() => {
     const card = ref.current;
@@ -116,7 +118,6 @@ export function SignIn(props: SignInProps) {
   const waiting = props.busy === true || props.asking === true;
   return h(AuthCard, {
     title: "Sign in",
-    toField: true,
     busy: waiting,
     problem: error,
     children: [
@@ -125,7 +126,7 @@ export function SignIn(props: SignInProps) {
         busy: props.busy,
         onSend: (value) => props.onSignIn(value("username"), value("password")),
         children: [
-          h(Input, { label: "Name", tip: "So AFClaude knows who you are: the name chosen when your sign-in was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
+          h(Input, { label: "Your name", tip: "So AFClaude knows who you are: the name chosen when your sign-in was set up.", name: "username", autocomplete: "username", maxlength: MAX_NAME }),
           h(Input, { label: "Password", tip: "So only you get in: your password. A code is asked for next, if you have one.", name: "password", type: "password", autocomplete: "current-password",
             maxlength: MAX_PASSWORD_INPUT }),
           h(ErrorText, { of: error, text: error === null ? null : failureText(error, "Name or password is wrong.") }),
@@ -387,7 +388,6 @@ export function Setup(props: SetupProps) {
       const waiting = props.busy === true || props.asking === true;
       return h(AuthCard, {
         title: state.reset ? "New sign-in" : "Set up AFClaude",
-        toField: state.name === undefined,
         busy: waiting,
         problem: error,
         children: [
@@ -396,7 +396,7 @@ export function Setup(props: SetupProps) {
             busy: waiting,
             onSend: (value) => props.onPasskey(value("username")),
             children: [
-              h(Input, { label: "Name", tip: "The name you sign in with; pick one you will remember.", name: "username",
+              h(Input, { label: "Your name", tip: "The name you sign in with; pick one you will remember.", name: "username",
                 autocomplete: "username", maxlength: MAX_NAME,
                 ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
               h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That name was refused.") }),
@@ -425,7 +425,7 @@ export function Setup(props: SetupProps) {
             busy: props.busy,
             onSend: (value) => props.onAccount(value("username"), value("password")),
             children: [
-              h(Input, { label: "Name", tip: "The name you sign in with; pick one you will remember.", name: "username", autocomplete: "username",
+              h(Input, { label: "Your name", tip: "The name you sign in with; pick one you will remember.", name: "username", autocomplete: "username",
                 maxlength: MAX_NAME,
                 ...(state.name === undefined ? {} : { value: state.name, readOnly: true }) }),
               h(NewPassword, { label: state.reset ? "New password" : "Password" }),

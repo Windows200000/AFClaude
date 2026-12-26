@@ -10,7 +10,8 @@ import { Tooltip } from "./tooltip.ts";
 
 /** How a picture is called: a single letter with the word before it, a caption as it is. */
 export const pictureName = (picture: Picture): string =>
-  picture.label.length <= 2 ? `Picture ${picture.label}` : picture.label;
+  // none: a sent file, called by what it shows (its name)
+  picture.label === "" ? picture.alt : picture.label.length <= 2 ? `Picture ${picture.label}` : picture.label;
 
 export const REMOVED = "removed 30 days after it was closed";
 
@@ -216,8 +217,8 @@ function Viewer(props: { readonly pictures: readonly Picture[]; readonly first: 
       className: way === 0 ? "viewer-picture" : `viewer-picture viewer-picture--${way > 0 ? "next" : "back"}`,
       src: picture.src,
       alt: picture.alt,
-      width: picture.width,
-      height: picture.height,
+      width: picture.width || undefined,
+      height: picture.height || undefined,
       draggable: false,
     })),
     h("p", { className: "viewer-caption", "aria-live": "polite" },
@@ -252,17 +253,17 @@ function openViewer(pictures: readonly Picture[], first: number, from: DOMRect |
 
 /** The small pictures of one question, notice or reply: `thumb` gives each, and a press opens the large view
  * of them all. It closes with them. */
-export function useViewer(pictures: readonly Picture[]) {
+export function useViewer(pictures: readonly Picture[], onBroken?: (src: string) => void) {
   const shut = useRef<(() => void) | null>(null);
   useEffect(() => () => shut.current?.(), []);
   const there = pictures.filter((picture) => picture.src !== null);
   const thumb = (picture: Picture) => {
     if (picture.src === null) {
       return note("span", "Pictures are kept for a while after their question or message is closed, then removed.",
-        { key: picture.label, className: "picture picture--removed" }, `${pictureName(picture)} was ${REMOVED}.`);
+        { key: picture.label || picture.src!, className: "picture picture--removed" }, `${pictureName(picture)} was ${REMOVED}.`);
     }
     return h(Tooltip, {
-      key: picture.label,
+      key: picture.label || picture.src!,
       text: `Opens it large: ${picture.alt}`,
       control: true,
       className: "picture-tip",
@@ -277,8 +278,10 @@ export function useViewer(pictures: readonly Picture[]) {
         },
       }, [
         // the button says what it shows
-        h("img", { src: picture.src, alt: "", "aria-hidden": "true", width: picture.width, height: picture.height }),
-        h("span", { className: "picture-label", "aria-hidden": "true" }, picture.label),
+        // 0: a sent file, whose size isn't known before it is read; its room is a square (styles.css)
+        h("img", { src: picture.src, alt: "", "aria-hidden": "true", width: picture.width || undefined,
+          height: picture.height || undefined, onError: () => onBroken?.(picture.src!) }),
+        picture.label === "" ? null : h("span", { className: "picture-label", "aria-hidden": "true" }, picture.label),
       ]),
     });
   };

@@ -20,14 +20,16 @@ const CREDENTIALS = { username: "alex", password: "made up one" };
 
 const NEXT = { onProject: nothing, onSettings: nothing, onColors: nothing, onSkip: nothing };
 
-test("sign-in: password, then code, then in; the focus goes to each step's first field", async () => {
+// elements are compared with ===, never assert.equal: its failure message walks the whole DOM and can use up
+// the machine's memory
+test("sign-in: password, then code, then in; no keyboard at the start, then the focus goes to the code", async () => {
   let signedIn = 0;
   const page = signIn("works", () => { signedIn += 1; });
   await settle();
-  assert.equal(page.document.activeElement, page.field("username"));
+  assert.equal(page.document.activeElement?.textContent, "Sign in", "the heading, not the name field (D-623)");
   await page.send(CREDENTIALS);
   await page.until(() => page.text().includes("Enter your code"));
-  assert.equal(page.document.activeElement, page.field("code"));
+  assert.ok(page.document.activeElement === page.field("code"), "the code field has the focus");
   assert.equal(signedIn, 0);
   await page.send({ code: "123456" });
   await page.until(() => signedIn === 1);
@@ -39,13 +41,13 @@ test("sign-in: a refused password is emptied and focused, and the same refusal i
   await page.until(() => page.alert() !== undefined);
   assert.equal(page.field("password").value, "");
   assert.equal(page.field("username").value, "alex");
-  assert.equal(page.document.activeElement, page.field("password"));
+  assert.ok(page.document.activeElement === page.field("password"), "the password field has the focus");
   const first = page.alert();
   assert.equal(first?.textContent, "Name or password is wrong.");
   await page.send({ password: "made up two" });
   await page.until(() => page.alert() !== first);
   assert.equal(page.alert()?.textContent, "Name or password is wrong.");
-  assert.notEqual(page.alert(), first, "a new element, so a screen reader announces it");
+  assert.ok(page.alert() !== first, "a new element, so a screen reader announces it");
   assert.equal(page.field("password").value, "");
 });
 
@@ -173,7 +175,7 @@ test("account: both password fields empty after every answer, the second change 
   await wrong.press(wrong.block("Password"));
   await wrong.send({ current: "not it at all", password: "new made up one" });
   assert.equal(wrong.field("current").value, "");
-  assert.equal(wrong.document.activeElement, wrong.field("current"));
+  assert.ok(wrong.document.activeElement === wrong.field("current"), "the current field has the focus");
 });
 
 test("account: replacing the app can be cancelled; new codes are gone once saved", async () => {

@@ -3,7 +3,8 @@
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useState } from "preact/hooks";
-import { pairs, Pictures, useViewer } from "../components/pictures.ts";
+import { Files } from "../components/files.ts";
+import { pairs, useViewer } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { paintedClass, paintedLine } from "../components/marked.ts";
 import { rich } from "../richText.ts";
@@ -180,7 +181,8 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
     }),
     note("p", "What happened. Reply below if you want something done about it.", { className: "item-text" },
       rich(notice.text)),
-    notice.pictures === undefined ? null : h(Pictures, { pictures: notice.pictures }),
+    notice.pictures === undefined && notice.files === undefined ? null
+      : h(Files, { files: notice.files, pictures: notice.pictures }),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock,
       onSuggest: (text) => actions.replyNotice(notice.id, text) }),
     replying

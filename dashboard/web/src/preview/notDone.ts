@@ -2,12 +2,9 @@
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
-  "Sign-in: no keyboard by itself, and the guide behind the question mark works",
-  "Sign-up: the hint guide can't be skipped, new wording, more paint between the steps",
   "Sign-in options: only SSO, its set-up, and which group gets which role",
   "Someone without a role sees an empty dashboard",
   "History: only what you could have seen yourself",
-  "Files you send show with a preview, and Claude can send any file",
   "Computers on the Server page, with a short setup guide",
   "No cards on the other pages",
   "The postbox opens a list of what others decided or answered; swipe each one away",

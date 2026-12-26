@@ -187,7 +187,7 @@ How their words are written: [18_hint_writing.md](18_hint_writing.md).
 | Marked words | `say` and `kw()`, entries in `GLOSSARY` (`glossary.ts`) |
 | Explanation of a whole area | a row in `AREAS` (`components/areas.ts`) |
 | A thing's colour for an overlay | `paintOf()`, `inkFor()` (`components/tipColor.ts`) |
-| A message box with files | `Field` (`views/parts.ts`), which uses `useAttach()` and `Chosen` (`components/attach.ts`) |
+| A message box with files | `Field` (`views/parts.ts`), which uses `useAttach()` and `Chosen` (`components/attach.ts`); a message's files, sent or chosen, are `Files` (`components/files.ts`) |
 | Dropped files | `fileDrop()` per box, `guardDrops()` once per page (`components/attach.ts`) |
 | A menu out of a button | `flowOpen()`, `flowShut()` (`components/menuFlow.ts`) |
 | Newest first | `newestFirst()` (`views/types.ts`) |

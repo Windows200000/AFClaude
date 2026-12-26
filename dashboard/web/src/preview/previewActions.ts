@@ -1,18 +1,20 @@
 // What the preview does when something is pressed: it changes its own made-up data in memory, so
 // the page reacts the way the real one will. Nothing is sent anywhere; a reload starts over.
+import { fileOf } from "../components/files.ts";
+import type { SentFile } from "../views/types.ts";
 import { saying, type HomeData, type Message, type PastItem, type Project, type Thread } from "../views/types.ts";
 
 export type PreviewAction =
   | { readonly kind: "answer"; readonly id: string; readonly text: string;
-      readonly files?: readonly string[] }
+      readonly files?: readonly SentFile[] }
   | { readonly kind: "decide"; readonly id: string; readonly accept: boolean }
   | { readonly kind: "dismissNotice"; readonly id: string }
   | { readonly kind: "replyNotice"; readonly id: string; readonly text: string;
-      readonly files?: readonly string[] }
+      readonly files?: readonly SentFile[] }
   | { readonly kind: "send"; readonly project: string; readonly text: string;
-      readonly files?: readonly string[] }
+      readonly files?: readonly SentFile[] }
   | { readonly kind: "followUp"; readonly project: string; readonly thread: string; readonly text: string;
-      readonly files?: readonly string[] }
+      readonly files?: readonly SentFile[] }
   | { readonly kind: "dismissThread"; readonly project: string; readonly thread: string }
   | { readonly kind: "retry"; readonly project: string; readonly thread: string }
   | { readonly kind: "togglePause" }
@@ -22,12 +24,12 @@ export type PreviewAction =
   /** The message sorting has decided (the preview does this by itself a moment after a send). */
   | { readonly kind: "sorted" };
 
-/** Nothing is uploaded in the preview: a message only keeps what its files are called. */
-export function names(files: readonly File[] = []): readonly string[] {
-  return files.map((file) => file.name);
+/** Nothing is uploaded in the preview: a message keeps the files of this device, which show from there. */
+export function sentFiles(files: readonly File[] = []): readonly SentFile[] {
+  return files.map(fileOf);
 }
 
-function mine(data: HomeData, text: string, files: readonly string[] = []): Message {
+function mine(data: HomeData, text: string, files: readonly SentFile[] = []): Message {
   return { from: "you", text, at: data.now, ...(files.length === 0 ? {} : { files }) };
 }
 

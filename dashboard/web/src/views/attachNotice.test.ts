@@ -84,7 +84,7 @@ test("granted: the recording becomes a file of the message, in a format the brow
   await view.press(view.button("Stop"));
   await wait();
   assert.match(view.text(), /sound-\d{6}\.m4a/);
-  assert.ok(view.button("Play"), "it can be listened to");
+  assert.ok(view.root.all().some((node) => node.getAttribute("aria-label") === "Play"), "it can be listened to");
   assert.ok(mic.stopped() > 0, "the microphone is closed again");
 });
 

@@ -30,7 +30,7 @@ import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
 import { NOT_DONE } from "./notDone.ts";
-import { applyAction, names, isSorting, type PreviewAction } from "./previewActions.ts";
+import { applyAction, sentFiles, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
 import { DecisionsDemo } from "./recordsDemo.ts";
@@ -144,7 +144,7 @@ export function PreviewBanner(props: { readonly view: ViewName; readonly linkTo:
       explained("Starts the guide behind the question mark, the same as pressing it.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.guide(event.currentTarget as HTMLElement) }, "Guide")),
-      explained("Starts the guide as set-up ends with it: it starts over when let go too early; Escape gives it up.",
+      explained("Starts the guide as set-up ends with it: no way past it, and it starts over when let go too early.",
         h("button", { type: "button", className: "link-button",
           onClick: (event: Event) => props.play!.setupGuide(event.currentTarget as HTMLElement) }, "Set-up guide")),
       props.view === "colors"
@@ -185,12 +185,12 @@ export function shellState(data: HomeData): ShellState {
 
 function actionsFor(change: (action: PreviewAction) => void, reload: () => void): HomeActions {
   return {
-    answer: (id, text, files) => change({ kind: "answer", id, text, files: names(files) }),
+    answer: (id, text, files) => change({ kind: "answer", id, text, files: sentFiles(files) }),
     decide: (id, accept) => change({ kind: "decide", id, accept }),
     dismissNotice: (id) => change({ kind: "dismissNotice", id }),
-    replyNotice: (id, text, files) => change({ kind: "replyNotice", id, text, files: names(files) }),
-    send: (project, text, files) => change({ kind: "send", project, text, files: names(files) }),
-    followUp: (project, thread, text, files) => change({ kind: "followUp", project, thread, text, files: names(files) }),
+    replyNotice: (id, text, files) => change({ kind: "replyNotice", id, text, files: sentFiles(files) }),
+    send: (project, text, files) => change({ kind: "send", project, text, files: sentFiles(files) }),
+    followUp: (project, thread, text, files) => change({ kind: "followUp", project, thread, text, files: sentFiles(files) }),
     dismissThread: (project, thread) => change({ kind: "dismissThread", project, thread }),
     retry: (project, thread) => change({ kind: "retry", project, thread }),
     reload,
