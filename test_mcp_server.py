@@ -920,7 +920,7 @@ class Stdio(unittest.TestCase):
         # for the hand-off's held_workers (D-340: 20670, after shortening the hand-off description), 20900 for
         # afclaude_request's sprint kinds and mode (sprint mode S1: 20899, description kept short; the CLI has stop_pct and reason),
         # 21050 for the UI review rule in afclaude_ask (D-438: 21009), 21700 for afclaude_notice's dismiss and replaces
-        # (D-564: its parameters, about 600 bytes), 23000 for afclaude_decisions' judging, maybe and resolve parameters
+        # (D-564: its parameters, about 600 bytes), 23000 for afclaude_decisions' judging and resolve parameters
         # (D-588: 22526), 24000 for resolve / ask / area and the writing rules in that description (D-607)
         self.assertLess(size, 24000, f"tool list is {size} bytes")
         a = json.loads(added.content[0].text)

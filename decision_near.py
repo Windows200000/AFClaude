@@ -1,5 +1,5 @@
 """The checks a new decision passes before it is saved (D-588, D-593): which current entries are closest to it
-(so each is judged fits | refines | replaces | conflicts) and whether the owner's words read as a "maybe". Deterministic, no model call: a weighted word overlap over title, words, summary,
+(so each is judged fits | refines | replaces | conflicts). Deterministic, no model call: a weighted word overlap over title, words, summary,
 keywords and scope, rare words counting more, raised by shared (rare) topics."""
 from __future__ import annotations
 
@@ -21,8 +21,6 @@ again more most some any all each every just only very too own same other such h
 about after before between through during until both few new use used uses using one two like get gets got make
 makes made see dont doesnt isnt wont cant im ill ive thats theres whats lets owner owners decision task manager
 afclaude claude session sessions""".split())
-MAYBE_RE = re.compile(r"\b(may ?be|might|probably|perhaps|possibly|i think|i guess|i suppose|idk|not sure|"
-                      r"no idea|dunno|kind ?of|afaik)\b", re.IGNORECASE)
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
 
 
@@ -74,9 +72,3 @@ def nearest(new: Mapping[str, Any], entries: Sequence[dict[str, Any]], limit: in
     scored.sort(key=lambda s: s[:2])
     top = [e for s, _, e in scored[:limit] if s < 0]
     return top + [e for _, _, e in scored if e["id"] in named and e not in top]
-
-
-def reads_as_maybe(words: str) -> str | None:
-    """The first hedging word of the owner's quote, or None."""
-    m = MAYBE_RE.search(words or "")
-    return m.group(0) if m else None

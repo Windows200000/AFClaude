@@ -372,13 +372,17 @@ def question_text(d: dict[str, Any], replaced: list[dict[str, Any]]) -> tuple[st
 # AFClaude, D-068), HOW_FULL into afclaude_decisions' description, `decision add --help` and the refusals.
 TITLE_MAX = 80
 HOW_CORE = ("Decisions (in AFClaude work only, never record on your own elsewhere): record what the owner states "
-            "at once, in their exact, whole words; a brief title on where it is relevant, never the rule; search "
+            "at once, in their exact, whole words (their 'maybe' is a wish to carry out); a brief title on where it is relevant, never the rule; search "
             "words as keywords; a conflict is settled only by the owner. Full rules: afclaude_decisions, or "
             "`tasks.py decision add --help`.")
 HOW_FULL = ("Writing a decision: record each thing the owner states at once, every part, in their exact, whole "
-            "words (a maybe stays a maybe). Title: a few words on where it is relevant (area, thing), never the "
+            "words. A 'maybe' of theirs is a wish to carry out (\"do it\", said politely): going against "
+            "it is a conflict; it is open only where they add that something else might be better or that Claude may "
+            "find something better. Title: a few words on where it is relevant (area, thing), never the "
             f"rule, at most {TITLE_MAX} characters. Good: 'Export button colour'. Bad: 'The export button is "
-            "always green, never red'. Keywords: other words one would search for. Judge each close entry listed: "
+            "always green, never red'. Keywords: other words one would search for. Topics and keywords only help to find "
+            "it: it holds wherever its words fit, never leave one aside for its topics; one about the page that also "
+            "says what the server must do gets the topic backend too. Judge each close entry listed: "
             "fits, refines, replaces:QUOTE, conflicts. Only the owner settles a conflict. Load your area once at "
             "session start (area TOPIC).")
 
@@ -418,10 +422,9 @@ class Unjudged(ValueError):
     """decision add without everything it needs: nothing was saved. `missing` are the entries still to judge,
     `shown` every entry the list held (what --none-touch names)."""
 
-    def __init__(self, text: str, missing: list[str], shown: list[str], need_maybe: bool) -> None:
+    def __init__(self, text: str, missing: list[str], shown: list[str]) -> None:
         super().__init__(text)
         self.missing, self.shown = missing, shown
-        self.need_maybe = need_maybe
 
 
 def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: list[str]) -> str:
@@ -430,21 +433,20 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
     if missing:
         out += [f"{len(missing)} current decisions could be about the same thing. Judge each: fits | refines (the new "
                 "one makes it more precise) | replaces:QUOTE (the owner knowingly changes it: QUOTE is the part of "
-                "the new words that shows it) | conflicts (both stay, neither holds, the owner is asked). Going "
-                "against a 'maybe' is a conflict too.",
+                "the new words that shows it) | conflicts (both stay, neither holds, the owner is asked).",
                 "CLI: --judge ID=VERDICT per entry, or --none-touch \"WHY\" --shown " + ",".join(shown)
                 + " if none of them touches this.",
                 "MCP: judged={\"ID\": \"VERDICT\"}, or none_touch=\"WHY\" with shown=[...]."]
         for d in missing:
             out += ["", d["body"]]
-            out.append(f"- (state: {d['state']}; {'MAYBE' if d.get('firmness') == 'maybe' else 'firm'})")
+            out.append(f"- (state: {d['state']})")
             out += [f"- ({m})" for m in store.decision_marks(d)]
     out += ["", HOW_FULL]
     return "\n".join(out)
 
 
 def _whose(d: dict[str, Any]) -> list[str]:
-    out = [f"\"{d['title']}\"" + (" [a maybe]" if d.get("firmness") == "maybe" else "")]
+    out = [f"\"{d['title']}\""]
     out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
                else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
                                                                            else "."))

@@ -594,10 +594,24 @@ class Edit(Env):
     def test_the_owners_entries_stay_with_the_owner(self):
         self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):                              # D-104
-            self.do("decision.edit", decision="D-001", title="x", actor="task-manager:abc", via="mcp", autonomous=True)
+            self.do("decision.edit", decision="D-001", scope="x", actor="task-manager:abc", via="mcp", autonomous=True)
         own = self.do("decision.add", title="Own", topics=["t"], author="task-manager")
         r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(r["title"], "Reworded")
+
+
+class Topics(Env):
+    def test_the_task_manager_changes_the_topics_of_an_owners_entry(self):
+        """D-665: topics are a recall aid, like keywords; one must stay (D-284)."""
+        self.task_manager("abc")
+        self.add()
+        who = dict(actor="task-manager:abc", via="cli", autonomous=True)
+        self.do("decision.topics", decision="D-001", op="add", topics=["backend"], **who)
+        self.do("decision.topics", decision="D-001", op="remove", topics=["lists"], **who)
+        self.assertEqual(store.get_decision_entry(self.conn, "D-001")["topics"], ["backend"])
+        self.assertEqual(self.audit("decision.topics")[0]["after"]["topics"], ["backend"])
+        with self.assertRaisesRegex(ValueError, "at least one topic"):
+            self.do("decision.topics", decision="D-001", op="remove", topics=["backend"], **who)
 
 
 class Remove(Env):
