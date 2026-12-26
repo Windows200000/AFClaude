@@ -3715,6 +3715,66 @@ body:has(.welcome-pool) .preview-banner,
   font-variant-numeric: tabular-nums;
 }
 
+/* a PDF: its first page and name are one button, what else can be done with it beside them */
+.pdf-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pdf-tip,
+.pdf-open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+button.pdf-open {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pdf-open {
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* a page's room is held before it is drawn; a wide page stands in its middle */
+.pdf-thumb {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 4.5rem;
+  aspect-ratio: 210 / 297;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.pdf-thumb--drawn {
+  background: none;
+}
+
+.pdf-thumb canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.pdf-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 a.file-open {
   display: inline-flex;
   align-items: center;
@@ -9306,4 +9366,61 @@ span.pr-chip[data-marked="true"] {
 
 @keyframes min-fade-other {
   from { opacity: 0; }
+}
+
+/* a PDF opened large (pdfView.ts): its pages under each other, the name and Download at the foot */
+.pdf-viewer[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.pdf-pages {
+  flex: 1;
+  min-height: 0;
+  padding: 56px 8px 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.pdf-page {
+  position: relative;
+  width: min(100%, 52rem);
+  margin: 0 auto 8px;
+  background: #fff;
+}
+
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pdf-page .file-said {
+  padding: 1rem;
+  color: #333;
+}
+
+.pdf-viewer .viewer-caption {
+  position: static;
+}
+
+.pdf-viewer .pdf-said {
+  margin: auto;
+}
+
+.pdf-viewer .button {
+  color: inherit;
+}
+
+.pdf-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.25rem 0.75rem max(0.25rem, env(safe-area-inset-bottom));
+}
+
+.pdf-bar .viewer-caption {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

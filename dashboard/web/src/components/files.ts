@@ -1,13 +1,14 @@
 // The files of a message, the same for the reader's own and the task-manager's (D-579), in a bubble and at
 // the field before sending: each shows what it is wherever the browser can without running anything of it,
 // without a box around it (D-577). Pictures open large (pictures.ts), video and sound play on a press, text
-// shows its first lines. HTML and SVG are text here, never markup; a PDF and every other kind is a file to
-// open or download: no browser shows a PDF's page inside a page on all phones.
+// shows its first lines. HTML and SVG are text here, never markup. A PDF shows its first page and opens large,
+// drawn by the page itself (pdfView.ts); every other kind is a file to download.
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { note } from "../views/explain.ts";
 import type { Picture, SentFile } from "../views/types.ts";
 import { formatSize, shortName } from "./fileNames.ts";
+import { PdfRow } from "./pdfView.ts";
 import { Pictures, REMOVED, useViewer } from "./pictures.ts";
 import { clock } from "./recorder.ts";
 import { Tooltip } from "./tooltip.ts";
@@ -24,11 +25,33 @@ const ending = (name: string): string => {
 
 export function kindOf(name: string, type: string): Kind {
   // by its ending first: a browser calls a .ts file a video and often has no name for Markdown
+  if (ending(name) === "pdf") return "pdf";
   if (TEXT_ENDINGS.has(ending(name)) || type.startsWith("text/") || type === "application/json") return "text";
   if (/^image\/(png|jpeg|gif|webp|avif|bmp|heic|heif)$/.test(type)) return "picture";
   if (type.startsWith("video/")) return "video";
   if (type.startsWith("audio/")) return "sound";
-  return type === "application/pdf" ? "pdf" : "other";
+  return type === "application/pdf" || type === "application/x-pdf" ? "pdf" : "other";
+}
+
+const sniffed = new WeakMap<Blob, boolean>();
+
+/** A phone may hand over a PDF with neither the ending nor the type: its first bytes still say what it is. */
+function useSniffed(files: readonly SentFile[]): (file: SentFile) => Kind {
+  const [, setSeen] = useState(0);
+  const unsure = files.filter((file) => file.body !== undefined && !sniffed.has(file.body)
+    && kindOf(file.name, file.type) === "other");
+  useEffect(() => {
+    let gone = false;
+    for (const file of unsure) {
+      const body = file.body!;
+      body.slice(0, 8).text().then((start) => {
+        sniffed.set(body, start.includes("%PDF-"));
+        if (!gone) setSeen((n) => n + 1);
+      }, (error: unknown) => console.error(error));
+    }
+    return () => { gone = true; };
+  }, [unsure.map((file) => file.src).join(" ")]);
+  return (file) => file.body !== undefined && sniffed.get(file.body) === true ? "pdf" : kindOf(file.name, file.type);
 }
 
 export function kindName(name: string, type: string): string {
@@ -45,7 +68,7 @@ export function fileOf(file: File): SentFile {
   let sent = made.get(file);
   if (sent === undefined) {
     const kind = kindOf(file.name, file.type);
-    const shown = kind === "text" || kind === "other" ? new Blob([file], { type: "application/octet-stream" }) : file;
+    const shown = kind === "text" || kind === "pdf" || kind === "other" ? new Blob([file], { type: "application/octet-stream" }) : file;
     sent = { name: file.name, type: file.type, size: file.size, src: URL.createObjectURL(shown), body: file };
     made.set(file, sent);
   }
@@ -157,6 +180,7 @@ export function Files(props: { readonly files?: readonly SentFile[] | undefined;
     ({ label: "", src: file.src, alt: file.name, width: 0, height: 0 }));
   const thumb = useViewer(gallery, (src) => setBroken((now) => new Set(now).add(src)));
   const choosing = props.onRemove !== undefined;
+  const kindFor = useSniffed(files);
   let pictures = 0;
 
   const preview = (file: SentFile, kind: Kind) => {
@@ -171,7 +195,7 @@ export function Files(props: { readonly files?: readonly SentFile[] | undefined;
   return h("div", { className: "files" }, [
     props.pictures === undefined ? null : h(Pictures, { pictures: props.pictures }),
     files.length === 0 ? null : h("ul", { "aria-label": "Files" }, files.map((file, index) => {
-      const kind = kindOf(file.name, file.type);
+      const kind = kindFor(file);
       if (file.src === null) {
         return note("li", "Files are kept for a while after their message is closed, then removed.",
           { key: `${index} ${file.name}`, className: "file file-said" }, `${shortName(file.name)} was ${REMOVED}.`);
@@ -179,26 +203,29 @@ export function Files(props: { readonly files?: readonly SentFile[] | undefined;
       const small = asPicture(file);
       const tip = choosing ? `Goes with your message: ${file.name}, ${formatSize(file.size)}.`
         : `A file of this message: ${file.name}, ${formatSize(file.size)}.`;
-      return note("li", tip, { key: file.src, className: small ? "file file--picture" : "file", "data-part": "" }, [
-        preview(file, kind),
-        h("div", { className: "file-line" }, [
-          h("span", { className: "file-name" }, shortName(file.name, small ? 13 : 32)),
-          small ? null : h("span", { className: "age" }, `${kindName(file.name, file.type)} · ${formatSize(file.size)}`),
-          choosing || small ? null : h(Tooltip, {
-            text: kind === "pdf" ? "Opens it in the browser's own PDF view." : "Saves the file to your device.",
-            control: true,
-            children: kind === "pdf"
-              ? h("a", { className: "button file-open", href: file.src, target: "_blank", rel: "noopener" }, "Open")
-              : h("a", { className: "button file-open", href: file.src, download: file.name }, "Download"),
-          }),
-          !choosing ? null : h(Tooltip, {
-            text: "Takes this file off the message. The file itself stays on your device.",
-            control: true,
-            children: h("button", { type: "button", className: "chosen-remove", "aria-label": `Remove ${file.name}`,
-              onClick: () => props.onRemove!(index) }, "✕"),
-          }),
-        ]),
-      ]);
+      const about = `${kind === "pdf" ? "PDF file" : kindName(file.name, file.type)} · ${formatSize(file.size)}`;
+      const after = [
+        choosing || small ? null : h(Tooltip, {
+          text: "Saves the file to your device.",
+          control: true,
+          children: h("a", { className: "button file-open", href: file.src, download: file.name }, "Download"),
+        }),
+        !choosing ? null : h(Tooltip, {
+          text: "Takes this file off the message. The file itself stays on your device.",
+          control: true,
+          children: h("button", { type: "button", className: "chosen-remove", "aria-label": `Remove ${file.name}`,
+            onClick: () => props.onRemove!(index) }, "✕"),
+        }),
+      ];
+      return note("li", tip, { key: file.src, className: small ? "file file--picture" : "file", "data-part": "" },
+        kind === "pdf" ? [h(PdfRow, { file, name: shortName(file.name, 32), about, download: !choosing, after })] : [
+          preview(file, kind),
+          h("div", { className: "file-line" }, [
+            h("span", { className: "file-name" }, shortName(file.name, small ? 13 : 32)),
+            small ? null : h("span", { className: "age" }, about),
+            after,
+          ]),
+        ]);
     })),
   ]);
 }

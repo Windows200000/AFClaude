@@ -11,7 +11,7 @@
 // dist-preview/ so it can never be confused with (or accidentally served as) the real build.
 // Deploying dist-preview/ to /private is the task-manager's (§3.9); this script only builds it.
 import { build } from "esbuild";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +20,29 @@ const isPreview = process.argv.includes("--preview");
 const outdir = path.join(here, isPreview ? "dist-preview" : "dist");
 const entry = path.join(here, isPreview ? "src/preview/main.ts" : "src/main.ts");
 const templatePath = path.join(here, isPreview ? "src/preview/index.template.html" : "src/index.template.html");
+
+/** pdf.js (components/pdfDraw.ts), from our own assets and fetched by the page only for a PDF: the library and
+ * its worker (named .js, which every server calls a script), the fonts and character tables a PDF may rely on,
+ * the decoders for scanned pages without WebAssembly, and the licences. */
+async function copyPdfjs() {
+  const from = path.join(here, "node_modules/pdfjs-dist");
+  const { version } = JSON.parse(await readFile(path.join(from, "package.json"), "utf8"));
+  const named = /PDFJS = "([^"]+)"/.exec(await readFile(path.join(here, "src/components/pdfDraw.ts"), "utf8"))?.[1];
+  if (named !== `pdfjs-${version}`) {
+    throw new Error(`pdfjs-dist ${version} is installed, src/components/pdfDraw.ts names ${named}`);
+  }
+  const to = path.join(outdir, "assets", named);
+  await mkdir(path.join(to, "wasm"), { recursive: true });
+  for (const [source, target] of [["legacy/build/pdf.min.mjs", "pdf.min.js"],
+    ["legacy/build/pdf.worker.min.mjs", "pdf.worker.min.js"], ["LICENSE", "LICENSE"],
+    ...["openjpeg_nowasm_fallback.js", "jbig2_nowasm_fallback.js", "LICENSE_OPENJPEG", "LICENSE_PDFJS_OPENJPEG",
+      "LICENSE_JBIG2", "LICENSE_PDFJS_JBIG2"].map((file) => [`wasm/${file}`, `wasm/${file}`])]) {
+    await copyFile(path.join(from, source), path.join(to, target));
+  }
+  for (const folder of ["cmaps", "standard_fonts"]) {
+    await cp(path.join(from, folder), path.join(to, folder), { recursive: true });
+  }
+}
 
 async function main() {
   await rm(outdir, { recursive: true, force: true });
@@ -71,6 +94,7 @@ async function main() {
     throw new Error(`${templatePath} has an unfilled placeholder`);
   }
   await mkdir(outdir, { recursive: true });
+  await copyPdfjs();
   await writeFile(path.join(outdir, "index.html"), html, "utf8");
   console.log(`built ${asUrl(js)} and ${asUrl(css)}${isPreview ? " (preview)" : ""}`);
 }

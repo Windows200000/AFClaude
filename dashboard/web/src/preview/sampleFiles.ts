@@ -33,12 +33,16 @@ function tone(): ArrayBuffer {
   return view.buffer;
 }
 
-/** One page with one line of text. */
-function pdf(line: string): string {
-  const stream = `BT /F1 18 Tf 40 780 Td (${line}) Tj ET`;
-  const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+/** A made-up report: one page for each list of lines, the first line its heading. */
+export function pdf(pages: readonly (readonly string[])[]): string {
+  const stream = (lines: readonly string[]): string => `0.45 0.35 0.85 rg 0 800 595 42 re f 0 g\n${lines.map((line, n) =>
+    `BT /F1 ${n === 0 ? 28 : 16} Tf 48 ${n === 0 ? 740 : 720 - n * 30} Td (${line}) Tj ET`).join("\n")}`;
+  const font = 3 + pages.length * 2;
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pages.map((_, n) => `${3 + n * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`,
+    ...pages.flatMap((lines, n) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${4 + n * 2} 0 R /Resources << /Font << /F1 ${font} 0 R >> >> >>`,
+      `<< /Length ${stream(lines).length} >>\nstream\n${stream(lines)}\nendstream`]),
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
   let out = "%PDF-1.4\n";
   const at = objects.map((object, n) => {
@@ -61,7 +65,10 @@ const file = (parts: BlobPart[], name: string, type: string): SentFile => fileOf
 export const SENT: readonly SentFile[] = [
   { name: "photo-after-shrinking.png", type: "image/png", size: 48_000, src: FROST.src },
   file([NOTES], "what-changed.txt", "text/plain"),
-  file([pdf("Upload times before and after")], "upload-times.pdf", "application/pdf"),
+  file([pdf([["Upload times", "Before and after shrinking the photos.", "Made-up numbers for the preview."],
+    ["Before", "Photo, slow connection: 9 seconds", "Video, slow connection: 41 seconds"],
+    ["After", "Photo, slow connection: 2 seconds", "Video, slow connection: 41 seconds"]])],
+  "upload-times.pdf", "application/pdf"),
   file([tone()], "done-signal.wav", "audio/wav"),
   file([bytes(VIDEO)], "upload-test-run-on-the-slow-connection.mp4", "video/mp4"),
   file([new Uint8Array(2300)], "measurements.bin", ""),
