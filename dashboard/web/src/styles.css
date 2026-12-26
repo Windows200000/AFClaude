@@ -9101,8 +9101,7 @@ span.pr-chip[data-marked="true"] {
 .places-offered,
 .places-usual,
 .pj-where,
-.pp-where,
-.pp-into {
+.pp-where {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
@@ -9113,10 +9112,6 @@ span.pr-chip[data-marked="true"] {
 .pp-where h3 {
   margin: 0;
   font-size: 15px;
-}
-
-.pl-into {
-  margin: 0;
 }
 
 .pp-where {

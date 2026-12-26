@@ -14,6 +14,7 @@ import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts"
 import { PhaseTile, Subtasks } from "./overview.ts";
 import { Age, Field, themed, WhenText, type Clock } from "./parts.ts";
 import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
+import { Warning } from "../components/dialog.ts";
 import { hasChoice, intoServer, PLACE_MEANS, PlaceChoice, placeOf } from "./places.ts";
 import { Editable } from "./projectEdit.ts";
 import { standing, workingLine } from "./projectParts.ts";
@@ -301,9 +302,6 @@ function Where(props: PageProps) {
   const [asking, setAsking] = useState(false);
   const newcomers = project.newcomers ?? [];
   const place = placeOf(data.places, project.place);
-  const press = (label: string, tip: string, quiet: boolean, onPress: () => void) => h(Tooltip, { text: tip,
-    control: true, children: h("button", { type: "button", className: quiet ? "button button--quiet" : "button",
-      onClick: onPress }, label) });
   return h("div", { className: "pp-where" }, [
     note("h3", "So you decide how far its chats can reach: the server itself, or a space only this project has.", {}, "Where its chats run"),
     h(PlaceChoice, { value: place, onChoose: (next) => {
@@ -311,17 +309,16 @@ function Where(props: PageProps) {
       setAsking(false);
       actions.setPlace(project.id, next);
     } }),
-    !asking || place === "server" ? null : h("div", { className: "pp-into" }, [
-      note("p", PLACE_MEANS.server, { className: "pl-warn pl-into", role: "alert" }, intoServer(newcomers,
-        `On the server, what they write to ${project.name}'s chats can reach everything on it.`)),
-      h("div", { className: "pl-buttons" }, [
-        press("Keep its own space", "Changes nothing.", false, () => setAsking(false)),
-        press("Move it to the server anyway", PLACE_MEANS.server, true, () => {
-          setAsking(false);
-          actions.setPlace(project.id, "server");
-        }),
-      ]),
-    ]),
+    !asking || place === "server" ? null : h(Warning, { title: `Run ${project.name}'s chats on this server?`,
+      onClose: () => setAsking(false), keep: { label: "Keep its own space", tip: "Closes this and changes nothing." },
+      go: [{ label: "Move it to the server anyway", tip: PLACE_MEANS.server,
+        onPress: () => actions.setPlace(project.id, "server") }],
+      children: [
+        h("p", { className: "danger-lead" }, intoServer(newcomers,
+          `On the server, what they write to ${project.name}'s chats can reach everything on it.`)),
+        h("p", null, PLACE_MEANS.server),
+        h("p", null, "Moving the chats back later does not undo what was already run there."),
+      ] }),
   ]);
 }
 
