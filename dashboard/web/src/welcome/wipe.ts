@@ -97,7 +97,8 @@ function sweep(card: HTMLElement, old: Picture, backwards: boolean, color: strin
   // beside the cards only, so that it reads as their change and not the window's
   const top = Math.min(rect.top, old.rect.top) - REACH;
   const bottom = Math.max(rect.bottom, old.rect.bottom) + REACH;
-  const ys = Array.from({ length: 33 }, (_, at) => top + (bottom - top) * at / 32);
+  // close enough together that the waves read as round, not as corners
+  const ys = Array.from({ length: 121 }, (_, at) => top + (bottom - top) * at / 120);
   const steps = Array.from({ length: 13 }, (_, at) => at / 12);
   const polygon = (points: readonly (readonly [number, number])[]): string =>
     `polygon(${points.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(", ")})`;
