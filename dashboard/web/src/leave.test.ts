@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COVERED, installLeave, LEAVE_MS, spotByButton } from "./leave.ts";
+import { COVERED, installLeave, LEAVE_MS, popupLeft, pressedBox, spotByButton } from "./leave.ts";
 import { setMotion } from "./motion.ts";
 
 interface Made { readonly on: Fake; readonly frames: Record<string, unknown>[]; readonly options: { duration: number };
@@ -79,7 +79,7 @@ const body = new Fake("body");
 const handlers = new Map<string, (event: unknown) => void>();
 let records: (list: unknown[]) => void = () => {};
 const page = { body, activeElement: body as Fake | null, createElement: (name: string) => new Fake(name),
-  querySelector: () => null, addEventListener: (name: string, handler: (event: unknown) => void) => { handlers.set(name, handler); } };
+  querySelector: (_selector: string): Fake | null => null, addEventListener: (name: string, handler: (event: unknown) => void) => { handlers.set(name, handler); } };
 
 Object.assign(globalThis, { Element: Fake, document: page, window: { scrollY: 0 },
   getComputedStyle: () => ({ position: "static", backgroundColor: "rgb(1, 2, 3)", color: "rgb(9, 9, 9)",
@@ -221,4 +221,57 @@ test("after another button elsewhere, a later going is not put down to the press
   click(other);
   take(found[0]!.card);
   assert.equal(made.length, 0);
+});
+
+/** A part with a form's button in it, and a popup in it with its own: "Next", then "Yes, move". */
+function steps() {
+  const { found } = cards(1);
+  const section = found[0]!.card;
+  const next = found[0]!.button;
+  const popup = new Fake("dialog");
+  popup.setAttribute("data-part", "");
+  const yes = new Fake("button", 40);
+  popup.append(new Fake("p", 60), yes);
+  section.append(popup);
+  return { section, next, popup, yes };
+}
+
+test("a press that takes away a popup and the part behind it paints once, over the popup (D-671)", () => {
+  const { section, next, popup, yes } = steps();
+  click(next);
+  click(yes);
+  take(section);
+  assert.equal(paints().length, 1);
+  assert.equal(popup.getAttribute("data-leaving"), "");
+  assert.equal(made.some((one) => "translate" in one.frames[0]!), false);
+  assert.equal(popupLeft(), true);
+  assert.equal(pressedBox(), null);
+  // the ghost going is not another going of the part
+  for (const one of paints()) one.onfinish!();
+  records([{ target: body, removedNodes: [] }]);
+  assert.equal(made.filter((one) => one.on.className === "leave-paint").length, 1);
+});
+
+test("a part that goes behind an open popup is just gone (D-671)", () => {
+  const { found } = cards(1);
+  const popup = new Fake("dialog");
+  body.append(popup);
+  const before = page.querySelector;
+  page.querySelector = () => popup;
+  click(found[0]!.button);
+  take(found[0]!.card);
+  page.querySelector = before;
+  assert.equal(made.length, 0);
+});
+
+test("an earlier press on a part no longer speaks for it after a later one (D-671)", () => {
+  const { found } = cards(1);
+  const again = new Fake("button", 40);
+  found[0]!.card.append(again);
+  click(found[0]!.button);
+  click(again);
+  take(found[0]!.card);
+  for (const one of paints()) one.onfinish!();
+  records([{ target: body, removedNodes: [] }]);
+  assert.equal(made.filter((one) => one.on.className === "leave-paint").length, 1);
 });

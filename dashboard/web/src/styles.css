@@ -2179,8 +2179,14 @@ select {
 }
 
 :root:not([data-motion="off"]) .dialog[open]::backdrop,
-:root[data-motion="minimal"] .dialog[open] {
+:root[data-motion="minimal"] .dialog[open],
+:root:not([data-motion="off"]) .dialog[data-follows][open] {
   animation: dialog-in var(--m-soft) ease;
+}
+
+/* on its way out it dims nothing itself: the veil does, and lifts (leave.ts) */
+.dialog.dialog[data-leaving]::backdrop {
+  background: transparent;
 }
 
 @keyframes dialog-in {

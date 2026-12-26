@@ -5,6 +5,8 @@
 // parts lie in one another, the outermost one that goes leaves. The room closes at once; what is around it then
 // moves by `translate`, and the paint by a clip path: nothing is laid out again while it runs (D-536). That is
 // Vivid; under "minimal" there is no paint (D-628): the part fades, then what is below slides up.
+// One press makes one movement, in one place (D-671): the latest press speaks for a part, a press in a popup for
+// all of the page; a popup leaves alone, and what goes behind an open one is just gone.
 import { motionLevel, MS, yieldTo } from "./motion.ts";
 import { empty, flowWay, full, gone, liquid, paintMs, shapes, type Paint, type Spot } from "./ooze.ts";
 
@@ -40,7 +42,7 @@ interface Pressed {
 }
 
 const pressed = new Set<Pressed>();
-let latest: { readonly box: Box; readonly until: number } | null = null;
+let latest: { readonly box: Box; readonly popup: Element | null; readonly until: number } | null = null;
 const moving = new WeakMap<Element, Animation>();
 let watch: MutationObserver | null = null;
 let said: HTMLElement | null = null;
@@ -85,7 +87,8 @@ function inkOf(button: Element): string {
 function remember(event: Event): void {
   const target = event.target instanceof Element ? event.target : null;
   const button = target?.closest("button") ?? null;
-  if (button !== null) latest = { box: button.getBoundingClientRect(), until: performance.now() + WAIT_MS };
+  const popup = button?.closest("dialog") ?? null;
+  if (button !== null) latest = { box: button.getBoundingClientRect(), popup, until: performance.now() + WAIT_MS };
   const parts: HTMLElement[] = [];
   for (let at = button?.closest<HTMLElement>("[data-part]"); at; at = at.parentElement?.closest<HTMLElement>("[data-part]")) {
     parts.push(at);
@@ -95,7 +98,10 @@ function remember(event: Event): void {
     if (button !== null || target?.closest("a[href]")) pressed.clear();
     return;
   }
-  for (const one of pressed) if (one.button === button) pressed.delete(one);
+  // an earlier press on what this one is in (a step's "Next") no longer says how it goes
+  for (const one of pressed) {
+    if (popup !== null || one.button === button || parts.includes(one.held[0]!.part)) pressed.delete(one);
+  }
   pressed.add({ button, label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
     held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part),
       dim: part.localName === "dialog" ? getComputedStyle(part, "::backdrop").backgroundColor : "" })),
@@ -167,8 +173,20 @@ function lift(dim: string, home: Element): void {
     { duration: motionLevel() === "minimal" ? MS.quick : LEAVE_MS, fill: "forwards" }).onfinish = () => veil.remove();
 }
 
+const recent = (): typeof latest => latest !== null && performance.now() < latest.until ? latest : null;
+
+/** The last press was in a popup that has gone since: what opens now follows on from that popup, not out of a
+ * button that is no longer there. */
+export const popupLeft = (): boolean => {
+  const popup = recent()?.popup ?? null;
+  return popup !== null && (!popup.isConnected || popup.hasAttribute("data-leaving"));
+};
+
 /** The button last pressed, while what it opens may still come. */
-export const pressedBox = (): Box | null => latest !== null && performance.now() < latest.until ? latest.box : null;
+export const pressedBox = (): Box | null => popupLeft() ? null : recent()?.box ?? null;
+
+/** The popup that is open now; one on its way out is not. */
+const openPopup = (): Element | null => document.querySelector?.("dialog[open]:not([data-leaving])") ?? null;
 
 /** The part shown leaving from `box`, where it stood. */
 function show(one: Pressed, part: HTMLElement, box: Box, dim: string, top: Element, home: Element): void {
@@ -279,10 +297,14 @@ function went(records: readonly MutationRecord[]): void {
     const lost = document.activeElement === null || document.activeElement === document.body
       || at.part.contains(document.activeElement);
     const scrolled = one.scroll - one.scrolled;
-    if (motionLevel() !== "off" && typeof at.part.animate === "function") {
+    const popup = at.part.localName === "dialog";
+    // behind an open popup there is nothing to show
+    const behind = !popup && openPopup()?.contains(home) === false;
+    if (!behind && motionLevel() !== "off" && typeof at.part.animate === "function") {
       show(one, at.part, { left: at.box.left, top: at.box.top - scrolled, width: at.box.width,
         height: at.box.height }, at.dim, top, home);
-      close(at.places, scrolled);
+      // a popup takes no room: nothing on the page moves with it
+      if (!popup) close(at.places, scrolled);
     }
     if (lost) focusAfter(at.places);
     announce(one.label);
