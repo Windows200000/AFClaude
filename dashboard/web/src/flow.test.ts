@@ -41,7 +41,9 @@ class Fake {
   matches(selector: string): boolean {
     if (selector === "button") return this.classes.startsWith("button");
     if (selector.startsWith(":disabled")) return this.getAttribute("aria-disabled") === "true" || this.hasAttribute("disabled");
-    if (selector.split(", ").includes("[aria-expanded]") && this.hasAttribute("aria-expanded")) return true;
+    const opens = selector.split(", ").find((one) => one.startsWith("[aria-expanded]"));
+    if (opens !== undefined && this.hasAttribute("aria-expanded")
+      && !opens.includes(`:not(.${this.classes.split(" ").at(-1)})`)) return true;
     if (selector === ".toned") return false;
     return selector.split(", ").some((one) => this.classes.split(" ").some((name) =>
       one === name || one === `.${name}` || one.startsWith(`.${name}:`) || one.startsWith(`[${name}]`)));
@@ -178,6 +180,20 @@ test("what opens something fills with the press, stays while open and drains whe
   const [drain] = shapesOf(opener);
   assert.equal(drain!.pseudo, "::before");
   assert.ok(drain!.options.duration > paintMs(600));
+});
+
+test("a block's cover without paint of its own gets none, pressed, opened or closed (D-674)", () => {
+  fresh("vivid");
+  const cover = new Fake("block-link block-link--bare");
+  cover.setAttribute("aria-expanded", "false");
+  fire("pointerdown", cover);
+  fire("pointerup", cover);
+  fire("click", cover);
+  cover.setAttribute("aria-expanded", "true");
+  observe([{ target: cover, attributeName: "aria-expanded", oldValue: "false" }]);
+  cover.setAttribute("aria-expanded", "false");
+  observe([{ target: cover, attributeName: "aria-expanded", oldValue: "true" }]);
+  assert.equal(made.length, 0);
 });
 
 test("minimal and off: no paint at all, the style sheet has the look (D-628)", () => {

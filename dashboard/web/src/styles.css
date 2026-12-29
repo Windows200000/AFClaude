@@ -7760,6 +7760,11 @@ button.pl-everything { --flow-fill: color-mix(in srgb, var(--accent) 78%, #000);
   --flow-fill: color-mix(in srgb, currentColor 16%, transparent);
 }
 
+/* no paint over the block's own while it is open (D-674) */
+.block-link--bare[aria-expanded]::before {
+  content: none;
+}
+
 .block-head,
 .block-foot {
   display: flex;

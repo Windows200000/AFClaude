@@ -114,6 +114,8 @@ export interface BlockProps {
   /** Instead of a link: the block opens in place; `open` says whether it is. */
   readonly onOpen?: (event: MouseEvent) => void;
   readonly open?: boolean;
+  /** A block of no project among projects' ones: its cover pours nothing either. */
+  readonly bare?: boolean;
   readonly look?: Look;
   readonly tone?: Tone;
   readonly size?: "plain" | "large";
@@ -149,11 +151,14 @@ export function Block(props: BlockProps) {
     // only when the page itself goes there, not into a new tab
     if (link.external !== true && event.defaultPrevented && block !== null) openOut(block);
   });
+  // one fill (D-674): a project's colour is all that moves, its cover pours nothing over it. The settings'
+  // blocks keep theirs (D-617)
+  const coverClass = props.project !== null || props.bare === true ? "block-link block-link--bare" : "block-link";
   const cover = press === undefined ? null : h(Tooltip, { text: props.tip, control: true, className: "block-cover",
     children: link !== undefined && props.onOpen === undefined
-      ? h("a", { className: "block-link", "aria-label": props.name, href: link.href, onClick: press,
+      ? h("a", { className: coverClass, "aria-label": props.name, href: link.href, onClick: press,
         ...(link.external === true ? NEW_TAB : {}) })
-      : h("button", { type: "button", className: "block-link", "aria-label": props.name,
+      : h("button", { type: "button", className: coverClass, "aria-label": props.name,
         ...(props.open === undefined ? {} : { "aria-expanded": props.open ? "true" : "false" }), onClick: press }) });
   const attrs = themed(classes, props.tone === undefined ? props.project : null);
   return note("div", props.tip, attrs, [

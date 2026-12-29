@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
@@ -11,7 +12,7 @@ const link = { href: "/queue/garden", onClick: () => {} };
 test("a block is its project's, its whole area the link, its paint on only while full", () => {
   const html = render(h(Block, { project, name: "Garden planner", tip: "The garden.", link, num: "2/7" }));
   assert.ok(html.includes("themed") && html.includes('data-project="garden"'));
-  assert.ok(html.includes('class="block-link"') && html.includes('aria-label="Garden planner"'));
+  assert.ok(html.includes('class="block-link block-link--bare"') && html.includes('aria-label="Garden planner"'));
   assert.ok(html.includes('data-on="true"'));
   const drained = render(h(Block, { project, name: "Trip", tip: "Paused.", look: "drained" }));
   assert.ok(drained.includes("block--drained") && drained.includes('data-on="false"'));
@@ -76,4 +77,16 @@ test("a plan's marks carry each step's x of y, finishing counted", () => {
   const [mark] = steps([{ id: "a", name: "A", state: "doing", etaMs: null,
     subtasks: [part("done"), part("finishing"), part("doing")] }], false);
   assert.deepEqual(mark!.parts, { done: 2, total: 3 });
+});
+
+test("a project's cover has no paint of its own, so that one colour moves (D-674); a settings block's keeps it", () => {
+  const onOpen = () => {};
+  const cover = (props: object): string => /class="block-link[^"]*"/.exec(render(h(Block,
+    { name: "A", tip: "A.", onOpen, project, ...props })))![0];
+  const bare = 'class="block-link block-link--bare"';
+  for (const look of ["full", "unchosen", "drained"]) assert.equal(cover({ look, marked: true, open: false }), bare);
+  assert.equal(cover({ project: null, bare: true, open: true }), bare);
+  assert.equal(cover({ project: null, open: true }), 'class="block-link"');
+  assert.ok(readFileSync(new URL("../styles.css", import.meta.url), "utf8")
+    .includes(".block-link--bare[aria-expanded]::before {\n  content: none;\n}"));
 });
