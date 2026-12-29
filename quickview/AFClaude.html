@@ -73,7 +73,7 @@ details.card > summary .mut { flex: none; margin-left: 0; font-size: 12px; }
 .tick { width: 1.2em; }
 .tag { font-size: 11px; background: #7e22ce; color: #fff; border-radius: 4px; padding: 0 6px; margin-left: 6px; vertical-align: 1px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-.tile { background: #161616; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 10px 12px; }
+.tile { background: #161616; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; padding: 10px 12px; overflow-wrap: anywhere; }
 .tile .k { color: #9ca3af; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .tile .v { font-size: 21px; font-weight: 600; }
 .bar { height: 6px; background: #2a2a2a; border-radius: 3px; margin: 6px 0 4px; overflow: hidden; }
@@ -103,7 +103,7 @@ pre code { background: none; padding: 0; }
 #past .pt { white-space: pre-wrap; word-break: break-word; }
 details { border-top: 1px solid rgba(255,255,255,.08); padding: 8px 0; }
 details:first-of-type { border-top: none; }
-summary { cursor: pointer; font-weight: 500; }
+summary { cursor: pointer; font-weight: 500; overflow-wrap: anywhere; }   /* a long file name breaks: it must not widen the page */
 summary .mut { font-weight: 400; margin-left: 6px; }
 details > .md { padding: 8px 0 4px; }
 /* D-428: links, the pictures' thumbnails and the large view */
