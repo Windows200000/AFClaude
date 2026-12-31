@@ -600,7 +600,7 @@ class Edit(Env):
         self.assertEqual(r["title"], "Reworded")
 
 
-class Topics(Env):
+class TopicsByTaskManager(Env):
     def test_the_task_manager_changes_the_topics_of_an_owners_entry(self):
         """D-665: topics are a recall aid, like keywords; one must stay (D-284)."""
         self.task_manager("abc")
