@@ -63,6 +63,13 @@ Last stretch: the final min(ceil(sessions_left), 2) x 5 h before the reset, sess
 default 99; it really aims for T and doesn't stop early), session cap 100% (last_mile_hours "auto";
 a number overrides it, 0 = off). A week at or above T: HOLD until the weekly reset.
 
+The week full by a set date (D-681, D-682; docs/full_by_date_design.md): while a goal is stored, a
+week_goal.Aim (aim, top, reserve) stands in for "the weekly reset, up to the week target" above: before
+the goal the forecast, the straight line and the last stretch run to the goal instead of the reset,
+after it to the reset again; in both the threshold is lowered by the reserve and no run passes `top`
+(= 100 - the reserve, at most the week target). Without a goal the Aim is the reset and nothing
+changes. The reset stays the reset for the counter, the fit, the backtest and the stale checks.
+
 Yield: only activity in NON-AFClaude sessions and a weekly-% rise without local turns (another
 device) count as the user; the user's input to AFClaude sessions does not. A HOLD for the user
 POSTPONES: recheck at last activity + idle_min (60). Unknown sampler data = active, recheck in
@@ -77,6 +84,7 @@ else the 15-min median), else 0.2 (conservative), and the reason says which.
 import json
 import math
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -88,6 +96,7 @@ import runner_state
 import store
 import telemetry
 import usage_stale
+import week_goal
 
 UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -370,16 +379,23 @@ def threshold_for(ratio, setting="auto"):
     return float(setting), "override"
 
 
-def sessions_left(weekly_pct, ratio):
-    """Full session windows of weekly quota left: (100 - w) / (100 x ratio)."""
-    return max(100.0 - float(weekly_pct), 0.0) / (100.0 * ratio)
+def sessions_left(weekly_pct, ratio, quota=100.0):
+    """Full session windows of weekly quota left: (100 - w) / (100 x ratio). quota: 100 less a kept
+    reserve (week_goal.Aim.quota, D-682)."""
+    return max(quota - float(weekly_pct), 0.0) / (100.0 * ratio)
 
 
-def last_mile_hours(weekly_pct, ratio, setting="auto"):
+def last_mile_hours(weekly_pct, ratio, setting="auto", quota=100.0):
     """"auto": min(ceil(sessions_left), 2) x session length; a number overrides it (0 = off)."""
     if setting != "auto":
         return max(float(setting), 0.0)
-    return min(math.ceil(sessions_left(weekly_pct, ratio) - 1e-9), LAST_MILE_MAX_SESSIONS) * SESSION_H
+    return min(math.ceil(sessions_left(weekly_pct, ratio, quota) - 1e-9), LAST_MILE_MAX_SESSIONS) * SESSION_H
+
+
+def _elapsed(t, resets_at, aim):
+    """The share of the way from the week's start to `aim` (the weekly reset, or a goal before it) at t, 0..1."""
+    start = resets_at - WEEK
+    return min(max((t - start) / (aim - start), 0.0), 1.0) if aim > start else 1.0
 
 
 # ------------------------------------------------------------------ windows
@@ -898,8 +914,10 @@ def profile(rows=None, now=None, fires=None, runs=None):
 
 def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, session_resets_at=None,
                 activity_known=True, ratio=DEFAULT_RATIO, lm_setting="auto", sched=None, threshold="auto",
-                forecast=None, design=None, lm_target=LAST_STRETCH_TARGET):
-    """Pure decision. lm_target = the week target T of the last stretch (D-368). forecast = a function (a, b) -> the user's forecast other weekly % in [a, b),
+                forecast=None, design=None, lm_target=LAST_STRETCH_TARGET, aim=None):
+    """Pure decision. lm_target = the week target T of the last stretch (D-368). aim = the week_goal.Aim
+    (D-681; its top is then T), None or one without a goal: the weekly reset. With a goal the result also has
+    aim, goal, phase, top and reserve_pct. forecast = a function (a, b) -> the user's forecast other weekly % in [a, b),
     or None (no forecast: the straight line). design = the same for the owner's design chats
     (D-325: forecast_design, the cleaned measure), added to it (None: none added; design chats
     already used are in the weekly %, D-308). threshold =
@@ -926,25 +944,35 @@ def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, sessi
     if w >= 100:
         return dict(d, headroom=0.0, target=100.0, recheck_at=resets_at,
                     reason=f"HOLD: weekly limit exhausted until {_b(resets_at)}; budget for this run +0.0%")
-    lm_h = last_mile_hours(w, ratio, lm_setting)
-    lm_start = resets_at - timedelta(hours=lm_h)
+    A = aim if aim is not None else week_goal.Aim(resets_at, float(lm_target), 0.0, "none", resets_at)
+    if A.active:
+        d.update(aim=A.aim, goal=A.goal, phase=A.phase, top=A.top, reserve_pct=A.reserve_pct)
+        if A.reserve_pct:
+            thr, thr_src = max(thr - A.reserve_pct, 0.0), f"{thr_src}, less the {A.reserve_pct:.1f}% reserve"
+            d.update(threshold=thr, threshold_source=thr_src)
+    lm_h = last_mile_hours(w, ratio, lm_setting, A.quota)
+    lm_start = A.aim - timedelta(hours=lm_h)
     d.update(last_mile_h=lm_h, last_mile_start=lm_start)
     s_live = session_pct is not None and session_resets_at is not None and session_resets_at > now
     active = (not activity_known) or (msu is not None and msu < P["idle_min"])   # idle from last + idle_min
     d["user_active"] = active
 
     if lm_h > 0 and now >= lm_start:
-        T = float(lm_target)
+        T = float(A.top)
         head = max(T - w, 0.0)
         d.update(mode="last_mile", headroom=head, target=T, session_cap=LAST_MILE_SESSION_CAP)
-        base = (f"last stretch (final {lm_h:g} h before the weekly reset {_b(resets_at)}"
-                + (f" = min(ceil({sessions_left(w, ratio):.2f}), {LAST_MILE_MAX_SESSIONS}) session windows"
+        base = (f"last stretch (final {lm_h:g} h before the {A.name} {_b(A.aim)}"
+                + (f" = min(ceil({sessions_left(w, ratio, A.quota):.2f}), {LAST_MILE_MAX_SESSIONS}) session windows"
                    if lm_setting == "auto" else "")
                 + f"): week {w:.0f}% used, budget for this run +{head:.1f}% (up to the week target {T:g}%)")
         if w >= T:      # D-368: the week is filled; nothing more before the reset
             return dict(d, recheck_at=resets_at, reason=f"HOLD: week target reached ({w:.0f}% >= {T:g}%), "
                                                         f"next check at the weekly reset {_b(resets_at)}; {base}")
         cap, check_user = LAST_MILE_SESSION_CAP, P["last_mile_yield"]
+    elif A.active and w >= A.top:       # filled up to the reserve: nothing more before the reset (D-683)
+        return dict(d, mode="night", headroom=0.0, target=A.top, recheck_at=resets_at,
+                    reason=f"HOLD: week target reached ({w:.0f}% >= {A.top:g}%, {A.reserve_pct:g}% kept free), next check "
+                           f"at the weekly reset {_b(resets_at)}; budget for this run +0.0%")
     else:
         # the night gate: a full session window, only if the week still ends <= the threshold
         full = full_session_cost(ratio)
@@ -953,24 +981,23 @@ def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, sessi
             what = f"the rest of this session window ({float(session_pct):.0f}% used)"
         else:
             cost, what = full, "a full session window"
-        cost = min(cost, 100.0 - w)
+        cost = min(cost, A.limit - w)
         thr_txt = f"threshold {thr:.1f}% ({thr_src})"
         if forecast is not None:
-            fo = forecast(now, resets_at)
-            fd = design(now, resets_at) if design is not None else None
+            fo = forecast(now, A.aim)
+            fd = design(now, A.aim) if design is not None else None
             fc = fo + (fd or 0.0)
             pred = w + cost + fc
             ok = pred <= thr
             use = (f"{fo:.1f}% forecast other user use" if fd is None else
                    f"{fo:.1f}% forecast other user use + {fd:.1f}% your design chats (D-325)")
-            how = (f"predicted end {w:.0f}% now + {cost:.1f}% for {what} + {use} until the reset "
-                   f"{_b(resets_at)} = {pred:.1f}% {'<=' if ok else '>'} {thr_txt}")
+            how = (f"predicted end {w:.0f}% now + {cost:.1f}% for {what} + {use} until the "
+                   f"{'goal' if A.phase == 'before' else 'reset'} {_b(A.aim)} = {pred:.1f}% {'<=' if ok else '>'} {thr_txt}")
             d.update(forecast=fc, forecast_other=fo, forecast_design=fd, predicted_end=pred)
         else:
             cw = schedule.current_window(now, sched)
-            end = min(max(cw.end if cw else now, now), resets_at)
-            frac = min(max((end - (resets_at - WEEK)) / WEEK, 0.0), 1.0)
-            line = thr * frac
+            end = min(max(cw.end if cw else now, now), A.aim)
+            line = thr * _elapsed(end, resets_at, A.aim)
             pred = w + cost
             ok = pred <= line
             how = (f"straight line: {w:.0f}% now + {cost:.1f}% for {what} = {pred:.1f}% "
@@ -1027,12 +1054,13 @@ def decide(usage, now, params=None, rows=None, long_rows=None, msu=None, activit
     fc = None if rates is None else (lambda a, b: forecast_user(rates, a, b))
     fd = None if rates is None else (lambda a, b: forecast_design(rates, a, b))     # D-325
     setting, tsrc = afclaude_config.reserve_threshold_setting()
+    aim = afclaude_config.week_aim(resets_at, now, ratio) if resets_at is not None else None      # D-681
     d = decide_core(w.get("percent"), resets_at, now, msu, P, s.get("percent"), s.get("resets_at"),
                     activity_known, ratio, afclaude_config.last_mile_setting(), schedule.load(),
-                    setting, fc, fd, afclaude_config.last_stretch_target())
+                    setting, fc, fd, afclaude_config.last_stretch_target(), aim)
     if setting != "auto":
-        d["threshold_source"] = tsrc
-        d["reason"] = d["reason"].replace("(override)", f"({tsrc})")
+        d["threshold_source"] = d["threshold_source"].replace("override", tsrc, 1)
+        d["reason"] = d["reason"].replace("(override", f"({tsrc}")
     d.update(source=src, ratio_source=rsrc, forecast_source=fsrc)
     if d["headroom"] is not None:
         d["reason"] += f" [pacing: {fsrc}; ratio {ratio:.3g} ({rsrc})]"
@@ -1053,21 +1081,21 @@ def _bs(t):
     return t.astimezone(BERLIN).strftime("%a %H:%M")
 
 
-def _last_stretch_start(w, resets_at, now, ratio, lm_setting, fc):
-    """Start of the last stretch, with its length from the weekly % at its start (w + fc(now, start):
+def _last_stretch_start(w, aim, now, ratio, lm_setting, fc, quota=100.0):
+    """Start of the last stretch before `aim` (the weekly reset, or a goal before it), with its length from the weekly % at its start (w + fc(now, start):
     the user's forecast use until then, or 0 = no more usage). None = off, or the week is used up."""
-    h, seen = last_mile_hours(min(w, 100.0), ratio, lm_setting), []
+    h, seen = last_mile_hours(min(w, 100.0), ratio, lm_setting, quota), []
     while h not in seen:
         seen.append(h)
-        wl = w + fc(now, max(resets_at - timedelta(hours=h), now))
-        h2 = last_mile_hours(min(wl, 100.0), ratio, lm_setting)
+        wl = w + fc(now, max(aim - timedelta(hours=h), now))
+        h2 = last_mile_hours(min(wl, 100.0), ratio, lm_setting, quota)
         if h2 == h:
             break
         if h2 in seen:      # 5 h <-> 10 h flip-flop: take the longer stretch (the earlier run)
             h = max(seen[seen.index(h2):])
             break
         h = h2
-    return resets_at - timedelta(hours=h) if h > 0 else None
+    return aim - timedelta(hours=h) if h > 0 else None
 
 
 def _no_usage(a, b):
@@ -1079,7 +1107,7 @@ START_DUE = schedule.CRON_STEP   # the cron runs --window-start every 30 min: a 
 
 def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None, threshold="auto",
                   lm_setting="auto", sched=None, current=None, session_pct=None, session_resets_at=None,
-                  P=None, max_nights=8, active=None, deferred=None, slot_next=None, topup_at=None):
+                  P=None, max_nights=8, active=None, deferred=None, slot_next=None, topup_at=None, aim=None):
     """When the next autonomous run will take place (pure): only what the runner will actually do
     (D-202). The runner checks the night gate only at each SESSION-WINDOW START inside the night
     window (schedule.py: 23:00 and 04:00 by default; nights of different lengths or without a
@@ -1106,6 +1134,8 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
     time one could start after the slot's run stopped (a datetime, <= now = as soon as it has), None = none can
     follow / unknown. It is shown as a last-stretch start (not "running", D-224), before the next
     slot start.
+    aim = the week_goal.Aim (D-681), None or one without a goal: the weekly reset. Before a goal the walk goes to
+    the goal; when nothing starts by then, on to the reset with the rules after it.
     -> {at, kind, label, reason, predicted_end, threshold, last_stretch_at,
         expected: {at, kind, label, reason, predicted_end, last_stretch_at}}; kind in NEXT_RUN_LABELS."""
     P = {**DEFAULTS, **(P or {})}
@@ -1131,14 +1161,23 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
     after = schedule.next_session_start(resets_at - timedelta(seconds=1), sched)
     if w >= 100:
         return both(res("after_reset", after, f"weekly limit used up until the reset {_bs(resets_at)}"))
-    out["last_stretch_at"] = _last_stretch_start(w, resets_at, now, ratio, lm_setting, _no_usage)
+    A = week_goal.Aim(resets_at, LAST_STRETCH_TARGET, 0.0, "none", resets_at)
+    if aim is not None and aim.active:
+        A = replace(aim, aim=aim.aim if aim.phase == "before" else resets_at, reset=resets_at)
+        out["threshold"] = thr = max(thr - A.reserve_pct, 0.0)
+    out["last_stretch_at"] = _last_stretch_start(w, A.aim, now, ratio, lm_setting, _no_usage, A.quota)
     cur = current or {}
     if active:
         since = f" (started {_bs(active)})" if isinstance(active, datetime) else ""
         return both(res("now", now, f"a run is going{since}", predicted_end=cur.get("predicted_end")))
+    if A.active and w >= A.top:
+        return both(res("after_reset", after, f"week target {A.top:g}% reached ({w:.0f}%): no run before the reset; "
+                                              f"first session-window start after the reset {_bs(after)}"))
+    frm = now                       # where the walk below begins
     if slot_next is False or isinstance(slot_next, datetime):
         # the current last-stretch slot already ran (D-204: no continue at a limit reset)
         nxt = (f"next slot start {_bs(slot_next)}" if isinstance(slot_next, datetime) and slot_next > now
+               else "the normal rules after the goal" if A.phase == "before"
                else f"first session-window start after the reset {_bs(after)}")
         if isinstance(topup_at, datetime):    # D-368: the run stopped below the target, a top-up can follow
             at = max(topup_at, now)
@@ -1148,8 +1187,10 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
         if isinstance(slot_next, datetime) and slot_next > now:
             return both(res("last_stretch", slot_next, f"this last-stretch slot already ran (no continue at a "
                                                        f"limit reset, D-204); {nxt}"))
-        return both(res("after_reset", after, f"the final last-stretch slot already ran (no continue at a "
-                                              f"limit reset, D-204); {nxt}"))
+        if A.phase != "before":
+            return both(res("after_reset", after, f"the final last-stretch slot already ran (no continue at a "
+                                                  f"limit reset, D-204); {nxt}"))
+        A, frm, cur = A.after(), A.aim, {}      # the goal's last slot ran: what follows the goal
     why = str(cur.get("reason") or "").split(";")[0].replace("HOLD: ", "")
 
     def go_now(what):
@@ -1191,28 +1232,28 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
         # skipped, D-202): the walk below
     full = full_session_cost(ratio)
 
-    def walk(pre):
-        """The walk over the session-window starts with pre(now, start) = the user's use until each."""
-        lm = _last_stretch_start(w, resets_at, now, ratio, lm_setting, pre)
-        if lm is not None and now >= lm:
-            return res("last_stretch", now, f"in the last stretch before the reset {_bs(resets_at)}",
+    def walk(pre, A, frm):
+        """The walk over the session-window starts from `frm` with pre(now, start) = the user's use until each."""
+        end_name = "goal" if A.phase == "before" else "reset"
+        lm = _last_stretch_start(w, A.aim, now, ratio, lm_setting, pre, A.quota)
+        if lm is not None and frm >= lm:
+            return res("last_stretch", frm, f"in the last stretch before the {end_name} {_bs(A.aim)}",
                        last_stretch_at=lm)
         first = None
-        until = min(resets_at, lm or resets_at, now + timedelta(days=max_nights))
-        for s, win in schedule.session_slots(now, until, sched):
+        until = min(A.aim, lm or A.aim, now + timedelta(days=max_nights))
+        for s, win in schedule.session_slots(frm if frm == now else frm - timedelta(microseconds=1), until, sched):
             ws = w + pre(now, s)
-            if ws >= 100:
+            if ws >= A.limit:
                 break
             cost = full
             if session_pct is not None and session_resets_at is not None and _round_reset(session_resets_at) > s:
                 cost = ratio * max(100.0 - float(session_pct), 0.0)
-            cost = min(cost, 100.0 - ws)
+            cost = min(cost, A.limit - ws)
             if forecast is not None:
-                pred, line = ws + cost + fc(s, resets_at), thr
+                pred, line = ws + cost + fc(s, A.aim), thr
                 txt = f"predicted {pred:.1f}% {{}} {thr:.1f}%"
             else:
-                end = min(win.end, resets_at)
-                line = thr * min(max((end - (resets_at - WEEK)) / WEEK, 0.0), 1.0)
+                line = thr * _elapsed(min(win.end, A.aim), resets_at, A.aim)
                 pred = ws + cost
                 txt = f"straight line {pred:.1f}% {{}} {line:.1f}% (threshold {thr:.1f}% x elapsed)"
             if first is None or pred < first[0]:
@@ -1220,17 +1261,19 @@ def next_run_core(weekly_pct, resets_at, now, ratio=DEFAULT_RATIO, forecast=None
             if pred <= line and cost > P["min_gap"]:
                 return res("night", s, txt.format("≤") + f" at {_bs(s)}", predicted_end=pred,
                            last_stretch_at=lm)
-        head = first[1].format(">") + f" until {_bs(lm or resets_at)}" if first else \
+        head = first[1].format(">") + f" until {_bs(lm or A.aim)}" if first else \
             "no session-window start before " + ("the last stretch" if lm else "the reset")
         pe = first[0] if first else None
         if lm is not None:
             return res("last_stretch", lm, f"{head}; last stretch {_bs(lm)}", predicted_end=pe,
                        last_stretch_at=lm)
+        if A.phase == "before":
+            return walk(pre, A.after(), A.aim)
         return res("after_reset", after, f"{head}; no last stretch (off or the week used up); "
                                          f"first session-window start after the reset {_bs(after)}",
                    predicted_end=pe, last_stretch_at=lm)
 
-    return both(walk(_no_usage), walk(fc))
+    return both(walk(_no_usage, A, frm), walk(fc, A, frm))
 
 
 def next_run(usage, now, decision=None, rows=None, fires=None, active=None, deferred=None, slot_next=None,
@@ -1254,10 +1297,11 @@ def next_run(usage, now, decision=None, rows=None, fires=None, active=None, defe
     fc = None if rates is None else (lambda a, b: forecast_gate(rates, a, b))     # D-325: + design chats
     setting, _ = afclaude_config.reserve_threshold_setting()
     P, _ = load_params()
+    aim = afclaude_config.week_aim(w["resets_at"], now, ratio) if w.get("resets_at") is not None else None    # D-681
     d = next_run_core(w.get("percent"), w.get("resets_at"), now, ratio, fc, setting,
                       afclaude_config.last_mile_setting(), schedule.load(), decision,
                       s.get("percent"), s.get("resets_at"), P, active=active, deferred=deferred,
-                      slot_next=slot_next, topup_at=topup_at)
+                      slot_next=slot_next, topup_at=topup_at, aim=aim)
     d["forecast_source"] = fsrc
     return d
 
@@ -1283,7 +1327,7 @@ def record_forecast(d, resets_at, path=None):
     """Log one window-start decision (the forecast from d["t0"], the decision time, to the
     reset) so forecast_errors() can score it later. forecast_user = the gate's whole forecast,
     forecast_other / forecast_design its parts (D-325; records of 29.10.-02.11., D-308: other use
-    only, no forecast_design)."""
+    only, no forecast_design). until: the end the forecast ran to while a week goal is stored (D-681)."""
     if d.get("forecast") is None or d.get("t0") is None:
         return False
     rec = {"at": d["t0"].astimezone(UTC).isoformat(), "reset": _round_reset(resets_at).isoformat(),
@@ -1291,13 +1335,15 @@ def record_forecast(d, resets_at, path=None):
            "forecast_design": _r2(d.get("forecast_design")), "run_cost": _r2(d.get("run_cost")),
            "predicted_end": _r2(d.get("predicted_end")), "threshold": _r2(d.get("threshold")),
            "go": d.get("go"), "target": _r2(d.get("target")), "logged_at": datetime.now(UTC).isoformat()}
+    if d.get("aim") is not None:
+        rec["until"] = d["aim"].astimezone(UTC).isoformat()
     # the DB for the live path (a DB failure: the fallback file, §7.8), else a side file
     return telemetry.record("usage.forecast", json.dumps(rec), path or FORECAST_LOG, actor="runner:pacing")
 
 
 def forecast_errors(rows, fires, now, path=None, runs=None):
     """Score the logged forecasts of closed weeks against the user's real use from the logged
-    time to the reset (runs: run_metrics rows for the AFClaude/user split, as the fit; default
+    time to the reset, or to the week goal the forecast ran to (`until`, D-681) (runs: run_metrics rows for the AFClaude/user split, as the fit; default
     run_rows()): forecast_other vs the other use (other_intervals, D-308); an older record
     without it: forecast_user vs all use outside the runs (user_intervals).
     -> list of {at, forecast, actual, error} (error = forecast - actual)."""
@@ -1314,9 +1360,10 @@ def forecast_errors(rows, fires, now, path=None, runs=None):
         if not a or not reset or reset > now or (r["at"], r["reset"]) in seen:
             continue
         seen.add((r["at"], r["reset"]))
+        end = _ts(r.get("until")) or reset
         fc, iv = ((r["forecast_other"], iv_other) if r.get("forecast_other") is not None
                   else (r["forecast_user"], iv_all))
-        actual = sum(dw for t0, t1, dw in iv if t0 >= a and t1 <= reset + timedelta(minutes=5))
+        actual = sum(dw for t0, t1, dw in iv if t0 >= a and t1 <= end + timedelta(minutes=5))
         out.append({"at": r["at"], "forecast": fc, "actual": actual, "error": fc - actual})
     return out
 
@@ -1432,6 +1479,10 @@ def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
     setting, tsrc = afclaude_config.reserve_threshold_setting()
     dyn = dynamic_threshold(ratio)
     active = dyn if setting == "auto" else float(setting)
+    goal = afclaude_config.week_goal()          # D-681: the reserve lowers the threshold until the reset
+    aim = goal and week_goal.resolve(goal, goal.cycle_reset, now, ratio, afclaude_config.last_stretch_target())
+    if aim and aim.active:
+        active = max(active - aim.reserve_pct, 0.0)
     # the predicted end's spread: the whole forecast's error (other use + design chats) and the run's cost;
     # shown only, the gate keeps no margin (D-141)
     end_sd = (mg["sd"] ** 2 + cost_sd ** 2) ** 0.5 if mg["sd"] is not None and cost_sd is not None else None
@@ -1461,6 +1512,8 @@ def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
                       "override": None if setting == "auto" else float(setting),
                       "range": list(THRESHOLD_RANGE)},
     }
+    if aim and aim.active:
+        out["threshold"].update(reserve=_rnd(aim.reserve_pct), top=_rnd(aim.top), phase=aim.phase)
     if decision is not None:
         pe, thr = decision.get("predicted_end"), decision.get("threshold")
         out["now"] = {"mode": decision.get("mode"), "go": decision.get("go"),
@@ -1496,12 +1549,14 @@ def threshold_lines(ti):
             if f.get("other_week") is not None else f"forecast: {f.get('source')}"),
            f"threshold {t['active']:g}% ({t['source']}; dynamic default {t['dynamic_default']:g}%"
            f"{pm(t['dynamic_default_sd'])} = one session window left)"]
+    if t.get("reserve"):
+        out[-1] += f", lowered by the {t['reserve']:g}% kept free until the weekly reset (D-682)"
     n = ti.get("now")
     if n and n.get("predicted_end") is not None:
         out.append(f"now: predicted end {n['predicted_end']:g}% vs threshold {n['threshold']:g}% "
                    f"(slack {n['slack']:+g}%" + (f", {n['slack_in_sd']:+g} sd" if n.get("slack_in_sd") is not None
                                                  else "") + ")"
-                   + (f"; until the reset: other user use {n['forecast_other']:g}%"
+                   + (f"; until the {'goal' if t.get('phase') == 'before' else 'reset'}: other user use {n['forecast_other']:g}%"
                       if n.get("forecast_other") is not None else "")
                    + (f" + your design chats {n['forecast_design']:g}%"
                       if n.get("forecast_design") is not None else ""))

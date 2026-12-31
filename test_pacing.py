@@ -13,6 +13,7 @@ import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before 
 import afclaude_config  # noqa: E402
 import pacing as pm  # noqa: E402
 import schedule  # noqa: E402
+import week_goal  # noqa: E402
 
 UTC = timezone.utc
 WIN = schedule.Config.every_day()                 # the default: every night 23:00 x 2, Europe/Berlin
@@ -1365,6 +1366,101 @@ class ProfileCache(unittest.TestCase):
             self.assertEqual(call(now + timedelta(minutes=50)), 2)
             sig[0] = ("db", 2)
             self.assertEqual(call(now + timedelta(minutes=50)), 3)
+
+
+class WeekGoal(unittest.TestCase):
+    """The week full by a set date (D-681, D-682; docs/full_by_date_design.md §6, the cases by number): goal Sun 24:00,
+    a full session = 12% (auto threshold 88), the reset R = Thu 19:00."""
+    GOAL = Z("2026-10-04T22:00:00Z")
+    FRI = Z("2026-10-02T21:00:00Z")               # Fri 23:00, a window start
+    TUE = Z("2026-10-06T21:00:00Z")               # Tue 23:00, after the goal
+
+    def aim(self, now, reserve=0.0):
+        g = week_goal.Goal(self.GOAL, "promo_ends", reserve, "pct", R, self.FRI - timedelta(hours=1))
+        return week_goal.resolve(g, R, now, 0.12, 99.0)
+
+    def core(self, w, now, reserve=0.0, fc=None, thr="auto", lm="auto", aim=True):
+        return pm.decide_core(w, R, now, 600.0, None, None, None, True, 0.12, lm, WIN, thr, fc,
+                              aim=self.aim(now, reserve) if aim else None)
+
+    def next(self, w, now, reserve=0.0, fc=None, lm="auto", thr="auto", **kw):
+        return pm.next_run_core(w, R, now, 0.12, fc, thr, lm, WIN, aim=self.aim(now, reserve), **kw)
+
+    def test_case_5_the_forecast_runs_to_the_goal(self):
+        fc = lambda a, b: 12.0 if b <= self.GOAL else 35.0   # noqa: E731
+        d = self.core(60, self.FRI, fc=fc)
+        self.assertEqual((d["go"], d["predicted_end"], d["phase"]), (True, 84.0, "before"), d["reason"])
+        self.assertIn("until the goal", d["reason"])
+        d = self.core(60, self.FRI, fc=fc, aim=False)
+        self.assertEqual((d["go"], d["predicted_end"]), (False, 107.0))
+        self.assertNotIn("phase", d)
+
+    def test_case_6_the_reserve_shortens_the_last_stretch(self):
+        d = self.core(80, self.GOAL - timedelta(hours=3), 10.0)
+        self.assertEqual((d["mode"], d["last_mile_h"], d["target"], d["headroom"]), ("last_mile", 5.0, 90.0, 10.0))
+        self.assertTrue(d["go"], d["reason"])
+        self.assertIn("before the goal", d["reason"])
+        self.assertEqual(self.core(80, self.GOAL - timedelta(hours=6), 10.0)["mode"], "night")
+        self.assertEqual(self.core(80, self.GOAL - timedelta(hours=6))["mode"], "last_mile")      # no reserve: 2 windows
+
+    def test_cases_3_and_4_at_the_top_nothing_runs_until_the_reset(self):
+        for w, reserve in ((80, 30.0), (92, 10.0)):
+            for now in (self.FRI, self.GOAL - timedelta(hours=1), self.TUE, R - timedelta(hours=1)):
+                d = self.core(w, now, reserve)
+                self.assertEqual((d["go"], d["headroom"], d["recheck_at"]), (False, 0.0, R), d["reason"])
+                self.assertEqual(self.next(w, now, reserve, current=d)["kind"], "after_reset")
+
+    def test_case_14_after_the_goal_the_reserve_stays(self):
+        d = self.core(80, self.TUE, 10.0)
+        self.assertEqual((d["go"], d["threshold"], d["phase"]), (False, 78.0, "after"))
+        self.assertIn("less the 10.0% reserve", d["reason"])
+        d = self.core(60, self.TUE, 10.0, fc=lambda a, b: 5.0)
+        self.assertEqual((d["go"], d["predicted_end"], d["threshold"]), (True, 77.0, 78.0))
+        d = self.core(86, self.TUE, 10.0, fc=lambda a, b: -6.0, thr=99)      # a high threshold: still never above the top
+        self.assertEqual((d["run_cost"], d["target"]), (4.0, 90.0))
+        d = self.core(80, R - timedelta(hours=2), 10.0)                      # the last stretch before the reset
+        self.assertEqual((d["mode"], d["target"], d["aim"]), ("last_mile", 90.0, R))
+
+    def test_the_straight_line_ends_at_the_goal(self):
+        d = self.core(30, self.FRI)              # no forecast; the night ends Sat 09:00: 86 of the 149 h to the goal
+        start = R - pm.WEEK
+        frac = (self.FRI + timedelta(hours=10) - start) / (self.GOAL - start)
+        self.assertIn(f"= {88 * frac:.1f}%", d["reason"])
+
+    def test_the_next_run(self):
+        n = self.next(95, self.FRI, fc=flat_fc())
+        self.assertEqual((n["kind"], n["at"]), ("last_stretch", self.GOAL - timedelta(hours=5)))
+        n = self.next(80, self.FRI, fc=flat_fc(), lm=0)          # no last stretch: on to the nights after the goal
+        self.assertEqual(n["kind"], "after_reset", n["reason"])
+        fc = lambda a, b: 30.0 if a < self.GOAL else 0.0   # noqa: E731
+        n = self.next(70, self.FRI, fc=fc, lm=0)
+        self.assertEqual((n["kind"], n["at"]), ("night", Z("2026-10-05T02:00:00Z")), n["reason"])    # Mon 04:00
+
+    def test_the_goal_s_last_slot_has_run(self):
+        now = self.GOAL - timedelta(hours=1)
+        n = self.next(80, now, slot_next=False, current=self.core(80, now))
+        self.assertEqual((n["kind"], n["at"]), ("last_stretch", R - timedelta(hours=10)), n["reason"])
+        n = self.next(60, now, slot_next=False, current=self.core(60, now), fc=flat_fc(0.0))
+        self.assertEqual((n["kind"], n["at"]), ("night", Z("2026-10-05T02:00:00Z")), n["reason"])
+
+    def test_the_forecast_is_scored_to_the_goal(self):
+        d = self.core(60, self.FRI, fc=flat_fc())
+        with tempfile.TemporaryDirectory() as td:
+            log = os.path.join(td, "f.jsonl")
+            self.assertTrue(pm.record_forecast(d, R, log))
+            with open(log) as fh:
+                self.assertEqual(Z(json.loads(fh.read())["until"]), self.GOAL)
+            rows = [row(self.FRI + timedelta(hours=k), 60 + k * 0.1) for k in range(0, 140)]
+            e = pm.forecast_errors(rows, [], R + timedelta(hours=1), log, runs=[])[0]
+        self.assertAlmostEqual(e["actual"], 4.9, places=1)        # 49 h to the goal, not 142 h to the reset
+        self.assertAlmostEqual(e["forecast"], 9.8, places=1)
+
+    def test_the_shown_threshold(self):
+        t = {"active": 78.0, "source": "dynamic", "dynamic_default": 88.0, "dynamic_default_sd": None, "reserve": 10.0,
+             "phase": "after"}
+        ti = {"ratio": {"value": 0.12, "spread": None, "n": 1, "source": "x"}, "full_session_cost": {"value": 12, "sd": None},
+              "model_error": {"n": 0, "status": "x", "note": "x"}, "predicted_end_sd": None, "threshold": t}
+        self.assertIn("lowered by the 10% kept free", pm.threshold_lines(ti)[-1])
 
 
 if __name__ == "__main__":
