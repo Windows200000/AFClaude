@@ -40,9 +40,12 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 KIT_DIR = os.path.dirname(os.path.realpath(__file__))     # the version folder, not `current`: an upgrade shows in the path
 sys.path.insert(0, KIT_DIR)                               # python3 -I leaves it out
 
-import host_exec  # noqa: E402
-import memory_guard  # noqa: E402  (it makes memcap importable, in a checkout too)
-import memcap  # noqa: E402
+try:
+    import host_exec
+    import memory_guard      # (it makes memcap importable, in a checkout too)
+    import memcap
+except (ImportError, SyntaxError) as _err:
+    sys.exit(f"the memory guard does not run: the kit in {KIT_DIR} is broken: {_err}")
 
 GUARD, KEEPER = "memory_guard.py", "guard_start.py"
 KITS = os.path.dirname(KIT_DIR)
@@ -94,7 +97,7 @@ def running(name: str) -> List[Running]:
     """The python processes of this user that run a script of that name."""
     found = []
     for pid, stat in memcap.read_all().items():
-        if not stat.comm.startswith("python") or stat.state in "ZX":
+        if "python" not in stat.comm or stat.state in "ZX":
             continue
         try:
             if os.stat(f"/proc/{pid}").st_uid != os.getuid():
@@ -237,8 +240,10 @@ def start(args: List[str], deadline: float) -> None:
             if open_ and select.select([reader], [], [], 0.05)[0]:
                 data = os.read(reader, 4096)
                 open_ = bool(data)
+                if not open_:                     # the keeper has ended: only a guard that is not its own can report now
+                    deadline = min(deadline, time.monotonic() + PATIENCE)
                 said = last_line(data.decode("utf-8", "replace")) or said
-            elif not open_:                       # the keeper has ended
+            elif not open_:
                 if not running(GUARD):
                     break
                 time.sleep(0.05)

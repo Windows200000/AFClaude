@@ -32,8 +32,7 @@ from tools import deploy
 OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
-NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in OLD_SOURCES.items()}
-NEW_SOURCES["session_limit.sh"] = os.path.join(HERE, "docker", "host-kit", "session_limit.sh")    # from kit 16
+NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in host.KIT_FILES}
 STUB = """#!%s
 import json, os, sys
 with open(%r, "w") as fh:

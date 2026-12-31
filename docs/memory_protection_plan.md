@@ -1,6 +1,6 @@
 # Memory protection across AFClaude (plan, D-659)
 
-Status: plan only. Nothing below is installed or changed. Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
+Status: stages 1, 2 and 4 are built; stage 4 waits for the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
 D-482, D-656, D-659.
 
 ## The goal, and the test for it (D-667)
@@ -199,7 +199,7 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 | 1 | Container limits, `oom_score_adj` for runner job children, build pre-check | `docker/compose*.yml`, `runner.py`, `runner_jobs.py`, `tools/deploy.py`, `testenv.py`, README | compose values parsed; adj of a spawned child; deploy refuses when low | Sonnet | runner: yes |
 | 2 | Memory guard, reusing memcap's process code | `memory_guard.py`, `tools/memcap.py`, `mypy.ini` | fake `/proc`, signal helper patched; victim choice; never outside the marker; one 300 MB real run in a private PID namespace | Opus | no (nothing starts it yet) |
 | 3 | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
-| 4 | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
+| 4 (built, parts a and b below) | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
 | 5 | The six cases measured against stages 1 to 4; only for a gap that matters: the cgroup through the host kit's install | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
 
 Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
@@ -219,6 +219,80 @@ limit (6.5 GB unlimited, still runs under 512 MB for its help subcommands; a hea
 Not covered: hooks, MCP servers, shared memory and tmpfs, what a daemon starts, and a tool that needs more than the limit
 on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
 starts the guard.
+
+## Stage 4, part b (built, not installed): the guard and the launch
+
+`memory_guard.py`, `memcap.py` and `docker/host-kit/guard_start.py` ship in kit 16 and run only from there (D-338).
+
+**Start.** `ka_resume.sh` with `--config-dir` first runs `guard_start.py ensure`. If the guard of this kit version runs with the
+folders host.json names now and its heartbeat is at most 15 s old, that is all (0.1 s). Otherwise, one launch at a time:
+
+1. `memory_guard.py --check`: could the new one run? If not, the old one stays and the launch ends with the reason.
+2. The old guard and its keeper end (SIGTERM, after 10 s SIGKILL): one of another kit version or with other folders, one that
+   hangs, one that lost its keeper. Only processes that run out of this install's kit folders are touched.
+3. The keeper starts: a process of its own session, child of init, with a clean environment and `oom_score_adj` 0. It starts the
+   guard; the launch goes on at the first heartbeat of a process that really is a guard for these folders. The file alone
+   counts for nothing: a container can write it.
+
+All of it ends within 60 s (the callers wait 120 s). In the trial the change from one kit version to the next left 0.2 s without a
+guard; the event file shows `stopped` and `started`.
+
+**Keeper.** Guard ended with exit 1, by a signal, or by somebody's SIGTERM: again after 1, 2, 5, 15, 30 s; the sixth failure in a
+row ends the keeper until the next launch (ten minutes of running start the count again). Exit 2 (arguments, limits file) ends
+it at once. "Already running" ends it too; that other guard counts if it watches the same folders. Its own log and the
+guard's output: `<share>/afclaude/memory_guard.log`, 256 KB and the same in `.1`.
+
+**No guard.** No session is started: exit 1, the reason first on stderr, which the runner treats like every failed launch today
+(`launcher-failed`: alert and pause for a keep-alive start; an alert for a dispatcher continue; the inbox message is marked failed). A
+message into a session that already runs still goes out, with the reason on stderr (and so in the runner's log): held back, a save or
+stop message would leave the session as unprotected and unsupervised as well. The same check brings the guard to sessions that
+were started before the install.
+
+**Folders.** One guard, all of host.json's `config_dirs` that exist, one data folder: `data`, the first. A move lists the old folder
+there and the new one in `data_dirs`; until the narrowing (`--drop-data`) heartbeat, events and limits are in the old one, also
+for the tool-shell limit of part a. Then the next launch replaces the guard. The guard opens nothing in the data folder through a link.
+
+**Who has the marks** (config folder and `CLAUDE_GUARD_DISABLE=1`; `test_guard_start.Paths`):
+
+| Launch path | Marks |
+| --- | --- |
+| `keepalive.fire`: starts, continues, inbox answers, reviews, compaction, new task-managers | both |
+| `phone_push.send` (the phone message) | both |
+| `hostcheck.haiku_turn`: the end-to-end check and `validate --resume-turn` | both |
+| any of these in the default Claude folder (an old install, the owner's own stalled session) | only the second: naming `~/.claude` would make Claude read another `.claude.json`; not covered, said on stderr; the owner's own sessions get no limits (D-663) |
+| headless `claude -p` over the bridge: window pings, `/usage`, inbox triage, usage judgement, model probe, `rc-send`; `claude agents`, `stop`, `auth status`, `doctor` | none: they use the login and usage cache of the default folder, and have no tool that starts a process |
+| `ka_resume.sh` out of a checkout (tests, the bridge from before the kit) | as given, but no guard is started; said on stderr |
+
+**The way back**, all on the host: a limits file that can't be used is deleted (`memory_guard_limits.json` in the data folder), the
+next launch works again; a guard that can't run at all: the install of a kit whose guard fails its check stops with the
+old kit in place, and otherwise the `cp ... && ln -sfn ...` line the install printed goes back to the kit before, then
+`guard_start.py stop` of the new kit ends its guard.
+
+**The owner's one command** for parts a and b, on the host, in AFClaude's checkout, after the deploy of this code (the deployed code
+accepts kit 15; the older code does not accept kit 16):
+
+    docker/install_host_bridge.sh
+
+It takes everything else from the install that is there. Then `afclaude setup --reapply` puts the two hooks of part a into AFClaude's
+Claude folder. A host that keeps its old kit launches as before; the host check warns that the kit is old.
+
+**Tried** with a kit, data, config folder and tmux server of its own, the real Claude Code 2.1.358 and a scripted local API in place of
+the model: Bash, background Bash and a subagent's Bash at `oom_score_adj` 900 with 4.4 GB `RLIMIT_DATA`; a headless
+`claude -p` under that limit answers; a command above `session_mb` 300 ended at 353 MB and the worker got its line; the guard outlived
+the session and its tmux server.
+
+**After the install, to look at once:**
+
+1. The host check says kit 16; the next launch leaves "memory guard started" in the runner's log.
+2. `memory_guard.json` in the data folder is a few seconds old and lists the running sessions, also those from before.
+3. In a new session, `grep 'data size' /proc/self/limits; cat /proc/self/oom_score_adj` in Bash, a subagent and Monitor (not tried).
+4. The bridge call returns at once (the keeper holds no pipe of the ssh connection) and the guard is still there an hour after it,
+   also when the launching ssh session has ended.
+5. After a reboot, the first launch starts it again.
+
+**For stage 3**: the heartbeat is stale after 60 s when the keeper has given up or was killed; until then nobody notices between two
+launches. The runner has to read it in host.json's first data folder. A phone message is a session too: without a guard
+it can't go out, so the alert about a missing guard reaches only the dashboard.
 
 ## Open questions for the owner
 
