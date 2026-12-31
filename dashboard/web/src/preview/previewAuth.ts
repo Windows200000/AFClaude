@@ -13,7 +13,7 @@ import { SignInSession } from "../session.ts";
 import { Account, type AccountActions, type AccountData } from "../views/account.ts";
 import { Setup, type AppSecret, type SetupState } from "../views/auth.ts";
 import { PlacesSetup } from "../views/placesSetup.ts";
-import { signUp } from "../welcome/wipe.ts";
+import { signUp } from "../welcome/squeeze.ts";
 import { WhatsNext, type WhatsNextProps } from "../views/whatsNext.ts";
 import type { Failure } from "../views/forms.ts";
 import type { Role } from "../views/types.ts";

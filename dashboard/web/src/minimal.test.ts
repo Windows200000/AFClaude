@@ -21,7 +21,7 @@ import {
 import { turnTheme } from "./themeTurn.ts";
 import { openOut } from "./views/shapes.ts";
 import { splash } from "./welcome/pool.ts";
-import { keepOld, signUp, wipeIn } from "./welcome/wipe.ts";
+import { keepOld, signUp, squeezeIn } from "./welcome/squeeze.ts";
 import { ThemeBulb } from "./components/themeBulb.ts";
 
 // ---- the stand-in page ---------------------------------------------------------
@@ -361,7 +361,7 @@ const PLACES: readonly Place[] = [
     const step = (key: string): void => {
       const card = put(new El("auth"));
       Object.assign(card, { isConnected: true, cloneNode: () => put(new El("auth")) });
-      wipeIn(card as never, key, "#111");
+      squeezeIn(card as never, key);
       keepOld("next");
     };
     step("one");
@@ -391,7 +391,7 @@ const PAINT_FUNCTIONS: Readonly<Record<string, readonly string[]>> = {
   "/src/components/slide.ts": ["travel", "liquidShapes", "knobPose", "knobFrames"],
   "/src/components/drop.ts": ["dropStep", "shapeOf"],
   "/src/components/guideShow.ts": ["liquid", "hold", "slide", "shake"],
-  "/src/welcome/wipe.ts": ["sweep", "edge"],
+  "/src/welcome/squeeze.ts": ["squeeze", "outline", "shape", "ooze"],
   "/src/welcome/pool.ts": ["ragged", "splashAt", "draw", "step", "fieldOf", "outline"],
 };
 
@@ -422,7 +422,7 @@ async function paintCalled(): Promise<string[]> {
 /** What a plain fade or slide may change. A hint's colour easing into the next one is `--tip`. */
 const PLAIN = new Set(["opacity", "translate", "transform", "offset", "easing", "--tip"]);
 const PAINT_PARTS = ["motion-paint", "motion-skin", "motion-drop", "motion-sent", "leave-paint", "welcome-splash",
-  "guide-goo"];
+  "guide-goo", "card-squeeze"];
 
 async function drive(place: Place, level: "vivid" | "minimal"): Promise<string[]> {
   body.children.length = 0;
@@ -490,7 +490,7 @@ const MOVERS: Readonly<Record<string, number>> = {
   "views/priority.ts": 3, // the list's rows: a fade in, a slide to the new place; scrolling while dragging
   "views/projectPage.ts": 1, // the drawer: "vivid" only
   "views/shapes.ts": 2, "welcome/pool.ts": 5,
-  "welcome/wipe.ts": 3, // "vivid" only: the change of card in set-up
+  "welcome/squeeze.ts": 4, // "vivid" only: the change of card in set-up
 };
 
 test("every place in the source that moves something is known", async () => {
