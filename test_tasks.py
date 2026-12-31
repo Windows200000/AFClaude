@@ -937,6 +937,42 @@ class Transactions(Base):
             other.close()
 
 
+class TokenDir(unittest.TestCase):
+    """A review fix (RF-016): the token folder is tightened only when it is a plain folder of the user."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = os.path.join(self.tmp.name, "d")
+        os.mkdir(self.dir)
+        os.chmod(self.dir, 0o775)
+
+    def mode(self):
+        return os.stat(self.dir).st_mode & 0o777
+
+    def refused(self, path, what):
+        with self.assertRaisesRegex(ValueError, what):
+            tasks.secure_token_dir(path)
+        self.assertEqual(self.mode(), 0o775)
+
+    def test_a_plain_folder_loses_group_write(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            tasks.secure_token_dir(self.dir)
+        self.assertEqual(self.mode(), 0o755)
+
+    def test_the_current_folder_is_not_changed(self):
+        with mock.patch.object(os, "getcwd", return_value=self.dir):
+            self.refused(self.dir, "current directory")
+
+    def test_the_home_folder_is_not_changed(self):
+        with mock.patch.dict(os.environ, {"HOME": self.dir}):
+            self.refused(self.dir, "home directory")
+
+    def test_a_link_is_not_followed(self):
+        link = os.path.join(self.tmp.name, "link")
+        os.symlink(self.dir, link)
+        self.refused(link, "symlink")
+
+
 class CLI(Base):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
