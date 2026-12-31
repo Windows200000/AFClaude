@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The memory guard: ends runaway commands of the sessions AFClaude started, before the host runs out of memory
 (D-659, D-663, D-667; docs/memory_protection_plan.md, layer A). One per data folder, unprivileged, host python3 (3.9),
-standard library only. Nothing starts it yet (the plan's stage 4 does).
+standard library only. Part of the host kit: guard_start.py (docker/host-kit) starts it before a session and keeps it running.
 
-    python3 memory_guard.py --data DIR --config-dir DIR [--config-dir DIR ...] [--dry-run]
+    python3 memory_guard.py --data DIR --config-dir DIR [--config-dir DIR ...] [--dry-run | --check]
 
 Every 0.1 s it reads the host's available memory, every 0.5 s (at once when that is below the floor) the processes. It
 ends (SIGKILL) the biggest command when one session's commands or all sessions together are above their cap or the
@@ -27,6 +27,8 @@ In the data folder:
                              no_victim, outside, error, stopped; ended and would_end name the limit, the session and the
                              command; not_ended and error are the guard failing; above 1 MB it moves to memory_guard_events.jsonl.1
   memory_guard.lock          held while it runs; a second guard says so and exits 0
+A container can write in that folder too: no link in it is followed and nothing in it blocks.
+--check: one look at limits, folder and processes without the lock; nothing is ended or written.
 Exit codes: 0 stopped or already running, 1 failed, 2 wrong arguments or limits.
 """
 
@@ -46,7 +48,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "tools"))
+sys.path.insert(0, HERE if os.path.exists(os.path.join(HERE, "memcap.py")) else os.path.join(HERE, "tools"))    # kit, checkout
 
 import memcap  # noqa: E402
 from memcap import Stat  # noqa: E402
@@ -69,6 +71,7 @@ TERMINALS = ("TMUX", "STY", "SSH_CONNECTION")    # somebody's terminal: never a 
 WALLS = ("tmux", "sshd")                         # comm starts with; also "tmux: server", "sshd-session"
 EMBEDDED = ("rg", "ugrep", "bfs")                # search tools inside the claude binary, told apart by argv[0]
 ENV_READ = frozenset(os.fsencode(n) for n in ("CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_PID", LAUNCH_MARK, *TERMINALS))
+NO_LINK = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC    # how the files in the data folder are opened
 UNKNOWN = 1                                      # stands for the session of an orphan that doesn't name one
 PIDFD_OPEN = 434                                 # the same number everywhere; python3.9 on EL8 has no os.pidfd_open
 
@@ -147,7 +150,7 @@ def read_limits(path: str, ram: int) -> Limits:
     """The formulas of the plan, with what the file sets."""
     limits = default_limits(ram)
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | NO_LINK)) as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return limits
@@ -503,7 +506,7 @@ class Guard:
         path = os.path.join(self.data, "memory_guard_events.jsonl")
         if os.path.exists(path) and os.path.getsize(path) > EVENTS_MAX:
             os.replace(path, path + ".1")
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | NO_LINK, 0o600)
         try:
             data = "".join(line + "\n" for line in self._unwritten).encode()
             if os.write(fd, data) != len(data):
@@ -525,7 +528,11 @@ class Guard:
                 "outside": len(view.outside), "not_ended": sorted(self._stuck), "events": self._events,
                 "pidfd": self.pidfd, "slowest_pass_ms": round(self._slowest * 1000, 1), **more}
         path = os.path.join(self.data, "memory_guard.json")
-        with open(path + ".new", "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as fh:
+        try:
+            os.unlink(path + ".new")         # a new file each time: what lies there may be a link
+        except FileNotFoundError:
+            pass
+        with open(path + ".new", "x", encoding="utf-8", opener=lambda p, flags: os.open(p, flags | NO_LINK, 0o600)) as fh:
             json.dump(beat, fh)
         os.replace(path + ".new", path)
         self._slowest = 0.0
@@ -534,7 +541,7 @@ class Guard:
 
     def _stamp(self) -> Tuple[int, int]:
         try:
-            info = os.stat(self.limits_path)
+            info = os.lstat(self.limits_path)
         except FileNotFoundError:
             return (0, 0)
         return (info.st_mtime_ns, info.st_ino)
@@ -617,16 +624,39 @@ def keep_heap() -> None:
     del block
 
 
+def normal_oom_score() -> None:
+    """A tool shell's oom_score_adj (900) must not make the guard, or its keeper, the kernel's first choice."""
+    with open("/proc/self/oom_score_adj", "r+", encoding="ascii") as fh:
+        if int(fh.read()) > 0:
+            fh.seek(0)
+            fh.write("0")
+
+
+def check(data: str, folders: Sequence[str]) -> int:
+    try:
+        Guard(data, folders).look()
+    except LimitsError as err:
+        print(f"memory_guard: {err}", file=sys.stderr)
+        return 2
+    if not os.access(data, os.R_OK | os.W_OK | os.X_OK):
+        print(f"memory_guard: {data} is not writable", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="memory_guard.py", description="End runaway commands of AFClaude's sessions.")
     parser.add_argument("--data", required=True, help="AFClaude's data folder: limits, heartbeat, events, lock")
     parser.add_argument("--config-dir", action="append", required=True, help="AFClaude's own Claude folder (repeat for more)")
     parser.add_argument("--dry-run", action="store_true", help="only report what it would end")
+    parser.add_argument("--check", action="store_true", help="only see whether it could run")
     args = parser.parse_args(argv)
     for folder in (args.data, *args.config_dir):
         if not os.path.isabs(folder) or not os.path.isdir(folder):
             parser.error(f"not an absolute path of a folder: {folder}")
-    lock = os.open(os.path.join(args.data, "memory_guard.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    if args.check:
+        return check(args.data, args.config_dir)
+    lock = os.open(os.path.join(args.data, "memory_guard.lock"), os.O_RDWR | os.O_CREAT | NO_LINK, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -639,11 +669,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     signal.signal(signal.SIGTERM, guard.stop)
     signal.signal(signal.SIGINT, guard.stop)
-    # a tool shell's oom_score_adj (900 from stage 4 on) must not make the guard the kernel's first choice
-    with open("/proc/self/oom_score_adj", "r+", encoding="ascii") as fh:
-        if int(fh.read()) > 0:
-            fh.seek(0)
-            fh.write("0")
+    normal_oom_score()
     keep_heap()
     guard.run()
     return 0

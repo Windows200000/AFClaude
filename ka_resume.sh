@@ -32,6 +32,8 @@
 #    session (afclaude validate --resume-turn, kit 14) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
+# - with --config-dir, first of all: the memory guard runs (guard_start.py beside this script in the host kit; D-659, D-667). No guard:
+#   no session is started, exit 1 and the reason on stderr (D-235); into a live session the message still goes, the reason on stderr
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
 SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
@@ -103,8 +105,23 @@ if [ -n "$CFG" ]; then
   fi
 fi
 
+# The memory guard watches the sessions with both marks: AFClaude's config folder and CLAUDE_GUARD_DISABLE=1 (the env -i line
+# below). A session in the default folder carries only the second (naming that folder would make Claude read another .claude.json),
+# so it is not covered. Guard and limits run from the installed kit only (D-338): a checkout's copy of this script starts none.
+guard_runs() {
+  if [ -z "$CFG" ]; then
+    echo "no memory protection: the session is in the default Claude folder" >&2
+  elif [ -e "$DIR/host_exec.py" ]; then
+    python3 -I -B "$DIR/guard_start.py" ensure --config-dir "$CFG"
+  else
+    echo "no memory protection: $DIR is no installed host kit" >&2
+  fi
+}
+
 if tmux has-session -t "=$T" 2>/dev/null; then
   if [ "$NEW" = 1 ]; then echo "tmux session $T already exists; a --new session is never typed into it" >&2; exit 1; fi
+  # the session runs already: held back, a message (save, stop) would leave it as unprotected and unsupervised as well
+  guard_runs || echo "the message goes to the live session $T all the same" >&2
   # "=name" (exact match) is valid for has-session but is read as a pane name by send-keys
   # a failed send-keys is an error the caller sees (exit 1), never a silent "sent" (D-234/D-235)
   # a pane left in scroll mode takes the text as commands, and with nobody attached tmux 2.7 crashes on it, with every session
@@ -118,6 +135,8 @@ if tmux has-session -t "=$T" 2>/dev/null; then
   echo "sent-keys $T"
   exit 0
 fi
+
+guard_runs || { echo "error: no session is started without the memory guard (D-235)" >&2; exit 1; }
 
 # Unattended launches must never stop at the "trust this folder?" prompt. Mark the
 # launch dir trusted in the session's .claude.json (<--config-dir>/.claude.json, else ~/.claude.json;

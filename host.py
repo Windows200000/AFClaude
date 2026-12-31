@@ -99,7 +99,9 @@ LEGACY_HEADS = frozenset(("ka_resume.sh", "claude", "kill-claude", "tmux-has", "
 # the kit files `kit-version` hashes (host_exec.py's KIT_FILES: installed name, and where this code has the file)
 KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")), ("ka_resume.sh", "ka_resume.sh"),
              ("afclaude", os.path.join("docker", "host-kit", "afclaude_host.py")),
-             ("session_limit.sh", os.path.join("docker", "host-kit", "session_limit.sh")))
+             ("session_limit.sh", os.path.join("docker", "host-kit", "session_limit.sh")),
+             ("guard_start.py", os.path.join("docker", "host-kit", "guard_start.py")),
+             ("memory_guard.py", "memory_guard.py"), ("memcap.py", os.path.join("tools", "memcap.py")))
 # The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
 # files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
 # newer kit command still says so. Drop the entry once no install runs it.
