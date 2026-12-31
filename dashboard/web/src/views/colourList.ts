@@ -1,8 +1,10 @@
 // The colours one is compared with, as chips in their own colours: the projects' and the meanings', each
 // with an eye that hides it from the picker's comparison. The Personalisation tab picks the one to edit from them;
 // the popup for a new project's colour shows the same list (D-554).
-import { h, type RefObject } from "preact";
+import { Fragment, h, render, type RefObject } from "preact";
+import { useRef } from "preact/hooks";
 import { colorName, projectVars } from "../projectColor.ts";
+import { useOwnLook } from "../components/pageCopy.ts";
 import { litClass, litMark } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import type { FixedColor, Mode } from "../colorMath.ts";
@@ -63,7 +65,11 @@ function Eye({ hidden }: { readonly hidden: boolean }) {
 
 export function ColourList(props: {
   readonly projects: readonly ColourEntry[];
-  readonly meanings: readonly ColourEntry[];
+  /** The meanings' colours as a look has them, and the look the page has now. */
+  readonly meaningsIn: (mode: Mode) => readonly ColourEntry[];
+  readonly mode: Mode;
+  /** The list is its own double in the other look's copy of the page. */
+  readonly inCopy?: boolean;
   /** These are the reader's own colours. */
   readonly own: boolean;
   /** "pick": one is chosen to be edited; "compare": they are only shown and hidden; "read": nothing is done
@@ -74,9 +80,15 @@ export function ColourList(props: {
   /** The one being edited ("pick"). */
   readonly selected?: string | undefined;
   readonly onPick?: (entry: ColourEntry) => void;
-  readonly box?: RefObject<HTMLDivElement | null>;
+  readonly box?: RefObject<HTMLDivElement | null> | undefined;
 }) {
   const { use, hidden } = props;
+  const root = useRef<HTMLDivElement | null>(null);
+  useOwnLook(root, (double, look) => {
+    double.replaceChildren();
+    render(h(ColourList, { ...props, mode: look, box: undefined, inCopy: true }), double);
+    return () => render(null, double);
+  });
   const chip = (entry: ColourEntry) => {
     const on = use === "pick" && entry.key === props.selected;
     const off = !on && hidden.includes(entry.key);
@@ -121,10 +133,16 @@ export function ColourList(props: {
     h("div", { key: label, className: "cp-projects" }, list.map(chip)),
   ];
   // one choice over both lists, so the colour flows from the chip left to the one chosen (D-500)
-  return h("div", { className: "cp-choice", role: "group", ref: props.box,
-    "aria-label": use === "compare" ? "The colours compared with" : "The colour to edit" }, [
+  const groups = [
     ...group("Projects", props.projects),
     props.projects.length === 0 ? h("p", { key: "none", className: "empty" }, "No projects yet.") : null,
-    ...group("Meanings", props.meanings),
-  ]);
+    ...group("Meanings", props.meaningsIn(props.mode)),
+  ];
+  if (props.inCopy) return h(Fragment, null, groups);
+  const hold = (element: HTMLDivElement | null): void => {
+    root.current = element;
+    if (props.box) props.box.current = element;
+  };
+  return h("div", { className: "cp-choice", role: "group", ref: hold,
+    "aria-label": use === "compare" ? "The colours compared with" : "The colour to edit" }, groups);
 }

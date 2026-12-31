@@ -221,7 +221,7 @@ export function clientOver(core: RequestCore): Client {
   return { api: clientFromCore(core), setCsrfToken: (token) => core.setCsrfToken(token), csrfToken: () => core.token };
 }
 
-const browserFetch: Transport = { fetch: (input, init) => fetch(input, init) };
+export const browserFetch: Transport = { fetch: (input, init) => fetch(input, init) };
 
 export function createClient(transport: Transport = browserFetch): Client {
   return clientOver(new RequestCore(transport));

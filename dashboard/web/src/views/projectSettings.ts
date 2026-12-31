@@ -9,6 +9,7 @@ import { useRef, useState } from "preact/hooks";
 import { ColorPicker, useMode } from "../colorPicker.ts";
 import { Dialog } from "../components/dialog.ts";
 import { Icon } from "../components/icons.ts";
+import { useOwnLook } from "../components/pageCopy.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { checksSeen, mayEditShared, projectsSeen, rolesSeen, statusColors, withChecks,
   type Colors, type RoleId } from "../palette.ts";
@@ -18,6 +19,7 @@ import { ColourList, comparedWith, meaningEntries, projectEntry, themed, type Co
 import { note } from "./explain.ts";
 import { MotionSettingChoice } from "./motionSetting.ts";
 import { Heading } from "./parts.ts";
+import type { Mode } from "../colorMath.ts";
 import type { Project, Role } from "./types.ts";
 
 interface Change extends Item {
@@ -69,10 +71,18 @@ export function ProjectSettings(props: {
     untouched: own ? colors.own.projects[project.id] === undefined
       : project.color === (props.defaults[project.id] ?? project.color),
   }));
-  const roles: readonly ColourEntry[] = meaningEntries(seen, mode).map((entry) => ({ ...entry,
+  const rolesIn = (look: Mode): readonly ColourEntry[] => meaningEntries(seen, look).map((entry) => ({ ...entry,
     untouched: (own ? colors.own.roles : colors.shared)[entry.id as RoleId] === undefined }));
+  const roles = rolesIn(mode);
   const entries = [...projects, ...roles];
   const selected = entries.find((entry) => entry.key === picked) ?? entries[0];
+  /** The edited colour as a look has it: a meaning's default is another one in each. */
+  const selectedIn = (look: Mode): string =>
+    rolesIn(look).find((entry) => entry.key === selected!.key)?.color ?? selected!.color;
+  // the picker's frame takes its accent from it, in a light/dark change's copy too
+  useOwnLook(editing, (double, look) => {
+    for (const [name, value] of Object.entries(projectVars(selectedIn(look)))) double.style.setProperty(name, value);
+  });
 
   /** What this layer holds for an item: with "Personal colours" the reader's own, else the shared colour. */
   const held = (item: Item): string | undefined => {
@@ -177,7 +187,7 @@ export function ProjectSettings(props: {
           } }, "Use personal colours") }),
       ]),
     ] }),
-    h(ColourList, { projects, meanings: roles, own, use: mayEdit ? "pick" : "read", hidden, onHidden: setHidden,
+    h(ColourList, { projects, meaningsIn: rolesIn, mode, own, use: mayEdit ? "pick" : "read", hidden, onHidden: setHidden,
       selected: selected?.key, box: names, onPick: (entry) => {
         fresh.current = true;
         setPicked(entry.key);
@@ -198,6 +208,7 @@ export function ProjectSettings(props: {
         className: "themed cp-edit" },
       h(ColorPicker, {
         value: selected.color,
+        valueIn: selectedIn,
         ...comparedWith(projects, status, hidden, selected),
         onChange: (color) => edit(selected, color),
         onPreview: preview,

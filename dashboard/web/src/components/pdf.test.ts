@@ -7,7 +7,7 @@ import { mount } from "../testing/mount.ts";
 import { fileOf, Files } from "./files.ts";
 import {
   BROKEN, drawPage, LOCKED, NO_VIEWER, openPdf, openWith, PAGE_PIXELS, pageWindow, PDF_MOST, PdfTrouble,
-  setPdfLoader, TOO_LARGE, type PdfDocument, type PdfLibrary,
+  setPdfLoader, setPdfTransport, TOO_LARGE, type PdfDocument, type PdfLibrary,
 } from "./pdfDraw.ts";
 
 const later = (): Promise<void> => new Promise((done) => setTimeout(done, 250));
@@ -41,6 +41,31 @@ test("too large a file is not read, and a viewer that doesn't load is said so an
   await assert.rejects(openPdf({ src: "", size: 1 }), trouble(NO_VIEWER));
   await assert.rejects(openPdf({ src: "", size: 1 }), trouble(NO_VIEWER));
   assert.equal(loads, 2);
+});
+
+test("a server's file comes through the transport, and an error page is not handed to pdf.js", async () => {
+  const asked: string[] = [];
+  const opened: number[] = [];
+  let status = 404;
+  setPdfLoader(() => Promise.resolve((data) => {
+    opened.push(data.length);
+    return Promise.reject(new PdfTrouble(LOCKED));
+  }));
+  setPdfTransport({ fetch: (path) => {
+    asked.push(path);
+    return Promise.resolve(new Response("%PDF-", { status }));
+  } });
+  try {
+    await assert.rejects(openPdf({ src: "files/1", size: 5 }), trouble(BROKEN));
+    assert.deepEqual(opened, []);
+    status = 200;
+    await assert.rejects(openPdf({ src: "files/1", size: 5 }), trouble(LOCKED));
+    assert.deepEqual(opened, [5]);
+    assert.deepEqual(asked, ["files/1", "files/1"]);
+  } finally {
+    setPdfTransport(null);
+    setPdfLoader(null);
+  }
 });
 
 test("only pages near the screen are drawn, never more than a few", () => {

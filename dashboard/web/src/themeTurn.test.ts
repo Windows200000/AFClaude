@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
+import { ownLooks } from "./components/pageCopy.ts";
 import { setMotion } from "./motion.ts";
 import { THEME_KEY, type MotionSetting, type Theme } from "./theme.ts";
 import { clipFrames, covered, pageShapes, turnTheme } from "./themeTurn.ts";
@@ -178,6 +179,24 @@ test("an open popup deep in the page is pinned in the copy, with its dimming und
   const double = rest!.querySelectorAll().find((one) => one.localName === "dialog")!;
   assert.deepEqual([double.style.position, double.style.top], ["fixed", "300px"]);
   page.movements[0]!.onfinish!();
+});
+
+test("a part that works its look out by script makes its own double, again after a change, and undoes it", () => {
+  const page = browser("vivid");
+  const made: string[] = [];
+  let undone = 0;
+  const part = page.body.children[0]!;
+  ownLooks.set(part as unknown as Element, (double, theme) => {
+    made.push(theme);
+    (double as unknown as El).setAttribute("data-made", theme);
+    return () => { undone += 1; };
+  });
+  page.root.setAttribute("data-theme", "dark");
+  press(page, "light");
+  assert.equal(page.copies()[0]!.children[0]!.getAttribute("data-made"), "light");
+  assert.deepEqual([made, undone], [["light"], 0]);
+  page.movements[0]!.onfinish!();
+  assert.equal(undone, 1);
 });
 
 test("what would play again on the copy stands at its end; what has none is stopped", () => {

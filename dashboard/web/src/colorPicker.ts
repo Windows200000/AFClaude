@@ -6,7 +6,7 @@
 // there. What a hue's slice is by itself is worked out once (`hueTable`), a frame only compares that with the
 // few other colours and lets the canvas paint. Colours are drawn as the current look shows them (colorMath
 // `shades`). A clash warns and never locks.
-import { h } from "preact";
+import { Fragment, h, render } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { painting } from "./flow.ts";
 import {
@@ -15,6 +15,7 @@ import {
   type Lch, type Mode, type NamedColor, type Samples,
 } from "./colorMath.ts";
 import { Icon } from "./components/icons.ts";
+import { useOwnLook } from "./components/pageCopy.ts";
 import { Tooltip } from "./components/tooltip.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
 import { colorName, contrast, mix } from "./projectColor.ts";
@@ -395,8 +396,9 @@ export function shortReasons(reasons: readonly string[]): string {
 const readMode = (): Mode =>
   globalThis.document?.documentElement?.getAttribute?.("data-theme") === "light" ? "light" : "dark";
 
-/** The look the page has now; theme.ts switches it on the root element. */
-export function useMode(): Mode {
+/** The look the page has now; theme.ts switches it on the root element. `look`: that one instead (in the copy
+ * a light/dark change lays over the page). */
+export function useMode(look?: Mode): Mode {
   const [mode, setMode] = useState<Mode>(readMode);
   useEffect(() => {
     if (typeof MutationObserver === "undefined") return undefined;
@@ -405,7 +407,7 @@ export function useMode(): Mode {
     setMode(readMode());
     return () => observer.disconnect();
   }, []);
-  return mode;
+  return look ?? mode;
 }
 
 /** A ring at the chosen spot. */
@@ -625,17 +627,24 @@ export interface ColorPickerProps {
   /** Whose checks these are, over the buttons, and what that means. */
   readonly checksTitle?: string;
   readonly checksTip?: string;
+  /** The colour edited as another look has it, where that is not `value` (a meaning's default). */
+  readonly valueIn?: (mode: Mode) => string;
+  /** The picker is its own double in the other look's copy of the page, at this spot of the live one. */
+  readonly inCopy?: { readonly mode: Mode; readonly position: Spot | undefined };
 }
 
 export function ColorPicker(props: ColorPickerProps) {
   const { value, others, onChange, status = STATUS_COLORS } = props;
   const [own, setOwn] = useState<readonly CheckId[]>(DEFAULT_CHECKS);
   const checks = props.checks ?? own;
-  const mode = useMode();
+  const mode = useMode(props.inCopy?.mode);
   // the position keeps the asked-for colourfulness and the hue of greys, which the hex would lose. `from` is
   // the caller's colour it stems from: while a finger drags, `color` is ahead of it
   const at = (hex: string) => ({ from: hex, color: hex, position: spotOf(hexToLch(hex)) });
-  const [held, setHeld] = useState(() => at(value));
+  const [held, setHeld] = useState(() => {
+    const spot = props.inCopy?.position;
+    return spot === undefined ? at(value) : { from: value, color: value, position: spot };
+  });
   const fresh = held.from === value ? held : at(value);
   if (fresh !== held) setHeld(fresh);
   const { color, position } = fresh;
@@ -722,9 +731,20 @@ export function ColorPicker(props: ColorPickerProps) {
     const element = slider.current;
     if (element !== null && !sliding.current) element.value = String(Math.round(position.h) % 360);
   }, [position.h]);
-  useEffect(() => (typeof canvas.current?.getContext === "function" ? ahead(hue, rulesKey, rules,
-    () => dragging.current || sliding.current || painting()) : undefined),
+  useEffect(() => (props.inCopy === undefined && typeof canvas.current?.getContext === "function"
+    ? ahead(hue, rulesKey, rules, () => dragging.current || sliding.current || painting()) : undefined),
     [rulesKey]);
+  // the area, the marks, the checks' looks and the words are worked out for one look: a light/dark change's
+  // copy of the page gets them for its own, so the paint shows what the page shows afterwards
+  const root = useRef<HTMLDivElement>(null);
+  useOwnLook(root, (double, look) => {
+    const there = props.valueIn?.(look);
+    const same = there === undefined || there === value;
+    double.replaceChildren();
+    render(h(ColorPicker, { ...props, value: same ? color : there, checks,
+      inCopy: { mode: look, position: same ? position : undefined } }), double);
+    return () => render(null, double);
+  });
 
   /** The most similar colour of a spot, in words. */
   const likeness = (spot: Lch): string => {
@@ -763,7 +783,7 @@ export function ColorPicker(props: ColorPickerProps) {
     id === "status" ? real(status.map((spot) => spot[mode]))
       : id === "others" ? real(others.map((other) => shown(other.color, mode).fill)) : []);
 
-  return h("div", { className: "cp" },
+  const parts = [
     h("div", { className: "cp-pick" },
       h("div", {
         className: "cp-area",
@@ -868,7 +888,8 @@ export function ColorPicker(props: ColorPickerProps) {
             [h(Icon, { name: "warn" }), h("span", null,
               "Not recommended: with a check off, some people may not tell the colours apart.")]))),
       h("div", { className: "cp-example" }, h(Example, { color, mode: "dark" }),
-        h(Example, { color, mode: "light" }))));
+        h(Example, { color, mode: "light" })))];
+  return props.inCopy === undefined ? h("div", { ref: root, className: "cp" }, parts) : h(Fragment, null, parts);
 }
 
 /** Another colour on the area: its dot and name, at the place it has in its own hue. */

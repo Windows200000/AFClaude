@@ -163,7 +163,8 @@ export function NewProjectColor(props: {
         onPreview: preview,
         onChange: (picked) => (everyone ? setDraft(picked) : setOwn({ ...own!, color: picked })) }),
       h(ColourList, { projects: listed, own: !everyone, use: "compare", hidden, onHidden: setHidden,
-        meanings: meaningEntries(everyone ? colors.shared : rolesSeen({ ...colors, onlyMe: true }), mode) }),
+        mode, meaningsIn: (look) => meaningEntries(everyone ? colors.shared
+          : rolesSeen({ ...colors, onlyMe: true }), look) }),
       h("div", { className: "cp-new-buttons" },
         note("p", "So nothing is left open if you stop here.", { className: "cp-new-closing" }, closing),
         button("Close", "Stops here. The colours can be changed in the settings any time.", () => onDone(undefined),

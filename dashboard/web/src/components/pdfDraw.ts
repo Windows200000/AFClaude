@@ -3,6 +3,7 @@
 // is on the page. A PDF is somebody else's file: only its pages are drawn. Nothing of it is run (pdf.js runs a
 // document's scripts only in its own viewer's sandbox, which isn't used, and evaluates no code), and no link
 // in it can be pressed or followed (no annotation or text layer is made).
+import type { Transport } from "../api/client.ts";
 
 /** The folder under assets/; build.mjs stops if another version is installed. */
 export const PDFJS = "pdfjs-6.5.438";
@@ -112,6 +113,21 @@ export function setPdfLoader(next: (() => Promise<Opener>) | null): void {
   opener = null;
 }
 
+let files: Transport | null = null;
+
+/** How a server's file is fetched: the api client's transport, set by the entry point. The preview sets none
+ * (its PDFs are all at hand, and it may not reach a network). */
+export function setPdfTransport(next: Transport | null): void {
+  files = next;
+}
+
+async function fromServer(address: string): Promise<Blob> {
+  if (files === null) throw new Error("no transport for the server's files");
+  const response = await files.fetch(address, { credentials: "same-origin" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.blob();
+}
+
 /** Opens a PDF; throws PdfTrouble with what to say. */
 export async function openPdf(source: { readonly body?: Blob | undefined; readonly src: string; readonly size: number }):
   Promise<Opened> {
@@ -127,7 +143,7 @@ export async function openPdf(source: { readonly body?: Blob | undefined; readon
   let data: ArrayBuffer;
   try {
     // a file of this device is at hand; one from the server is fetched from its address
-    data = await (source.body ?? await (await fetch(source.src)).blob()).arrayBuffer();
+    data = await (source.body ?? await fromServer(source.src)).arrayBuffer();
   } catch (error) {
     throw new PdfTrouble(BROKEN, { cause: error });
   }
