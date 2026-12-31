@@ -25,7 +25,7 @@ KA_REPO use it, none given = `repo`; D-406):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
                [--opus-model <id>] [--sonnet-model <id>]   (what the aliases opus / sonnet mean in the session: its subagents)
-               [--new] [--no-remote-control] [--no-tools]
+               [--new] [--no-remote-control] [--no-tools] [--push-only]   (--push-only: only with --new)
   claude agents --json [--all]
   claude -p --no-session-persistence --permission-mode dontAsk /usage
   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
@@ -39,6 +39,7 @@ KA_REPO use it, none given = `repo`; D-406):
   tmux-clients <name>      tmux list-clients -F '#{client_activity}' (read-only: the owner typing in an
                            attached terminal holds a compaction, D-238)
   tmux-capture <name>      tmux capture-pane -e -p (read-only: a draft in the input box holds a compaction)
+  guard-ensure             the memory guard of this kit runs (guard_start.py ensure: starts or replaces it if not); 0 = it does
   tmux-refuse <name>       one Escape into the pane, only if it shows a permission prompt or the question about a new
                            tool server right now and nobody typed there lately (D-424); JSON {refused, why}
   tmux-rename <name> <new>
@@ -180,12 +181,12 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
-# protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
 HOST_KIT_VERSION = "16"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
-COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",
             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
             "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-refuse", "tmux-rename", "transcript-read",
             "transcripts", "usage-cache")
@@ -255,6 +256,7 @@ META_MAX = 64 * 1024                                        # bytes of one subag
 META_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+/[A-Za-z0-9_.@+=-]+/subagents/agent-[A-Za-z0-9_-]+\.meta\.json\Z")
 UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument (str.isdigit() takes Unicode digits)
 CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
+GUARD_TIMEOUT = 100                                         # guard-ensure: above guard_start.BUDGET, below the container's 120 s
 CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
 MAX_ROOTS = 8
 EXPORT_SCOPES = ("config", "root", "json")                  # claude-export <scope> <id>
@@ -993,7 +995,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
     out: List[str] = []
     while i < len(args):
         a = args[i]
-        if a in ("--new", "--no-remote-control", "--no-tools"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
+        if a in ("--new", "--no-remote-control", "--no-tools", "--push-only"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
             out.append(a)
             i += 1
             continue
@@ -1003,6 +1005,8 @@ def check_ka_resume(args: List[str]) -> List[str]:
         if a != "--cwd":
             out += [a, args[i + 1]]
         i += 2
+    if "--push-only" in out and "--new" not in out:
+        deny("ka_resume --push-only without --new")
     if not UUID.match(seen.get("--session", "")) or not seen.get("--message"):
         deny("ka_resume needs --session <uuid> --message")
     if not TMUX.match(seen.get("--tmux", "")):
@@ -2474,6 +2478,8 @@ def main() -> int:
         return 0
     elif head == "tmux-refuse" and len(args) == 1 and TMUX.match(args[0]):
         return tmux_refuse(args[0])
+    elif head == "guard-ensure" and not args:
+        cmd = ["python3", "-I", "-B", kit_file("guard_start.py"), "ensure"]
     elif head == "tmux-check" and not args:
         return tmux_check()
     elif head == "kit-version" and not args:
@@ -2491,7 +2497,7 @@ def main() -> int:
         deny("not whitelisted")
     log(f"OK {shlex.join(cmd)[:300]}")
     run_cwd = root if head == "ka_resume.sh" else safe_cwd()     # (ka_resume.sh moves to its own --cwd)
-    limit = RC_HOST_TIMEOUT if head == "rc-send" else CHECK_TIMEOUT if (
+    limit = RC_HOST_TIMEOUT if head == "rc-send" else GUARD_TIMEOUT if head == "guard-ensure" else CHECK_TIMEOUT if (
         args in (["auth", "status"], ["doctor"]) or head == "claude-purge-dry-run") else None
     try:
         # no stdin of the client's own (sshd's pipe) for a command that was given none: `claude doctor` waits

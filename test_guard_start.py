@@ -280,7 +280,7 @@ class Refused(Kit):
         self.assertEqual(self.ours("memory_guard.py"), [])
 
     def test_wrong_arguments(self) -> None:
-        for args in ((), ("ensure",), ("ensure", "--data", "/x"), ("keep",), ("stop", "x")):
+        for args in ((), ("ensure", "--data", "/x"), ("ensure", "--config-dir"), ("keep",), ("stop", "x")):
             self.assertEqual(self.gs(*args).returncode, 2, args)
 
     def test_a_guard_that_keeps_failing_is_given_up(self) -> None:
@@ -442,6 +442,62 @@ class Launch(Bridge):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("is no installed host kit", r.stderr)
         self.assertEqual(self.ours("memory_guard.py"), [])
+
+
+class Ensured(Bridge):
+    """`guard-ensure`, the runner's one try to bring the guard back (memory_watch.bring_back)."""
+
+    def test_it_starts_the_guard_says_so_and_is_silent_the_next_time(self) -> None:
+        r = self.bridge("guard-ensure")
+        self.assertEqual((r.returncode, r.stdout, r.stderr.strip()), (0, "", "memory guard started"))
+        guard = self.guard()
+        self.assertEqual(gs.folders_of(guard.args), [self.cfg])
+        r = self.bridge("guard-ensure")
+        self.assertEqual((r.returncode, r.stderr, self.guard().pid), (0, "", guard.pid))
+
+    def test_the_reason_comes_back_and_it_takes_no_argument(self) -> None:
+        self.limits("{")
+        self.no_guard(self.bridge("guard-ensure"), "memory_guard_limits.json")
+        for more in (("--config-dir", self.cfg), ("x",)):
+            self.assertEqual(self.bridge("guard-ensure", *more).returncode, 126)
+        self.config(config_dirs={})
+        self.no_guard(self.bridge("guard-ensure"), "no Claude folder of AFClaude")
+        self.assertEqual(self.ours("memory_guard.py"), [])
+
+
+class PushOnly(Bridge):
+    """The phone message: the only session that starts without a guard, as it has the push tool and nothing else."""
+
+    def test_it_goes_out_without_a_guard_and_says_why(self) -> None:
+        self.limits("{")
+        r = self.launch("--new", "--push-only")
+        self.assertEqual((r.returncode, r.stdout), (0, "started afc-t\n"), r.stderr)
+        self.assertIn("the memory guard does not run: ", r.stderr)
+        self.assertIn("its session can start no process", r.stderr)
+        args = shlex.split(self.run_line())
+        self.assertEqual(args[args.index("--tools") + 1], "PushNotification")
+        self.assertIn("--strict-mcp-config", args)
+        (wait,) = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"]
+        self.assertEqual((wait["matcher"], wait["hooks"][0]["command"]), ("PushNotification", f"sleep {phone_push.QUIET}"))
+        self.assertGreater(wait["hooks"][0]["timeout"], phone_push.QUIET)
+
+    def test_with_a_guard_it_starts_it_and_no_other_session_gets_the_hook(self) -> None:
+        self.assertEqual(self.launch("--new", "--push-only").returncode, 0)
+        self.guard()
+        self.assertEqual(self.launch("--new").returncode, 0)
+        self.assertNotIn("PushNotification", self.run_line())
+
+    def test_only_a_new_session(self) -> None:
+        self.assertEqual(self.launch("--push-only").returncode, 126)
+        write(os.path.join(self.home, "live"), "")
+        self.assertEqual(self.launch("--new", "--push-only").returncode, 1)
+        self.assertNotIn("send-keys", self.tmux_log())
+
+    def test_no_other_flag_gives_it_a_tool_back(self) -> None:
+        self.limits("{")
+        self.assertEqual(self.launch("--new", "--push-only", "--no-tools").returncode, 0)
+        self.assertEqual(self.run_line().count("--tools"), 1)
+        self.assertEqual(self.launch("--new", "--no-tools").returncode, 1)
 
 
 class Paths(Bridge):

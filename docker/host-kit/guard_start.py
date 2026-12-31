@@ -6,6 +6,8 @@ install put into the kit's version folder (D-338), with the folders host.json na
     guard_start.py ensure --config-dir DIR   before a session with that Claude folder: when it returns 0, a guard of this
                                              kit runs, watches DIR and has just reported (ka_resume.sh; the session does
                                              not start otherwise, D-235)
+    guard_start.py ensure                    the same for all folders host.json names (the bridge's `guard-ensure`: the runner,
+                                             when the heartbeat is old while a session runs)
     guard_start.py check                     could the guard run here? Starts nothing (the kit's install)
     guard_start.py stop                      end the guard of this install (by hand, e.g. after going back to an older kit)
     guard_start.py keep FD ARG ...           the keeper; only `ensure` starts it
@@ -409,8 +411,8 @@ def keep(tell: int, args: List[str]) -> int:
 def main(argv: List[str]) -> int:
     if len(argv) > 2 and argv[0] == "keep" and argv[1].isdigit():
         return keep(int(argv[1]), argv[2:])
-    if argv not in (["check"], ["stop"]) and not (len(argv) == 3 and argv[:2] == ["ensure", "--config-dir"]):
-        print("guard_start: ensure --config-dir DIR | check | stop", file=sys.stderr)
+    if argv not in (["ensure"], ["check"], ["stop"]) and not (len(argv) == 3 and argv[:2] == ["ensure", "--config-dir"]):
+        print("guard_start: ensure [--config-dir DIR] | check | stop", file=sys.stderr)
         return 2
     try:
         if argv == ["stop"]:
@@ -421,7 +423,9 @@ def main(argv: List[str]) -> int:
             if folders_of(args):
                 check(args, BUDGET)
             return 0
-        if os.path.realpath(argv[2]) not in folders_of(args):
+        if not folders_of(args):
+            raise NoGuard("host.json lists no Claude folder of AFClaude that exists")
+        if len(argv) == 3 and os.path.realpath(argv[2]) not in folders_of(args):
             raise NoGuard(f"{argv[2]} is not a Claude folder host.json lists")
         done = ensure(args)
         if done:

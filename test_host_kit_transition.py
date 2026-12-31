@@ -155,6 +155,7 @@ class OldKitNewCode(Bridge):
             self.assertTrue(host.is_old_kit(host.check_host()))
             r = hostcheck.check_kit(hostcheck.Ctx(None))
             self.assertEqual((r.status, r.kit_version, r.fix), ("warn", "8", hostcheck.KIT_FIX))
+            self.assertIn("the memory protection waits for the kit install", r.detail)
             with self.assertRaises(host.HostKitError):         # what needs the new commands still says so
                 host.check_kit()
         write_json(self.hj, dict(self.config(), repo=self.tmp))

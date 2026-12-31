@@ -276,6 +276,10 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("host_check", 15, every=60 * MIN, offset=25 * MIN,
         what="host checks (hostcheck.py): bridge, host kit, tmux, Claude login, MCP, usage, doctor, disk, clock, working "
              "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
+    # D-659/D-663: the memory guard's heartbeat, events and limits. Runs while paused: the guard protects the sessions the owner
+    # goes on with too. A guard that is gone pauses and alerts through failstop itself
+    Job("memory_watch", 6, every=MIN, offset=5 * SEC,
+        what="memory guard (memory_watch.py): does it run, what it ended, its limits"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
         what="window-start"),
@@ -368,7 +372,7 @@ LATE_STOP_GRACE = 8.0
 RUNNER_OWNS: frozenset[str] = frozenset({"stall_scan", "prune_runs", "status_snapshot", "sampler", "dispatcher",
                                          "quickview", "docs_import", "prune_logs", "usage_review", "at", "window_start",
                                          "proposal_alert", "host_check", "backup", "wal_check", "refusals_import",
-                                         "inbox", "inbox_verify", "request", "phone_push"}
+                                         "inbox", "inbox_verify", "request", "phone_push", "memory_watch"}
                                         | WATCHER_PASSES)
 
 

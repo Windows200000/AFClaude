@@ -665,7 +665,7 @@ class SettingActions(Base):
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
                           "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
-                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0,
+                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 6.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "db_wal_alert_after_checks": 3,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
@@ -674,6 +674,7 @@ class SettingActions(Base):
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
                           "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
+                          "memory_session_mb": "auto", "memory_total_mb": "auto", "memory_floor_mb": "auto", "memory_procs": "auto",
                           "claude_transcript_retention_days": 90, "owner_session_continuation": True})
 
     def test_registry_metadata(self):

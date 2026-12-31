@@ -145,18 +145,20 @@ class Choice(Host):
     def test_the_biggest_command_of_the_session_is_ended_whole(self) -> None:
         self.tool(2000, comm="bash")
         self.tool(2001, 2000, mb=100, args=("python3", "hog.py"))
-        self.tool(2002, 2001, mb=6 * GB, args=("python3", "hog.py", "worker"))
+        self.tool(2002, 2001, mb=6 * GB, args=("python3", "hog.py", "--password=hunter2"))
         self.tool(3000, mb=700)
         events = self.tick()
         self.assertEqual(self.killed(), [2000, 2001, 2002])
         self.assertEqual({p for p, s in self.sent[:3]}, {2000, 2001, 2002})          # all stopped before the first is killed
         self.assertEqual({s for p, s in self.sent[:3]}, {signal.SIGSTOP})
         self.assertEqual([e["kind"] for e in events], ["ended"])
-        self.assertEqual({k: events[0][k] for k in ("limit", "allowed_mb", "measured_mb", "size_mb", "program", "args", "session_pid",
+        self.assertEqual({k: events[0][k] for k in ("limit", "allowed_mb", "measured_mb", "size_mb", "program", "session_pid",
                                                     "session_cwd", "processes", "pid")},
                          {"limit": "session", "allowed_mb": 6 * GB, "measured_mb": 6 * GB + 801, "size_mb": 6 * GB + 101,
-                          "program": "python3", "args": "python3 hog.py worker", "session_pid": SESSION,
+                          "program": "python3", "session_pid": SESSION,
                           "session_cwd": "/srv/afc/project", "processes": 3, "pid": 2002})
+        self.assertNotIn("hunter2", json.dumps(events))                               # the program's name only, never its command line
+        self.assertNotIn("hog.py", json.dumps(events))
         self.assertEqual(self.tick(), [])
 
     def test_all_sessions_together(self) -> None:

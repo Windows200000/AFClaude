@@ -476,14 +476,14 @@ class Guard:
         self._event("not_ended", pid=stat.pid, program=stat.comm, why=why)
 
     def _describe(self, view: View, victim: Victim) -> Dict[str, Any]:
+        """For the event file: the program's name only, a command line may hold a password."""
         biggest = max(victim.pids, key=lambda p: view.size[p])
-        args = memcap.read_bytes(f"{self.proc}/{biggest}/cmdline").replace(b"\0", b" ").decode("utf-8", "replace").strip()
         try:
             cwd = os.readlink(f"{self.proc}/{victim.session}/cwd") if victim.session in view.sessions else ""
         except OSError:       # the session ended just now; its folder only names the project
             cwd = ""
         return {"session_pid": victim.session, "session_cwd": cwd, "pid": biggest, "program": view.procs[biggest].comm,
-                "args": args[:300], "size_mb": victim.size // MB}
+                "size_mb": victim.size // MB}
 
     # telling
 

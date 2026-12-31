@@ -1213,6 +1213,37 @@ def _whole(lo: int, hi: int) -> Callable[[Any, Optional[sqlite3.Connection]], in
     return check
 
 
+def host_ram_mb(path: str = "/proc/meminfo") -> int:
+    """The memory of the host in MB (a container sees the host's own number)."""
+    with open(path, encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) // 1024
+    raise ValueError(f"{path} has no MemTotal")
+
+
+def _memory_limit(least: int, share: int) -> Callable[[Any, Optional[sqlite3.Connection]], str | int]:
+    """A limit of the memory guard in MB: "auto" (the guard's formula) or a whole number from `least` to 1/share of the
+    host's memory."""
+    def check(v: Any, conn: sqlite3.Connection | None = None) -> str | int:
+        if isinstance(v, str) and v.strip().lower() == "auto":
+            return "auto"
+        most = host_ram_mb() // share
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not least <= v <= most or v != int(v):
+            raise ValueError(f'must be "auto" or a whole number of MB in {least}..{most} '
+                             f'({"all" if share == 1 else f"1/{share}"} of this host\'s memory), got {v!r}')
+        return int(v)
+    return check
+
+
+def _memory_procs(lo: int, hi: int) -> Callable[[Any, Optional[sqlite3.Connection]], str | int]:
+    whole = _whole(lo, hi)
+
+    def check(v: Any, conn: sqlite3.Connection | None = None) -> str | int:
+        return "auto" if isinstance(v, str) and v.strip().lower() == "auto" else whole(v, conn)
+    return check
+
+
 class Setting:
     """One registry entry (§7.4): the code default (D-169: shipped with the code, never read
     from a file), the check (validates and normalizes a value; a ValueError says why), a
@@ -1328,6 +1359,7 @@ SPRINT_END_MODES = ("week-full", "extra-reset")      # the owner-facing spelling
 # step that sets the owner's plan must require one of the other choices; nothing reads this setting
 # today, but anything that does must treat CLAUDE_PLAN_UNSET as "not answered yet", never as a plan.
 CLAUDE_PLAN_UNSET = "unset"
+MEMORY_MB_MAX = 4_194_304      # what a form shows as the most; the real most is this host's memory (_memory_limit)
 CLAUDE_PLANS = (CLAUDE_PLAN_UNSET, *plans.CHOICES)     # plans.py holds the per-plan defaults (5d X3)
 
 # Everything the dashboard can change (D-146): the runners read these (afclaude_config.setting()),
@@ -1486,6 +1518,9 @@ SETTINGS: dict[str, Setting] = {
     # phase 5c B4: stat the WAL, `litestream ltx`, at most one checkpoint
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
+    # the kit's version, the sessions' tmux and one start of the guard (runner_jobs.TICK_HOST_CALLS)
+    "runner_timeout_memory_watch": _num(6, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
+                                        "killed and fails (D-234)", "automation"),
     "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
                                            "may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_status_snapshot": _num(2, 0.5, 720, "Runner: minutes a status-snapshot run may take before it "
@@ -1654,6 +1689,22 @@ SETTINGS: dict[str, Setting] = {
     "claude_transcript_retention_days": _int(90, 30, 3650, "Days Claude Code keeps AFClaude's transcripts "
                                              "(cleanupPeriodDays of its own config dir's settings.json, default "
                                              "30): long enough that a task-manager can always be resumed", "host"),
+    # --- the memory guard (D-659, D-663; docs/memory_protection_plan.md): the runner's memory_watch job writes them into the
+    # guard's limits file. The lowest values still let node, the type check and a session's tool servers run; a floor above a
+    # quarter of the memory would end commands on a host that is only busy.
+    "memory_session_mb": Setting("auto", _memory_limit(1024, 1), "Memory in MB the commands of one AFClaude session may use "
+                                 "together before the biggest is ended; \"auto\" = a quarter of the host's memory, at least 2048. "
+                                 "One command gets three quarters of it, in sessions that start afterwards",
+                                 section="host", kind="auto|number", bounds=(1024, MEMORY_MB_MAX)),
+    "memory_total_mb": Setting("auto", _memory_limit(1024, 1), "Memory in MB the commands of all AFClaude sessions may use "
+                               "together before the biggest is ended; \"auto\" = half of the host's memory",
+                               section="host", kind="auto|number", bounds=(1024, MEMORY_MB_MAX)),
+    "memory_floor_mb": Setting("auto", _memory_limit(256, 4), "Free memory in MB the host always keeps: below it the biggest "
+                               "command of an AFClaude session is ended, whatever its size; \"auto\" = an eighth of the host's "
+                               "memory, at most a quarter", section="host", kind="auto|number", bounds=(256, MEMORY_MB_MAX // 4)),
+    "memory_procs": Setting("auto", _memory_procs(100, 10_000), "Processes the commands of one AFClaude session may run at once "
+                            "before the command with the most is ended; \"auto\" = 500", section="host", kind="auto|number",
+                            bounds=(100, 10_000)),
     "owner_session_continuation": _flag(True, "The owner's approved stalled sessions keep being resumed with the "
                                         "default Claude dir while AFClaude's sessions use their own (F2)",
                                         "host"),
@@ -6852,6 +6903,8 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     # same offset and deadline instead of losing it with a thread.
     StateComponent("inbox", "runner:inbox", ("entries",)),
     StateComponent("phone_push", "runner:phone_push", ("waiting",)),   # the phone pushes still to send, one entry each (phone_push.py)
+    # the memory guard's events read so far, what the owner was told about, the last starts (memory_watch.py)
+    StateComponent("memory_watch", "runner:memory_watch", ("noticed", "strikes", "told")),
     StateComponent("models", "runner:models", ("newest", "forgotten")),   # D-408: the adopted model per class, the last check (models.py)
 )}
 # "db": store.TimedConnection's warnings about write transactions held too long, from any process

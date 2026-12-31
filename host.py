@@ -116,7 +116,8 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                    "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
-KA_FLAGS = ("--new", "--no-remote-control", "--no-tools")      # ka_resume.sh's options without a value
+GUARD_KIT = 16                                         # the first kit with the memory guard, `guard-ensure` and `--push-only`
+KA_FLAGS = ("--new", "--no-remote-control", "--no-tools", "--push-only")      # ka_resume.sh's options without a value
 # rc_send (docs/rc_server_mode.md §4.1, §8; D-288). Kept identical in docker/host_exec.py (it runs
 # alone as the SSH forced command; test_host.py compares them).
 RC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")   # a thread's registry `name` (dir + 2 hex)
@@ -305,7 +306,7 @@ def bridge_argv(argv):
         return argv
     if head == "host-config" and rest == ["get"]:      # there is no `set`: host.json is the owner's (D-338)
         return argv
-    if head in ("tmux-check", "df", "clock") and not rest:
+    if head in ("tmux-check", "df", "clock", "guard-ensure") and not rest:
         return argv
     if head == "tmux-refuse" and len(rest) == 1 and TMUX_NAME.match("=" + rest[0]):   # no "=" of its own
         return argv
@@ -459,6 +460,15 @@ def kit_info(timeout=30):
     the call fails otherwise (bridge down; a kit whose host.json is missing or malformed refuses it too)
     or the answer is not that JSON."""
     return _kit_answer(_ask_kit(timeout))
+
+
+def has_guard_kit(timeout=30):
+    """Is the installed kit GUARD_KIT or newer? On the host itself the scripts are the checkout's own: yes. Raises HostKitError when
+    the bridge does not say."""
+    if not in_container():
+        return True
+    info = kit_info(timeout)
+    return info is not None and info["kit_version"].isdigit() and int(info["kit_version"]) >= GUARD_KIT
 
 
 def check_kit(timeout=30, old_ok=False, oldest=0):

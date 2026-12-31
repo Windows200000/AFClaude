@@ -63,13 +63,13 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
-                # 16 = 15 + the memory protection (D-659, D-667): session_limit.sh, the two local hooks, the guard and its start
-                "16": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "842414221c3d6fe0bb1ecbbe2060bf7b2abb966efd277155934c008239e09059",  # public-check: allow (sha256 pin)
-                       "ka_resume.sh": "354ce8fc483b5c9aa6c5f33b62ff967e40b8f62b3cd7dd89a11d53fabbffcf3f",  # public-check: allow (sha256 pin)
+                # 16 = 15 + the memory protection (D-659, D-667): session_limit.sh, the two local hooks, the guard and its start, `guard-ensure`, --push-only
+                "16": {"whitelist": "e390a5a123012fed", "host_exec.py": "b3227f34c4b5c63ff6e3ba83546f64d31f6dc7f3ef2e71d507a3f53140b28c04",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "0d27744ab8040636c012eecc16f0ae0bd8f690969396fc53c13fc49e44a9c1dc",  # public-check: allow (sha256 pin)
                        "afclaude": "5d0e1d26745ba440eb5105113eb7f3f0b35e03660f47d9ffc7fcca7c94a4d406",  # public-check: allow (sha256 pin)
                        "session_limit.sh": "189dfccdf4b94b20622c563e9108ac3e61c0c27c246d6175601d6e085066a2cd",  # public-check: allow (sha256 pin)
-                       "guard_start.py": "57676a8082db22fb81741d4832be5f2061d7990e7c9c033ed82e8d196b288bd8",  # public-check: allow (sha256 pin)
-                       "memory_guard.py": "32950c8c2ab38fb93867828ee343478a3074e8a71fe494b6b954d7ba9039b281",  # public-check: allow (sha256 pin)
+                       "guard_start.py": "cdafb9baa3b6f644e2febe7948c01040706201f6eb207eebb7bb33ff6acc27e3",  # public-check: allow (sha256 pin)
+                       "memory_guard.py": "8d7a24aa75ad0741e88ef92d43739df95496d00c0af4cdc6042f5447e5b93c48",  # public-check: allow (sha256 pin)
                        "memcap.py": "f5d70fa684672578336d6ad4ca15a25ffd5dede5a510af4c9d251925add59bf1"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
@@ -1460,7 +1460,7 @@ LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
 # change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
 LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
-KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
+KIT_ONLY = [["kit-version"], ["guard-ensure"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
 
@@ -1492,7 +1492,7 @@ class LegacyBridge(unittest.TestCase):
     def test_a_new_kit_command_is_known_to_the_legacy_list(self):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
-                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
+                         {"kit-version", "guard-ensure", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
                           "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
