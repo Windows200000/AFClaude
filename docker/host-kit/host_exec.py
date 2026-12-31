@@ -1451,13 +1451,20 @@ ROOT_FILE = "CLAUDE.md"                                     # the only file writ
 ROOT_MARKER = "<!-- afclaude:claude_home -->"               # first line of every CLAUDE.md the apply writes: a file without it is not ours
 CLAUDE_JSON_KEYS = ("hasCompletedOnboarding", "theme", "mcpServers", "projects")   # the key-level merges of .claude.json
 SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit")   # the last one: only false (D-407)
-SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
+SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure")
 # a hook command is tied to its event: the host wrapper's `afclaude hook ...` only under SessionStart (session-rules) and
 # UserPromptSubmit (delegation-reminder), and a script of the config dir's own hooks/ (the owner's guard hooks, copied in by
 # the kit) only under PreToolUse with a matcher the owner's own settings give it, named by the session's CLAUDE_CONFIG_DIR:
 # nothing else runs from this settings.json. (A wrapper hook runs container code: under PreToolUse it could answer "allow".)
-EVENT_COMMANDS = {"SessionStart": re.compile(r"^afclaude hook session-rules (manager|afclaude)\Z"),
-                  "UserPromptSubmit": re.compile(r"^afclaude hook delegation-reminder\Z")}
+# The two memory hooks (kit 16) are the one exception to the wrapper shape: exactly this line, which does nothing outside an
+# AFClaude session and nothing with a kit that lacks session_limit.sh; the wrapper answers them itself, on the host.
+MEMORY_COMMAND = ('[ "${CLAUDE_GUARD_DISABLE-}" = 1 ] && k=$(command -v afclaude) && [ -f "$(dirname "$(readlink -f "$k")")'
+                  '/session_limit.sh" ] || exit 0; exec "$k" hook %s')
+_REPORT = re.compile("^%s\\Z" % re.escape(MEMORY_COMMAND % "memory-report"))
+EVENT_COMMANDS = {"SessionStart": re.compile(r"^(afclaude hook session-rules (manager|afclaude)|%s)\Z"
+                                             % re.escape(MEMORY_COMMAND % "session-limit")),
+                  "UserPromptSubmit": re.compile(r"^afclaude hook delegation-reminder\Z"),
+                  "PostToolUse": _REPORT, "PostToolUseFailure": _REPORT}
 MATCHER = re.compile(r"^[A-Za-z0-9|_.*()-]{1,100}\Z")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 OWNER_HOOKS_PARTS = (".claude", "hooks")

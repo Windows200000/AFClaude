@@ -64,10 +64,10 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 16 = 15 + session_limit.sh and the two local hooks (memory protection, D-659, D-667)
-                "16": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "caf1e963b95248d516ea61a7328fbd0139fff71474f8df4988ab0c8da76319d6",  # public-check: allow (sha256 pin)
+                "16": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "6820197a9abce16fe26998d08f9de0adccb357ec46cd6fb35ee4b8ba1b036fcc",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
-                       "afclaude": "9e778d0e9838dffd13c978597281553fabfe620dc2131c8b0f01fae938c2fef6",  # public-check: allow (sha256 pin)
-                       "session_limit.sh": "bc1a67b9128221f3ca5b6320e1cb5c3dba32dcbaa5a431409d393c0130a6c1c8"}}  # public-check: allow (sha256 pin)
+                       "afclaude": "fc07c64ee1e6827af430732eb27f413f61e1c82ab80376606e817601303270b2",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "41443df9fe3a950e520dbb3d2015c0793997d03020b65f8dcaa4bbdaedec7e6a"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
@@ -191,8 +191,8 @@ class HostJson(TempDir):
         share = os.path.join(self.tmp, "share")
         kit = os.path.join(share, "host-kit", "7")
         os.makedirs(kit)
-        for name in ("host_exec.py", "ka_resume.sh"):
-            shutil.copy(os.path.join(os.path.dirname(HOST_EXEC) if name == "host_exec.py" else HERE, name), kit)
+        for name in ("host_exec.py", "ka_resume.sh", "session_limit.sh"):
+            shutil.copy(os.path.join(HERE if name == "ka_resume.sh" else os.path.dirname(HOST_EXEC), name), kit)
         shutil.copy(os.path.join(os.path.dirname(HOST_EXEC), "afclaude_host.py"), os.path.join(kit, "afclaude"))
         write_json(os.path.join(share, "host.json"), self.config())
         return share, os.path.join(kit, "host_exec.py")
@@ -595,7 +595,7 @@ class InstallScript(unittest.TestCase):
         self.src = os.path.join(self.tmp, "src")
         os.makedirs(os.path.join(self.src, "docker", "host-kit"))
         for rel in ("docker/install_host_bridge.sh", "docker/host-kit/host_exec.py", "docker/host-kit/afclaude_host.py",
-                    "ka_resume.sh"):
+                    "docker/host-kit/session_limit.sh", "ka_resume.sh"):
             shutil.copy(os.path.join(HERE, rel), os.path.join(self.src, rel))
         self.share = os.path.join(self.home, ".local", "share", "afclaude")
 

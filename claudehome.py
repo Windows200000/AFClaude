@@ -82,12 +82,16 @@ class ReapplyRefused(ClaudeHomeError):
 # ------------------------------------------------------------------ the host kit
 
 class ConfigKit(export.Kit, Protocol):
+    memory_hooks: bool             # known after check()
+
     def apply(self, config_id: str, spec: Mapping[str, Any]) -> dict[str, Any]: ...
     def auth_status(self, config_id: str) -> tuple[int, str]: ...
 
 
 class BridgeConfigKit(export.BridgeKit):
     """The kit over the bridge: the export's reads (the owner's hooks) and `claude-config apply|auth-status`."""
+
+    memory_hooks = False
 
     def check(self) -> None:
         try:
@@ -97,6 +101,7 @@ class BridgeConfigKit(export.BridgeKit):
         if info is None or not set(KIT_COMMANDS) <= set(info.get("commands", [])):
             raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks "
                                         f"{' and '.join(c for c in KIT_COMMANDS if c not in (info or {}).get('commands', []))}")
+        self.memory_hooks = int(info["kit_version"]) >= MEMORY_HOOKS_KIT
 
     def apply(self, config_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
         proc = self._call(["claude-config", "apply", config_id])
@@ -176,13 +181,30 @@ class GuardHook:
         return f'{self.interpreter} "$CLAUDE_CONFIG_DIR/hooks/{self.name}"'
 
 
-def render_settings(tpl: Templates, retention_days: int, hooks: Sequence[GuardHook]) -> str:
+MEMORY_HOOKS = ("hook session-limit", "hook memory-report")      # how the template's memory hooks end
+MEMORY_HOOKS_KIT = 16                                            # the first kit that takes them (an older one refuses the file)
+
+
+def drop_memory_hooks(settings: dict[str, Any]) -> None:
+    """For a kit older than MEMORY_HOOKS_KIT: the template without the memory hooks, and no event left empty."""
+    hooks = settings.get("hooks", {})
+    for event in list(hooks):
+        for group in hooks[event]:
+            group["hooks"] = [h for h in group["hooks"] if not h["command"].endswith(MEMORY_HOOKS)]
+        hooks[event] = [g for g in hooks[event] if g["hooks"]]
+        if not hooks[event]:
+            del hooks[event]
+
+
+def render_settings(tpl: Templates, retention_days: int, hooks: Sequence[GuardHook], memory_hooks: bool = False) -> str:
     """The settings.json text: the template, `cleanupPeriodDays` from the setting, the guard hooks pointing at their copies
     through the session's CLAUDE_CONFIG_DIR (no host path anywhere in the file)."""
     if isinstance(retention_days, bool) or not isinstance(retention_days, int) or not 30 <= retention_days <= 3650:
         raise ClaudeHomeError(f"claude_transcript_retention_days must be 30..3650, got {retention_days!r}")
     d: dict[str, Any] = json.loads(json.dumps(tpl.settings))
     d["cleanupPeriodDays"] = retention_days
+    if not memory_hooks:
+        drop_memory_hooks(d)
     groups: dict[tuple[str, Optional[str]], list[dict[str, Any]]] = {}
     for h in hooks:
         entry: dict[str, Any] = {"type": "command", "command": h.command(), "timeout": h.timeout}
@@ -202,14 +224,14 @@ def sha(data: bytes) -> str:
 
 
 def build_spec(tpl: Templates, *, root_index: int, root: str, retention_days: int, hooks: Sequence[GuardHook],
-               hooks_root_index: int, project_paths: Sequence[str]) -> dict[str, Any]:
+               hooks_root_index: int, project_paths: Sequence[str], memory_hooks: bool = False) -> dict[str, Any]:
     """The `claude-config apply` spec (kit: docker/host-kit/host_exec.py): see the module doc. A guard hook is a reference
     ({root: index of host.json's roots, sha256}), never its bytes: the kit reads the owner's original itself and checks the
     checksum, so the container cannot put a script of its own on the host."""
     trusted = {p: {"hasTrustDialogAccepted": True} for p in [root, *sorted(set(project_paths))]}
     return {
         "version": SPEC_VERSION,
-        "config_files": {"settings.json": render_settings(tpl, retention_days, hooks), "CLAUDE.md": tpl.user_md},
+        "config_files": {"settings.json": render_settings(tpl, retention_days, hooks, memory_hooks), "CLAUDE.md": tpl.user_md},
         "hooks": {h.name: {"root": hooks_root_index, "sha256": h.sha256} for h in sorted(hooks, key=lambda x: x.name)},
         "claude_json": {"hasCompletedOnboarding": True, "theme": THEME, "mcpServers": {"afclaude": dict(MCP_AFCLAUDE)},
                         "projects": trusted},
@@ -430,7 +452,7 @@ def provision(conn: sqlite3.Connection, kit: ConfigKit, *, hooks_root_index: Opt
     tpl = templates or load_templates()
     retention = actions.get_setting(conn, "claude_transcript_retention_days")
     spec = build_spec(tpl, root_index=pl.root_index, root=pl.root, retention_days=retention, hooks=guard_hooks,
-                      hooks_root_index=hooks_idx, project_paths=project_paths(conn, pl.root))
+                      hooks_root_index=hooks_idx, project_paths=project_paths(conn, pl.root), memory_hooks=kit.memory_hooks)
     want = expected_files(spec)
     answer = kit.apply(pl.config_id, spec)
     results, sums = answer.get("results"), answer.get("sha256")

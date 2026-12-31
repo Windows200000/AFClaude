@@ -22,6 +22,8 @@ KIT = os.path.join(HERE, "docker", "host-kit")
 sys.path.insert(0, KIT)
 
 import afclaude_host as w  # noqa: E402
+import claudehome  # noqa: E402
+import host_exec  # noqa: E402
 
 SCRIPT = os.path.join(KIT, "session_limit.sh")
 MARKS = {"CLAUDE_GUARD_DISABLE": "1", "CLAUDE_CONFIG_DIR": "/nowhere"}
@@ -306,12 +308,22 @@ class Settings(Tmp):
         for path, env in ((self.kit(False), self.env), (self.tmp, self.env), (self.kit(True), {})):
             self.assertEqual(self.run_all(path, env), [(0, "", "")] * 3)
 
-    def test_rendering_keeps_them_beside_the_guard_hooks(self) -> None:
-        import claudehome
-        hook = claudehome.GuardHook("g.sh", "/x/g.sh", "0" * 64, "PostToolUse", "Bash", "bash", 5, None)
-        rendered = json.loads(claudehome.render_settings(claudehome.load_templates(), 90, [hook]))["hooks"]
-        self.assertEqual(len(rendered["PostToolUse"]), 2)
-        self.assertEqual(set(rendered), {"SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"})
+    def test_rendered_only_for_a_kit_that_takes_them_and_beside_the_guard_hooks(self) -> None:
+        tpl = claudehome.load_templates()
+        hook = claudehome.GuardHook("g.sh", "/x/g.sh", "0" * 64, "PreToolUse", "Bash", "bash", 5, None)
+        old = json.loads(claudehome.render_settings(tpl, 90, [hook]))["hooks"]
+        self.assertEqual(set(old), {"UserPromptSubmit", "PreToolUse"})
+        new = claudehome.render_settings(tpl, 90, [hook], memory_hooks=True)
+        self.assertEqual(set(json.loads(new)["hooks"]),
+                         {"SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "PreToolUse"})
+        host_exec.check_settings(new, {"g.sh": ("bash", {"Bash"})})     # the kit takes exactly this
+
+    def test_the_kit_takes_no_other_line_under_the_new_events(self) -> None:
+        for command in ("afclaude hook memory-report", host_exec.MEMORY_COMMAND % "session-limit",
+                        host_exec.MEMORY_COMMAND % "memory-report" + "; true"):
+            text = json.dumps({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": command}]}]}})
+            with self.assertRaises(SystemExit, msg=command), redirect_stderr(StringIO()), mock.patch.object(host_exec, "log"):
+                host_exec.check_settings(text, {})
 
 
 if __name__ == "__main__":
