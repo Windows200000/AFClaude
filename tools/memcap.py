@@ -48,6 +48,16 @@ class Proc(NamedTuple):
     size: int  # resident + swapped, bytes
 
 
+class Stat(NamedTuple):
+    pid: int
+    comm: str
+    state: str
+    ppid: int
+    sid: int
+    start: int  # clock ticks since boot: pid and start together name one process, a reused pid has another start
+    env_start: int  # address of its environment: another one after every exec; 0 when not readable for this user
+
+
 def parse_size(text: str) -> int:
     """"200M", "3G", "1.5g"; a bare number is MB."""
     text = text.strip().upper().rstrip("B")
@@ -65,40 +75,77 @@ def parse_seconds(text: str) -> float:
     return seconds
 
 
-def _read(path: str) -> str:
+# --- reading /proc (memory_guard.py uses these too; `proc`: another folder in its tests) ---
+
+def read_bytes(path: str) -> bytes:
+    """The whole file; b"" when its process ended in between."""
     try:
-        with open(path, "rb") as fh:
-            return fh.read().decode("utf-8", "replace")
-    except (FileNotFoundError, ProcessLookupError):  # it ended in between
-        return ""
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    except (FileNotFoundError, ProcessLookupError):
+        return b""
+    try:
+        data = b""
+        while True:
+            part = os.read(fd, 4096)
+            if not part:
+                return data
+            data += part
+    except ProcessLookupError:
+        return b""
+    finally:
+        os.close(fd)
 
 
-def _size(pid: int) -> int:
+def _read(path: str) -> str:
+    return read_bytes(path).decode("utf-8", "replace")
+
+
+def read_stat(pid: int, proc: str = "/proc") -> Optional[Stat]:
+    """One process now; None when it is gone."""
+    head, _, tail = _read(f"{proc}/{pid}/stat").rpartition(")")
+    if not head:
+        return None
+    fields = tail.split()  # fields[0] is field 3 of proc(5)
+    return Stat(pid, head.partition("(")[2], fields[0], int(fields[1]), int(fields[3]), int(fields[19]), int(fields[47]))
+
+
+def read_all(proc: str = "/proc") -> Dict[int, Stat]:
+    """Every process, by pid."""
+    found: Dict[int, Stat] = {}
+    for name in os.listdir(proc):
+        if name.isdigit():
+            stat = read_stat(int(name), proc)
+            if stat is not None:
+                found[stat.pid] = stat
+    return found
+
+
+def read_size(pid: int, proc: str = "/proc") -> int:
+    """Resident + swapped memory in bytes; 0 when it is gone."""
     total = 0
-    for line in _read(f"/proc/{pid}/status").splitlines():
+    for line in _read(f"{proc}/{pid}/status").splitlines():
         if line.startswith(("VmRSS:", "VmSwap:")):
             total += int(line.split()[1]) * 1024
     return total
 
 
+def children_of(procs: Dict[int, Stat]) -> Dict[int, List[int]]:
+    children: Dict[int, List[int]] = {}
+    for stat in procs.values():
+        children.setdefault(stat.ppid, []).append(stat.pid)
+    return children
+
+
 def descendants(root: int) -> List[Proc]:
     """Every process below `root`, from /proc."""
-    children: Dict[int, List[int]] = {}
-    states: Dict[int, str] = {}
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        fields = _read(f"/proc/{name}/stat").rpartition(")")[2].split()
-        if not fields:
-            continue
-        states[int(name)] = fields[0]
-        children.setdefault(int(fields[1]), []).append(int(name))
+    procs = read_all()
+    children = children_of(procs)
     found: List[Proc] = []
     todo = list(children.get(root, []))
     while todo:
         pid = todo.pop()
         todo.extend(children.get(pid, []))
-        found.append(Proc(pid, states[pid], _size(pid)))
+        found.append(Proc(pid, procs[pid].state, read_size(pid)))
     return found
 
 
