@@ -198,9 +198,11 @@ def cap_container(body: Dict[str, Any], limit: int) -> List[str]:
 
 
 def is_own(query: str, body: Dict[str, Any]) -> bool:
-    """One of AFClaude's own containers, with a limit of its own (docker/compose*.yml)."""
+    """One of AFClaude's own containers, with a limit of its own (docker/compose*.yml). Compose makes the new one of a pair as
+    <12 digits of the old one's id>_<name> and renames it."""
     host = body.get("HostConfig")
-    return parse_qs(query).get("name", [""])[0] in OWN and isinstance(host, dict) and bool(host.get("Memory"))
+    name = re.sub("^[0-9a-f]{12}_", "", parse_qs(query).get("name", [""])[0])
+    return name in OWN and isinstance(host, dict) and bool(host.get("Memory"))
 
 
 def cap_build(target: str, limit: int) -> str:

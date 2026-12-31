@@ -183,10 +183,11 @@ class Containers(Shim):
 
     def test_afclaudes_own_container_is_left_as_it_is(self) -> None:
         body = {"HostConfig": {"Memory": LIMIT * 4, "MemorySwap": LIMIT * 4}}
-        self.send(request("/containers/create?name=afclaude-runner", body))
-        self.assertEqual(self.sent(), body)
-        self.assertFalse(os.path.exists(self.notes))
-        self.daemon.got.clear()
+        for name in ("afclaude-runner", "0123456789ab_afclaude-mcp"):
+            self.send(request(f"/containers/create?name={name}", body))
+            self.assertEqual(self.sent(), body)
+            self.assertFalse(os.path.exists(self.notes))
+            self.daemon.got.clear()
         self.send(request("/containers/create?name=afclaude-runner", {}))      # the name alone is no way around
         self.assertEqual(self.sent()["HostConfig"]["Memory"], LIMIT)
 
