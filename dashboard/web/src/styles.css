@@ -9234,6 +9234,8 @@ span.pr-chip[data-marked="true"] {
   height: 100vh;
   height: max(100vh, 100lvh);
   background: var(--bg);
+  /* and on past every side: where a phone shows more than the window for a moment, it is painted too */
+  box-shadow: 0 0 0 160px var(--bg);
 }
 
 .turn-backdrop {

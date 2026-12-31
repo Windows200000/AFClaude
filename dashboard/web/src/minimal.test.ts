@@ -347,6 +347,7 @@ const PLACES: readonly Place[] = [
   } },
   { id: "light and dark", paint: true, drive: async () => {
     turnTheme("light");
+    paintFrames(); // the paint begins after the frame that answers the press
     await tick();
     turnTheme("dark");
     await tick();
@@ -484,7 +485,7 @@ const MOVERS: Readonly<Record<string, number>> = {
   "components/pictures.ts": 1, // the viewer: a fade, the growing only under "vivid"
   "components/slide.ts": 7, "components/themeBulb.ts": 1, "flow.ts": 7, "leave.ts": 5, "motion.ts": 2,
   "components/pageCopy.ts": 1, // the light copy's movements, standing still at the live ones' times
-  "themeTurn.ts": 3, // "vivid" only: the light copy's clip, and the frames on which the copy follows the page
+  "themeTurn.ts": 5, // "vivid" only: the light copy's clip, and the frames it begins after and follows the page on
   "views/auth.ts": 2, // set-up: parts fade in; the shaken head is "vivid" only
   "views/chats.ts": 1, // chats changing places: not under "minimal"
   "views/priority.ts": 3, // the list's rows: a fade in, a slide to the new place; scrolling while dragging

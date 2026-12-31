@@ -40,7 +40,8 @@ class El {
   hasAttribute(name: string) { return this.attributes.has(name); }
   removeAttribute(name: string) { this.attributes.delete(name); }
   contains(other: El): boolean { return other === this || this.children.some((child) => child.contains(other)); }
-  matches() { return false; }
+  modal = false;
+  matches(state: string) { return this.modal && state === ":modal"; }
   querySelectorAll(): El[] { return this.children.flatMap((child) => [child, ...child.querySelectorAll()]); }
   cloneNode(): El {
     const clone = new El(this.localName, this.page);
@@ -50,7 +51,8 @@ class El {
   }
   showPopover() {}
   hidePopover() {}
-  getAnimations() { return []; }
+  /** Movements of its own, as a style sheet starts them on a new element. */
+  getAnimations(): { id?: string; finish(): void; cancel(): void }[] { return this.className === "turn-page" ? this.page.entrances : []; }
   animate(frames: Keyframe[], options: KeyframeAnimationOptions): Movement {
     const movement: Movement = { frames, options, currentTime: 0, reversed: 0, onfinish: null,
       effect: { setKeyframes: (next: Keyframe[]) => { frames.splice(0, frames.length, ...next); } },
@@ -66,6 +68,7 @@ interface Page {
   readonly kept: Map<string, string>;
   readonly movements: Movement[];
   readonly scrolled: { x: number; y: number };
+  readonly entrances: { id?: string; finish(): void; cancel(): void }[];
   readonly heard: Map<string, (event: { target: unknown }) => void>;
   /** The copies lying over the page. */
   copies(): El[];
@@ -78,7 +81,7 @@ function browser(motion: MotionSetting): Page {
   const heard = new Map<string, (event: { target: unknown }) => void>();
   let waiting: (() => void)[] = [];
   const page = {
-    kept, heard, movements: [] as Movement[], scrolled: { x: 0, y: 0 },
+    kept, heard, movements: [] as Movement[], scrolled: { x: 0, y: 0 }, entrances: [] as { id?: string; finish(): void; cancel(): void }[],
     copies: () => page.body.children.filter((one) => one.className === "turn-page"),
     frame: () => { const now = waiting; waiting = []; for (const run of now) run(); },
   } as unknown as Page & { root: El; body: El };
@@ -101,12 +104,19 @@ function browser(motion: MotionSetting): Page {
   define("window", { get scrollX() { return page.scrolled.x; }, get scrollY() { return page.scrolled.y; },
     innerHeight: 800 });
   Object.assign(page.root, { clientWidth: 412 });
-  define("getComputedStyle", () => ({ height: "915px" }));
+  define("getComputedStyle", () => ({ height: "915px", backgroundColor: "rgba(0, 0, 0, 0.6)" }));
   define("requestAnimationFrame", (run: () => void) => waiting.push(run));
   define("localStorage", { getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => { kept.set(key, value); } });
   setMotion(motion);
   return page;
+}
+
+/** The paint begins once the frame that answers the press is on the screen. */
+function press(page: Page, next: Theme): void {
+  turnTheme(next);
+  page.frame();
+  page.frame();
 }
 
 const look = (page: Page): [string | null, string | undefined] =>
@@ -146,7 +156,7 @@ test("the clip is the outline seen from the page's origin, and only the clip mov
 test("a light copy of the page lies over it: inert, unread, without ids and names, with what was typed", () => {
   const page = browser("vivid");
   page.root.setAttribute("data-theme", "dark");
-  turnTheme("light");
+  press(page, "light");
   const [copy] = page.copies();
   assert.equal(copy!.getAttribute("data-theme"), "light");
   assert.equal(copy!.getAttribute("aria-hidden"), "true");
@@ -156,11 +166,37 @@ test("a light copy of the page lies over it: inert, unread, without ids and name
   page.movements[0]!.onfinish!();
 });
 
+test("an open popup deep in the page is pinned in the copy, with its dimming under it", () => {
+  const page = browser("vivid");
+  const dialog = new El("dialog", page);
+  dialog.modal = true;
+  Object.assign(dialog, { getBoundingClientRect: () => ({ left: 16, top: 300, width: 380, height: 200 }) });
+  page.body.children[0]!.append(dialog);
+  press(page, "light");
+  const [shade, rest] = page.copies()[0]!.children;
+  assert.deepEqual([shade!.className, shade!.style.backgroundColor], ["turn-backdrop", "rgba(0, 0, 0, 0.6)"]);
+  const double = rest!.querySelectorAll().find((one) => one.localName === "dialog")!;
+  assert.deepEqual([double.style.position, double.style.top], ["fixed", "300px"]);
+  page.movements[0]!.onfinish!();
+});
+
+test("what would play again on the copy stands at its end; what has none is stopped", () => {
+  const page = browser("vivid");
+  const done: string[] = [];
+  page.entrances.push({ finish: () => { done.push("finished"); }, cancel: () => { done.push("cancelled"); } },
+    { finish: () => { throw new Error("endless"); }, cancel: () => { done.push("cancelled"); } });
+  page.entrances.push({ id: "theme", finish: () => { done.push("the paint itself"); }, cancel: () => {} });
+  press(page, "light");
+  page.frame();
+  assert.deepEqual([...new Set(done)], ["finished", "cancelled"]);
+  page.movements[0]!.onfinish!();
+});
+
 test("to light the live page stays dark under the pour; to dark it is dark at once under the whole copy", () => {
   for (const [to, from, direction] of [["light", "dark", "normal"], ["dark", "light", "reverse"]] as const) {
     const page = browser("vivid");
     page.root.setAttribute("data-theme", from);
-    turnTheme(to);
+    press(page, to);
     const [movement] = page.movements;
     assert.equal(movement!.options.direction, direction);
     assert.equal(page.kept.get(THEME_KEY), to);
@@ -177,7 +213,7 @@ test("to light the live page stays dark under the pour; to dark it is dark at on
 
 test("scrolling during the change keeps the paint on the window", () => {
   const page = browser("vivid");
-  turnTheme("light");
+  press(page, "light");
   const [movement] = page.movements;
   const before = String(movement!.frames[3]!.clipPath);
   page.scrolled.y = 300;
@@ -190,7 +226,7 @@ test("pressed again halfway it turns round, and ends where it began", () => {
   for (const [from, to] of [["dark", "light"], ["light", "dark"]] as const) {
     const page = browser("vivid");
     page.root.setAttribute("data-theme", from);
-    turnTheme(to as Theme);
+    press(page, to as Theme);
     turnTheme(from);
     turnTheme(from);
     const [movement] = page.movements;
@@ -201,6 +237,21 @@ test("pressed again halfway it turns round, and ends where it began", () => {
     assert.deepEqual(look(page), [from, from]);
     assert.equal(page.copies().length, 0);
   }
+});
+
+test("the press is answered before the page is copied; pressed back by then, nothing is poured", () => {
+  const page = browser("vivid");
+  page.root.setAttribute("data-theme", "dark");
+  turnTheme("light");
+  assert.deepEqual([page.copies().length, page.kept.get(THEME_KEY)], [0, "light"]);
+  page.frame();
+  assert.equal(page.copies().length, 0);
+  turnTheme("dark");
+  page.frame();
+  assert.deepEqual([page.copies().length, page.movements.length, ...look(page)], [0, 0, "dark", "dark"]);
+  press(page, "light");
+  assert.equal(page.copies().length, 1);
+  page.movements[0]!.onfinish!();
 });
 
 test("minimal fades the colours and lays no copy, off changes at once", () => {

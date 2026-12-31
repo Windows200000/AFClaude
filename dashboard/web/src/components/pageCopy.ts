@@ -16,6 +16,8 @@ const GONE = ["id", "name", "autofocus", "popover"];
 /** What a clone does not carry by itself: what was typed, ticked, chosen and drawn. */
 function copyState(from: Element, to: Element): void {
   const tag = from.localName;
+  // through the style object: the page's policy refuses a style attribute written by script
+  if (from.hasAttribute("style")) (to as HTMLElement).style.cssText = (from as HTMLElement).style.cssText;
   if (tag === "textarea" || tag === "select" || (tag === "input" && from.getAttribute("type") !== "file")) {
     (to as HTMLInputElement).value = (from as HTMLInputElement).value;
     if (tag === "input") (to as HTMLInputElement).checked = (from as HTMLInputElement).checked;
@@ -52,11 +54,14 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   /** Each element of the live page and its double. */
   let doubles = new Map<Element, Element>();
   let mirrored = new WeakMap<Animation, Animation>();
+  /** The copy's movements that stand for a live one. */
+  let standing = new WeakSet<Animation>();
   let stale = false;
 
   const build = (): void => {
     doubles = new Map();
     mirrored = new WeakMap();
+    standing = new WeakSet();
     const parts: Element[] = [];
     for (const real of document.body.children) {
       if (real === sheet || real.localName === "script") continue;
@@ -71,9 +76,11 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
         if (from.hasAttribute("popover")) {
           if (isOpen(from, ":popover-open")) pin(from, double);
           else double.style.display = "none";
-        } else if (from.localName === "dialog" && isOpen(from, ":modal")) pin(from, double);
+        } else if (from.localName === "dialog" && isOpen(from, ":modal")) {
+          pin(from, double);
+          parts.push(backdrop(from)); // ahead of the clone the dialog is in: under it, over the rest
+        }
       });
-      if (real.localName === "dialog" && isOpen(real, ":modal")) parts.push(backdrop(real));
       parts.push(clone);
     }
     sheet.replaceChildren(...parts);
@@ -105,8 +112,19 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
             { ...effect.getTiming(), pseudoElement: effect.pseudoElement } as KeyframeAnimationOptions);
         copy.pause();
         mirrored.set(real, copy);
+        standing.add(copy);
       }
       copy.currentTime = real.currentTime;
+    }
+    // what has come to rest on the live page would play again on its new double (bars filling, lists dropping in)
+    for (const own of sheet.getAnimations({ subtree: true })) {
+      // not the paint's own run over the copy (themeTurn.ts)
+      if (own.id === "theme" || standing.has(own)) continue;
+      try {
+        own.finish();
+      } catch {
+        own.cancel(); // one without an end has no last state
+      }
     }
   };
 
@@ -123,6 +141,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
       else if (name !== null && !GONE.includes(name)) {
         const value = target.getAttribute(name);
         if (value === null) double.removeAttribute(name);
+        else if (name === "style") (double as HTMLElement).style.cssText = (target as HTMLElement).style.cssText;
         else double.setAttribute(name, value);
       }
     }

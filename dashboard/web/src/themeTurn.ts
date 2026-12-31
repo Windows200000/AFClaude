@@ -17,22 +17,27 @@ const SCALE = 4;
 /** A page's coverage is judged at this many places along each side. */
 const PROBES = 12;
 
-/** How many of the points spread over a page of this size lie inside an outline. */
+/** How many of the points spread over a page of this size lie inside an outline. A row at a time (where the
+ * outline crosses it), as the press waits for this. */
 export function covered(shape: string, w: number, h: number): number {
   const points = shape.slice("polygon(".length, -1).split(", ").map((point) => point.split(" ").map(parseFloat));
-  const inside = (x: number, y: number): boolean => {
-    let odd = false;
-    for (let at = 0, before = points.length - 1; at < points.length; before = at, at += 1) {
-      const [ax, ay] = points[at] as [number, number];
-      const [bx, by] = points[before] as [number, number];
-      if (ay > y !== by > y && x < ax + (y - ay) / (by - ay) * (bx - ax)) odd = !odd;
-    }
-    return odd;
-  };
   let count = 0;
-  for (let across = 0; across <= PROBES; across += 1) {
-    for (let down = 0; down <= PROBES; down += 1) {
-      if (inside(1 + (w - 2) * across / PROBES, 1 + (h - 2) * down / PROBES)) count += 1;
+  for (let down = 0; down <= PROBES; down += 1) {
+    const y = 1 + (h - 2) * down / PROBES;
+    const crossings: number[] = [];
+    let [bx, by] = points[points.length - 1] as [number, number];
+    for (const point of points) {
+      const ax = point[0] as number;
+      const ay = point[1] as number;
+      if (ay > y !== by > y) crossings.push(ax + (y - ay) / (by - ay) * (bx - ax));
+      bx = ax;
+      by = ay;
+    }
+    for (let across = 0; across <= PROBES; across += 1) {
+      const x = 1 + (w - 2) * across / PROBES;
+      let odd = false;
+      for (const crossing of crossings) if (x < crossing) odd = !odd;
+      if (odd) count += 1;
     }
   }
   return count;
@@ -67,14 +72,29 @@ export function clipFrames(outlines: readonly string[], x: number, y: number): K
 
 interface Turn {
   wanted: Theme;
-  readonly movement: Animation;
+  /** Not there until the paint has begun. */
+  movement: Animation | null;
 }
 
 let turning: Turn | null = null;
 let seed = 1;
 
+/** The press is answered first (the button shows the new choice); copying the page takes longer than a press may
+ * wait, so the paint begins once that frame is on the screen. */
 function pour(next: Theme): void {
+  const turn: Turn = { wanted: next, movement: null };
+  turning = turn;
+  requestAnimationFrame(() => requestAnimationFrame(() => begin(turn)));
+}
+
+function begin(turn: Turn): void {
   const root = document.documentElement;
+  const next = turn.wanted;
+  // pressed back before the paint began: nothing to change
+  if (next === (root.getAttribute("data-theme") ?? "dark")) {
+    turning = null;
+    return;
+  }
   let outlines: string[] = [];
   let movement: Animation | null = null;
   const frames = (): Keyframe[] => clipFrames(outlines, window.scrollX, window.scrollY);
@@ -83,10 +103,9 @@ function pour(next: Theme): void {
   const tall = parseFloat(getComputedStyle(page.sheet, "::before").height) || window.innerHeight;
   seed += 1;
   outlines = pageShapes(root.clientWidth, tall, seed);
-  movement = page.sheet.animate(frames(), { duration: (outlines.length - 1) * STEP_MS, fill: "both", id: "theme",
+  const paint = page.sheet.animate(frames(), { duration: (outlines.length - 1) * STEP_MS, fill: "both", id: "theme",
     direction: next === "light" ? "normal" : "reverse" });
-  const turn: Turn = { wanted: next, movement };
-  turning = turn;
+  movement = turn.movement = paint;
   root.setAttribute("data-turn", "");
   // to dark the live page changes at once, under the light copy that still covers all of it
   if (next === "dark") showTheme("dark");
@@ -97,7 +116,7 @@ function pour(next: Theme): void {
   };
   requestAnimationFrame(follow);
   // at either end: turned round, it ends where it began
-  movement.onfinish = () => {
+  paint.onfinish = () => {
     showTheme(turn.wanted);
     // the new colours are taken without easing into them
     void document.body.offsetWidth;
@@ -114,7 +133,7 @@ export function turnTheme(next: Theme): void {
   if (turning !== null) {
     if (next === turning.wanted) return;
     turning.wanted = next;
-    turning.movement.reverse();
+    turning.movement?.reverse();
     return;
   }
   if (motionLevel() === "vivid") {
