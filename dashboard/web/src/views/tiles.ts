@@ -2,6 +2,7 @@
 // state (D-672; purple where there is none), everything else in the tooltip (D-230, D-249). No charts beyond the two usage lines (D-297). Everyone sees
 // the two usage lines and "Holding until"; the other tiles and the figures behind them are the
 // owner's (D-298, `HomeData.owner`).
+import { plain } from "../richText.ts";
 import { h, type ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { seeded } from "../components/marked.ts";
@@ -229,7 +230,7 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
     // since when and why sit here: the page repeats them only when AFClaude stopped itself
     tip = lines(
       "Nothing new starts while paused, so your usage stays yours.",
-      paused === null ? null : `${paused.reason}, since ${formatFull(paused.since, clock.timeZone)}.`,
+      paused === null ? null : `${plain(paused.reason)}, since ${formatFull(paused.since, clock.timeZone)}.`,
       data.role === "owner" ? "It stays so until you resume." : "It stays so until it is resumed.",
     );
   } else if (holding.kind === "unknown") {

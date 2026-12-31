@@ -1,6 +1,7 @@
 // Addresses in a question, a notice or a reply become links (D-428). Only http and https; the rest stays
-// text, and nothing is ever inserted as HTML.
-import { h, type ComponentChildren } from "preact";
+// text, and nothing is ever inserted as HTML. A part between lines of ``` is a text to copy (D-680).
+import { Fragment, h, type ComponentChildren } from "preact";
+import { CopyBox } from "./components/copyBox.ts";
 import { Tooltip } from "./components/tooltip.ts";
 
 export type Part = { readonly text: string } | { readonly href: string; readonly label: string };
@@ -70,8 +71,36 @@ export function parts(text: string): readonly Part[] {
   return out;
 }
 
-/** The text as the page shows it, its addresses as links. */
-export function rich(text: string): ComponentChildren {
+// the same lines as owner_text.BLOCK and the temp dashboard: an opening one without a closing one is ordinary text
+const BLOCK = /^([ \t]{0,3})```[\w+-]*[ \t]*\r?\n((?:[^\n]*\n)*?)[ \t]{0,3}```[ \t]*\r?$/gm;
+
+export type Block = { readonly prose: string } | { readonly code: string };
+
+/** The text cut into what is read and what is to copy. Without a block it is one piece, as written. */
+export function blocks(text: string): readonly Block[] {
+  const out: Block[] = [];
+  let done = 0;
+  const prose = (to: number): void => {
+    const piece = text.slice(done, to);
+    if (piece.trim() !== "") out.push({ prose: piece.replace(/^\s*\n|\s+$/g, "") });
+  };
+  for (const match of text.matchAll(BLOCK)) {
+    prose(match.index);
+    let code = match[2]!.replace(/\r?\n$/, "").replace(/\r/g, "");
+    if (match[1] !== "") code = code.replace(new RegExp(`^${match[1]}`, "gm"), "");
+    out.push({ code });
+    done = match.index + match[0].length;
+  }
+  if (done === 0) return [{ prose: text }];
+  prose(text.length);
+  return out;
+}
+
+/** Without the fence lines, for a line that shows no box (owner_text.plain). */
+export const plain = (text: string): string => text.replace(/^[ \t]{0,3}```[\w+-]*[ \t]*\r?$\n?/gm, "");
+
+/** A piece of prose, its addresses as links. */
+function linked(text: string): ComponentChildren {
   const found = parts(text);
   if (found.every((part) => "text" in part)) return text;
   return found.map((part, index) => "text" in part ? part.text : h(Tooltip, {
@@ -82,4 +111,12 @@ export function rich(text: string): ComponentChildren {
     children: h("a", { className: "text-link", href: part.href, target: "_blank", rel: "noopener noreferrer" },
       part.label),
   }));
+}
+
+/** The text as the page shows it: addresses as links, a text to copy with its button. */
+export function rich(text: string): ComponentChildren {
+  const found = blocks(text);
+  if (found.length === 1 && "prose" in found[0]!) return linked(found[0].prose);
+  return found.map((block, index) => "code" in block ? h(CopyBox, { key: index, code: block.code })
+    : h(Fragment, { key: index }, linked(block.prose)));
 }

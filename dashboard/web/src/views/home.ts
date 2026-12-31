@@ -2,7 +2,9 @@
 // block per project with its threads and its message box, then what is already settled
 // (D-365). A pure function of HomeData; no data access here (6c connects it).
 import { kw, say } from "../glossary.ts";
-import { h } from "preact";
+import { Fragment, h } from "preact";
+import { CopyBox } from "../components/copyBox.ts";
+import { blocks, plain, rich } from "../richText.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { litClass, litMark, paintedClass, paintedLine } from "../components/marked.ts";
 import { note } from "./explain.ts";
@@ -116,16 +118,30 @@ function Past(props: { readonly data: HomeData }) {
       { key: item.id, ...themed(`past-item${paintedClass(project)}`, project) }, [
         paintedLine(project),
         h(ProjectTag, { project }),
-        item.more === undefined ? h("span", { className: "past-text" }, item.text)
+        item.more === undefined ? h("span", { className: "past-text" }, plain(item.text))
           : h("details", { className: "past-text past-more" }, [
-            h("summary", null, item.text),
-            h("p", null, item.more.text),
+            h("summary", null, plain(item.text)),
+            h("p", null, rich(item.more.text)),
             item.more.replies.length === 0 ? null : h(Bubbles, { messages: item.more.replies, clock }),
           ]),
         h("span", { className: "past-outcome" }, item.outcome),
         h(Age, { at: item.at, clock }),
       ]);
     })),
+  ]);
+}
+
+/** The pause's own words: what is read in bold, a text to copy under it with its button (D-680). */
+function PausedReason(props: { readonly reason: string }) {
+  const found = blocks(props.reason);
+  const first = found[0];
+  return h(Fragment, null, [
+    h(Tooltip, {
+      text: "Something went wrong, so to spare your usage it starts nothing new until you resume it.",
+      children: h("strong", null, first !== undefined && "prose" in first ? first.prose : "AFClaude stopped itself"),
+    }),
+    found.length === 1 ? null : h("span", { className: "stopped-more" }, found.slice(1).map((block, index) =>
+      "code" in block ? h(CopyBox, { key: index, code: block.code }) : h(Fragment, { key: index }, block.prose))),
   ]);
 }
 
@@ -164,16 +180,14 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
           h("p", null, ["Nothing can run since ", h(TimeAt, { at: problem.since, clock }),
             ". To fix it, sign in to Claude again on the server: it can't be done from here or from your phone's "
             + "Claude app."]),
+          problem.text === undefined ? null : h("p", null, rich(problem.text)),
         ])),
       // the bar and the tile already say "Paused": a box only when AFClaude stopped itself, with why
       data.paused === null || !data.paused.byError
         ? null
         : note("div", "Why AFClaude stopped itself. Fix the cause, then press the button at the top to let it work again.",
           { className: "stopped" }, [
-          h(Tooltip, {
-            text: "Something went wrong, so to spare your usage it starts nothing new until you resume it.",
-            children: h("strong", null, data.paused.reason),
-          }),
+          h(PausedReason, { reason: data.paused.reason }),
           h("span", null, ["since ", h(TimeAt, { at: data.paused.since, clock })]),
         ]),
       h(Inbox, { data, actions }),

@@ -3,6 +3,7 @@
 // way into it (D-042). A block is filled in its project's colour, calmer than on Projects (AFClaude's own without
 // one); its state is its outline and a word, and a change of state pours that colour through it once (D-547).
 // The rest is behind a press. Nothing sinks or moves while a finger is on the page. Styles: styles.css, "chats".
+import { rich } from "../richText.ts";
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
@@ -193,10 +194,10 @@ function Notes(props: { readonly handoff: Handoff | null }) {
   const parts = ([["Done", handoff.done], ["In the middle of", handoff.doing], ["Next", handoff.next]] as const)
     .filter(([, lines]) => lines.length > 0);
   return h("div", { className: "ch-notes" }, [
-    h("p", { className: "ch-said" }, handoff.summary),
+    h("p", { className: "ch-said" }, rich(handoff.summary)),
     parts.map(([name, lines]) => h("section", { key: name }, [
       h("h3", null, name),
-      h("ul", null, lines.map((line) => h("li", { key: line }, line))),
+      h("ul", null, lines.map((line) => h("li", { key: line }, rich(line)))),
     ])),
   ]);
 }

@@ -2,6 +2,8 @@
 // props and nothing else. The preview fills them with made-up data (src/preview/samples.ts);
 // 6c swaps them for the generated API types and keeps the views. Instants are ISO strings.
 
+import { plain } from "../richText.ts";
+
 /** What the reader may do, highest first in rights: owner, manager, editor, viewer (design §2). On Home
  * it is their highest on any project; what they may do in one project is `Project.canWrite`. */
 export type Role = "viewer" | "editor" | "manager" | "owner";
@@ -235,6 +237,9 @@ export interface OwnerStatus {
 export interface Problem {
   readonly kind: "login" | "backup";
   readonly since: string;
+  /** For a login: the server's own words with the commands to copy (owner_text.login_text); without them the
+   * card says where to sign in. */
+  readonly text?: string;
 }
 
 export interface HomeData {
@@ -291,7 +296,7 @@ export const mayConfirm = (data: { readonly role: Role }): boolean => data.role 
 /** What a message says in one line: its text, or for one that is only files their names. */
 export function saying(message: Message | undefined): string {
   if (message === undefined) return "";
-  if (message.text !== "") return message.text;
+  if (message.text !== "") return plain(message.text);
   return [...(message.files ?? []).map((file) => file.name), ...(message.pictures ?? []).map((picture) => picture.label)].join(", ");
 }
 
