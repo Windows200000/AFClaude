@@ -1990,3 +1990,464 @@ tests = [
 ]
 commit = "a8495a6"
 decisions = ["D-235"]
+
+[[fix]]
+id = "RF-124"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A used-up usage limit after the sign-in was taken for an unknown failure and stopped the real cut-over after the fence."
+protects = "A usage-limit answer proves the login: the cut-over goes on, a rehearsal stops at once."
+places = [
+  {file = "claude_auth.py", symbol = "usage_limited"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.login_refused"},
+]
+tests = [
+  "test_claude_auth.py::Detect.test_a_usage_limit_is_told_apart_and_is_no_login_problem",
+  "test_cutover_5e.py::LoginTest.test_a_used_up_usage_limit_after_the_owners_sign_in_does_not_stop_the_cut_over",
+  "test_cutover_5e.py::RehearseTest.test_a_usage_limit_stops_the_rehearsal_at_once_and_gives_the_login_back",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-125"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A failed last clean-up of a rehearsal still counted as a clean run and told nobody."
+protects = "The clean-up is a phase of its own: a rehearsal has passed only once it is done, and status says so."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "REHEARSAL_PHASES"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.do_cleanup"},
+]
+tests = [
+  "test_cutover_5e.py::RehearseTest.test_a_rehearsal_whose_last_cleanup_fails_has_not_passed",
+  "test_cutover_5e.py::RehearseTest.test_status_says_a_passed_rehearsal_passed",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-126"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A throwaway login about to end, or one a Claude process had started to use since the preflight, was still moved."
+protects = "A login ending within 12 hours is refused, and the move looks again for a process that uses it."
+places = [
+  {file = "tools/throwaway_login.py", symbol = "ENDS_SOON"},
+  {file = "tools/throwaway_login.py", symbol = "Throwaway.lend"},
+  {file = "tools/throwaway_login.py", symbol = "Throwaway.problems"},
+]
+tests = [
+  "test_cutover_5e.py::RehearseTest.test_the_sources_a_rehearsal_refuses",
+  "test_throwaway_login.py::ThrowawayTest.test_a_folder_somebody_started_to_use_since_the_preflight_is_left_alone",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-127"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A usage meter that lagged after a reset, still below the limit, failed the sprint."
+protects = "After the wait, a resume below 100% goes out all the same, logged."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_slow_meter_below_the_limit_ends_no_sprint",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-128"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A session the owner opened or closed during the usage reading was still typed into as planned before."
+protects = "The preflight is repeated right before typing; a changed plan holds the message."
+places = [
+  {file = "keepalive.py", symbol = "send_to_idle"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_dead_session_the_owner_opens_during_the_usage_reading",
+  "test_sprint_job.py::Job.test_a_dead_session_that_comes_back_during_the_usage_reading",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-129"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A reset time that showed a minute later than the awaited one was not seen as passed."
+protects = "Any reset time that has passed names the old window."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_reset_that_shows_a_minute_later_time_has_slipped_too",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-130"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The time one held message had waited counted for the next one."
+protects = "A wait that ended is forgotten."
+places = [
+  {file = "keepalive.py", symbol = "plan_sprint_act"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_wait_that_ended_does_not_count_for_the_next_one",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-131"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The owner typing in the session raised an alert for a held sprint message."
+protects = "No alert while the owner types, and that time does not count."
+places = [
+  {file = "keepalive.py", symbol = "OWNER_TYPES"},
+  {file = "keepalive.py", symbol = "_sprint_waits"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_no_alert_while_the_owner_is_typing",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-132"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A cached reading without the weekly % was learned: it hid the extra reset and restarted the count of failed checks."
+protects = "Such a reading is no reading."
+places = [
+  {file = "sprint.py", symbol = "observe"},
+  {file = "sprint.py", symbol = "_next_waiting"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_missing_right_after_the_extra_reset_hides_nothing",
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_that_stays_missing_fails_the_sprint",
+]
+commit = "ef371af"
+decisions = ["D-404", "D-415"]
+
+[[fix]]
+id = "RF-133"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "An unanswered week-full message failed the sprint."
+protects = "While the sprint waits for the extra reset, an unanswered message is an alert only and the checks go on."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_unanswered"},
+  {file = "keepalive.py", symbol = "_act_sprint"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_week_full_message_that_is_never_answered_ends_no_sprint",
+]
+commit = "7666b01"
+decisions = ["D-415"]
+
+[[fix]]
+id = "RF-134"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A session window reset a few minutes early, or behind a reading without the session %, was not resumed."
+protects = "A window stays awaited in its last minutes, and a missing session % keeps the last known one."
+places = [
+  {file = "sprint.py", symbol = "early_reset"},
+  {file = "sprint.py", symbol = "observe"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_session_reset_a_few_minutes_early_is_resumed",
+  "test_sprint_job.py::EndModes.test_a_session_meter_missing_over_an_early_reset_hides_nothing",
+]
+commit = "bf12fd5"
+decisions = ["D-402", "D-403"]
+
+[[fix]]
+id = "RF-135"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A usage reading from before the act was taken as live when the refresh had failed."
+protects = "A reading older than the act is waited for while too young to renew, else it is a failure."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_live"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_an_old_cache_is_no_live_reading",
+  "test_sprint_job.py::Job.test_a_cache_too_young_to_be_renewed_is_waited_for",
+  "test_sprint_job.py::EndModes.test_a_check_takes_no_reading_from_before_it",
+]
+commit = "5c65860"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-136"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A directory check that could not run (bridge down, a denial of the file read) counted as a gone folder."
+protects = "Gone only on the kit's own answer; a denial of the file means the folder exists; anything else raises."
+places = [
+  {file = "txsource.py", symbol = "dir_exists"},
+  {file = "txsource.py", symbol = "GONE_DIR"},
+  {file = "keepalive.py", symbol = "check_host_dir"},
+]
+tests = [
+  "test_launch_cwd.py::HostDirInContainer.test_a_denial_of_the_file_means_the_directory_exists",
+  "test_launch_cwd.py::HostDirInContainer.test_an_unchecked_directory_is_an_error_but_not_gone",
+]
+commit = "3d9055d"
+decisions = ["D-235", "D-338"]
+
+[[fix]]
+id = "RF-137"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "An error in one stall's folder check ended the whole dispatcher pass, or recorded the stall as handled."
+protects = "Every error is alerted and the pass goes on; an unrun check is tried again."
+places = [
+  {file = "dispatcher.py", symbol = "Pass.continue_stalled"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_a_failed_check_never_ends_the_pass_and_is_tried_again",
+]
+commit = "3d9055d"
+decisions = ["D-234", "D-235"]
+
+[[fix]]
+id = "RF-138"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "The owner's stalled session was refused when they had moved its folder."
+protects = "For a stall row the transcript's last folder is tried before the gone one is raised."
+places = [
+  {file = "dispatcher.py", symbol = "session_cwd"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_an_owner_session_whose_folder_was_moved_goes_on_in_the_transcripts",
+]
+commit = "3d9055d"
+decisions = []
+
+[[fix]]
+id = "RF-139"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A compaction with a gone launch folder failed outside its error handling, with no record of it."
+protects = "The launch folder is taken inside the try, before the save prompt."
+places = [
+  {file = "keepalive.py", symbol = "_compact_now"},
+]
+tests = [
+  "test_launch_cwd.py::Starts.test_a_compaction_with_a_gone_cwd_is_recorded_failed_before_the_save_prompt",
+]
+commit = "3d9055d"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-140"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Commands of a driver started from a Claude session carried its variables, so its own writes counted as use and the rollback was refused."
+protects = "The driver and what it starts run without the session's variables."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "SESSION_ENV"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_the_tmux_start_hands_neither_the_server_nor_the_driver_the_session",
+]
+commit = "cc708ec"
+decisions = ["D-383"]
+
+[[fix]]
+id = "RF-141"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "What a paused runner writes on its own counted as use of the new install."
+protects = "A runner's own upkeep is not use; the same write by a session is."
+places = [
+  {file = "tools/cutover_5e.py", line = "\"inbox.triage_hold\", \"refusal.followed\"})"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_what_a_runner_writes_on_its_own_is_not_use_and_the_same_by_a_session_is",
+]
+commit = "c8251cd"
+decisions = []
+
+[[fix]]
+id = "RF-142"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Rollback and clean failed with a KeyError once the runner had imported a doc of a new checkout."
+protects = "The doc check reads the clones' commits from the run's state file."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.cloned_projects"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.changed_doc_folders"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_rollback_and_clean_after_the_runner_imported_the_docs_of_an_unchanged_clone",
+]
+commit = "394e757"
+decisions = []
+
+[[fix]]
+id = "RF-143"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A rehearsal's move file could be restored like a real one."
+protects = "It is marked, and only a restore told to accept a rehearsal takes it."
+places = [
+  {file = "backup.py", line = "if m.get(\"rehearsal\") and not accept_rehearsal:"},
+]
+tests = [
+  "test_move_claude.py::RehearsalFile.test_a_restore_refuses_the_rehearsals_file_without_the_flag",
+]
+commit = "1278b37"
+decisions = []
+
+[[fix]]
+id = "RF-144"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Clean deleted work in the new folders: a changed checkout, or files nothing of the move had made."
+protects = "Clean names them and deletes nothing."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.checkout_edits"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.only_restored"},
+]
+tests = [
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_keeps_a_checkout_that_holds_work",
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_names_what_nothing_of_the_move_made_at_the_top_of_the_new_root",
+]
+commit = "c8e9ebd"
+decisions = []
+
+[[fix]]
+id = "RF-145"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Work arriving while the rollback asked its question was lost: the old copy was unfenced anyway."
+protects = "Use is checked again before the fence ends."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.refuse_if_used_meanwhile"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_use_that_arrives_while_the_rollback_asks_keeps_the_old_copy_closed",
+]
+commit = "186ec44"
+decisions = []
+
+[[fix]]
+id = "RF-146"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A cut-over's first start tried to drain a runner container that did not exist yet."
+protects = "No drain without a container; docker not answering is never read as none."
+places = [
+  {file = "tools/deploy.py", symbol = "container_exists"},
+]
+tests = [
+  "test_deploy.py::DrainViaContainerTest.test_a_cutovers_first_start_has_no_container_to_drain",
+  "test_deploy.py::DrainViaContainerTest.test_docker_not_answering_is_never_read_as_no_container",
+]
+commit = "30f3d2c"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-147"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "The validation did not notice a merged .claude.json that had lost what the restore wrote."
+protects = "Validation item 3 asks for the written keys."
+places = [
+  {file = "validate_restore.py", symbol = "_merged_problem"},
+]
+tests = [
+  "test_validate_restore.py::PartA.test_a_state_file_that_lost_what_the_restore_wrote_fails_item_3",
+]
+commit = "6bee556"
+decisions = []
+
+[[fix]]
+id = "RF-148"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A link pointed elsewhere after the owner's confirmation passed the check of the confirmed selection."
+protects = "Carried links and their targets are part of the selection's digest and superset rule."
+places = [
+  {file = "export.py", line = "\"owner_memory\": self.owner_memory, \"links\": self.linked()}"},
+]
+tests = [
+  "test_move_claude.py::SupersetRule.test_a_link_that_changed_after_the_confirmation_stops_before_the_fence",
+]
+commit = "6bd1f0f"
+decisions = ["D-420"]
+
+[[fix]]
+id = "RF-149"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "After a rollback removed the new services the state file still said started and validated, so a continue-run skipped them."
+protects = "The rollback marks the new side down before it removes it."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.mark_new_side_down"},
+  {file = "tools/cutover_5e.py", symbol = "NEW_SIDE_PHASES"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_services_removed_by_a_rollback_that_then_failed_are_started_by_continue_run",
+]
+commit = "c8e9ebd"
+decisions = []
+
+[[fix]]
+id = "RF-150"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing a notice hid a thread whose follow-up had failed."
+protects = "A failed message keeps the thread as a card, with its error and Retry."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_failed_follow_up_keeps_the_thread_as_a_card",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-151"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing on a stale page hid a reply that had just arrived."
+protects = "A thread with more replies than the card showed stays."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+  {file = "actions.py", symbol = "_unshown_replies"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_reply_the_card_did_not_show_keeps_the_thread",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-152"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "A follow-up on a notice did not quote the notice as the owner saw it when writing."
+protects = "The quote is the notice as shown, or the card's quote once dismissed."
+places = [
+  {file = "actions.py", symbol = "inbox_post"},
+]
+tests = [
+  "test_notices.py::Replies.test_the_quote_is_the_notice_as_it_stood_when_the_owner_wrote",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
