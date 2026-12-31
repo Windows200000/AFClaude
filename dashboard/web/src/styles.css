@@ -2417,9 +2417,10 @@ select {
   pointer-events: none;
 }
 
-/* the change of card in set-up (welcome/wipe.ts): a picture of the old one and the band along the seam */
-.bare .auth.card-wipe-ghost,
-.card-wipe-ghost {
+/* the change of card in set-up (welcome/squeeze.ts): a picture of the old one, and the paint over the window,
+   of which the outline and the fill show only their share */
+.bare .auth.card-squeeze-ghost,
+.card-squeeze-ghost {
   position: fixed;
   z-index: 1;
   box-sizing: border-box;
@@ -2428,11 +2429,19 @@ select {
   pointer-events: none;
 }
 
-.card-wipe {
+.card-squeeze,
+.card-squeeze > div {
   position: fixed;
   inset: 0;
-  z-index: 2;
   pointer-events: none;
+}
+
+.card-squeeze {
+  z-index: 2;
+}
+
+.card-squeeze > div {
+  background: var(--accent);
 }
 
 .bare[data-view="login"],

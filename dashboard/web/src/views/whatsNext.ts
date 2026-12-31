@@ -6,7 +6,7 @@ import { endGuide, startSetupGuide } from "../components/guide.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { ROLE_COLORS } from "../palette.ts";
 import { lastByKey, splash } from "../welcome/pool.ts";
-import { signUp } from "../welcome/wipe.ts";
+import { signUp } from "../welcome/squeeze.ts";
 import { AuthCard } from "./auth.ts";
 import { note } from "./explain.ts";
 

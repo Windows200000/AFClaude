@@ -5,8 +5,8 @@ import { kw, say } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
 import { motionLevel } from "../motion.ts";
 import { projectVars } from "../projectColor.ts";
-import { APP_PAINT, holdPool, moved, refused, sendingNow, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
-import { keepOld, signUp, wipeBack, wipeIn } from "../welcome/wipe.ts";
+import { holdPool, moved, refused, sendingNow, stir, STEP_COLORS, tint } from "../welcome/pool.ts";
+import { goBack, keepOld, signUp, squeezeIn } from "../welcome/squeeze.ts";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { UNSUPPORTED } from "../auth/webauthn.ts";
 import { AppIcon } from "../components/appIcon.ts";
@@ -36,8 +36,8 @@ export function AuthCard(props: { readonly title: string; readonly stage?: 0 | 1
   useLayoutEffect(() => {
     const field = props.toField === true ? "input:not([readonly]):not([type=checkbox])" : "h1";
     ref.current?.querySelector<HTMLElement>(field)?.focus();
-    // one movement per step: the wipe, or else the parts coming in
-    if (ref.current === null || !wipeIn(ref.current, key, color ?? APP_PAINT)) arrive(ref.current);
+    // one movement per step: the paint's squeeze, or else the parts coming in
+    if (ref.current === null || !squeezeIn(ref.current, key)) arrive(ref.current);
     // declared before the refusal's effect, and a refused screen keeps its title: no burst for a refusal
     moved();
   }, [props.title, stage]);
@@ -227,7 +227,7 @@ export function SecondStep(props: SecondStepProps) {
             } }, recovery ? "Use the authenticator app" : "Use a recovery code") }),
         h(Tooltip, { text: "Back to the first step. What you typed is not kept.", control: true,
           children: h("button", { type: "button", className: "link-button", onClick: () => {
-            wipeBack();
+            goBack();
             props.onStartOver();
           } }, "Start over") }),
       ]),
@@ -352,11 +352,11 @@ const TO_SIGN_IN = "Goes to the sign-in, to use what you just set up.";
 
 export function Setup(props: SetupProps) {
   const state = props.state;
-  // from here to the end of set-up the cards wipe (D-669); a link that opens nothing sets nothing up
+  // from here to the end of set-up the cards change in paint (D-675); a link that opens nothing sets nothing up
   if (["offer", "account", "app", "done", "codes"].includes(state.step)) signUp(true);
   else if (state.step !== "checking") signUp(false);
   const startOver = (): void => {
-    wipeBack();
+    goBack();
     props.onStartOver();
   };
   switch (state.step) {
@@ -448,7 +448,7 @@ export function Setup(props: SetupProps) {
           state.passkey === true ? h("p", { className: "auth-links" },
             h(Tooltip, { text: "Sets up the other way instead; either one gets you a sign-in.", control: true,
             children: h("button", { type: "button", className: "link-button", onClick: () => {
-              wipeBack();
+              goBack();
               props.onChoose(true);
             } },
               "Use a passkey instead") })) : null,
