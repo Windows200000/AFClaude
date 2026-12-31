@@ -2187,3 +2187,66 @@ tests = [
 ]
 commit = "5c65860"
 decisions = ["D-235"]
+
+[[fix]]
+id = "RF-136"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A directory check that could not run (bridge down, a denial of the file read) counted as a gone folder."
+protects = "Gone only on the kit's own answer; a denial of the file means the folder exists; anything else raises."
+places = [
+  {file = "txsource.py", symbol = "dir_exists"},
+  {file = "txsource.py", symbol = "GONE_DIR"},
+  {file = "keepalive.py", symbol = "check_host_dir"},
+]
+tests = [
+  "test_launch_cwd.py::HostDirInContainer.test_a_denial_of_the_file_means_the_directory_exists",
+  "test_launch_cwd.py::HostDirInContainer.test_an_unchecked_directory_is_an_error_but_not_gone",
+]
+commit = "3d9055d"
+decisions = ["D-235", "D-338"]
+
+[[fix]]
+id = "RF-137"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "An error in one stall's folder check ended the whole dispatcher pass, or recorded the stall as handled."
+protects = "Every error is alerted and the pass goes on; an unrun check is tried again."
+places = [
+  {file = "dispatcher.py", symbol = "Pass.continue_stalled"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_a_failed_check_never_ends_the_pass_and_is_tried_again",
+]
+commit = "3d9055d"
+decisions = ["D-234", "D-235"]
+
+[[fix]]
+id = "RF-138"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "The owner's stalled session was refused when they had moved its folder."
+protects = "For a stall row the transcript's last folder is tried before the gone one is raised."
+places = [
+  {file = "dispatcher.py", symbol = "session_cwd"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_an_owner_session_whose_folder_was_moved_goes_on_in_the_transcripts",
+]
+commit = "3d9055d"
+decisions = []
+
+[[fix]]
+id = "RF-139"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A compaction with a gone launch folder failed outside its error handling, with no record of it."
+protects = "The launch folder is taken inside the try, before the save prompt."
+places = [
+  {file = "keepalive.py", symbol = "_compact_now"},
+]
+tests = [
+  "test_launch_cwd.py::Starts.test_a_compaction_with_a_gone_cwd_is_recorded_failed_before_the_save_prompt",
+]
+commit = "3d9055d"
+decisions = ["D-235"]
