@@ -5,7 +5,7 @@
 // It stops when nothing has happened for a while and while the page is hidden.
 import { paintMs } from "../ooze.ts";
 import { motionLevel } from "../motion.ts";
-import { inSignUp, signUp } from "./wipe.ts";
+import { inSignUp, signUp } from "./squeeze.ts";
 
 export const PAINT = ["#7654ff", "#e0479e", "#ff7a3d", "#14b8a6", "#3b82f6"] as const;
 /** The colour of set-up's steps; the end is the app's own. */
@@ -354,7 +354,7 @@ export function sendingNow(): void {
 }
 
 /** The next step is here: if what was sent led to it, the paint bursts and opens onto it (D-627). Not
- * during set-up, where the card is wiped and the burst comes once, at the end (D-669). */
+ * during set-up, where the cards change in paint and the burst comes once, at the end (D-669). */
 export function moved(): void {
   if (!sent) return;
   sent = false;

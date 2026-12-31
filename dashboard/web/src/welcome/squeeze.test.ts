@@ -1,5 +1,5 @@
-// The change of card during set-up (wipe.ts, D-669): how often the big splash plays on every path, and
-// which way the cards wipe.
+// The change of card during set-up (squeeze.ts, D-675, D-669): how often the big splash plays on every path, and
+// how one card becomes the next.
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { h } from "preact";
@@ -12,7 +12,7 @@ import { created, asserted } from "../testing/passkeys.ts";
 import { FakeServer, PASSWORD, TOTP } from "../testing/server.ts";
 import type { NavigationEnv } from "../router.ts";
 import { sendingNow } from "./pool.ts";
-import { keepOld, signUp, wipeBack, wipeIn, WIPE_MS } from "./wipe.ts";
+import { goBack, keepOld, signUp, squeezeIn, SQUEEZE_MS } from "./squeeze.ts";
 
 /** The fake page lets no submit bubble to the card: this says what the real one says there, before each
  * send, so that a splash on the way would be seen. */
@@ -160,50 +160,71 @@ test("plain sign-in keeps its splashes, also after a set-up was left", async (t)
   assert.equal(seen.splashes, 1);
 });
 
-/** A card as far as the wipe asks: it counts what it is told to move. */
-function card(moves: Keyframe[][]) {
-  const rect = { left: 20, right: 380, top: 100, bottom: 500, width: 360, height: 400 };
+const OLD = { left: 20, right: 380, top: 100, bottom: 500, width: 360, height: 400 };
+
+/** A card as far as the change asks: it counts what it is told to move. */
+function card(moves: Keyframe[][], rect = OLD) {
   const animate = (frames: Keyframe[]) => {
     moves.push(frames);
     return { cancel: () => {} };
   };
   const element = (): Record<string, unknown> => ({ isConnected: true, style: {}, animate, setAttribute: () => {},
     removeAttribute: () => {}, remove: () => {}, querySelectorAll: () => [], classList: { add: () => {} },
-    getBoundingClientRect: () => rect });
+    append: () => {}, getBoundingClientRect: () => rect });
   const node = { ...element(), cloneNode: element,
     parentNode: { append: () => {} }, ownerDocument: { createElement: element } };
   return node as unknown as HTMLElement;
 }
 
-/** Where the new card's first frame leaves it: all of it to the right of the seam, or to the left. */
-const firstSide = (moves: Keyframe[][]): number =>
-  Number(/polygon\((-?[\d.]+)px/.exec(String(moves[0]![0]!.clipPath))![1]);
+const points = (frame: Keyframe): [number, number][] =>
+  [...String(frame.clipPath).matchAll(/(-?[\d.]+)px (-?[\d.]+)px/g)].map((found) => [Number(found[1]), Number(found[2])]);
 
-test("a step in set-up wipes once, the other way round when going back, and not outside it", (t) => {
+/** The middle of the paint's first shape that covers anything. */
+const startsAt = (paint: readonly Keyframe[]): number => {
+  const xs = points(paint[2]!).map(([x]) => x);
+  return (Math.min(...xs) + Math.max(...xs)) / 2;
+};
+
+test("a step in set-up: filled, squeezed, drained, the other way round when going back, and not outside it", (t) => {
   vivid(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const moves: Keyframe[][] = [];
-  assert.equal(wipeIn(card(moves), "one", "#111"), false, "outside set-up");
+  assert.equal(squeezeIn(card(moves), "one"), false, "outside set-up");
   signUp(true);
-  assert.equal(wipeIn(card(moves), "one", "#111"), false, "the first card");
+  assert.equal(squeezeIn(card(moves), "one"), false, "the first card");
   keepOld("one");
-  assert.equal(wipeIn(card(moves), "one", "#111"), false, "the same step");
+  assert.equal(squeezeIn(card(moves), "one"), false, "the same step");
   keepOld("two");
-  assert.equal(wipeIn(card(moves), "two", "#222"), true);
-  assert.equal(moves.length, 3, "the new card, the old one, the band");
-  const forward = firstSide(moves);
+  const taller = { ...OLD, bottom: 700, height: 600 };
+  assert.equal(squeezeIn(card(moves, taller), "two"), true);
+  assert.equal(moves.length, 4, "the new card, the old one, the outline, the paint");
+  const [coming, old, outlines, paint] = moves as [Keyframe[], Keyframe[], Keyframe[], Keyframe[]];
+  // the parts of the cards are seen before the fill and after the drain only
+  const at = (frames: Keyframe[], opacity: number): number => frames.find((f) => f.opacity === opacity)!.offset!;
+  assert.ok(at(old, 0) < at(coming, 1), "the old one is gone before the new one comes");
+  assert.ok(coming.every((f) => f.transform === undefined && f.scale === undefined), "nothing is scaled");
+  // as many points all through, so that one outline moves into the next, from the old card to the new one
+  assert.equal(new Set(outlines.map((f) => points(f).length)).size, 1);
+  const low = (frame: Keyframe): number => Math.max(...points(frame).map(([, y]) => y));
+  assert.equal(low(outlines[0]!), OLD.bottom);
+  assert.equal(low(outlines.at(-1)!), taller.bottom);
+  assert.ok(outlines.some((f) => low(f) > taller.bottom), "a small overshoot");
+  assert.ok(paint.every((f, i) => i === 0 || f.offset! >= paint[i - 1]!.offset!), "in order");
+  const forward = startsAt(paint);
   moves.length = 0;
-  wipeBack();
+  goBack();
   keepOld("one");
-  // a second press before the first wipe is over
-  assert.equal(wipeIn(card(moves), "one", "#111"), true);
-  assert.ok(forward > 0 && firstSide(moves) < 0, `${forward} ${firstSide(moves)}`);
-  t.mock.timers.tick(WIPE_MS + 30);
+  // a second press before the first change is over, onto a card of the same size
+  assert.equal(squeezeIn(card(moves), "one"), true);
+  const same = moves[2]!;
+  assert.ok(same.some((f) => String(f.clipPath) !== String(same[0]!.clipPath)), "squeezed all the same");
+  assert.ok(forward < 200 && startsAt(moves[3]!) > 200, `${forward} ${startsAt(moves[3]!)}`);
+  t.mock.timers.tick(SQUEEZE_MS + 30);
   for (const quiet of ["minimal", "off"] as const) {
     setMotion(quiet);
     moves.length = 0;
     keepOld("two");
-    assert.equal(wipeIn(card(moves), "two", "#222"), false);
+    assert.equal(squeezeIn(card(moves), "two"), false);
     assert.equal(moves.length, 0);
   }
 });
