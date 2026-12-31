@@ -2,6 +2,9 @@
 // D-677). It is only to be seen: inert, read to nobody, without ids and names. It scrolls with the page, its
 // bars are fixed like the real ones, and nothing about it is measured from the window, so nothing can move
 // when a phone's browser bars come or go. While it lies there it follows the live page.
+// What a script works out from the look (a canvas, a colour set on an element, words about it) a clone only
+// has in the live page's look: such a part says how its double is in the copy's (useOwnLook).
+import { useLayoutEffect } from "preact/hooks";
 import type { Theme } from "../theme.ts";
 
 export interface PageCopy {
@@ -12,6 +15,17 @@ export interface PageCopy {
 }
 
 const GONE = ["id", "name", "autofocus", "popover"];
+
+/** Makes the double of a part as it is in `look`; returns what undoes that once the double goes. */
+export type OwnLook = (double: HTMLElement, look: Theme) => (() => void) | void;
+
+export const ownLooks = new WeakMap<Element, OwnLook>();
+
+export function useOwnLook(part: { readonly current: Element | null }, make: OwnLook): void {
+  useLayoutEffect(() => {
+    if (part.current !== null) ownLooks.set(part.current, make);
+  });
+}
 
 /** What a clone does not carry by itself: what was typed, ticked, chosen and drawn. */
 function copyState(from: Element, to: Element): void {
@@ -57,8 +71,17 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   /** The copy's movements that stand for a live one. */
   let standing = new WeakSet<Animation>();
   let stale = false;
+  /** The parts that made their own double, and what undoes that. */
+  let own: Element[] = [];
+  let undo: (() => void)[] = [];
+  const unmake = (): void => {
+    for (const each of undo) each();
+    undo = [];
+    own = [];
+  };
 
   const build = (): void => {
+    unmake();
     doubles = new Map();
     mirrored = new WeakMap();
     standing = new WeakSet();
@@ -84,6 +107,14 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
       parts.push(clone);
     }
     sheet.replaceChildren(...parts);
+    for (const [from, to] of doubles) {
+      const make = ownLooks.get(from);
+      if (make === undefined) continue;
+      own.push(from);
+      const cleanup = make(to as HTMLElement, theme);
+      if (cleanup) undo.push(cleanup);
+      for (const made of to.querySelectorAll("*")) for (const name of GONE) made.removeAttribute(name);
+    }
     for (const [from, to] of doubles) {
       if (from.scrollTop !== 0) to.scrollTop = from.scrollTop;
       if (from.scrollLeft !== 0) to.scrollLeft = from.scrollLeft;
@@ -136,8 +167,9 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
       if (target === document.body && [...record.addedNodes].every((node) => node === sheet)) continue;
       const double = doubles.get(target);
       const name = record.attributeName;
+      // a part that made its own double is made anew: the live one's colours are of the live look
       if (record.type !== "attributes" || double === undefined || target.hasAttribute("popover")
-        || target.localName === "dialog") stale = true;
+        || target.localName === "dialog" || own.some((part) => part.contains(target))) stale = true;
       else if (name !== null && !GONE.includes(name)) {
         const value = target.getAttribute(name);
         if (value === null) double.removeAttribute(name);
@@ -193,6 +225,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
       watch?.disconnect();
       document.removeEventListener?.("scroll", onScroll, { capture: true });
       document.removeEventListener?.("input", onInput, true);
+      unmake();
       sheet.remove();
     },
   };

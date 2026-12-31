@@ -87,6 +87,11 @@ export class FakeElement extends FakeNode {
     return node;
   }
 
+  replaceChildren(...more: FakeNode[]): void {
+    for (const node of [...this.childNodes]) node.remove();
+    for (const node of more) this.appendChild(node);
+  }
+
   setAttribute(name: string, value: unknown): void {
     this.attrs.set(name, String(value));
     if (name === "type" || name === "name") this[name] = String(value);

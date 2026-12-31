@@ -11,6 +11,7 @@ import {
   MARKS, MAX_LIGHTNESS, MIN_LIGHTNESS, overlay, parseColor, positionHex, ROWS, shortReasons, slice, spotLch, spotOf, underWhite, blocks, CHECK_BLOCKS, CHECK_CONTRASTS, CHECK_FADES, checkLook, inks,
 } from "./colorPicker.ts";
 import { chromaAt, saturationAt, stops, toe, toeInverse } from "./okhsl.ts";
+import { ownLooks } from "./components/pageCopy.ts";
 import { sample } from "./preview/samples.ts";
 import { DEFAULT_PALETTE, projectsSeen, ROLE_COLORS, roleVariables, rolesSeen, statusColors, type Colors }
   from "./palette.ts";
@@ -556,4 +557,29 @@ test("a highlighted project's colour chip leaks, the others do not (D-503)", () 
   const chips = view.root.all().filter((node) => node.className.includes("cp-project "));
   const leaks = (name: string) => chips.find((chip) => chip.textContent.includes(name))!.className.includes("marked-host");
   assert.deepEqual([leaks(first!.name), leaks(second!.name)], [true, false]);
+});
+
+// the light/dark change's copy of the page (components/pageCopy.ts): a clone has the live look's colours and
+// words, so the list and the picker make their own double in the copy's look
+test("in a change of look, the copy of the Personalisation page gets the other look's colours and words", () => {
+  const view = mount(h(ProjectSettings, { projects: sample("typical").projects, colors: DEFAULT_PALETTE, onColors: () => {},
+    onColor: () => {}, defaults: {}, role: "owner" }));
+  const role = ROLE_COLORS[0]!;
+  const press = view.root.all().find((one) => one.localName === "button" && one.textContent === role.label)!;
+  press.dispatch("click");
+  return settle().then(() => {
+    const part = (name: string): FakeElement => view.root.all().find((one) =>
+      String(one.className).split(" ").includes(name) || one.getAttribute("class") === name)!;
+    for (const name of ["cp-choice", "cp"]) {
+      const make = ownLooks.get(part(name) as unknown as Element);
+      assert.ok(make !== undefined, `${name} makes no double`);
+      const double = view.document.createElement("div");
+      const undo = make(double as unknown as HTMLElement, "light");
+      if (name === "cp") assert.equal(codeOf({ root: double }), role.light);
+      else assert.ok(double.all().some((one) => one.getAttribute("data-color") === role.light));
+      if (undo) undo();
+      assert.equal(double.childNodes.length, 0);
+    }
+    assert.equal(codeOf(view), role.dark);
+  });
 });
