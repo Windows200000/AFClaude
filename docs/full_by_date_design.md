@@ -86,7 +86,7 @@ before the goal (week drops) keeps the goal: the new week is filled toward it.
 - `prompts/` `last_mile` and `run_last_stretch`: the words "weekly reset" become a variable; `prompts.py` fills
   `last_stretch_target_pct` with top.
 - `stage_eta.gate_inputs` / `_week`: aim, top, threshold, extra nights for the current week; `_sprint_week`: top.
-- `sprint.end_decision`: reset for the reset; its `target_pct` = top (question 3). `export_quickview._sprint_next` text
+- `sprint.end_decision`: reset for the reset; its `target_pct` = top (D-683). `export_quickview._sprint_next` text
   and `run_now`'s "already at the target" refusal use the same top.
 - `runner.py`, `usage_sampler` pre/post-reset jobs, `run_metrics`, `limit_ratio`, `usage_split`: reset, unchanged.
 
@@ -108,14 +108,14 @@ rule (D-412) unchanged. No sprint: nothing runs back to back before it.
   only added, and all disappear with the goal. Yield (D-018), the session guard and the gate apply to them as usual.
 - Still short (at the maximum, or no nights left): say so once with numbers, on the dashboard and as a notice: "At most
   about 71% by Sun 24:00; 99% needs about 1.5 session windows more." No automatic daytime sprint.
-- How far the expansion may go is question 1.
+- How far the expansion may go is asked (#158).
 
 ## 4. After the goal
 
 - Normal rules return (nights, gate, last stretch before the reset), with `top = 100 - reserve_pct` (at most the usual
   99) and the threshold lowered by the reserve until the reset. AFClaude therefore never fills into the reserve.
 - A week that reached top before the goal gets no more runs; a week that did not may still be filled at normal pace
-  (question 2).
+  (D-683).
 - Own use before the goal counts against the week, not the reserve: it is forecast and lowers AFClaude's share. Use
   after the goal comes out of the reserve. If own use turns out higher than forecast, AFClaude stops at top; the
   reserve may then already be partly used, which the page shows.
@@ -149,7 +149,7 @@ Base: reset Thu 17:00, full session = 12%, top setting 99, nights 23:00 x 2, goa
 | 8 | 2 windows left before goal, need 20% | both used, no expansion |
 | 9 | reset moves to Sat (goal Sun) | goal cleared with a notice |
 | 10 | reset moves to Wed (goal Sun) | goal kept, `cycle_reset` updated |
-| 11 | sprint running, goal + reserve 10% set | sprint ends at 90% (question 3); the goal's stretch and nights are skipped while it runs (D-405) |
+| 11 | sprint running, goal + reserve 10% set | sprint ends at 90% (D-683); the goal's stretch and nights are skipped while it runs (D-405) |
 | 12 | the only project paused | nothing starts; goal stays; page says what can still be reached |
 | 13 | goal Sun 24:00, start Sun 23:00, late timing on | run starts at once or earlier, never after the goal |
 | 14 | goal passed, week 80%, reserve 10%, Tue night | normal gate with threshold - 10, never above 90 |
@@ -172,13 +172,12 @@ Base: reset Thu 17:00, full session = 12%, top setting 99, nights 23:00 x 2, goa
 
 Ship steps 1-3 together: a stored goal that only some code reads would pace toward two different times.
 
-## Open questions for the owner
+## Settled and open
 
-1. If the nights before the date are not enough, how far may AFClaude go? Proposed: longer nights (up to two more
-   sessions, into the late morning or day), and if that is still too little, only tell you. May it also use nights you
-   have switched off, or start earlier in the evening?
-2. If the week is not full at the date (the promotion is then over), should AFClaude go on at its normal pace until the
-   reset, or stop? Proposed: go on normally, never touching your reserve.
-3. Should your reserve also stop a sprint you start yourself? Proposed: yes.
-4. Is the reserve what should still be free at the date (proposed: your use before the date is predicted separately),
-   or does your own use from the moment you set it already come out of it?
+Settled by the task-manager (31.12.2026, D-683): after a date that was missed AFClaude goes on at its normal pace until
+the reset and never touches the reserve; the reserve also stops a sprint, and the page says so; the reserve is what is
+still free at the date, the owner's own use before it is predicted separately.
+
+Open, asked as #158: how far the nights before the date may be extended. Proposed: up to two more sessions after a
+night, only as many as needed, never on nights that are switched off, and the owner is told if it still isn't enough.
+Step 4 waits for the answer; steps 1-3 don't.
