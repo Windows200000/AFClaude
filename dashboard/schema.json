@@ -446,6 +446,169 @@
     "title": "HealthResponse",
     "type": "object"
    },
+   "HistoryActor": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "person",
+       "chat",
+       "app"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "name"
+    ],
+    "title": "HistoryActor",
+    "type": "object"
+   },
+   "HistoryItem": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "title": "Action",
+      "type": "string"
+     },
+     "actor": {
+      "$ref": "#/components/schemas/HistoryActor"
+     },
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HistoryProject"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "target_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Type"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "actor",
+     "project",
+     "action",
+     "target_type"
+    ],
+    "title": "HistoryItem",
+    "type": "object"
+   },
+   "HistoryParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 200,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "q": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Q"
+     }
+    },
+    "title": "HistoryParams",
+    "type": "object"
+   },
+   "HistoryProject": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ],
+    "title": "HistoryProject",
+    "type": "object"
+   },
+   "HistoryResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/HistoryItem"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     }
+    },
+    "required": [
+     "items",
+     "next_before"
+    ],
+    "title": "HistoryResponse",
+    "type": "object"
+   },
    "JsonValue": {},
    "LoginRequest": {
     "additionalProperties": false,
@@ -3381,6 +3544,89 @@
     },
     "summary": "Is the backend usable (the database writable and intact)? 503 when not.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/history": {
+   "get": {
+    "operationId": "history",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 200,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     },
+     {
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Q"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HistoryResponse"
+        }
+       }
+      },
+      "description": "What changed, newest first: only what the caller may read. `q` searches those."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What changed, newest first: only what the caller may read. `q` searches those.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/HistoryParams"
+    },
+    "x-role": "viewer"
    }
   },
   "/api/v1/machines/register": {

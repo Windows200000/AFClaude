@@ -76,6 +76,17 @@ function sampleChanges(now: string, projects: readonly HistoryProject[], older: 
   return changes;
 }
 
+/** The made-up server's answer (dashboard/pages/history.py, D-620): an owner gets everything, anyone else only the
+ *  changes of the projects they can read, so nothing about another project, a global setting or another person;
+ *  a viewer is told they can't take one back. */
+function answered(changes: Change[], role: Role, mine: readonly string[]): Change[] {
+  if (role === "owner") return changes;
+  const own = changes.filter((change) => change.project !== null && mine.includes(change.project.id));
+  return role === "viewer"
+    ? own.map((change) => ({ ...change, undo: { can: false, why: "Your role only reads here." } }))
+    : own;
+}
+
 export function historySample(state: HistoryDemoState, now: string,
   projects: readonly HistoryProject[], older = false): HistoryData {
   if (state === "loading" || state === "failed") return { load: state };
@@ -86,6 +97,7 @@ export function historySample(state: HistoryDemoState, now: string,
     changes = changes.map((change) => change.id !== "stop-at" ? change : { ...change,
       since: { value: "90%", by: "Sam", at: new Date(Date.parse(now) - 600_000).toISOString() } });
   }
+  changes = answered(changes, historyRole(state), projects.slice(0, 1).map((project) => project.id));
   return { ...base, changes, undoing: state !== "undofail" ? {}
     : { "stop-at": { state: "failed", why: "The server did not answer." } } };
 }
@@ -142,8 +154,6 @@ export function HistoryDemo(props: { readonly state: HistoryDemoState; readonly 
       },
     },
     clock: { now, timeZone: props.timeZone },
-    role: historyRole(state),
-    projects: projects.slice(0, 1).map((project) => project.id),
     search: state === "nothing" ? "lighthouse" : "",
   });
 }

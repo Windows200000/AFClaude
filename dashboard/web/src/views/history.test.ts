@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import { render } from "preact-render-to-string";
-import { HISTORY_STATES, historyRole, historySample, undone, type HistoryDemoState }
+import { HISTORY_STATES, historySample, undone, type HistoryDemoState }
   from "../preview/historyDemo.ts";
 import { HistoryPage } from "./history.ts";
-import { bursts, byDay, dayName, matching, visible, type Change } from "./historyModel.ts";
+import { bursts, byDay, dayName, matching, type Change } from "./historyModel.ts";
 
 const NOW = "2026-03-10T12:00:00.000Z";
 const projects = [{ id: "a", name: "Alpha", color: "#112233" }, { id: "b", name: "Beta", color: "#445566" }];
@@ -15,17 +15,18 @@ const all = (state: HistoryDemoState = "normal"): readonly Change[] => {
 };
 const drawn = (state: HistoryDemoState, search = ""): string => render(h(HistoryPage, {
   data: historySample(state, NOW, projects), actions: { reload() {}, older() {}, undo() {} },
-  clock: { now: NOW, timeZone: "UTC" }, role: historyRole(state), projects: ["a"], search }));
+  clock: { now: NOW, timeZone: "UTC" }, search }));
 const any = { text: "", actor: null, project: null };
 
-test("only an owner sees changes outside their projects, and a viewer can't undo", () => {
-  assert.equal(visible(all(), "owner", []).length, all().length);
-  for (const role of ["viewer", "editor", "manager"] as const) {
-    const seen = visible(all(), role, ["a"]);
-    assert.ok(seen.length > 0 && seen.every((change) => change.project?.id === "a"), role);
+test("the made-up server leaves out what a viewer can't read, and the page shows what it gets", () => {
+  const owner = all();
+  const viewer = all("viewer");
+  assert.ok(owner.some((change) => change.project === null));
+  assert.ok(viewer.length > 0 && viewer.every((change) => change.project?.id === "a" && !change.undo.can));
+  const html = drawn("viewer");
+  for (const change of owner.filter((change) => change.project?.id !== "a")) {
+    assert.ok(!html.includes(change.say), change.say);
   }
-  assert.ok(visible(all(), "viewer", ["a"]).every((change) => !change.undo.can));
-  assert.ok(visible(all(), "manager", ["a"]).some((change) => change.undo.can));
 });
 
 test("newest first, by day in the reader's zone, narrowed by words, who and project", () => {

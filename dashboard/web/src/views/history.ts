@@ -12,9 +12,8 @@ import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { ProjectTag, themed, type Clock } from "./parts.ts";
 import { Chip, PageHead } from "./shapes.ts";
-import { actorsOf, bursts, byDay, KIND_WORDS, matching, projectsOf, visible, type ActorKind, type Change,
+import { actorsOf, bursts, byDay, KIND_WORDS, matching, projectsOf, type ActorKind, type Change,
   type Undoing } from "./historyModel.ts";
-import type { Role } from "./types.ts";
 
 export type HistoryData =
   | { readonly load: "loading" }
@@ -179,10 +178,7 @@ function Burst(props: { readonly changes: readonly Change[]; readonly clock: Clo
 }
 
 export function HistoryPage(props: { readonly data: HistoryData; readonly actions: HistoryActions;
-  readonly clock: Clock; readonly role: Role;
-  /** The projects of someone who is not an owner. */
-  readonly projects: readonly string[];
-  readonly search?: string }) {
+  readonly clock: Clock; readonly search?: string }) {
   const { data, clock, actions } = props;
   const [text, setText] = useState(props.search ?? "");
   const page = (...children: ComponentChildren[]) => h("div", { className: "history" },
@@ -195,7 +191,7 @@ export function HistoryPage(props: { readonly data: HistoryData; readonly action
       h(Press, { label: "Try again", quiet: true, tip: "Asks the server once more.", onPress: actions.reload }),
     ]));
   }
-  const changes = visible(data.changes, props.role, props.projects);
+  const { changes } = data;
   if (changes.length === 0 && !data.older) {
     return page(note("p", "Every change made here shows up in this list, with who made it and when.",
       { className: "hi-muted" }, "Nothing changed yet."));

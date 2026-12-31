@@ -1,7 +1,6 @@
 // What the History page shows (F12): one record for each write (D-154), as the server words it. A secret's value
-// is never part of a record.
-import type { Role } from "./types.ts";
-
+// is never part of a record. Who sees which record, and who may undo it, is the server's to decide (D-620): the
+// page shows what it gets.
 export interface HistoryProject {
   /** Highlighted on Priority (D-503): it looks leaky wherever it is shown. */
   readonly highlighted?: boolean;
@@ -45,15 +44,6 @@ export type Undoing = { readonly state: "running" } | { readonly state: "failed"
 
 export const KIND_WORDS: Readonly<Record<ActorKind, string>> =
   { person: "Person", chat: "Claude chat", app: "AFClaude itself" };
-
-/** An owner sees all; everyone else only the changes of their projects, and a viewer can't take one back. */
-export function visible(changes: readonly Change[], role: Role, projects: readonly string[]): Change[] {
-  if (role === "owner") return [...changes];
-  const mine = changes.filter((change) => change.project !== null && projects.includes(change.project.id));
-  return role === "viewer"
-    ? mine.map((change) => ({ ...change, undo: { can: false, why: "Your role only reads here." } }))
-    : mine;
-}
 
 export function actorsOf(changes: readonly Change[]): string[] {
   return [...new Set(changes.map((change) => change.actor.name))];
