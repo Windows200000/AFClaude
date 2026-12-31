@@ -14,7 +14,7 @@ export type SessionState =
   /** `provider`: the outside sign-in's label, when there is one. `asking`: the browser asks for the passkey;
    * the rest of the step stays usable, and using it ends that request. */
   | { readonly step: "password"; readonly error: Failure | Refused | null; readonly busy: boolean;
-      readonly provider?: string; readonly asking?: boolean }
+      readonly provider?: string; readonly providerOnly?: boolean; readonly asking?: boolean }
   /** `passkey`: another passkey may be the second step (no code need be set up then). */
   | { readonly step: "code"; readonly second_factors: readonly SecondFactor[]; readonly passkey: boolean;
       readonly remember_days: number; readonly error: Failure | Refused | null; readonly busy: boolean;
@@ -114,6 +114,8 @@ export class SignInSession {
   /** The provider's refusal, until the password step has shown it. */
   private notice: Refused | null;
   private provider: string | null = null;
+  /** No other way in is open (D-622). */
+  private providerOnly = false;
   private askedProvider = false;
   /** The browser's passkey request that is open. */
   private asking: AbortController | null = null;
@@ -183,6 +185,7 @@ export class SignInSession {
     const at = this.current;
     if (result.ok) {
       this.provider = result.value.enabled ? result.value.label : null;
+      this.providerOnly = result.value.only;
       this.set(at);
       return;
     }
@@ -373,7 +376,7 @@ export class SignInSession {
   }
 
   private set(next: SessionState): void {
-    this.current = next.step === "password" && this.provider !== null ? { ...next, provider: this.provider } : next;
+    this.current = next.step === "password" && this.provider !== null ? { ...next, provider: this.provider, ...(this.providerOnly ? { providerOnly: true } : {}) } : next;
     for (const listener of this.listeners) listener(this.current);
   }
 }

@@ -14,11 +14,12 @@ import * as prompts from "./prompts.ts";
 import type { BoardScreen, Screen, ScreenContext, ShellHook } from "./screen.ts";
 import * as server from "./server.ts";
 import * as settings from "./settings.ts";
+import * as signin from "./signin.ts";
 import * as topbar from "./topbar.ts";
 
 /** The shell's places a screen fills (ShellProps). */
 export type Page = "home" | "projects" | "priority" | "chats" | "decisions" | "settings" | "hours" | "colors"
-  | "people" | "prompts" | "audit" | "server";
+  | "people" | "prompts" | "audit" | "server" | "signin";
 
 export interface Screens {
   readonly pages: Readonly<Record<Page, Screen | null>>;
@@ -40,6 +41,7 @@ export const SCREENS: Screens = {
     prompts: prompts.screen,
     audit: history.screen,
     server: server.screen,
+    signin: signin.screen,
   },
   board: settings.board,
   shell: topbar.useShellState,

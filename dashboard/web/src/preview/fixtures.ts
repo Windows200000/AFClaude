@@ -35,7 +35,8 @@ const OIDC_SETTINGS: EndpointTypes["auth_oidc_settings"]["response"] = {
   enabled: false, issuer: "https://idp.example.test", client_id: "afclaude", client_secret_set: true,
   label: "Single sign-on", scopes: "openid profile email groups", groups_claim: "groups",
   group_map: [{ group: "afclaude-admins", grant: "owner" }], backchannel_logout: true,
-  backchannel_logout_supported: true, redirect_uri: "https://afc.example.test/auth/oidc/callback",
+  backchannel_logout_supported: true,
+  sign_in_ways: "all", sso_only_blocked: null, accounts_without_sso: 0, redirect_uri: "https://afc.example.test/auth/oidc/callback",
   backchannel_logout_uri: "https://afc.example.test/auth/oidc/backchannel-logout", docs: {},
 };
 
@@ -111,9 +112,10 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
     seed_base32: null, qr_svg: null },
   setup_passkey_confirm: { username: "sample", recovery_codes: ["sample-code-1", "sample-code-2"] },
   machines_register: { token: "preview-sample-token", token_id: 1, user_id: 2, label: "sample", reissued: false },
-  auth_oidc_info: { enabled: true, label: "Single sign-on" },
+  auth_oidc_info: { enabled: true, label: "Single sign-on", only: false },
   auth_oidc_begin: { url: "https://idp.example.test/authorize" },
   auth_oidc_settings: OIDC_SETTINGS,
+  auth_oidc_test: { ok: true, problem: null },
   auth_oidc_settings_save: OIDC_SETTINGS,
   history: { items: [{ id: 2, at: "2026-10-01T10:00:00.000Z", actor: { kind: "person", name: "Sam" },
     project: { id: 1, name: "Balcony" }, action: "task.finish", target_type: "task" }], next_before: null },

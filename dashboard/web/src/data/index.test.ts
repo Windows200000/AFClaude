@@ -13,7 +13,7 @@ import type { Screen, ScreenContext } from "./screen.ts";
 const ADDRESSES: Readonly<Record<Page, string>> = {
   home: "/", projects: "/queue", priority: "/priority", chats: "/chats", decisions: "/decisions",
   settings: "/settings/config", hours: "/window", colors: "/settings/colours", people: "/people",
-  prompts: "/prompts", audit: "/audit", server: "/host",
+  prompts: "/prompts", audit: "/audit", server: "/host", signin: "/settings/sign-in",
 };
 
 async function open(start: string, screens: Screens) {
@@ -70,7 +70,7 @@ test("a link inside a page moves the address and the page hears it", async () =>
 
 test("the Settings board is drawn by its adapter", async () => {
   const { page } = await open("/settings", fake([]));
-  await page.until(() => page.text().includes("board of 8 tiles"));
+  await page.until(() => page.text().includes("board of 9 tiles"));
 });
 
 test("a page without an adapter says so, with nothing made up", async () => {

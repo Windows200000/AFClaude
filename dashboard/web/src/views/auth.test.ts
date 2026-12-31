@@ -219,3 +219,11 @@ test("nothing typed or handed out is kept: no web storage, cookie, log or addres
     assert.ok(!/\b(localStorage|sessionStorage|indexedDB|document\.cookie|console\.)/.test(source), name);
   }
 });
+
+test("single sign-on only offers the provider's button alone (D-622)", () => {
+  const html = render(h(SignIn, { onSignIn: () => {}, onPasskey: () => {}, providerOnly: true,
+    provider: { label: "Acme", onClick: () => {} } }));
+  assert.ok(html.includes("Sign in with Acme"));
+  assert.ok(!html.includes("Password"));
+  assert.ok(!html.includes("with a passkey"));
+});

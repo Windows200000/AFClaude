@@ -70,7 +70,7 @@ test("a page behind the board marks Settings and itself, and has the way back", 
 });
 
 test("nobody but an owner gets the pages about the whole install, in the menu, on the board or by address (D-298, D-299)", () => {
-  const owners = ["/window", "/prompts", "/host"];
+  const owners = ["/window", "/prompts", "/host", "/settings/sign-in"];
   const noRoles = ["/settings/config", "/people"];
   for (const [role, hidden] of [
     ["manager", owners],
@@ -102,7 +102,7 @@ test("on Chats only the owner gets the stopped ones; everyone the running ones (
 test("while the role isn't known, nothing of the owner's is offered and its address says so", () => {
   assert.equal(PLACEHOLDER_STATE.role, null);
   assert.deepEqual(ROUTES.filter((route) => !mayOpen(null, route.name)).map((route) => route.name).sort(),
-    ["general", "host", "people", "prompts", "window"]);
+    ["general", "host", "people", "prompts", "signin", "window"]);
   const html = shell("/window", null);
   assert.ok(html.includes("Not loaded yet.") && !html.includes("No such page."));
 });

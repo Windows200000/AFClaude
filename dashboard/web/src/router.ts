@@ -14,6 +14,7 @@ export type ViewName =
   | "settings"    // F10, the board of its pages
   | "general"     // F10, the settings themselves
   | "colors"      // Settings, Personalisation (D-511, D-611)
+  | "signin"      // Settings, Sign-in (D-622)
   | "account"     // F11
   | "people"      // F10, who may get in and do what
   | "audit"       // F12
@@ -40,6 +41,7 @@ export const ROUTES: readonly RouteEntry[] = [
   { name: "settings", path: "/settings" },
   { name: "general", path: "/settings/config" },
   { name: "colors", path: "/settings/colours" },
+  { name: "signin", path: "/settings/sign-in" },
   { name: "account", path: "/account" },
   { name: "people", path: "/people" },
   { name: "audit", path: "/audit" },

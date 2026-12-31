@@ -44,7 +44,8 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
         onSignIn: (name, password) => void session.signIn(name, password),
         ...(session.passkeys ? { onPasskey: () => void session.signInWithPasskey() } : {}),
         ...(state.provider === undefined || leave === undefined ? {}
-          : { provider: { label: state.provider, onClick: () => void session.signInWithProvider(leave) } }) });
+          : { provider: { label: state.provider, onClick: () => void session.signInWithProvider(leave) },
+            providerOnly: state.providerOnly === true }) });
     case "code":
       return h(SecondStep, { second_factors: state.second_factors, remember_days: state.remember_days,
         error: state.error, busy: state.busy, asking: state.asking, onStartOver: load,

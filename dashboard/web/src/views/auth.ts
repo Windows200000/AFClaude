@@ -117,18 +117,21 @@ export interface SignInProps {
   readonly onPasskey?: () => void;
   /** The outside sign-in, when the owner set one up. */
   readonly provider?: { readonly label: string; readonly onClick: () => void };
+  /** Single sign-on only (D-622): the provider's button alone. */
+  readonly providerOnly?: boolean;
 }
 
 export function SignIn(props: SignInProps) {
   const error = props.error ?? null;
   const { onPasskey, provider } = props;
   const waiting = props.busy === true || props.asking === true;
+  const only = props.providerOnly === true && provider !== undefined;
   return h(AuthCard, {
     title: "Sign in",
     busy: waiting,
     problem: error,
     children: [
-      h(Form, {
+      only ? h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }) : h(Form, {
         answer: error,
         busy: props.busy,
         onSend: (value) => props.onSignIn(value("username"), value("password")),
@@ -141,7 +144,7 @@ export function SignIn(props: SignInProps) {
         ],
       }),
       onPasskey === undefined && provider === undefined ? null : h("div", { className: "auth-other" }, [
-        onPasskey === undefined ? null
+        onPasskey === undefined || only ? null
           : h(Button, { text: "Sign in with a passkey", tip: say`No name or password to type: your browser asks for the ${kw("passkey", "passkey")}.`, busy: waiting, onClick: () => {
             sendingNow();
             onPasskey();
