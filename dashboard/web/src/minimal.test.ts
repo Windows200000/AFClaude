@@ -104,6 +104,7 @@ class El {
   showPopover(): void {}
   hidePopover(): void {}
   getContext(): unknown { return new Proxy({}, { get: () => () => {}, set: () => true }); }
+  replaceChildren(...more: El[]): void { this.children.splice(0); for (const one of more) this.append(one); }
   getAnimations(): unknown[] { return []; }
   getBoundingClientRect() {
     const top = 100 + 50 * (this.parentElement?.children.indexOf(this) ?? 0);
@@ -482,7 +483,8 @@ const MOVERS: Readonly<Record<string, number>> = {
   "components/guideShow.ts": 4, "components/lens.ts": 3, "components/liquid.ts": 3, "components/menuFlow.ts": 5,
   "components/pictures.ts": 1, // the viewer: a fade, the growing only under "vivid"
   "components/slide.ts": 7, "components/themeBulb.ts": 1, "flow.ts": 7, "leave.ts": 5, "motion.ts": 2,
-  "themeTurn.ts": 3, // "vivid" only: the paint sheet, and the frames on which the look under it changes
+  "components/pageCopy.ts": 1, // the light copy's movements, standing still at the live ones' times
+  "themeTurn.ts": 3, // "vivid" only: the light copy's clip, and the frames on which the copy follows the page
   "views/auth.ts": 2, // set-up: parts fade in; the shaken head is "vivid" only
   "views/chats.ts": 1, // chats changing places: not under "minimal"
   "views/priority.ts": 3, // the list's rows: a fade in, a slide to the new place; scrolling while dragging
