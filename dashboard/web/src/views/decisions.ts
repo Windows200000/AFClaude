@@ -148,7 +148,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     readonly beside?: ComponentChildren; readonly num: ComponentChildren; }) => {
     const name = projectName(item);
     const waiting = waitingIn.get(key) ?? 0;
-    return h(Block, { key, project: item, name, ...more,
+    return h(Block, { key, project: item, name, bare: true, ...more,
       // the common ones are no project, so they are never highlighted
       ...(item === null ? {} : { marked: props.marked?.has(item.id) === true }),
       tip: more.open === true ? `${name}: its decisions are shown. Press to close them.`
