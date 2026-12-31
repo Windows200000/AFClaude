@@ -719,3 +719,130 @@ tests = [
 ]
 commit = "1254396"
 decisions = ["D-235"]
+
+[[fix]]
+id = "RF-044"
+review = "security: phase 5a A5 delivery"
+date = "2026-11-08"
+wrong = "A run summary was claimed as delivered before its text existed, so a failure lost it."
+protects = "The text is built first; the delivered claim comes last."
+places = [
+  {file = "delivery.py", symbol = "notice_for_session"},
+  {file = "delivery.py", symbol = "agent_hook"},
+]
+tests = [
+  "test_delivery.py::Bounded.test_a_text_that_cant_be_built_leaves_the_run_unclaimed",
+]
+commit = "6458b14"
+decisions = []
+
+[[fix]]
+id = "RF-045"
+review = "security: phase 5a A5 delivery"
+date = "2026-11-08"
+wrong = "Proposal notices had no size limit, so a start message could grow too long to type and fail every window."
+protects = "Held notices stay inside one budget and the rest become markers and a count."
+places = [
+  {file = "inbox.py", symbol = "held_insert"},
+  {file = "inbox.py", symbol = "NOTICE_MARKERS"},
+]
+tests = [
+  "test_proposal_wake.py::Together.test_notices_stay_inside_the_held_budget",
+]
+commit = "6458b14"
+decisions = ["D-194"]
+
+[[fix]]
+id = "RF-046"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "Each refused write could send its own push, one per subagent, and held up the refused call."
+protects = "One alerts-doc entry per actor kind, action and project or session and hour, with no push."
+places = [
+  {file = "actions.py", symbol = "_refusal_key"},
+  {file = "actions.py", symbol = "_refusal_after"},
+]
+tests = [
+  "test_enforce.py::Refusals.test_one_alert_per_actor_kind_action_and_hour_but_every_refusal_is_audited",
+]
+commit = "38ae928"
+decisions = ["D-160"]
+
+[[fix]]
+id = "RF-047"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "A refusal on the proposal review path left no audit row and no alert."
+protects = "Refusals of a reviewer are audited and alerted like all others."
+places = [
+  {file = "actions.py", symbol = "_apply_proposed"},
+]
+tests = [
+  "test_enforce.py::Refusals.test_the_reviewer_path_refusal_is_audited_and_alerted",
+]
+commit = "38ae928"
+decisions = ["D-160"]
+
+[[fix]]
+id = "RF-048"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "A failed step while registering the host machine left a user with a token but no grant."
+protects = "A failed step undoes the registration or prints the token and the fix."
+places = [
+  {file = "tasks.py", symbol = "register_host"},
+]
+tests = [
+  "test_enforce.py::HostRegistration.test_a_failing_owner_grant_undoes_the_registration",
+  "test_enforce.py::HostRegistration.test_a_failing_token_file_write_undoes_the_registration_after_the_grant",
+]
+commit = "38ae928"
+decisions = []
+
+[[fix]]
+id = "RF-049"
+review = "security: bridge kit switch"
+date = "2026-11-15"
+wrong = "A bridge key set by interpolation or an env file slipped past the deploy's kit guard."
+protects = "The deploy refuses when it cannot tell whether the layout uses the kit."
+places = [
+  {file = "tools/deploy.py", symbol = "kit_mode"},
+]
+tests = [
+  "test_deploy.py::KitGuardTest.test_a_key_set_by_interpolation_refuses_the_deploy_instead_of_skipping_the_guard",
+  "test_deploy.py::KitGuardTest.test_a_passed_through_key_or_an_env_file_refuses_the_deploy",
+]
+commit = "a53c398"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-050"
+review = "security: bridge kit switch"
+date = "2026-11-15"
+wrong = "A multiplexed SSH connection opened with the old key could carry calls after a key switch."
+protects = "The control socket's name depends on the key."
+places = [
+  {file = "host.py", symbol = "ssh_argv"},
+]
+tests = [
+  "test_host.py::SshArgv.test_the_multiplexing_socket_depends_on_the_key",
+]
+commit = "aa47eb7"
+decisions = ["D-121"]
+
+[[fix]]
+id = "RF-051"
+review = "security: inbox inject"
+date = "2026-12-22"
+wrong = "Two delivery paths marking the same note raised an error and a pasted keep-alive message took the owner's notes."
+protects = "A note already included is skipped, any other state still raises, and pasted keep-alive text gets no notes."
+places = [
+  {file = "actions.py", symbol = "inbox_include"},
+  {file = "hooks/delegation_reminder.py", line = "unwrap_paste"},
+]
+tests = [
+  "test_inbox.py::Actions.test_include_only_noted",
+  "test_delivery.py::InboxPrompt.test_a_pasted_keep_alive_message_gets_none_and_a_pasted_owner_text_does",
+]
+commit = "f55981e"
+decisions = ["D-393"]
