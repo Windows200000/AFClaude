@@ -2043,3 +2043,147 @@ tests = [
 ]
 commit = "e054d59"
 decisions = []
+
+[[fix]]
+id = "RF-127"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A usage meter that lagged after a reset, still below the limit, failed the sprint."
+protects = "After the wait, a resume below 100% goes out all the same, logged."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_slow_meter_below_the_limit_ends_no_sprint",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-128"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A session the owner opened or closed during the usage reading was still typed into as planned before."
+protects = "The preflight is repeated right before typing; a changed plan holds the message."
+places = [
+  {file = "keepalive.py", symbol = "send_to_idle"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_dead_session_the_owner_opens_during_the_usage_reading",
+  "test_sprint_job.py::Job.test_a_dead_session_that_comes_back_during_the_usage_reading",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-129"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A reset time that showed a minute later than the awaited one was not seen as passed."
+protects = "Any reset time that has passed names the old window."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_reset_that_shows_a_minute_later_time_has_slipped_too",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-130"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The time one held message had waited counted for the next one."
+protects = "A wait that ended is forgotten."
+places = [
+  {file = "keepalive.py", symbol = "plan_sprint_act"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_wait_that_ended_does_not_count_for_the_next_one",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-131"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The owner typing in the session raised an alert for a held sprint message."
+protects = "No alert while the owner types, and that time does not count."
+places = [
+  {file = "keepalive.py", symbol = "OWNER_TYPES"},
+  {file = "keepalive.py", symbol = "_sprint_waits"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_no_alert_while_the_owner_is_typing",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-132"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A cached reading without the weekly % was learned: it hid the extra reset and restarted the count of failed checks."
+protects = "Such a reading is no reading."
+places = [
+  {file = "sprint.py", symbol = "observe"},
+  {file = "sprint.py", symbol = "_next_waiting"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_missing_right_after_the_extra_reset_hides_nothing",
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_that_stays_missing_fails_the_sprint",
+]
+commit = "ef371af"
+decisions = ["D-404", "D-415"]
+
+[[fix]]
+id = "RF-133"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "An unanswered week-full message failed the sprint."
+protects = "While the sprint waits for the extra reset, an unanswered message is an alert only and the checks go on."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_unanswered"},
+  {file = "keepalive.py", symbol = "_act_sprint"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_week_full_message_that_is_never_answered_ends_no_sprint",
+]
+commit = "7666b01"
+decisions = ["D-415"]
+
+[[fix]]
+id = "RF-134"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A session window reset a few minutes early, or behind a reading without the session %, was not resumed."
+protects = "A window stays awaited in its last minutes, and a missing session % keeps the last known one."
+places = [
+  {file = "sprint.py", symbol = "early_reset"},
+  {file = "sprint.py", symbol = "observe"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_session_reset_a_few_minutes_early_is_resumed",
+  "test_sprint_job.py::EndModes.test_a_session_meter_missing_over_an_early_reset_hides_nothing",
+]
+commit = "bf12fd5"
+decisions = ["D-402", "D-403"]
+
+[[fix]]
+id = "RF-135"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A usage reading from before the act was taken as live when the refresh had failed."
+protects = "A reading older than the act is waited for while too young to renew, else it is a failure."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_live"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_an_old_cache_is_no_live_reading",
+  "test_sprint_job.py::Job.test_a_cache_too_young_to_be_renewed_is_waited_for",
+  "test_sprint_job.py::EndModes.test_a_check_takes_no_reading_from_before_it",
+]
+commit = "5c65860"
+decisions = ["D-235"]
