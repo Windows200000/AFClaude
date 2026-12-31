@@ -39,6 +39,15 @@ The standing rules for every piece of UI work, now and later (owner, 25.12.2026)
 - Clean, playful animations that play with the thing's colour; now and then a splat or a smear; never overwhelming (D-459).
 - Soft and short. All of it is off under reduced motion.
 
+## A text to copy (D-676, D-680)
+
+In a question, notice, reply, login card or pause banner, a part between two lines of three backticks is a box with
+the text and a "Copy" button that puts exactly that text on the clipboard and says "Copied" for a moment (or says
+that copying failed). The opening line is three backticks, up to three spaces before them, optionally followed by a
+language word; the closing line is three backticks alone. An opening line without a closing one is ordinary text.
+The text is shown as written, never as markup, and breaks inside the box: the page never scrolls sideways. A phone
+push shows the text without the backtick lines (`owner_text.BLOCK` and `plain`).
+
 ## Reviewing UI with the owner
 
 - Bigger reviews: a clickable preview with mock data and a link; small, specific points: a screenshot (D-437).

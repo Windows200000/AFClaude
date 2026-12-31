@@ -3849,10 +3849,12 @@ NOTICE_JARGON = (
 
 def notice_unreadable(title: object, text: object) -> list[str]:
     """What in an owner notice the owner can't read or act on (D-345/D-347): one line per finding,
-    empty when it is plain words."""
+    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) is
+    not checked."""
+    import owner_text
     out = []
     for where, value in (("title", title), ("text", text)):
-        s = str(value)
+        s = owner_text.outside_blocks(str(value))
         for rx, what in NOTICE_JARGON:
             m = rx.search(s)
             if m:

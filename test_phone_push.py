@@ -71,7 +71,7 @@ class Send(unittest.TestCase):
         for p in (mock.patch.object(pp, "_place", lambda: workroot.LaunchPlan("/w", "/w/.claude-afclaude", "/w")),
                   mock.patch.object(pp.host, "run_on_host", side_effect=self.host),
                   mock.patch.object(pp, "_transcript", side_effect=self.transcript),
-                  mock.patch.object(claude_auth, "is_expired", lambda: False),
+                  mock.patch.object(claude_auth, "blocks_push", lambda *a: False),
                   mock.patch.object(pp, "time", SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: next(clock)))):
             p.start()
             self.addCleanup(p.stop)
@@ -107,13 +107,14 @@ class Send(unittest.TestCase):
                 self.assertEqual([c[:2] for c in self.calls if c[0] == "tmux"], [["tmux", "kill-session"]] * 2)
 
     def test_an_expired_login_starts_nothing_and_a_new_one_is_recorded(self):
-        with mock.patch.object(claude_auth, "is_expired", lambda: True):
+        with mock.patch.object(claude_auth, "blocks_push", lambda *a: True):
             self.assertIn(claude_auth.SHORT, pp.send("x"))
         self.assertEqual(self.calls, [])
         self.lines = [says("Failed to authenticate: OAuth session expired and could not be refreshed", isApiErrorMessage=True)]
         with mock.patch.object(claude_auth, "record_expired") as rec:
             self.assertIn(pp.FAILED, pp.send("x"))
         rec.assert_called_once()
+        self.assertIn(rec.call_args.kwargs["place"], (claude_auth.DEFAULT, claude_auth.OWN))
 
     def test_a_sent_push_stays_sent_when_the_session_can_not_be_ended(self):
         self.kill_fails = True

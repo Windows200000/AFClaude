@@ -670,7 +670,7 @@ def poke_auth(cwd=None, now=None, verdict=None):
     now = now or datetime.now(UTC)
     st = _load_usage_state()
     last = usage_stale.ts(st.get("poke_at"))
-    interval = POKE_EXPIRED_INTERVAL if claude_auth.is_expired(USAGE_STATE_FILE) else POKE_MIN_INTERVAL
+    interval = POKE_EXPIRED_INTERVAL if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) else POKE_MIN_INTERVAL
     if last and timedelta(0) <= now - last < interval:
         return f"skipped (last token-refresh request {berlin(last)})"
     st["poke_at"] = now.isoformat()
@@ -739,7 +739,7 @@ def refresh_usage_checked(cwd=None, now=None):
         res["auth"] = None
         auth_ok("/usage", now)
     elif not res["auth"] and (res["poke"] or "").startswith("skipped"):
-        res["auth"] = claude_auth.state(USAGE_STATE_FILE).get("found") if claude_auth.is_expired(USAGE_STATE_FILE) \
+        res["auth"] = claude_auth.state(USAGE_STATE_FILE).get("found") if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) \
             else None   # the request is throttled: the last one's verdict still stands
     if res["auth"]:
         auth_expired("usage read", res["auth"], now)

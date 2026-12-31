@@ -17,6 +17,11 @@ window-start ping), plus the state the dashboard shows:
                                        key "auth"; the quickview's banner reads it)
   record_ok(source)                    a later successful call clears it (also: record_ok is cheap, it writes
                                        only while the state says expired)
+  login_commands()                     for each place whose login expired: plain words and the command that signs it
+                                       in (D-676); what the owner's texts show (owner_text.login_text)
+
+A place is the Claude folder the failed call ran in: "default" (the host user's, every plain `claude -p` call) or
+"own" (AFClaude's own, separate mode: the push notification's session). Each is cleared only by a success there.
 
 A caller that finds an auth failure still fails fast and pauses (D-235/D-282), with SUBJECT as the failure's
 subject: the pause reason and the alert then say plainly what to do. It is never a retry or a fallback.
@@ -34,7 +39,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +53,12 @@ SUBJECT = f"{SHORT}: {FIX}"   # failstop's subject: stable, and the pause reason
 COMPONENT = "keepalive.usage_refresh"   # the runner state the "auth" key lives in (no new component)
 KEY = "auth"
 FOUND_MAX = 300
+DEFAULT, OWN, UNKNOWN = "default", "own", "unknown"   # places (module doc); unknown: a state stored without its place
+OWN_PUSH_RETRY = timedelta(minutes=15)                # after this a push tries AFClaude's own folder again (see blocks_push)
+WORDS_OWN = "AFClaude's own Claude folder, which its work sessions use"
+WORDS_DEFAULT = "Your own Claude folder on the server, which AFClaude uses to read your usage and sort your messages"
+WORDS_SHARED = "The Claude sign-in on the server"
+WORDS_UNKNOWN = "A sign-in on the server that AFClaude can't name"
 
 # Anchored to the CLI's own sentences: a bare "Authentication required" (an MCP server's), "session expired" (a
 # Remote Control session's) or "not logged in" (another tool's) is no login problem of the Claude account.
@@ -139,10 +150,13 @@ def usage_limited(returncode: int, stdout: str = "", stderr: str = "") -> Option
 
 
 def failure_detail(found: str) -> str:
-    """The alert text for an auth failure `found` (detect's result)."""
+    """The alert text for an auth failure `found` (detect's result), with the commands for the owner (D-676)."""
+    lines = "; ".join(f"{words}: `{cmd}`" for words, cmd in login_commands() if cmd)
+    tell = f" Commands for the owner (each in a terminal on the server): {lines}." if lines else ""
     return (f"The Claude CLI answered: {found!r}. The login of the host user's Claude account has expired (or is "
             f"invalid), so no `claude -p` call works until you log in again: {FIX}. AFClaude clears this by itself "
-            "with its next successful Claude call, then `python3 tasks.py automation resume` lifts the pause.")
+            "with its next successful Claude call, then `python3 tasks.py automation resume` lifts the pause."
+            f"{tell}")
 
 
 def _now() -> datetime:
@@ -157,32 +171,139 @@ def state(path: Optional[str] = None) -> dict[str, Any]:
     return dict(got) if isinstance(got, dict) else {}
 
 
-def is_expired(path: Optional[str] = None) -> bool:
-    return bool(state(path).get("expired"))
+def places(st: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The places a stored state says are expired. A state stored before places existed: the push notification ran
+    in a folder it did not name, every other call in the default one."""
+    if not st.get("expired"):
+        return {}
+    got = st.get("places")
+    if isinstance(got, dict) and got:
+        return {str(k): dict(v) for k, v in got.items() if isinstance(v, dict)}
+    where = UNKNOWN if st.get("source") == "push notification" else DEFAULT
+    return {where: {k: st.get(k) for k in ("since", "last", "source", "found")}}
 
 
-def record_expired(source: str, found: str, path: Optional[str] = None, now: Optional[datetime] = None) -> dict[str, Any]:
-    """Store "login expired" (kept `since` while it stays expired). -> the state. A state that can't be
-    stored is logged by runner_state (the failure itself is reported by the caller's fail-stop)."""
+def is_expired(path: Optional[str] = None, place: Optional[str] = None) -> bool:
+    """Any place's login, or `place`'s (an unnamed one counts for each)."""
+    st = state(path)
+    if place is None:
+        return bool(st.get("expired"))
+    got = places(st)
+    return place in got or UNKNOWN in got
+
+
+def blocks_push(place: str, path: Optional[str] = None, now: Optional[datetime] = None) -> bool:
+    """Whether a push from `place` is pointless: its login expired. AFClaude's own folder has no other caller that
+    would notice a new sign-in, so a push tries it again after OWN_PUSH_RETRY."""
+    st = state(path)
+    got = places(st)
+    rec = got.get(place) or got.get(UNKNOWN)
+    if rec is None:
+        return False
+    if place != OWN:
+        return True
+    try:
+        last = datetime.fromisoformat(str(rec.get("last")))
+        return (now or _now()) - last < OWN_PUSH_RETRY
+    except (ValueError, TypeError):
+        return False
+
+
+def _doc_state(got: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The stored state of these expired places: the latest failure's source and message, the oldest `since`."""
+    newest = max(got.values(), key=lambda r: str(r.get("last")))
+    return {"expired": True, "since": min(str(r.get("since")) for r in got.values()), "last": newest.get("last"),
+            "source": newest.get("source"), "found": newest.get("found"), "places": got}
+
+
+def record_expired(source: str, found: str, path: Optional[str] = None, now: Optional[datetime] = None,
+                   place: str = DEFAULT) -> dict[str, Any]:
+    """Store "login expired" for `place` (its `since` is kept while it stays expired). -> the state. A state that
+    can't be stored is logged by runner_state (the failure itself is reported by the caller's fail-stop)."""
     import runner_state
     now = now or _now()
     doc = runner_state.load(COMPONENT, path)
-    got = doc.get(KEY)
-    old: dict[str, Any] = got if isinstance(got, dict) else {}
-    st = {"expired": True, "since": old.get("since") if old.get("expired") else now.isoformat(),
-          "last": now.isoformat(), "source": source, "found": found[:FOUND_MAX]}
-    doc[KEY] = st
+    old = doc.get(KEY)
+    got = places(old if isinstance(old, dict) else {})
+    since = (got.get(place) or {}).get("since") or now.isoformat()
+    got.pop(UNKNOWN, None)
+    got[place] = {"since": since, "last": now.isoformat(), "source": source, "found": found[:FOUND_MAX]}
+    doc[KEY] = st = _doc_state(got)
     runner_state.save(COMPONENT, doc, path)
     return st
 
 
-def record_ok(source: str, path: Optional[str] = None, now: Optional[datetime] = None) -> bool:
-    """A Claude call authenticated: clear the state if it said expired. -> True when it was cleared."""
+def record_ok(source: str, path: Optional[str] = None, now: Optional[datetime] = None, place: str = DEFAULT) -> bool:
+    """A Claude call authenticated in `place`: that place is no longer expired. -> True when the state was cleared
+    (no other place is expired)."""
     import runner_state
-    if not is_expired(path):
+    if not is_expired(path, place):
         return False
     now = now or _now()
     doc = runner_state.load(COMPONENT, path)
-    doc[KEY] = {"expired": False, "cleared_at": now.isoformat(), "source": source}
+    old = doc.get(KEY)
+    got = places(old if isinstance(old, dict) else {})
+    got.pop(place, None)
+    got.pop(UNKNOWN, None)
+    doc[KEY] = _doc_state(got) if got else {"expired": False, "cleared_at": now.isoformat(), "source": source}
     runner_state.save(COMPONENT, doc, path)
-    return True
+    return not got
+
+
+def _install() -> tuple[Optional[str], bool]:
+    """(AFClaude's own Claude folder or None, whether the settings could be read)."""
+    try:
+        import actions
+        import store
+        import workroot
+        conn = store.connect()
+        try:
+            root = actions.get_setting(conn, "working_root")
+            mode = actions.get_setting(conn, "claude_config_mode")
+        finally:
+            conn.close()
+        return (workroot.afclaude_config_dir(root) if root and mode == workroot.MODE_SEPARATE else None), True
+    except Exception as e:  # noqa: BLE001 - said here and in the owner's text (no command), never a guessed one
+        sys.stderr.write(f"claude_auth: the Claude folders' settings can't be read ({type(e).__name__}: {e})\n")
+        return None, False
+
+
+def _host_check_says() -> bool:
+    """The latest host check found the sessions' Claude folder not logged in (hostcheck logged_in)."""
+    try:
+        import store
+        conn = store.connect()
+        try:
+            rows = store.host_check_rows(conn)
+        finally:
+            conn.close()
+        return any(r["name"] == "logged_in" and r["status"] == "fail" and "not logged in" in str(r["detail"]).lower()
+                   for r in rows)
+    except Exception as e:  # noqa: BLE001 - the state's places still stand
+        sys.stderr.write(f"claude_auth: the host checks can't be read ({type(e).__name__}: {e})\n")
+        return False
+
+
+def login_commands(path: Optional[str] = None) -> list[tuple[str, str]]:
+    """(the place in plain words, the command that signs it in) for every place whose login expired (D-676), from the
+    failed calls' places and the latest host check. An empty command: AFClaude can't tell which folder it is. A list
+    of places, so further ones (isolated containers) can be added."""
+    where = set(places(state(path)))
+    checked = _host_check_says()
+    if not where and not checked:
+        return []
+    own_dir, known = _install()
+    if checked:
+        where.add(OWN if own_dir else DEFAULT if known else UNKNOWN)
+    out: list[tuple[str, str]] = []
+    if DEFAULT in where:
+        out.append((WORDS_DEFAULT if own_dir else WORDS_SHARED, "claude auth login"))
+    if OWN in where:
+        cmd = ""
+        if own_dir:
+            import claudehome
+            cmd = claudehome.login_line(own_dir)
+        out.append((WORDS_OWN, cmd))
+    if UNKNOWN in where:
+        out.append((WORDS_UNKNOWN, ""))
+    return out

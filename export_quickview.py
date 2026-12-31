@@ -572,7 +572,7 @@ def auth_block():
     """D-320: the Claude login state for the page: `expired` while a `claude -p` call of AFClaude failed to
     authenticate and no later call has succeeded (claude_auth; the usage sampler's next successful read
     clears it by itself). The page shows it at the top, with the needs-input items, in plain words (`owner`:
-    title and text from owner_text, D-345/D-347: no command, no raw CLI message; `fix`, `found` and `source`
+    title and text from owner_text, D-345/D-347: no raw CLI message, the commands to copy per D-676; `fix`, `found` and `source`
     stay in the data for the task-manager). A state that can't be read (the DB) is `error`, never "fine" (D-235)."""
     import claude_auth
     import owner_text
@@ -584,7 +584,9 @@ def auth_block():
             "source": st.get("source"), "found": st.get("found"), "fix": claude_auth.FIX,
             "subject": claude_auth.SHORT, "error": err,
             "owner": ({"title": owner_text.LOGIN_UNKNOWN_TITLE, "text": owner_text.LOGIN_UNKNOWN} if err else
-                      {"title": owner_text.LOGIN_CARD_TITLE, "text": owner_text.LOGIN_CARD})}
+                      {"title": owner_text.LOGIN_CARD_TITLE,
+                       "text": owner_text.login_text(claude_auth.login_commands(ka.USAGE_STATE_FILE)) + "\n\n" + owner_text.LOGIN_CARD_END}
+                      if st.get("expired") else {"title": "", "text": ""})}
 
 
 def host_checks_block():
