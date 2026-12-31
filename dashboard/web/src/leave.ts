@@ -249,21 +249,29 @@ function close(places: readonly Place[], scrolled: number): void {
   }
 }
 
-const usable = "button:not(:disabled), a[href], textarea, input:not([type='file'])";
+const block = "article, [data-part]";
+// never a box to write in: its focus would open the phone's keyboard, which is the reader's tap to do (D-673)
+const usable = "button:not(:disabled), a[href], input[type='checkbox'], input[type='radio']";
 
-/** Where the focus goes from a part that is gone: the next thing after it, else the one before, else the page's
- * heading. */
+/** The focus on a block or a heading, for those who go by keys or by ear. */
+export function focusBlock(element: HTMLElement): void {
+  element.setAttribute("tabindex", "-1");
+  element.focus({ preventScroll: true });
+}
+
+/** Where the focus goes from a part that is gone: the next block or button after it, else the one before, else
+ * the page's heading. */
 function focusAfter(places: readonly Place[]): void {
   const inOrder = [...places.filter((place) => place[2]), ...places.filter((place) => !place[2]).reverse()];
   for (const [element] of inOrder) {
     if (!element.isConnected) continue;
+    const whole = element.matches(block) ? element : element.querySelector<HTMLElement>(block);
+    if (whole !== null) return focusBlock(whole);
     const found = element.matches(usable) ? element : element.querySelector<HTMLElement>(usable);
     if (found !== null) return found.focus({ preventScroll: true });
   }
   const heading = document.querySelector<HTMLElement>("main h1, h1");
-  if (heading === null) return;
-  heading.setAttribute("tabindex", "-1");
-  heading.focus({ preventScroll: true });
+  if (heading !== null) focusBlock(heading);
 }
 
 function announce(label: string): void {

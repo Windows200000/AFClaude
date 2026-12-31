@@ -101,11 +101,14 @@ export function fixedColor(role: RoleColor, chosen: string | undefined): FixedCo
 export function roleVariables(id: RoleId, chosen: string, mode: Mode): Readonly<Record<string, string>> {
   const vars = projectVars(chosen);
   const ink = vars[`--p-ink-${mode}`]!;
+  // the colour as paint (Home's tiles) is its bright tone in both looks
+  const paint = vars["--p-dark"]!;
   switch (id) {
-    case "done": return { "--status-ok": ink };
-    case "finishing": return { "--status-info": ink };
-    case "warnings": return { "--status-warn": ink };
-    case "errors": return { "--status-error": ink, "--blocked": underWhite(vars[`--p-fill-${mode}`]!) };
+    case "done": return { "--status-ok": ink, "--status-ok-paint": paint };
+    case "finishing": return { "--status-info": ink, "--status-info-paint": paint };
+    case "warnings": return { "--status-warn": ink, "--status-warn-paint": paint };
+    case "errors": return { "--status-error": ink, "--status-error-paint": paint,
+      "--blocked": underWhite(vars[`--p-fill-${mode}`]!) };
     case "waiting": return { "--waiting": ink, "--waiting-soft": `color-mix(in srgb, ${ink} 20%, transparent)` };
     case "app": return { "--accent": vars[`--p-fill-${mode}`]!, "--accent-text": ink,
       "--accent-soft": `color-mix(in srgb, ${vars[`--p-${mode}`]!} 16%, transparent)`,
