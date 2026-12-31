@@ -2250,3 +2250,158 @@ tests = [
 ]
 commit = "3d9055d"
 decisions = ["D-235"]
+
+[[fix]]
+id = "RF-140"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Commands of a driver started from a Claude session carried its variables, so its own writes counted as use and the rollback was refused."
+protects = "The driver and what it starts run without the session's variables."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "SESSION_ENV"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_the_tmux_start_hands_neither_the_server_nor_the_driver_the_session",
+]
+commit = "cc708ec"
+decisions = ["D-383"]
+
+[[fix]]
+id = "RF-141"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "What a paused runner writes on its own counted as use of the new install."
+protects = "A runner's own upkeep is not use; the same write by a session is."
+places = [
+  {file = "tools/cutover_5e.py", line = "\"inbox.triage_hold\", \"refusal.followed\"})"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_what_a_runner_writes_on_its_own_is_not_use_and_the_same_by_a_session_is",
+]
+commit = "c8251cd"
+decisions = []
+
+[[fix]]
+id = "RF-142"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Rollback and clean failed with a KeyError once the runner had imported a doc of a new checkout."
+protects = "The doc check reads the clones' commits from the run's state file."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.cloned_projects"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.changed_doc_folders"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_rollback_and_clean_after_the_runner_imported_the_docs_of_an_unchanged_clone",
+]
+commit = "394e757"
+decisions = []
+
+[[fix]]
+id = "RF-143"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A rehearsal's move file could be restored like a real one."
+protects = "It is marked, and only a restore told to accept a rehearsal takes it."
+places = [
+  {file = "backup.py", line = "if m.get(\"rehearsal\") and not accept_rehearsal:"},
+]
+tests = [
+  "test_move_claude.py::RehearsalFile.test_a_restore_refuses_the_rehearsals_file_without_the_flag",
+]
+commit = "1278b37"
+decisions = []
+
+[[fix]]
+id = "RF-144"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Clean deleted work in the new folders: a changed checkout, or files nothing of the move had made."
+protects = "Clean names them and deletes nothing."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.checkout_edits"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.only_restored"},
+]
+tests = [
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_keeps_a_checkout_that_holds_work",
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_names_what_nothing_of_the_move_made_at_the_top_of_the_new_root",
+]
+commit = "c8e9ebd"
+decisions = []
+
+[[fix]]
+id = "RF-145"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Work arriving while the rollback asked its question was lost: the old copy was unfenced anyway."
+protects = "Use is checked again before the fence ends."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.refuse_if_used_meanwhile"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_use_that_arrives_while_the_rollback_asks_keeps_the_old_copy_closed",
+]
+commit = "186ec44"
+decisions = []
+
+[[fix]]
+id = "RF-146"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A cut-over's first start tried to drain a runner container that did not exist yet."
+protects = "No drain without a container; docker not answering is never read as none."
+places = [
+  {file = "tools/deploy.py", symbol = "container_exists"},
+]
+tests = [
+  "test_deploy.py::DrainViaContainerTest.test_a_cutovers_first_start_has_no_container_to_drain",
+  "test_deploy.py::DrainViaContainerTest.test_docker_not_answering_is_never_read_as_no_container",
+]
+commit = "30f3d2c"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-147"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "The validation did not notice a merged .claude.json that had lost what the restore wrote."
+protects = "Validation item 3 asks for the written keys."
+places = [
+  {file = "validate_restore.py", symbol = "_merged_problem"},
+]
+tests = [
+  "test_validate_restore.py::PartA.test_a_state_file_that_lost_what_the_restore_wrote_fails_item_3",
+]
+commit = "6bee556"
+decisions = []
+
+[[fix]]
+id = "RF-148"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A link pointed elsewhere after the owner's confirmation passed the check of the confirmed selection."
+protects = "Carried links and their targets are part of the selection's digest and superset rule."
+places = [
+  {file = "export.py", line = "\"owner_memory\": self.owner_memory, \"links\": self.linked()}"},
+]
+tests = [
+  "test_move_claude.py::SupersetRule.test_a_link_that_changed_after_the_confirmation_stops_before_the_fence",
+]
+commit = "6bd1f0f"
+decisions = ["D-420"]
+
+[[fix]]
+id = "RF-149"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "After a rollback removed the new services the state file still said started and validated, so a continue-run skipped them."
+protects = "The rollback marks the new side down before it removes it."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.mark_new_side_down"},
+  {file = "tools/cutover_5e.py", symbol = "NEW_SIDE_PHASES"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_services_removed_by_a_rollback_that_then_failed_are_started_by_continue_run",
+]
+commit = "c8e9ebd"
+decisions = []
