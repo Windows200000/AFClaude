@@ -313,6 +313,11 @@ class Events(Watch):
             self.event("no_victim", limit="floor", allowed_mb=3072, measured_mb=100)
         self.assertEqual((self.look()[1], self.alerts, self.paused()), ({}, [mw.NO_VICTIM], ""))
 
+    def test_a_command_that_may_be_the_owners_only_alerts(self) -> None:
+        for _ in range(3):
+            self.event("outside", size_mb=7000, pids=[5, 6])
+        self.assertEqual((self.look()[1], self.alerts, self.paused()), ({}, [mw.OUTSIDE], ""))
+
     def test_broken_lines_pause_once_and_hide_nothing(self) -> None:
         self.write(mw.EVENTS_FILE, "{\n[1]\n" + json.dumps({"kind": "ended", "at": stamp(NOW)}) + "\n", "a")
         self.event()
@@ -356,7 +361,7 @@ class Events(Watch):
             mw.job()
 
     def test_every_subject_has_the_owners_words(self) -> None:
-        for subject in (mw.NOT_RUNNING, mw.KEEPS_STOPPING, mw.NOT_ENDED, mw.GUARD_ERROR, mw.BAD_LIMITS, mw.LOOK_FAILED, mw.KEEPS_HITTING, mw.NO_VICTIM):
+        for subject in (mw.NOT_RUNNING, mw.KEEPS_STOPPING, mw.NOT_ENDED, mw.GUARD_ERROR, mw.BAD_LIMITS, mw.LOOK_FAILED, mw.KEEPS_HITTING, mw.NO_VICTIM, mw.OUTSIDE):
             text = owner_text.matched(subject)
             self.assertTrue(text, subject)
             self.assertEqual(actions.notice_unreadable("", text), [])

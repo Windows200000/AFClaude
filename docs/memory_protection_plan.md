@@ -1,6 +1,6 @@
 # Memory protection across AFClaude (plan, D-659)
 
-Status: stages 1 to 4 are built; stages 3 and 4 wait for the deploy and the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
+Status: stages 1 to 5 are built; 3 to 5 wait for the deploy and the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
 D-482, D-656, D-659.
 
 ## The goal, and the test for it (D-667)
@@ -200,7 +200,7 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 | 2 | Memory guard, reusing memcap's process code | `memory_guard.py`, `tools/memcap.py`, `mypy.ini` | fake `/proc`, signal helper patched; victim choice; never outside the marker; one 300 MB real run in a private PID namespace | Opus | no (nothing starts it yet) |
 | 3 (built, below) | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
 | 4 (built, parts a and b below) | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
-| 5 | The six cases measured against stages 1 to 4; only for a gap that matters: the cgroup through the host kit's install | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
+| 5 (built, below; no cgroup) | The six cases measured against stages 1 to 4; only for a gap that matters: the cgroup through the host kit's install | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
 
 Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
 from the containers; stages 2 to 4 cover the case that happened; stage 5 makes it hold even without the guard.
@@ -216,7 +216,7 @@ build 359 / 348. The limit follows `session_mb` of `memory_guard_limits.json` (D
 start afterwards. An install with little memory can raise `session_mb` for big builds (8 GB: the formula gives 1.5 GB,
 below the type check of the rebuilt dashboard). `RLIMIT_DATA` counts per process. `claude` itself run from a tool command sizes its reservations to the
 limit (6.5 GB unlimited, still runs under 512 MB for its help subcommands; a headless model call under it: not tried).
-Not covered: hooks, MCP servers, shared memory and tmpfs, what a daemon starts, and a tool that needs more than the limit
+Not covered by this limit (the guard does, stage 5): hooks, MCP servers, shared memory and tmpfs, what a daemon starts; not at all: a tool that needs more than the limit
 on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
 starts the guard.
 
@@ -303,7 +303,7 @@ kit nothing pauses, and the host check says "the memory protection waits for the
 | A bridge that does not answer when the guard has to be brought back | alert and pause, if the last host check saw kit 16; else a line in the log |
 | `ended` | one notice for the owner, no pause. The same program in the same project: one in 24 hours, the next one says how often it happened meanwhile; more than 5 different ones in 24 hours: one last notice that says so |
 | The same session at a limit 3 times within an hour; `no_victim` | alert, no pause; the same one again after 6 hours |
-| `outside` (a command in a tmux server of its own above the session cap) | nothing yet: stage 5 |
+| `outside` (a command in a tmux server a session started, above the session cap, that may be the owner's) | alert, no pause; again after 6 hours |
 
 **Notice.** "AFClaude ended a command that used too much memory": 'AFClaude ended the program "python3" in the project X: it had grown to
 6.2 GB. The commands of one Claude session may use 6 GB together, so that the server keeps answering. The work goes on.' Never the
@@ -315,7 +315,7 @@ not at all, so a file written by hand is replaced within a minute): `memory_sess
 The guard takes a change over at once, the limit of one command holds for sessions that start afterwards.
 
 **Kills in containers.** The runner reads its own container's `oom_kill` count (cgroup v1 and v2): one notice in 24 hours. It can't see the
-mcp, web and quickview containers or a session's own containers (`docker inspect` needs the docker socket, which AFClaude's containers
+mcp, web and quickview containers or a session's own containers that the kernel ended (`docker inspect` needs the docker socket, which AFClaude's containers
 don't get), nor its own death (the next start reports the unclean exit, D-257). With another install's data folder first in host.json it
 sees neither events nor heartbeat, only whether the guard runs.
 
@@ -323,6 +323,81 @@ sees neither events nor heartbeat, only whether the guard runs.
 waiting that a Bash `sleep` did. So it can start no process, and goes out without a guard as well, with the reason on stderr. Tried
 with Claude Code 2.1.358 and a scripted local API, headless: only the push tool is offered, the hook holds the call back. Not tried: a real
 phone. **To look at after the install:** the first phone message arrives.
+
+## Stage 5: the six cases against what is built (built, not installed)
+
+Read of the evidence: **run** = a real process, small, in a PID namespace of its own (`test_memory_cases.py`, `RealRun` in
+`test_memory_guard.py`; session cap 200 MB, one process 100 MB); **fake** = the real code against a made-up `/proc`, program or
+daemon (`test_memory_guard.py: Proofs`, `test_tool_shim.py`); **reasoned** = not tried. One process can touch 7 to 8.5 GB a
+second here, four together about 30 (measured with 100 MB each).
+
+| Case | Held by | How fast | Evidence |
+| --- | --- | --- | --- |
+| 1 one process, its own memory | kernel: hard `RLIMIT_DATA` (24 GB host: 4.4 GB) | at once, also with no guard | run |
+| 1 one process, shared pages (`mmap` shared, not "data") | guard | next look: 0.1 s when memory falls fast, else 0.5 s | run |
+| 2 many processes | guard: session cap, total cap, floor; each one has the hard limit | the same | run |
+| 2 fork bomb | guard: more than 500 processes, the whole command | 0.5 s | run (cap 40) |
+| 3 `setsid`, `nohup`, double fork | guard: marks in the environment | as 2 | run |
+| 3 the same with `env -i`, at once | guard: the hard limits as a mark | as 2 | run |
+| 3 a tmux server of its own, also under `env -i` | guard: the server is a session's and nobody ever attached | as 2 | run |
+| 3 the same once somebody attached, or from an ssh login | hard limit per process; the guard only reports it, the runner alerts | - | fake |
+| 3 plain `tmux new` | `TMUX_TMPDIR`: a server of the sessions' own, so the row above | as 2 | run (the server), fake (the variable) |
+| 3 `systemd-run --user` | kit's `systemd-run` adds the hard limits; guard knows them | as 2 | fake |
+| 3 `at` | guard: `at` keeps the marks; no hard limit | as 2 | fake |
+| 3 `at` with `env -i`, cron, a systemd unit file | **not held**: no trace of the session. At the floor other commands end, then an alert | - | reasoned |
+| 4 `docker run`, `create`, `compose`, also in scripts | kernel: the container's memory limit (kit's `docker`), and the guard for the sum | at once; the sum as 2 | fake |
+| 4 image build, steps (BuildKit) | guard: ends the build command, its steps end with it | as 2 | fake; that they end with it: reasoned |
+| 4 image build, the old builder | the limit in its request | at once | fake |
+| 4 docker by its full path, `env -i docker`, a library on docker's socket | **not held**: the container has no limit and no note. At the floor as cron | - | reasoned |
+| 5 a file in `/dev/shm`, a memfd, still open for writing | guard: counts to its writer | as 2 | run (memfd) |
+| 5 written and closed | at the floor the guard ends the command that has just written it | two looks | fake |
+| 5 files left lying there | the size of the mounts: `/dev/shm` half, `/run/user/UID` a tenth of the memory | - | reasoned |
+| 6 guard ended | keeper: starts it again after 1 s | 1 s | run |
+| 6 guard stopped or hanging | keeper: ended after 15 to 20 s, then started again | about 20 s | run (shorter times) |
+| 6 keeper gone too | runner's `memory_watch`; no new session starts without a guard | 60 to 120 s | run, fake |
+| 6 guard starved | it needs no new memory for a look (4 ms here) and is not the kernel's victim | - | run |
+
+While no guard runs, case 1 and every container keep their limits. The sum of many processes, shared memory and the number of
+processes are held by nothing for that time.
+
+**The proofs** (never the owner's: every one has its counter-test).
+
+- *Hard limits.* `afclaude hook session-limit` hands over a number of KB that is 659 modulo 1024, with core dumps at 0. A process
+  can't raise either, passes both on, and loses them neither by `env -i` nor by leaving the tree. A command that lowers its own
+  data limit loses the mark (and has the lower limit). They prove nothing below a tmux server, an sshd or another claude.
+- *tmux.* The server's own environment (or its limits) says that a tool command started it; tmux itself says that nobody ever
+  attached to that tmux session; the pane does not come from an ssh login. tmux is asked again right before the end.
+- *Containers.* The kit's `docker` writes the id docker gave into `<share>/afclaude/containers/`, before the container can run. A label
+  would not do: `docker commit` hands it on to images. Only while the session that made it runs; afterwards the container may be a
+  service the owner wants, and keeps just its limit.
+- *Builds.* Every program on the host that is building with docker belongs to a session. With one other, nothing is counted.
+
+**Docker, how.** The kit's `docker` and `systemd-run` are `docker/host-kit/tool_shim.py`; `session_limit.sh` puts the kit in front of PATH. The
+real docker talks to a private socket of that one call, and only the request "create a container" is changed: memory at most the
+limit of a tool command, no swap on top, 2048 processes, `oom_score_adj` 500. So the options of `run` and compose files need no
+reading, and compose sees no difference (its own hash of a service stays, so nothing is made anew). What asks for more
+gets the limit and a warning from docker. What can't be judged is refused with a reason: an unknown option before the docker
+command, a daemon on a local TCP port, a swarm service, a request that is not understood. Tried with the real docker client and
+daemon for reading commands only (0.08 s). `tools/deploy.py` takes the real docker, and AFClaude's own containers are
+left alone by name if they bring a limit. AFClaude's containers still have no docker socket: the guard, on the host, uses it to end
+a noted container and for nothing else. Lost: `docker buildx use` of a builder saved for one address does not hold for a call
+from a session (`--builder NAME` does).
+
+**tmux for sessions.** A tool command's plain `tmux` no longer reaches the default server, where the owner's and AFClaude's sessions
+are: `tmux -S /tmp/tmux-$(id -u)/default ls` does. The owner reaches a session's with
+`TMUX_TMPDIR=~/.local/share/afclaude/tmux tmux attach`.
+
+**Is a gap left that needs the kernel's cgroup?** No. What it would add over the above: the sum of all commands and shared memory
+hold at once and without the guard. For that to matter, the guard has to hang and four or more processes near their 4.4 GB have to
+run in the same 20 s; the machine's swap is still in between. It would not hold what is open above: cron, `at`, systemd units and
+containers run outside a session's cgroup too. What it takes: root once per host, since on cgroup v1 the memory folder belongs to root (the kit's
+install runs as the user), for the unit under "First version" of layer B, and `ka_resume.sh` putting each session into it. On a host
+with cgroup v2 systemd usually hands the memory controller to the user, and it would work without root (not tried).
+Recommendation: don't build it; look again if the runner ever reports "the memory guard is not running" or "keeps stopping".
+
+**After the install, to look at as well** (never tried with the real thing): `docker run --rm alpine cat /sys/fs/cgroup/memory/memory.limit_in_bytes` in
+a session's Bash gives the limit; a `docker compose up` and a `docker build` work; `systemd-run --user --wait grep 'data size' /proc/self/limits`
+shows it; `docker` and `afclaude tasks` in a session answer as before.
 
 ## Open questions for the owner
 

@@ -25,7 +25,8 @@ a session AFClaude started):
 
     afclaude hook session-limit    SessionStart: the session's CLAUDE_ENV_FILE sources session_limit.sh (beside this
                                    file) before every Bash command, with the limit: 3/4 of the guard's cap of one session
-                                   (memory_guard_limits.json in host.json's data folder, else its formula). A failure
+                                   (memory_guard_limits.json in host.json's data folder, else its formula), as a number
+                                   only AFClaude sets (SIGNED), and the folder of the sessions' own tmux servers. A failure
                                    reaches the owner (exit 2), and with a limits file that can't be used no command runs
     afclaude hook memory-report    PostToolUse(Failure): one line about what the memory guard ended in this session
                                    since the last call of this agent (memory_guard_events.jsonl in host.json's data)
@@ -65,6 +66,8 @@ SEEN_AGE = 2 * 86400
 NAMED = 3                                             # events named in the line, the rest counted
 LIMITS_FILE = "memory_guard_limits.json"              # memory_guard.py's settings, in the data folder
 LEAST = {"session_mb": 64, "total_mb": 64, "floor_mb": 64, "procs": 20}     # memory_guard.py: read_limits
+SIGNED = 659                                          # limit in KB modulo 1024: memory_guard.py knows a session's process by it
+TMUX_DIR = "tmux"                                     # beside host.json: TMUX_TMPDIR of the sessions' commands
 LINE_START = "_AFCLAUDE_LIMIT_KB="                    # how our line of CLAUDE_ENV_FILE begins
 
 
@@ -190,12 +193,27 @@ def memory_kb(path: str = "/proc/meminfo") -> int:
     raise ValueError("%s has no MemTotal" % path)
 
 
-def env_line(script: str, kb: int) -> str:
+def signed(kb: int) -> int:
+    """The next smaller number of KB that carries the mark."""
+    return kb - (kb - SIGNED) % 1024
+
+
+def tmux_folder(kit_dir: str) -> str:
+    """The folder of the sessions' tmux servers, made if it isn't there."""
+    path = os.path.join(os.path.dirname(os.path.dirname(kit_dir)), TMUX_DIR)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    return path
+
+
+def env_line(script: str, kb: int, tmux: str = "") -> str:
     """The line of CLAUDE_ENV_FILE: source the limit script with the limit, and without it run nothing (D-235). No
     comment in it: Claude Code may put the command on the same line."""
     q = shlex.quote(script)
-    return ("%s%d; if [ -r %s ]; then . %s; else echo 'AFClaude: command not run: its memory limit script is missing "
-            "(D-235); run the host kit install again' >&2; exit 1; fi" % (LINE_START, kb, q, q))
+    return ("%s%d; _AFCLAUDE_TMUX=%s; if [ -r %s ]; then . %s; else echo 'AFClaude: command not run: its memory limit script is missing "
+            "(D-235); run the host kit install again' >&2; exit 1; fi" % (LINE_START, kb, shlex.quote(tmux), q, q))
 
 
 def refusing_line(why: str) -> str:
@@ -230,11 +248,12 @@ def session_limit(env: Mapping[str, str], kit_dir: str) -> int:
         try:
             if not os.path.isfile(script):
                 raise OSError("%s is missing" % script)
-            kb = limit_kb(os.path.join(data_folder(kit_dir), LIMITS_FILE), memory_kb())
+            kb = signed(limit_kb(os.path.join(data_folder(kit_dir), LIMITS_FILE), memory_kb()))
+            tmux = tmux_folder(kit_dir)
         except (OSError, ValueError, KeyError, TypeError) as e:
             write_env(target, refusing_line(str(e)))
             raise
-        write_env(target, env_line(script, kb))
+        write_env(target, env_line(script, kb, tmux))
     except (OSError, ValueError, KeyError, TypeError) as e:
         print("AFClaude: no memory limit for this session's commands: %s" % e, file=sys.stderr)
         return EXIT_REFUSED
@@ -383,7 +402,10 @@ def local_hook(name: str) -> int:
 def main(argv: List[str]) -> int:
     if len(argv) == 2 and argv[0] == "hook" and argv[1] in ("session-limit", "memory-report"):
         return local_hook(argv[1])
-    docker = shutil.which("docker")
+    # not the kit's own `docker` (tool_shim.py, first on a tool command's PATH): this call creates no container
+    here = os.path.dirname(os.path.realpath(__file__))
+    docker = shutil.which("docker", path=os.pathsep.join(
+        d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if d and os.path.realpath(d) != here))
     try:
         if docker is None:
             raise Refused("afclaude: docker is not on PATH")
