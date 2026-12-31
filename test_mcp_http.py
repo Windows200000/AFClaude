@@ -153,6 +153,12 @@ class Http(Base):
 
     # ------------------------------------------------------------ refused
 
+    def test_a_machine_token_works_on_while_people_sign_in_through_the_provider_only(self):
+        store.put_setting(self.conn, "auth_sign_in_ways", "sso", "cli")     # about people's sign-ins (D-622)
+        self.conn.commit()
+        task = self.call("afclaude_add_task", {"title": "under the lock", "project": "P"})
+        self.assertEqual(self.task_row(task)["actor"], f"machine:{self.user_id}")
+
     def test_no_token_is_refused_with_the_bearer_challenge(self):
         r = self.status(token=None)
         self.assertEqual(r.status_code, 401)

@@ -15,6 +15,9 @@ export interface SignInSettings {
   readonly enabled: boolean;
   readonly issuer: string;
   readonly clientId: string;
+  /** Separated by spaces. */
+  readonly scopes: string;
+  readonly groupsClaim: string;
   readonly groups: readonly GroupRow[];
 }
 
@@ -39,7 +42,7 @@ export function groupRow(entry: GroupEntry): GroupRow {
 export function groupEntry(row: GroupRow): GroupEntry {
   const grant = row.role === "owner" ? "owner"
     : row.project === "" ? `all:${row.role}` : `project:${row.project}:${row.role}`;
-  return { group: row.group.trim(), grant };
+  return { group: row.group, grant };
 }
 
 export interface Change {
@@ -48,12 +51,22 @@ export interface Change {
   readonly issuer?: string;
   readonly client_id?: string;
   readonly client_secret?: string;
+  readonly scopes?: string;
+  readonly groups_claim?: string;
   readonly group_map?: readonly GroupEntry[];
 }
 
-/** The fields that differ, as the save takes them. A row without a group's name is left out. */
+/** A row without a group's name: nothing is saved until it has one or is removed. */
+export function unnamed(draft: Draft): boolean {
+  return draft.groups.some((row) => row.group.trim() === "");
+}
+
+/** The fields that differ, as the save takes them. A typed group name loses outer spaces; a kept one stays as it
+ * is, since it has to match what the provider sends. */
 export function changes(saved: SignInSettings, draft: Draft): Change {
-  const entries = (rows: readonly GroupRow[]) => rows.map(groupEntry).filter((entry) => entry.group !== "");
+  const kept = new Set(saved.groups.map((row) => row.group));
+  const entries = (rows: readonly GroupRow[]) => rows.map((row) =>
+    groupEntry(kept.has(row.group) ? row : { ...row, group: row.group.trim() }));
   const map = entries(draft.groups);
   return {
     ...(draft.ways === saved.ways ? {} : { sign_in_ways: draft.ways }),
@@ -61,6 +74,8 @@ export function changes(saved: SignInSettings, draft: Draft): Change {
     ...(draft.issuer.trim() === saved.issuer ? {} : { issuer: draft.issuer.trim() }),
     ...(draft.clientId.trim() === saved.clientId ? {} : { client_id: draft.clientId.trim() }),
     ...(draft.secret === "" ? {} : { client_secret: draft.secret }),
+    ...(draft.scopes.trim() === saved.scopes ? {} : { scopes: draft.scopes.trim() }),
+    ...(draft.groupsClaim.trim() === saved.groupsClaim ? {} : { groups_claim: draft.groupsClaim.trim() }),
     ...(JSON.stringify(map) === JSON.stringify(entries(saved.groups)) ? {} : { group_map: map }),
   };
 }
@@ -69,9 +84,21 @@ export function changes(saved: SignInSettings, draft: Draft): Change {
 export function ssoHeld(saved: SignInSettings, draft: Draft, blocked: string | null): string | null {
   if (saved.ways === "sso") return null;
   const change = changes(saved, draft);
-  if (change.enabled !== undefined || change.issuer !== undefined || change.client_id !== undefined
-    || change.client_secret !== undefined) {
-    return "Save the provider first, then sign out and sign in through it.";
+  if (decides(change) || change.group_map !== undefined) {
+    return "Save the provider and the group roles first, then sign out and sign in through it.";
   }
   return blocked;
+}
+
+/** Whether this changes what decides a sign-in at the provider. */
+const decides = (change: Change): boolean => change.enabled !== undefined || change.issuer !== undefined
+  || change.client_id !== undefined || change.client_secret !== undefined || change.scopes !== undefined
+  || change.groups_claim !== undefined;
+
+/** Whether saving this switches "Single sign-on only" off again (the server does, in the same save): it would be
+ * untried. */
+export function reopens(saved: SignInSettings, draft: Draft): boolean {
+  if (saved.ways !== "sso" || draft.ways !== "sso") return false;
+  const change = changes(saved, draft);
+  return decides(change) || (saved.groups.length === 0 && (change.group_map?.length ?? 0) > 0);
 }

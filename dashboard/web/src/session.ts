@@ -79,7 +79,10 @@ const PROVIDER_ERRORS: Readonly<Record<string, string>> = {
   oidc_setup: "AFClaude isn't set up yet: open the setup link first",
   oidc_disabled: "signing in with a sign-in service is switched off",
   oidc_rate_limited: "too many tries: try again later",
-  // the step-up's own (`/auth/done`)
+  // linking one's own account (`/account`)
+  oidc_in_use: "the account you signed in with there already has an account here: nothing was linked",
+  oidc_linked: "your account is linked already",
+  // the step-up's own (`/auth/done`); a link says the first too
   oidc_not_fresh: "the sign-in service didn't ask you to sign in again, so it doesn't confirm it's you: "
     + "try again, or use another way",
   oidc_other_account: "you signed in there with a different account than the one linked here: "

@@ -31,6 +31,31 @@
     "title": "AccountDevice",
     "type": "object"
    },
+   "AccountProvider": {
+    "additionalProperties": false,
+    "description": "The sign-in provider on one's own account.",
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "linked": {
+      "title": "Linked",
+      "type": "boolean"
+     },
+     "only": {
+      "title": "Only",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "label",
+     "linked",
+     "only"
+    ],
+    "title": "AccountProvider",
+    "type": "object"
+   },
    "AccountResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/account: the signed-in person's own sign-in.",
@@ -65,6 +90,16 @@
       "title": "Name",
       "type": "string"
      },
+     "provider": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AccountProvider"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "sessions": {
       "items": {
        "$ref": "#/components/schemas/AccountSession"
@@ -79,7 +114,8 @@
      "app_added_at",
      "codes_left",
      "sessions",
-     "devices"
+     "devices",
+     "provider"
     ],
     "title": "AccountResponse",
     "type": "object"
@@ -2783,6 +2819,66 @@
      }
     },
     "summary": "Change your password; ends your other sessions and remembered devices. 403 step_up_required, 422 wrong current password or password rule (details.field), 429, 503.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/provider/link": {
+   "post": {
+    "operationId": "account_provider_link",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcBeginResponse"
+        }
+       }
+      },
+      "description": "Link your account to your sign-in at the provider: open the returned URL, the answer returns to /account (?error= when refused). 403 step_up_required, 409 off, linked already or only single sign-on, 429, 503."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Link your account to your sign-in at the provider: open the returned URL, the answer returns to /account (?error= when refused). 403 step_up_required, 409 off, linked already or only single sign-on, 429, 503.",
+    "x-access": "session",
+    "x-role": "signed_in"
+   }
+  },
+  "/api/v1/account/provider/unlink": {
+   "post": {
+    "operationId": "account_provider_unlink",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AccountResponse"
+        }
+       }
+      },
+      "description": "Remove the provider from your account. 403 step_up_required, 404 not linked, 409 last_way_in."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Remove the provider from your account. 403 step_up_required, 404 not linked, 409 last_way_in.",
     "x-access": "session",
     "x-role": "signed_in"
    }

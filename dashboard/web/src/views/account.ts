@@ -1,6 +1,6 @@
 // The account page (design F11, 16_pages.md "Account"): your own sign-in. One tile per thing that keeps it
 // safe, green when it is good and amber with its reason when not; a tile opens its form in place, one at a
-// time. Linking an outside sign-in comes later in phase 6b. A function of its props (the open tile is the
+// time. The sign-in provider's tile links it to this account or takes it off (D-622). A function of its props (the open tile is the
 // view's); accountPage.ts holds the state and talks to the server.
 import { kw, say, type Text } from "../glossary.ts";
 import { Fragment, h, type ComponentChildren } from "preact";
@@ -57,6 +57,8 @@ export interface AccountData {
   readonly problem?: Failure | Refused;
   /** Something is being sent. */
   readonly busy?: boolean;
+  /** The sign-in provider; left out while signing in through one is off. */
+  readonly provider?: { readonly label: string; readonly linked: boolean; readonly only: boolean };
 }
 
 export interface AccountActions {
@@ -82,6 +84,9 @@ export interface AccountActions {
   readonly forgetDevice: (id: number) => void;
   readonly forgetAllDevices: () => void;
   readonly timeZone: (zone: string) => void;
+  /** Leaves for the provider, to sign in there and add that sign-in to this account. */
+  readonly linkProvider: () => void;
+  readonly unlinkProvider: () => void;
 }
 
 const ROLE_NAMES: Readonly<Record<Role, string>> = { owner: "Owner", manager: "Manager", editor: "Editor",
@@ -178,7 +183,7 @@ export function AccountLoading(props: { readonly problem: Failure | Refused | nu
   ]);
 }
 
-export type AccountTile = "password" | "app" | "codes" | "passkeys" | "devices";
+export type AccountTile = "password" | "app" | "codes" | "passkeys" | "devices" | "provider";
 
 /** As few codes as this and the tile says so. */
 export const FEW_CODES = 3;
@@ -217,6 +222,9 @@ export function accountTiles(data: AccountData, clock: Clock): readonly TileStat
       tip: say`So you never type a password: a ${kw("passkey", "passkey")} on your phone, computer or security key.` },
     { id: "devices", name: "Devices", tone: "ok", line: `${data.sessions.length} signed in`,
       tip: "So you can spot a stranger: where you are signed in, and which devices skip the code." },
+    ...(data.provider === undefined ? [] : [{ id: "provider" as const, name: "Sign-in provider",
+      ...(data.provider.linked ? { tone: "ok" as const, line: "Linked" } : { line: "Not linked" }),
+      tip: "So your provider's sign-in opens this account, instead of making a second one." }]),
   ];
   // the second step: right after the password, or first and the whole row when it is missing
   tiles.splice(bare ? 0 : data.hasPassword ? 1 : 0, 0, app);
@@ -290,6 +298,22 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
         { className: "empty" }, UNSUPPORTED),
       data.canPasskey ? h(KindNote, {}) : null,
     ]);
+    if (id === "provider") {
+      const provider = data.provider;
+      if (provider === undefined) return null;
+      return h("div", null, [
+        note("p", "Which provider this is about, and whether this account signs in through it.", { className: "empty" },
+          provider.linked ? `You can sign in here through ${provider.label}.`
+            : `${provider.label} doesn't sign you in to this account yet.`),
+        provider.only ? note("p", "While only the provider signs people in, nothing here can change it.",
+          { className: "empty" }, "Only single sign-on signs in at the moment.")
+          : h("div", { className: "account-row" }, provider.linked
+            ? h(Button, { text: "Unlink", busy, onClick: actions.unlinkProvider,
+              tip: "Your provider stops signing you in here, and the roles its groups gave end. Refused if it is your only way in." })
+            : h(Button, { text: "Link my sign-in provider", quiet: false, busy, onClick: actions.linkProvider,
+              tip: "You confirm it is you, then sign in at the provider once. After that, either way opens this account." })),
+      ]);
+    }
     return h(Fragment, null, [
       note("h2", "So you can spot a stranger: the browsers signed in as you. Sign out any you don't know.", {}, "Signed in"),
       h(Devices, {

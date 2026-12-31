@@ -32,6 +32,15 @@ export interface AccountDevice {
 }
 
 /**
+ * The sign-in provider on one's own account.
+ */
+export interface AccountProvider {
+  readonly label: string;
+  readonly linked: boolean;
+  readonly only: boolean;
+}
+
+/**
  * GET /api/v1/account: the signed-in person's own sign-in.
  */
 export interface AccountResponse {
@@ -41,6 +50,7 @@ export interface AccountResponse {
   readonly codes_left: number;
   readonly sessions: readonly AccountSession[];
   readonly devices: readonly AccountDevice[];
+  readonly provider: AccountProvider | null;
 }
 
 /**
@@ -662,6 +672,8 @@ export const ENDPOINTS = {
   auth_logout: { method: "POST", path: "/api/v1/auth/logout", access: "session", role: "signed_in", idempotent: false },
   account_time_zone: { method: "POST", path: "/api/v1/account/time-zone", access: "session", role: "signed_in", idempotent: false },
   account_overview: { method: "GET", path: "/api/v1/account", access: "session", role: "signed_in", idempotent: false },
+  account_provider_link: { method: "POST", path: "/api/v1/account/provider/link", access: "session", role: "signed_in", idempotent: false },
+  account_provider_unlink: { method: "POST", path: "/api/v1/account/provider/unlink", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_factor: { method: "POST", path: "/api/v1/auth/stepup/factor", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_passkey_begin: { method: "POST", path: "/api/v1/auth/stepup/passkey/begin", access: "session", role: "signed_in", idempotent: false },
   auth_stepup_passkey_finish: { method: "POST", path: "/api/v1/auth/stepup/passkey/finish", access: "session", role: "signed_in", idempotent: false },
@@ -712,6 +724,8 @@ export interface EndpointTypes {
   readonly auth_logout: { readonly params: null; readonly request: null; readonly response: LogoutResponse };
   readonly account_time_zone: { readonly params: null; readonly request: TimeZoneRequest; readonly response: TimeZoneResponse };
   readonly account_overview: { readonly params: null; readonly request: null; readonly response: AccountResponse };
+  readonly account_provider_link: { readonly params: null; readonly request: null; readonly response: OidcBeginResponse };
+  readonly account_provider_unlink: { readonly params: null; readonly request: null; readonly response: AccountResponse };
   readonly auth_stepup_factor: { readonly params: null; readonly request: StepUpRequest; readonly response: RotatedResponse };
   readonly auth_stepup_passkey_begin: { readonly params: null; readonly request: null; readonly response: RequestOptions };
   readonly auth_stepup_passkey_finish: { readonly params: null; readonly request: PasskeyStepUpRequest; readonly response: RotatedResponse };

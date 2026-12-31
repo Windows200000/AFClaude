@@ -625,8 +625,8 @@ def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request]
 async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
     return await oidc_login.callback(
         ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request,
-        lambda session, change, sid: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change,
-                                                   oidc_sid=sid))
+        lambda session, change, sid, fresh: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change,
+                                                          oidc_sid=sid, fresh=fresh))
 
 
 async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
@@ -1004,6 +1004,21 @@ async def account_overview(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, lambda conn: account.overview(conn, uid, session.id_sha256)))
 
 
+async def account_provider_link(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    url = await oidc_login.begin_link(call.ctx.oidc, call.ctx.db_path, call.ctx.public, call.request, session)
+    return Reply(OidcBeginResponse(url=url))
+
+
+async def account_provider_unlink(call: Call) -> Reply:
+    session, uid = _signed_in(call)
+    alerts = await login._db(call.ctx.db_path,
+                             lambda conn: account.unlink_provider(conn, uid, session.id_sha256))
+    for alert in alerts:
+        login.send_alert(alert["subject"], alert["body"])
+    return await account_overview(call)
+
+
 async def auth_stepup_factor(call: Call) -> Reply:
     body = call.json_body(StepUpRequest)
     session, _ = _signed_in(call)
@@ -1190,6 +1205,13 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("account_overview", "GET", "/api/v1/account", "session", None, AccountResponse, account_overview,
              "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices.",
              role="signed_in"),
+    Endpoint("account_provider_link", "POST", "/api/v1/account/provider/link", "session", None, OidcBeginResponse,
+             account_provider_link, "Link your account to your sign-in at the provider: open the returned URL, the "
+             "answer returns to /account (?error= when refused). 403 step_up_required, 409 off, linked already or "
+             "only single sign-on, 429, 503.", role="signed_in", step_up=True),
+    Endpoint("account_provider_unlink", "POST", "/api/v1/account/provider/unlink", "session", None, AccountResponse,
+             account_provider_unlink, "Remove the provider from your account. 403 step_up_required, 404 not linked, "
+             "409 last_way_in.", role="signed_in", step_up=True),
     Endpoint("auth_stepup_factor", "POST", "/api/v1/auth/stepup/factor", "session", StepUpRequest,
              RotatedResponse, auth_stepup_factor, "Two factors again (of password, code, passkey), for the changes "
              "that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many "

@@ -535,3 +535,38 @@ test("step-up: a role that may not do it any more is told so, without a second d
   assert.equal(asked.length, 1);
   assert.equal(left(), 0);
 });
+
+test("the sign-in provider: confirms it's you, leaves for it, and says why it came back refused", async () => {
+  const server = new FakeServer();
+  server.provider = "Authelia";
+  server.signInElsewhere(server.user);
+  const client = server.client();
+  client.setCsrfToken((await ask(client)) ?? "");
+  const gone: string[] = [];
+  let code = "oidc_in_use";
+  const asked: ((confirmed: boolean) => void)[] = [];
+  const page = new AccountPage(client, USER, () => {}, () => new Promise((answer) => asked.push(answer)), null,
+    { go: (url) => gone.push(url), refusal: () => {
+      const taken = code;
+      code = "";
+      return taken;
+    } });
+  await page.load();
+  assert.deepEqual(page.state.problem, { kind: "refused",
+    message: "the account you signed in with there already has an account here: nothing was linked" });
+  server.fresh = false;
+  const linking = page.linkProvider();
+  await until(() => asked.length === 1);
+  assert.deepEqual(gone, []);
+  server.fresh = true;
+  asked[0]?.(true);
+  await linking;
+  assert.deepEqual(gone, ["https://provider.example/authorize?state=link"]);
+  await page.load();
+  assert.equal(page.state.problem, null);      // said once
+  server.linked = true;
+  await page.load();
+  assert.equal(page.state.overview?.provider?.linked, true);
+  await page.unlinkProvider();
+  assert.equal(page.state.overview?.provider?.linked, false);
+});

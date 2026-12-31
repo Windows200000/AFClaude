@@ -14,7 +14,7 @@ function sample(state: SignInDemoState, projects: readonly string[]): SignInData
   const none = state === "new";
   return {
     ways: state === "sso" ? "sso" : "all", enabled: !none, issuer: none ? "" : "https://login.example.test",
-    clientId: none ? "" : "afclaude", secretSet: !none,
+    clientId: none ? "" : "afclaude", secretSet: !none, scopes: "openid profile email groups", groupsClaim: "groups",
     groups: none ? [] : [{ group: "afclaude-admins", role: "owner", project: "" },
       { group: "everyone", role: "viewer", project: "" }, { group: "garden", role: "editor", project: projects[0] ?? "" }],
     blocked: none ? "switch the sign-in provider on first"
@@ -31,6 +31,7 @@ export function SignInSettingsDemo(props: { readonly state: SignInDemoState; rea
     setData((now) => ({ ...now,
       ways: change.sign_in_ways ?? now.ways, enabled: change.enabled ?? now.enabled, issuer: change.issuer ?? now.issuer,
       clientId: change.client_id ?? now.clientId, secretSet: now.secretSet || change.client_secret !== undefined,
+      scopes: change.scopes ?? now.scopes, groupsClaim: change.groups_claim ?? now.groupsClaim,
       groups: change.group_map?.map(groupRow) ?? now.groups, lost: change.sign_in_ways === "sso" ? 0 : now.lost }));
     setRound((count) => count + 1);
   };

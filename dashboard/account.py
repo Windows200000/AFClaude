@@ -28,7 +28,7 @@ from starlette.requests import Request
 import actions
 import store
 from dashboard import credentials, login
-from dashboard.api_types import AccountDevice, AccountResponse, AccountSession
+from dashboard.api_types import AccountDevice, AccountProvider, AccountResponse, AccountSession
 from dashboard.auth import passwords, totp
 from dashboard.errors import ApiError
 
@@ -146,7 +146,28 @@ def overview(conn: sqlite3.Connection, user_id: int, current: str) -> AccountRes
                   for s in credentials.list_sessions(conn, user_id, current)],
         devices=[AccountDevice(id=d["id"], label=device_label(d["user_agent"]), added_at=d["created_at"],
                                expires_at=d["expires_at"])
-                 for d in credentials.list_devices(conn, user_id)])
+                 for d in credentials.list_devices(conn, user_id)],
+        provider=_provider(conn, user_id))
+
+
+def _provider(conn: sqlite3.Connection, user_id: int) -> AccountProvider | None:
+    if not actions.get_setting(conn, "auth_oidc_enabled"):
+        return None
+    return AccountProvider(
+        label=str(actions.get_setting(conn, "auth_oidc_label")), only=actions.sso_only(conn),
+        linked=store.has_identity(conn, user_id, str(actions.get_setting(conn, "auth_oidc_issuer"))))
+
+
+def unlink_provider(conn: sqlite3.Connection, user_id: int, current: str) -> list[dict[str, str]]:
+    """-> the alerts to send."""
+    try:
+        done = actions.perform(conn, "auth.oidc_unlink", {"user_id": user_id, "session_sha256": current},
+                               actor=f"user:{user_id}", via="dashboard")
+    except actions.LastWayIn as e:
+        raise ApiError(409, "last_way_in", str(e)) from None
+    except store.NotFound as e:
+        raise ApiError(404, "not_found", str(e)) from None
+    return list(done["alerts"])
 
 
 async def _rotate(sessions: SessionBackend, session: Session, done: tuple[str, ...] | None = None,

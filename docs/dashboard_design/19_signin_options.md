@@ -19,7 +19,8 @@
 
 ## Locking "SSO only"
 - `auth.oidc_configure` accepts `sso` only when the provider is on, the acting session's factors include `oidc`, the actor is an owner, and no issuer or client id change is in the same save. So the owner has just signed in through this provider.
-- Changing issuer or client id, or switching the provider off, sets it back to `all`.
+- Changing what decides a sign-in (issuer, client id, client secret, scopes, groups claim), switching the provider off, or giving an empty group map its first row sets it back to `all` in the same save; the page says so before saving. The lock wants a session begun after the last change of any of these or of the group map, and the map is not saved together with the lock.
+- Resetting a person's sign-in under `sso` keeps their link to the provider: it is their one way back.
 - While `sso`: password and passkey sign-in, their second step and setup links other than the server's `reset` link are refused in one function (`login.way_allowed`) used by all of them; `ways_in` counts only `oidc`, so `LastWayIn` stays true. Switching it on ends the other sessions that did not sign in through SSO.
 - Off again: the page (an owner) or the server command.
 
@@ -32,3 +33,9 @@ One place: `routes.check_access`. Every endpoint above `signed_in` already refus
 - D-622 "it can sign up" vs passkey/password installs: nobody can sign up there without a link. Recommended: keep it so; open password sign-up is a new attack surface.
 - D-622 "roles for what projects or globally" vs D-172 (global role is only owner): recommended `all:<level>` above.
 - D-294 unchanged: the provider is trusted, no second factor asked.
+
+## Linking one's own account
+- Account page, tile "Sign-in provider": `POST /api/v1/account/provider/link` (step-up by the account's own password or passkey) begins a `link` flow bound to the session and the user; the provider is asked for a fresh sign-in (`prompt=login`, `auth_time` checked).
+- The callback, in one transaction: refused when the identity has an account (never moved or merged, never matched by name or e-mail) or the account is linked already; else the link is added, the group roles are read, the session gets a new id (its factors unchanged, so it is no proof for the lock) and the person's other sessions end. Audited and alerted; a refusal returns to `/account?error=`.
+- `POST /api/v1/account/provider/unlink` (step-up): refused when it would take the last way in. The roles from provider groups go with the link.
+- Under `sso` neither can be used.

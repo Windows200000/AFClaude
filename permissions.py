@@ -793,6 +793,8 @@ MATRIX: dict[str, Perm] = {
     # task-managers and runners never
     "user.create_person": Perm(kinds=("setup",), kinds_if="first_owner_link"),
     "user.set_display_tz": SELF,
+    "auth.oidc_link": SELF,               # the callback of a `link` flow the person began (dashboard/oidc_login.py)
+    "auth.oidc_unlink": SELF,
     "auth.set_password": LINK_FACTOR,
     "auth.rehash_password": SELF,
     "auth.set_totp": LINK_FACTOR,

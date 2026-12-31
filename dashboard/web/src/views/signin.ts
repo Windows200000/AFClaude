@@ -9,7 +9,7 @@ import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import { Button } from "./forms.ts";
 import { PageHead } from "./shapes.ts";
-import { changes, ssoHeld, type Change, type Draft, type GroupRow, type RoleName, type SignInSettings,
+import { changes, reopens, ssoHeld, unnamed, type Change, type Draft, type GroupRow, type RoleName, type SignInSettings,
   type Ways } from "./signinModel.ts";
 
 export interface SignInData extends SignInSettings {
@@ -72,13 +72,14 @@ const section = (title: string, tip: Text, children: unknown[]) => h("section", 
 export function SignInPage(props: { readonly data: SignInData; readonly actions: SignInActions }) {
   const { data, actions } = props;
   const [draft, setDraft] = useState<Draft>(() => ({ ways: data.ways, enabled: data.enabled, issuer: data.issuer,
-    clientId: data.clientId, groups: data.groups, secret: "" }));
+    clientId: data.clientId, scopes: data.scopes, groupsClaim: data.groupsClaim, groups: data.groups, secret: "" }));
   const set = (part: Partial<Draft>): void => setDraft((now) => ({ ...now, ...part }));
   const row = (at: number, part: Partial<GroupRow>): void =>
     set({ groups: draft.groups.map((item, index) => index === at ? { ...item, ...part } : item) });
   const held = ssoHeld(data, draft, data.blocked);
   const change = changes(data, draft);
   const unsaved = Object.keys(change).length > 0;
+  const nameless = unnamed(draft);
   const way = (value: Ways, label: string, tip: Text) => h(Choice, { key: value, label, tip, on: draft.ways === value,
     disabled: value === "sso" && held !== null && draft.ways !== "sso", onClick: () => set({ ways: value }) });
   return h("div", { className: "si" }, [
@@ -111,6 +112,10 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
       h(Field, { label: "Client secret", tip: "The secret the provider gave AFClaude. It is stored encrypted and never shown again.",
         type: "password", value: draft.secret, max: 500,
         hint: data.secretSet ? "set: type to replace" : "not set", onInput: (secret) => set({ secret }) }),
+      h(Field, { label: "Scopes", tip: "What is asked of the provider at sign-in, separated by spaces. openid has to be in it.",
+        value: draft.scopes, max: 500, onInput: (scopes) => set({ scopes }) }),
+      h(Field, { label: "Groups claim", tip: "The name under which your provider sends a person's groups.",
+        value: draft.groupsClaim, max: 100, onInput: (groupsClaim) => set({ groupsClaim }) }),
       note("p", "Enter this at the provider as the address it may send people back to.", { className: "si-why" },
         ["Register there: ", h("code", null, data.redirectUri)]),
       h("div", { className: "si-row" }, [
@@ -138,11 +143,16 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
       h(Button, { text: "Add a group", tip: "A new row for one of your provider's groups.",
         onClick: () => set({ groups: [...draft.groups, { group: "", role: "viewer", project: "" }] }) }),
     ]),
+    reopens(data, draft) ? note("p", "These changes haven't been signed in with, so they can't be the only way in yet.",
+      { className: "si-why si-warn", role: "status" },
+      "Saving this allows every way of signing in again, passwords too. Sign in through the provider, then switch single sign-on only back on.") : null,
+    nameless && unsaved ? note("p", "A role needs the group it is for.", { className: "si-why si-warn", role: "status" },
+      "Name the group of each row, or remove the row.") : null,
     data.refused === null ? null : h("p", { className: "si-why si-warn", role: "alert" }, data.refused),
     h("div", { className: "si-row si-save" }, [
       h(Button, { text: unsaved ? "Save" : "Saved", quiet: !unsaved, spot: "signin-save",
         tip: "Saves what you changed. You are asked to confirm it is you.",
-        onClick: () => { if (unsaved) actions.save(change); } }),
+        onClick: () => { if (unsaved && !nameless) actions.save(change); } }),
     ]),
   ]);
 }

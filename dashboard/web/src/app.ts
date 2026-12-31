@@ -2,7 +2,7 @@
 // (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
 import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AccountPage, type ConfirmStepUp } from "./accountPage.ts";
+import { AccountPage, type ConfirmStepUp, type ProviderLink } from "./accountPage.ts";
 import type { Client } from "./api/client.ts";
 import { announceStepUp, browserStepUpEnv, StepUp, type StepUpEnv } from "./auth/stepup.ts";
 import { browserCredentials, type CredentialSource } from "./auth/webauthn.ts";
@@ -72,12 +72,14 @@ export interface AccountScreenProps {
   readonly confirm: ConfirmStepUp;
   /** Makes passkeys; null or left out: this browser can't. */
   readonly credentials?: CredentialSource | null;
+  /** Linking the sign-in provider; left out: nowhere to go from here. */
+  readonly link?: ProviderLink;
 }
 
 /** The account page while it is open: what it holds is dropped when it closes. */
 export function AccountScreen(props: AccountScreenProps) {
   const [page] = useState(() => new AccountPage(props.client, props.user, props.onLeave, props.confirm,
-    props.credentials ?? null));
+    props.credentials ?? null, props.link ?? null));
   const [state, setState] = useState(page.state);
   useEffect(() => {
     const stop = page.subscribe(setState);
@@ -112,6 +114,7 @@ export function AccountScreen(props: AccountScreenProps) {
       ...(state.codes === undefined ? {} : { codes: state.codes }),
       passkeys: state.passkeys,
       canPasskey: page.canPasskey,
+      ...(overview.provider === null ? {} : { provider: overview.provider }),
       ...(state.synced === undefined ? {} : { synced: state.synced }),
     },
     actions: {
@@ -133,6 +136,8 @@ export function AccountScreen(props: AccountScreenProps) {
       endOtherSessions: () => void page.endOtherSessions(),
       forgetDevice: (id) => void page.forgetDevice(id),
       forgetAllDevices: () => void page.forgetAllDevices(),
+      linkProvider: () => void page.linkProvider(),
+      unlinkProvider: () => void page.unlinkProvider(),
       timeZone: props.onTimeZone,
     },
   });
@@ -178,7 +183,7 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
   readonly role: Role; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }>; readonly screens: Screens;
-  readonly live: LiveEnv }) {
+  readonly live: LiveEnv; readonly link: ProviderLink }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   // closed while it can't be saved: asked again the next time the page is opened
@@ -217,7 +222,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
         credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
-        confirm, onTimeZone: save,
+        confirm, onTimeZone: save, link: props.link,
         onLeave: (unanswered) => void (unanswered ? props.session.loadAfterUnansweredChange()
           : props.session.load()) }) }),
     h(StepUpLayer, { stepUp, name: user.name }),
@@ -268,6 +273,15 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
   // read before the sign-in takes the address's error for itself
   const [done] = useState(() => props.env.pathname() === STEP_UP_DONE_PATH
     ? { error: props.env.takeError?.() ?? "" } : null);
+  const [link] = useState<ProviderLink>(() => {
+    // a refused link of one's account comes back to /account: that error is the account page's, not the sign-in's
+    let code = props.env.pathname() === href("account") ? props.env.takeError?.() ?? "" : "";
+    return { go: (url) => props.env.leave?.(url), refusal: () => {
+      const taken = code;
+      code = "";
+      return taken;
+    } };
+  });
   const [session] = useState(() => new SignInSession(props.client, undefined,
     { credentials, providerError: props.env.takeError?.() ?? "" }));
   const state = useSession(session);
@@ -307,7 +321,7 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
         onSettings: go("settings"), onColors: go("colors"), onSkip: go("inbox") }));
     }
     // another person in this browser starts with a fresh app: nothing of the one before stays
-    return h(SignedIn, { key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
+    return h(SignedIn, { link, key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
       role: state.user.role, state, screens: props.screens ?? SCREENS, live: props.live ?? browserLive });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,

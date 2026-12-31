@@ -231,6 +231,13 @@ class AccountDevice(Model):
     expires_at: str
 
 
+class AccountProvider(Model):
+    """The sign-in provider on one's own account."""
+    label: str                  # its name on the sign-in page
+    linked: bool                # this account signs in through it
+    only: bool                  # only the provider signs in: nothing can be linked or unlinked now
+
+
 class AccountResponse(Model):
     """GET /api/v1/account: the signed-in person's own sign-in."""
     name: str
@@ -239,6 +246,7 @@ class AccountResponse(Model):
     codes_left: int             # unused recovery codes
     sessions: list[AccountSession]
     devices: list[AccountDevice]
+    provider: AccountProvider | None    # null: sign-in through a provider is off
 
 
 class PasswordChangeRequest(Model):

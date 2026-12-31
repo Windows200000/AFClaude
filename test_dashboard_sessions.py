@@ -518,6 +518,7 @@ OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "auth_stepup_passkey_be
                "account_app_confirm", "account_recovery_codes_begin", "account_recovery_codes_confirm",
                "account_session_end", "account_sessions_end_others", "account_device_forget",
                "account_devices_forget_all", "auth_passkey_register_begin", "auth_passkey_register_finish",
+               "account_provider_link", "account_provider_unlink",
                "auth_passkey_confirm", "account_passkeys", "account_passkey_rename", "account_passkey_remove")
 
 

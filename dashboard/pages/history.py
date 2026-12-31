@@ -96,17 +96,21 @@ class _Judge:
                     if project_id is None or g["project_id"] == project_id), default=None)
 
     def _manager_since(self, project_id: int) -> str | None:
-        """When the caller became manager there, by the earliest manager grant still held. grant.set changes a
-        level in place, so a later promotion is its audit row, not the grant's created_at."""
+        """When the caller became manager there, by the earliest manager grant still held. grant.set and
+        grant.sync_groups change a level in place, so a later promotion is its audit row, not the grant's
+        created_at."""
         if project_id not in self._managed:
             starts = []
             for g in self._grants:
                 if g["project_id"] != project_id or g["level"] != "manager":
                     continue
-                raised = next((str(a["ts"]) for a in store.audit_log(self.conn, -1, "grant", g["id"])
-                               if a["action"] == "grant.set" and a["before"] is not None
-                               and a["before"].get("level") != "manager"
-                               and (a["after"] or {}).get("level") == "manager"), None)
+                by_hand = [str(a["ts"]) for a in store.audit_log(self.conn, -1, "grant", g["id"])
+                           if a["action"] == "grant.set" and a["before"] is not None
+                           and a["before"].get("level") != "manager"
+                           and (a["after"] or {}).get("level") == "manager"]
+                by_group = [str(a["ts"]) for a in store.audit_log(self.conn, -1, "grant", self.user_id)
+                            if a["action"] == "grant.sync_groups" and g["id"] in (a["after"] or {}).get("raised", [])]
+                raised = max(by_hand + by_group, default=None)
                 starts.append(raised or str(g["created_at"]))
             self._managed[project_id] = min(starts, default=None)
         return self._managed[project_id]
