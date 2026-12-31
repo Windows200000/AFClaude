@@ -1,12 +1,15 @@
-// The usage and context tiles (D-426): one value per tile, the state told by colour, everything
-// else in the tooltip (D-230, D-249). No charts beyond the two usage lines (D-297). Everyone sees
+// The usage and context tiles (D-426): one value per tile, each an area of paint whose colour tells the
+// state (D-672; purple where there is none), everything else in the tooltip (D-230, D-249). No charts beyond the two usage lines (D-297). Everyone sees
 // the two usage lines and "Holding until"; the other tiles and the figures behind them are the
 // owner's (D-298, `HomeData.owner`).
+import { plain } from "../richText.ts";
 import { h, type ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { seeded } from "../components/marked.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { join, kw, say, type Text } from "../glossary.ts";
 import { formatAge, formatDuration, formatFull } from "../format.ts";
-import { statusClass, type StatusLevel } from "../theme.ts";
+import type { StatusLevel } from "../theme.ts";
 import { WhenText, type Clock } from "./parts.ts";
 import type { CacheStatus, ContextStatus, HomeData, HostIssue, HostStatus, Meter, OwnerStatus } from "./types.ts";
 
@@ -44,13 +47,73 @@ const isOlder = (at: string, now: string, limitMs: number): boolean =>
   new Date(now).getTime() - new Date(at).getTime() > limitMs;
 const lines = (...parts: readonly (Text | null)[]): Text => join(parts, "\n");
 
+/** A status colour, purple for what has no state, grey for what could not be read. */
+type PaintColour = StatusLevel | "purple" | "neutral";
+
+/** How far the edge of the paint wanders inward, and how far apart it may turn, in px. */
+const WANDER = 3.5;
+const TURN = 30;
+
+/** The outline of the paint in a `w` by `h` tile: a rounded rectangle, every corner its own, whose edge
+ * wanders a little inward. The same for the same name and size. */
+export function paintOutline(w: number, h: number, name: string): string {
+  const random = seeded(name);
+  const [a, b, c, d] = [0, 1, 2, 3].map(() => Math.min(11 + random() * 10, h / 2, w / 2)) as [number, number, number, number];
+  const points: [number, number][] = [];
+  const put = (x: number, y: number, inX: number, inY: number): void => {
+    const by = random() * WANDER;
+    points.push([x + inX * by, y + inY * by]);
+  };
+  const side = (x1: number, y1: number, x2: number, y2: number, inX: number, inY: number): void => {
+    const parts = Math.max(1, Math.round(Math.hypot(x2 - x1, y2 - y1) / TURN));
+    for (let at = 0; at <= parts; at += 1) put(x1 + (x2 - x1) * at / parts, y1 + (y2 - y1) * at / parts, inX, inY);
+  };
+  // the middle of a corner's arc lies this share of its radius in from both sides
+  const bend = 1 - Math.SQRT1_2;
+  side(a, 0, w - b, 0, 0, 1);
+  put(w - b * bend, b * bend, -0.7, 0.7);
+  side(w, b, w, h - c, -1, 0);
+  put(w - c * bend, h - c * bend, -0.7, -0.7);
+  side(w - c, h, d, h, 0, -1);
+  put(d * bend, h - d * bend, 0.7, -0.7);
+  side(0, h - d, 0, a, 1, 0);
+  put(a * bend, a * bend, 0.7, 0.7);
+  // one smooth line through all of them (Catmull-Rom as curves)
+  const at = (index: number): [number, number] => points[(index + points.length) % points.length]!;
+  const fixed = (value: number): string => value.toFixed(1);
+  const curves = points.map((_, index) => {
+    const [before, from, to, after] = [at(index - 1), at(index), at(index + 1), at(index + 2)];
+    return `C${fixed(from[0] + (to[0] - before[0]) / 6)} ${fixed(from[1] + (to[1] - before[1]) / 6)} ${
+      fixed(to[0] - (after[0] - from[0]) / 6)} ${fixed(to[1] - (after[1] - from[1]) / 6)} ${fixed(to[0])} ${fixed(to[1])}`;
+  });
+  return `M${fixed(at(0)[0])} ${fixed(at(0)[1])}${curves.join("")}Z`;
+}
+
+/** The paint a tile is: drawn to the tile's size before it shows, and again when that changes. */
+function TilePaint(props: { readonly name: string }) {
+  const ref = useRef<SVGSVGElement | null>(null);
+  useLayoutEffect(() => {
+    const svg = ref.current;
+    const path = svg?.firstElementChild;
+    const box = svg?.parentElement;
+    if (!path || !box) return undefined;
+    const draw = (): void => path.setAttribute("d", paintOutline(box.offsetWidth, box.offsetHeight, props.name));
+    draw();
+    if (typeof ResizeObserver !== "function") return undefined;
+    const watch = new ResizeObserver(draw);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [props.name]);
+  return h("svg", { ref, className: "tile-paint", "aria-hidden": "true" }, h("path", null));
+}
+
 interface TileProps {
+  /** What it is, the same however its caption reads: its paint's own shape. */
+  readonly name: string;
   /** Left out where the value says it all. */
   readonly caption?: string;
   readonly value: ComponentChildren;
-  /** Colours the value; amber and red also edge the tile, unless `quiet`. */
-  readonly level?: StatusLevel;
-  readonly quiet?: boolean;
+  readonly paint: PaintColour;
   readonly extra?: ComponentChildren;
   /** What it is for, then how it is now. */
   readonly tip: Text;
@@ -58,14 +121,13 @@ interface TileProps {
 }
 
 function Tile(props: TileProps) {
-  const { level } = props;
-  const edged = props.quiet !== true && (level === "warn" || level === "error");
   return h(Tooltip, {
     text: props.tip,
-    className: ["tile", edged ? `tile--${level}` : "", props.className ?? ""].filter((name) => name !== "").join(" "),
+    className: ["tile", `tile--${props.paint}`, props.className ?? ""].filter((name) => name !== "").join(" "),
     children: [
+      h(TilePaint, { name: props.name }),
       props.caption === undefined ? null : h("span", { className: "tile-caption" }, props.caption),
-      h("span", { className: level === undefined ? "tile-value" : `tile-value ${statusClass(level)}` }, props.value),
+      h("span", { className: "tile-value" }, props.value),
       props.extra ?? null,
     ],
   });
@@ -83,9 +145,10 @@ function UsageTile(props: { readonly caption: string; readonly meter: Meter | nu
   } else note = meter.resetsAt === null ? "not started" : ["resets ", h(WhenText, { at: meter.resetsAt, clock })];
   const barClass = level === undefined ? "bar" : `bar bar--${level}`;
   return h(Tile, {
+    name: props.caption,
     caption: props.caption,
     value: meter === null ? "?" : `${Math.round(meter.percent)}%`,
-    ...(level === undefined ? {} : { level }),
+    paint: level ?? (meter === null ? "neutral" : "ok"),
     className: "tile--usage",
     tip: props.tip,
     extra: [
@@ -167,7 +230,7 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
     // since when and why sit here: the page repeats them only when AFClaude stopped itself
     tip = lines(
       "Nothing new starts while paused, so your usage stays yours.",
-      paused === null ? null : `${paused.reason}, since ${formatFull(paused.since, clock.timeZone)}.`,
+      paused === null ? null : `${plain(paused.reason)}, since ${formatFull(paused.since, clock.timeZone)}.`,
       data.role === "owner" ? "It stays so until you resume." : "It stays so until it is resumed.",
     );
   } else if (holding.kind === "unknown") {
@@ -183,10 +246,11 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
   }
   const until = holding.kind === "until" || holding.kind === "unknown";
   return h(Tile, {
+    name: "holding",
     // with no time to show, the one word stands alone in the middle
     ...(until ? { caption: "Holding until" } : {}),
     value,
-    ...(level === undefined ? {} : { level }),
+    paint: level ?? "purple",
     className: until ? "tile--wide" : "tile--wide tile--word",
     tip,
   });
@@ -195,9 +259,10 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
 function Context(props: { readonly context: ContextStatus | null }) {
   const { context } = props;
   return h(Tile, {
+    name: "context",
     caption: "Context",
     value: context === null ? "?" : `${context.estimated ? "~" : ""}${kTokens(context.tokens)}`,
-    ...(context === null ? {} : { level: contextLevel(context) }),
+    paint: context === null ? "neutral" : contextLevel(context),
     tip: context === null ? "How heavy the task-manager's chat has become could not be read." : lines(
       say`So messages stay cheap: the ${kw("context", "context")} of the project's main chat.`,
       `${kTokens(context.tokens)} of ${kTokens(context.threshold)}; then the chat is cleared and goes on from its notes.`,
@@ -212,9 +277,10 @@ function Cache(props: { readonly cache: CacheStatus | null; readonly clock: Cloc
   let level: StatusLevel | undefined;
   if (cache !== null) level = left === 0 ? "info" : left <= CACHE_SOON_MIN ? "warn" : "ok";
   return h(Tile, {
+    name: "cache",
     caption: "Cache",
     value: cache === null ? "?" : left === 0 ? "cold" : `${left}m`,
-    ...(level === undefined ? {} : { level }),
+    paint: level ?? "neutral",
     tip: cache === null ? "Whether the next message is cheap could not be read." : lines(
       say`While warm, a message costs little extra: the ${kw("cache", "cache")}.`,
       left === 0 ? `Cold since ${formatFull(cache.expiresAt, clock.timeZone)}.`
@@ -223,15 +289,15 @@ function Cache(props: { readonly cache: CacheStatus | null; readonly clock: Cloc
   });
 }
 
-/** What a message costs extra once the cache is cold (D-237). Edged when that is now. */
+/** What a message costs extra once the cache is cold (D-237). The caption says when that is now. */
 function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   const { cache, context } = props.owner;
   const cold = cache !== null && cacheMinutes(cache, props.clock.now) === 0;
   return h(Tile, {
+    name: "reread",
     caption: cold ? "Next message" : "Cost after a long break",
     value: cache === null ? "?" : percentText(cache.rereadSession),
-    ...(cache === null ? {} : { level: rereadLevel(cache.rereadSession) }),
-    quiet: !cold,
+    paint: cache === null ? "neutral" : rereadLevel(cache.rereadSession),
     className: "tile--long",
     tip: cache === null ? "What a message costs once the chat is cold could not be read." : lines(
       say`So a break brings no surprise: what the first message ${cold ? "now takes" : "then takes"} extra, as the ${
@@ -261,21 +327,21 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
   const { host, clock } = props;
   const what = "Warns you early if AFClaude's server is in trouble: the server checks.";
   if (host === null) {
-    return h(Tile, { caption: "Server checks", value: "?", tip: lines(what, "No result yet.") });
+    return h(Tile, { name: "checks", caption: "Server checks", value: "?", paint: "neutral", tip: lines(what, "No result yet.") });
   }
   const failed = host.issues.filter((issue) => issue.level === "fail");
   const warned = host.issues.filter((issue) => issue.level === "warn");
   const stale = isOlder(host.ranAt, clock.now, HOST_STALE_MS);
   const level: StatusLevel = failed.length > 0 ? "error" : warned.length > 0 || stale ? "warn" : "ok";
-  // failures and warnings keep their own colour; "✓" only when there is neither and the result is fresh
-  const counts = [
-    failed.length === 0 ? null : h("span", { className: "status-error" }, String(failed.length)),
-    warned.length === 0 ? null : h("span", { className: "status-warn" }, String(warned.length)),
-  ].filter((count) => count !== null);
+  // each count with its word, as the paint has one colour; "✓" only when there is neither and the result is fresh
+  const count = (length: number, word: string) =>
+    length === 0 ? null : h("span", null, [String(length), h("small", null, ` ${word}`)]);
+  const counts = [count(failed.length, "fail"), count(warned.length, "warn")].filter((one) => one !== null);
   return h(Tile, {
+    name: "checks",
     caption: "Server checks",
     value: counts.length > 0 ? h("span", { className: "tile-counts" }, counts) : stale ? "old" : "✓",
-    level,
+    paint: level,
     tip: lines(
       what,
       `${host.total} run ${formatAge(host.ranAt, clock.now)} ago.`,
@@ -314,7 +380,9 @@ function Split(props: { readonly owner: OwnerStatus }) {
   // nothing used yet: there is no share to show
   const share = split === null || total === 0 ? null : Math.round((split.afclaudePoints / total) * 100);
   return h(Tile, {
+    name: "split",
     caption: "AFClaude / you",
+    paint: "purple",
     value: share === null ? "–" : h(Donut, { share }),
     tip: lines(
       "Shows who used your weekly limit, so you see that AFClaude stays out of your way.",
@@ -330,7 +398,9 @@ function Review(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   const { clock } = props;
   const left = review === null ? 0 : new Date(review.at).getTime() - new Date(clock.now).getTime();
   return h(Tile, {
+    name: "review",
     caption: "Usage review",
+    paint: "purple",
     value: review === null ? "–" : left <= 0 ? "due" : formatDuration(left),
     tip: lines(
       say`Helps AFClaude learn how you use Claude, so it never gets in your way: the ${kw("review", "usage review")}.`,
@@ -343,8 +413,8 @@ export function UsageTiles(props: { readonly data: HomeData; readonly clock: Clo
   const { data, clock } = props;
   const { owner } = data;
   return h("section", { className: "tiles", "aria-label": "Usage" }, [
-    h(Usage, { data, clock }),
     h(Holding, { data, clock }),
+    h(Usage, { data, clock }),
     ...(owner === null ? [] : [
       h(Context, { context: owner.context }),
       h(Cache, { cache: owner.cache, clock }),

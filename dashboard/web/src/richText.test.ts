@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LONG_ADDRESS, parts } from "./richText.ts";
+import { blocks, LONG_ADDRESS, parts, plain } from "./richText.ts";
 
 const links = (text: string) => parts(text).filter((part) => "href" in part);
 const hrefs = (text: string): string[] => links(text).map((part) => part.href);
@@ -65,4 +65,22 @@ test("an address that would show a false host shows the real one", () => {
   assert.equal(links("https://bank.example@evil.example/a")[0]!.label, "evil.example/a");
   assert.ok(links("https://ex\u0430mple.org/a")[0]!.label.startsWith("xn--"));
   assert.deepEqual(hrefs("https://example.org/\u202egpj.exe"), ["https://example.org/"]);
+});
+
+test("lines of three backticks make a text to copy, as owner_text.BLOCK reads them", () => {
+  assert.deepEqual(blocks("Run this:\n```sh\nls -l\n  <b>x</b>\n```\nThen reload."),
+    [{ prose: "Run this:" }, { code: "ls -l\n  <b>x</b>" }, { prose: "Then reload." }]);
+  assert.deepEqual(blocks("  ```\r\n  a\r\n  b\r\n  ```\r\n"), [{ code: "a\nb" }]);
+  assert.deepEqual(blocks("```\n```"), [{ code: "" }]);
+  assert.deepEqual(blocks("```\none\n```\n\n```\ntwo\n```"), [{ code: "one" }, { code: "two" }]);
+});
+
+test("an opening line without a closing one, or one inside a line, is ordinary text", () => {
+  for (const text of ["```\nnever closed", "say ``` twice ```", "    ```\nfour spaces\n    ```", "plain\n"]) {
+    assert.deepEqual(blocks(text), [{ prose: text }], text);
+  }
+});
+
+test("a one-line preview shows no backtick lines", () => {
+  assert.equal(plain("Run:\n```sh\nls\n```\ndone"), "Run:\nls\ndone");
 });

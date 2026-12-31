@@ -1,5 +1,6 @@
 // What needs the reader (design F1, D-083, D-300): open questions, each with its own answer
 // field, decisions to confirm, replies that ask something back (D-324), and the notices.
+import { focusBlock } from "../leave.ts";
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useState } from "preact/hooks";
@@ -105,7 +106,7 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
     ]),
     note("p", `What Claude suggests to change, and why. Nothing changes before ${
       mine ? "you confirm" : "the owner confirms"}.`,
-      { className: "item-text" }, proposal.text),
+      { className: "item-text" }, rich(proposal.text)),
     !props.canAnswer ? note("p", "Only the owner can say yes or no to this.", { className: "dec-meta" },
       "Waiting for the owner.") : h("div", { className: "actions" }, [
       h(Tooltip, {
@@ -188,6 +189,9 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
     replying
       ? h(Field, { placeholder: "Reply", button: "Send",
         tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => {
+          // the box goes with the reply: the focus stays at its notice (D-673)
+          const card = document.activeElement?.closest<HTMLElement>("article");
+          if (card) focusBlock(card);
           setReplying(false);
           actions.replyNotice(notice.id, text, files);
         } })

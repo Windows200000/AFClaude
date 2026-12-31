@@ -110,8 +110,8 @@ export class FakeElement extends FakeNode {
     this.listeners.delete(type.toLowerCase());
   }
 
-  dispatch(type: string): void {
-    const event: FakeEvent = { type, target: this, currentTarget: this, defaultPrevented: false,
+  dispatch(type: string, more: object = {}): void {
+    const event: FakeEvent = { ...more, type, target: this, currentTarget: this, defaultPrevented: false,
       preventDefault: () => { event.defaultPrevented = true; } };
     this.listeners.get(type)?.call(this, event);
   }

@@ -146,9 +146,18 @@ test("a part that goes is filled and drained while what is below comes up, in on
     assert.deepEqual(one!.frames.map((frame) => frame.translate), ["0 100px", "0 100px", "0 0"]);
     assert.equal(one!.frames[1]!.offset, COVERED);
   }
-  assert.equal(page.activeElement, second!.button);
+  assert.equal(page.activeElement, second!.card);
   paints()[0]!.onfinish!();
   assert.deepEqual(list.children, [second!.card]);
+});
+
+test("the next thing is only a box to write in: the focus goes past it, no keyboard opens (D-673)", () => {
+  const { list, found } = cards(1);
+  const box = new Fake("textarea", 40);
+  list.append(box);
+  click(found[0]!.button);
+  take(found[0]!.card);
+  assert.notEqual(page.activeElement, box);
 });
 
 test("a second one put away while the first still leaves: both leave, the earlier movement gives way", () => {
@@ -202,7 +211,7 @@ test("animations off: gone at once, the focus still goes on; minimal: the part f
   click(found[0]!.button);
   take(found[0]!.card);
   assert.equal(made.length, 0);
-  assert.equal(page.activeElement, found[1]!.button);
+  assert.equal(page.activeElement, found[1]!.card);
   ({ found } = cards(2));
   setMotion("minimal");
   click(found[0]!.button);
