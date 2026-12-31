@@ -29,10 +29,11 @@ import validate_restore
 from test_host_kit import HERE, SID, write_json
 from tools import deploy
 
-OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10"}       # the kit versions of host.OLD_KITS as installed
+OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
 NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in OLD_SOURCES.items()}
+NEW_SOURCES["session_limit.sh"] = os.path.join(HERE, "docker", "host-kit", "session_limit.sh")    # from kit 16
 STUB = """#!%s
 import json, os, sys
 with open(%r, "w") as fh:
@@ -50,7 +51,7 @@ HAVE_OLD = old_file("host_exec.py") is not None         # a shallow clone or the
 
 
 class Bridge(thk.TempDir):
-    """self.kit("8"|"14"|"15") puts that kit behind the fake ssh; self.on() is the container's environment."""
+    """self.kit("8"|"14"|"16") puts that kit behind the fake ssh; self.on() is the container's environment."""
 
     def setUp(self):
         super().setUp()
@@ -65,7 +66,7 @@ class Bridge(thk.TempDir):
     def kit(self, version, genuine=False):
         shutil.rmtree(self.dir, True)
         os.mkdir(self.dir)
-        for name in OLD_SOURCES:
+        for name in (OLD_SOURCES if version == "8" or genuine else NEW_SOURCES):
             if version == "8" or genuine:
                 body = old_file(name, version)
             else:
@@ -219,7 +220,7 @@ class Kit14(Bridge):
 
 class NewKit(Bridge):
     def test_new_code_names_the_checkout_and_the_models(self):
-        self.kit("15")
+        self.kit("16")
         r, got, err = self.launch("--new")
         self.assertEqual((r.returncode, err), (0, ""), r.stderr)
         conn = store.connect()

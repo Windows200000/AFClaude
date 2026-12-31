@@ -10,6 +10,41 @@
     ]
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_GUARD_DISABLE-}\" = 1 ] && k=$(command -v afclaude) && [ -f \"$(dirname \"$(readlink -f \"$k\")\")/session_limit.sh\" ] || exit 0; exec \"$k\" hook session-limit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_GUARD_DISABLE-}\" = 1 ] && k=$(command -v afclaude) && [ -f \"$(dirname \"$(readlink -f \"$k\")\")/session_limit.sh\" ] || exit 0; exec \"$k\" hook memory-report",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"${CLAUDE_GUARD_DISABLE-}\" = 1 ] && k=$(command -v afclaude) && [ -f \"$(dirname \"$(readlink -f \"$k\")\")/session_limit.sh\" ] || exit 0; exec \"$k\" hook memory-report",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "UserPromptSubmit": [
       {
         "hooks": [

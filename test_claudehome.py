@@ -41,6 +41,7 @@ def owner_settings(**over: Any) -> dict[str, Any]:
 
 
 class ApplyStub(StubKit):
+    memory_hooks = False
     """StubKit (reads) + `claude-config apply` / `auth-status` as the real kit does them, minus its path checks: the whole
     files, the hook copies, the key-level merge of .claude.json, the root's CLAUDE.md. Two roots: 0 = the working root,
     1 = the owner's root."""
@@ -221,7 +222,10 @@ class Provision(Fixture):
         tpl = claudehome.load_templates()
         cmds = [h["command"] for ev in tpl.settings["hooks"].values() for g in ev for h in g["hooks"]]
         self.assertTrue(cmds)
+        kit_commands = claudehome.MEMORY_HOOKS
         for cmd in cmds:
+            if cmd.endswith(kit_commands):                 # answered by the host kit's wrapper itself (test_session_limit)
+                continue
             words = cmd.split()
             self.assertEqual(words[:2], ["afclaude", "hook"], cmd)
             afclaude.resolve(["hook", *words[2:]])        # raises SystemExit for a route that is not there
@@ -230,8 +234,8 @@ class Provision(Fixture):
             self.assertIn(f"`{rule}`", readme, rule)
         self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays", "autoContinueAtUsageLimit"})
         # session-rules is not in the user-level template until the repo's own hooks use the identical command (K5 2b)
-        self.assertEqual(set(tpl.settings["hooks"]), {"UserPromptSubmit"})
-        self.assertEqual(cmds, ["afclaude hook delegation-reminder"])
+        self.assertEqual(set(tpl.settings["hooks"]), {"SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"})
+        self.assertEqual([c for c in cmds if not c.endswith(kit_commands)], ["afclaude hook delegation-reminder"])
 
     def test_the_spec_has_whole_files_for_templates_hooks_and_the_root_file_only(self) -> None:
         self.provision()

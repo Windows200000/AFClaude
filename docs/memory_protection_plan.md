@@ -205,6 +205,21 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
 from the containers; stages 2 to 4 cover the case that happened; stage 5 makes it hold even without the guard.
 
+## Stage 4, part a (built, not installed): the tool-shell limit and the line to the worker
+
+`docker/host-kit/session_limit.sh` and two local hooks in the kit's `afclaude` (kit 16). This replaces the "`ulimit -S -d` =
+max(8 GB, R/3)" of layer A and the table below: the limit is hard, 3/4 of the session cap (24 GB host: 4.4 GB). Smallest
+`RLIMIT_DATA` each tool still passes with / its peak data size unlimited (4 cores, MB): node start 327 / 304, git on this
+repo (status, log -p, grep, pack-objects) 119 / 104, the largest Python suite (test_cutover_5e) 39 / 47, mypy --strict
+over mypy.ini 359 / 345; on the rebuilt dashboard (6b) the type check 2563 / 2363, `npm test` 582 / 1428, the preview
+build 359 / 348. The limit follows `session_mb` of `memory_guard_limits.json` (D-663); a change holds for sessions that
+start afterwards. An install with little memory can raise `session_mb` for big builds (8 GB: the formula gives 1.5 GB,
+below the type check of the rebuilt dashboard). `RLIMIT_DATA` counts per process. `claude` itself run from a tool command sizes its reservations to the
+limit (6.5 GB unlimited, still runs under 512 MB for its help subcommands; a headless model call under it: not tried).
+Not covered: hooks, MCP servers, shared memory and tmpfs, what a daemon starts, and a tool that needs more than the limit
+on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
+starts the guard.
+
 ## Open questions for the owner
 
 1. Answered (D-666): no step by hand and no extra container (D-668); see layer B.
