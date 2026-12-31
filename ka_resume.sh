@@ -7,7 +7,7 @@
 #
 #   ka_resume.sh --session <full-uuid> --tmux NAME --message <text> --cwd DIR [--name RC-NAME]
 #                --model M [--effort E] [--opus-model ID] [--sonnet-model ID] [--config-dir DIR] [--new]
-#                [--no-remote-control] [--no-tools]
+#                [--no-remote-control] [--no-tools] [--push-only]
 #
 # --model is required: a default here would name an old version one day (D-408; models.py knows the newest).
 # --cwd and the environment KA_TRUST_ROOT (the root the launch dir must be in to be auto-trusted) are required: this
@@ -30,13 +30,16 @@
 #    (`--settings`, KA_REPO's permission_prompt.py, D-424), so they hold in every project, not only in AFClaude's own;
 #    --no-tools: start it with no tools at all and no MCP server (`--tools "" --strict-mcp-config`): a one-turn probe of a restored
 #    session (afclaude validate --resume-turn, kit 14) must not act on the project's settings that allow tasks.py, deploy or MCP tools;
+#    --push-only: a phone message (phone_push.py; only with --new): the session has the push tool and nothing else, no MCP server, so it
+#    can start no process and is started without the memory guard too, with the reason on stderr: the alert about a missing guard is such
+#    a message. A hook of this script holds each push back for PUSH_WAIT seconds (phone_push.py says why);
 #    --no-remote-control: start it without --remote-control, the session category's setting,
 #    D-269 / remote_control.py; a live tmux session keeps what it was started with)
 # - with --config-dir, first of all: the memory guard runs (guard_start.py beside this script in the host kit; D-659, D-667). No guard:
-#   no session is started, exit 1 and the reason on stderr (D-235); into a live session the message still goes, the reason on stderr
+#   no session but a --push-only one is started, exit 1 and the reason on stderr (D-235); into a live session the message still goes, the reason on stderr
 set -euo pipefail
 DIR="$(dirname "$(readlink -f "$0")")"
-SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=()
+SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=() PUSH=0 PUSH_WAIT=75
 while [ $# -gt 0 ]; do
   case "$1" in
     --session) SID="$2"; shift 2;;
@@ -52,6 +55,7 @@ while [ $# -gt 0 ]; do
     --new) NEW=1; shift;;
     --no-remote-control) RC=(); shift;;
     --no-tools) TOOLS=(--tools "" --strict-mcp-config); shift;;
+    --push-only) PUSH=1; shift;;
     *) echo "unknown arg $1" >&2; exit 2;;
   esac
 done
@@ -64,6 +68,10 @@ done
 [[ "$T" =~ ^(afc-[a-z0-9-]{1,36})$ ]] ||
   { echo "need --tmux afc-<[a-z0-9-], at most 36>" >&2; exit 2; }
 NAME="${NAME:-$T}"
+if [ "$PUSH" = 1 ]; then
+  [ "$NEW" = 1 ] || { echo "--push-only is for a --new session" >&2; exit 2; }
+  TOOLS=(--tools PushNotification --strict-mcp-config)
+fi
 # the ids go into a JSON text: only the plain shape (host_exec.py's MODEL_ID), each for its own class
 for pair in "opus=$OPUS" "sonnet=$SONNET"; do
   [ -z "${pair#*=}" ] || [[ "${pair#*=}" =~ ^claude-"${pair%%=*}"-[0-9]{1,2}(-[0-9]{1,2})?$ ]] ||
@@ -136,7 +144,10 @@ if tmux has-session -t "=$T" 2>/dev/null; then
   exit 0
 fi
 
-guard_runs || { echo "error: no session is started without the memory guard (D-235)" >&2; exit 1; }
+if ! guard_runs; then
+  [ "$PUSH" = 1 ] || { echo "error: no session is started without the memory guard (D-235)" >&2; exit 1; }
+  echo "the phone message goes out all the same: its session can start no process" >&2
+fi
 
 # Unattended launches must never stop at the "trust this folder?" prompt. Mark the
 # launch dir trusted in the session's .claude.json (<--config-dir>/.claude.json, else ~/.claude.json;
@@ -186,14 +197,17 @@ KA_REPO="${KA_REPO:-$DIR}"
 [[ "$KA_REPO" == /* && "$KA_REPO" != *[,\(\)$'\n']* ]] || { echo "KA_REPO $KA_REPO must be an absolute path without , ( ) or a newline" >&2; exit 2; }
 # The hooks of D-423/D-424, for the session and its subagents: they only refuse, outside a run the prompt opens as always. A hook
 # that can't run refuses too ("onFailure": block; the form hook's exit 2), so a checkout without the file never freezes a run.
-SETTINGS="$(python3 -I - "$KA_REPO/permission_prompt.py" "$OPUS" "$SONNET" <<'PY'
+SETTINGS="$(python3 -I - "$KA_REPO/permission_prompt.py" "$OPUS" "$SONNET" "$((PUSH * PUSH_WAIT))" <<'PY'
 import json, shlex, sys
 script, opus, sonnet = sys.argv[1:4]
+wait = int(sys.argv[4])
 def hook(rc, **more):
     return [{"hooks": [{"type": "command", "command": f"python3 {shlex.quote(script)} || exit {rc}", "timeout": 30, **more}]}]
 env = {k: v for k, v in (("ANTHROPIC_DEFAULT_OPUS_MODEL", opus), ("ANTHROPIC_DEFAULT_SONNET_MODEL", sonnet)) if v}
 print(json.dumps({**({"env": env} if env else {}),
-                  "hooks": {"PermissionRequest": hook(1, onFailure="block"), "Elicitation": hook(2)}}))
+                  "hooks": {"PermissionRequest": hook(1, onFailure="block"), "Elicitation": hook(2),
+                            **({"PreToolUse": [{"matcher": "PushNotification", "hooks": [
+                                {"type": "command", "command": f"sleep {wait}", "timeout": wait + 30}]}]} if wait else {})}}))
 PY
 )"
 ALLOW="Bash($DIR/ka_resume.sh:*),Bash(claude agents:*),Bash(python3 $KA_REPO/keepalive.py --rules-for:*)"

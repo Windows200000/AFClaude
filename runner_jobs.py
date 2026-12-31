@@ -228,6 +228,17 @@ def refusals_import_tick() -> str:
 
 FUNCTIONS["refusals_import"] = ("refusals_import.log", refusals_import_tick)
 
+
+def memory_watch_tick() -> str:
+    """D-659, D-663: the memory guard on the host (memory_watch.job): it reports the failures itself (failstop: alert + pause)."""
+    import memory_watch
+    line = memory_watch.job()
+    print(line)
+    return line
+
+
+FUNCTIONS["memory_watch"] = ("memory_watch.log", memory_watch_tick)
+
 # phase 3a S7 (docs/phase3a_plan.md §5 S7): the inbox's own passes (inbox_worker.py), replacing the
 # legacy mode's worker thread (gone since S9).
 INBOX_LOG = "inbox_worker.log"
@@ -361,6 +372,8 @@ TICK_HOST_CALLS: dict[str, tuple[tuple[str, str, int, int], ...]] = {
     "quickview": (("keepalive", "tmux_has", 30, 1),),   # S9: watcher_running reads the DB, no host call
     # S9(b): the usage cache read (host.usage_cache) once for the sections and once by the last-mile slot
     "status_snapshot": (("host", "usage_cache", 30, 2),),
+    # the first tmux question that hangs ends the look; the others answer at once
+    "memory_watch": (("memory_watch", "guard_kit", 30, 1), ("driven", "tmux_alive", 30, 2), ("memory_watch", "bring_back", 120, 1)),
 }
 # S6, the keep-alive watcher's ticks. The watch: the usage cache read by the detection, the last-stretch
 # plan, its next slot start and the fill-up plan (+ one spare), and the fill-up's usage refresh ahead of

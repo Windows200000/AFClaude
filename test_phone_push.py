@@ -70,6 +70,7 @@ class Send(unittest.TestCase):
         clock = iter(range(0, 100000, 50))
         for p in (mock.patch.object(pp, "_place", lambda: workroot.LaunchPlan("/w", "/w/.claude-afclaude", "/w")),
                   mock.patch.object(pp.host, "run_on_host", side_effect=self.host),
+                  mock.patch.object(pp.host, "has_guard_kit", lambda: self.guard_kit),
                   mock.patch.object(pp, "_transcript", side_effect=self.transcript),
                   mock.patch.object(claude_auth, "blocks_push", lambda *a: False),
                   mock.patch.object(pp, "time", SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: next(clock)))):
@@ -78,6 +79,7 @@ class Send(unittest.TestCase):
 
     rc = 0
     kill_fails = False
+    guard_kit = True
 
     def host(self, argv, env=None, timeout=None):
         self.calls.append(argv)
@@ -93,10 +95,17 @@ class Send(unittest.TestCase):
         start, kill = self.calls
         self.assertNotIn("--no-remote-control", start)         # without its own connection the tool never pushes
         self.assertIn("Hello owner", start[start.index("--message") + 1])
-        self.assertIn(f"sleep {pp.QUIET}", start[start.index("--message") + 1])
+        self.assertIn("--push-only", start)                    # the push tool and nothing else: it goes out without the memory guard
+        self.assertNotIn("sleep", start[start.index("--message") + 1])
         name = start[start.index("--tmux") + 1]
         self.assertTrue(name.startswith(pp.TMUX + "-"))
         self.assertEqual(kill, ["tmux", "kill-session", "-t", "=" + name])
+
+    def test_an_older_kit_gets_the_session_it_knows(self):
+        self.guard_kit = False
+        self.assertEqual(pp.send("x"), pp.SENT)
+        self.assertNotIn("--push-only", self.calls[0])
+        self.assertIn(f"sleep {pp.QUIET}", self.calls[0][self.calls[0].index("--message") + 1])
 
     def test_every_other_end_is_a_failed_push_and_the_session_is_ended(self):
         for lines, rc, want in (([tool(False, OFF), says("DONE")], 0, "Remote Control inactive"), (None, 0, "no answer"), (None, 1, "no tmux")):
