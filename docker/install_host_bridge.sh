@@ -55,8 +55,8 @@
 #               --data NEW_DATA --drop-data OLD_DATA --drop-repo OLD_CHECKOUT (run from the new checkout)
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
-#   1. copies the kit (host_exec.py, ka_resume.sh, and docker/host-kit/afclaude_host.py as `afclaude`, the
-#      host wrapper of K5) to <share>/afclaude/host-kit/<version>/ (share =
+#   1. copies the kit (host_exec.py, ka_resume.sh, docker/host-kit/afclaude_host.py as `afclaude`, the host wrapper
+#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py) to <share>/afclaude/host-kit/<version>/ (share =
 #      $XDG_DATA_HOME or ~/.local/share); a version dir is never changed: a different file under an
 #      installed version means HOST_KIT_VERSION was not bumped, and the install stops
 #   2. writes <share>/afclaude/host.json (mode 0600) unless there is one that passes the kit's own check
@@ -236,7 +236,9 @@ for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
 command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"; SRC_LIM="$DIR/host-kit/session_limit.sh"
-[ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] && [ -f "$SRC_LIM" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM)"
+SRC_START="$DIR/host-kit/guard_start.py"; SRC_GUARD="$REPO/memory_guard.py"; SRC_CAP="$REPO/tools/memcap.py"
+[ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] && [ -f "$SRC_LIM" ] && [ -f "$SRC_START" ] && [ -f "$SRC_GUARD" ] && [ -f "$SRC_CAP" ] \
+  || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM, $SRC_START, $SRC_GUARD, $SRC_CAP)"
 VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
@@ -299,6 +301,9 @@ selftest() {   # $1: a kit directory; host_exec.py exactly as sshd runs it: SSH_
   rc=0; SSH_ORIGINAL_COMMAND="cat /etc/passwd" "$1/host_exec.py" >/dev/null 2>&1 || rc=$?
   [ "$rc" = 126 ] || { echo "  rejected command: FAILED (exit $rc, wanted 126)" >&2; return 1; }
   echo "  rejected command: OK"
+  # without the guard this kit starts no session (D-235): found out here, the kit before it stays the current one
+  python3 -I -B "$1/guard_start.py" check || { echo "  memory guard: FAILED" >&2; return 1; }
+  echo "  memory guard: OK"
 }
 
 publish_key() {   # $1: a data folder. The private key into <data>/bridge/ for the container, with no path under <data> followed:
@@ -403,7 +408,8 @@ fi
 mkd "$KITS"; chmod 700 "$BASE" "$KITS"
 if [ -d "$VDIR" ]; then
   cmp -s "$SRC_EXEC" "$VDIR/host_exec.py" && cmp -s "$SRC_KA" "$VDIR/ka_resume.sh" && cmp -s "$SRC_AF" "$VDIR/afclaude" \
-    && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" \
+    && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" && cmp -s "$SRC_START" "$VDIR/guard_start.py" \
+    && cmp -s "$SRC_GUARD" "$VDIR/memory_guard.py" && cmp -s "$SRC_CAP" "$VDIR/memcap.py" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
   echo "kit version $VERSION already installed: $VDIR"
 else
@@ -412,6 +418,9 @@ else
   install -m 755 "$SRC_KA" "$STAGE/ka_resume.sh"
   install -m 755 "$SRC_AF" "$STAGE/afclaude"
   install -m 644 "$SRC_LIM" "$STAGE/session_limit.sh"
+  install -m 755 "$SRC_START" "$STAGE/guard_start.py"
+  install -m 644 "$SRC_GUARD" "$STAGE/memory_guard.py"
+  install -m 644 "$SRC_CAP" "$STAGE/memcap.py"
 fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)

@@ -152,12 +152,17 @@ def data_folder(kit_dir: str) -> str:
     return data
 
 
+def open_in_data(path: str, flags: int) -> int:
+    """A file in the data folder, where a container can write: no link is followed, nothing blocks."""
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+
 def limit_kb(path: str, ram_kb: int) -> int:
     """The limit of one process of a tool command: 3/4 of the guard's cap of one session. The file is read and checked
     as memory_guard.read_limits does (test_session_limit compares them); no file or no session_mb: the guard's formula."""
     session = max(ram_kb // 4, 2048 * 1024)
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", opener=open_in_data) as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return session * 3 // 4
@@ -268,7 +273,7 @@ def new_lines(path: str, seen: Tuple[int, int]) -> Tuple[List[str], Tuple[int, i
     new = seen
     for part in (path + ".1", path):
         try:
-            with open(part, "rb") as fh:
+            with open(part, "rb", opener=open_in_data) as fh:
                 st = os.fstat(fh.fileno())
                 if part != path and st.st_ino != seen[0]:
                     continue
