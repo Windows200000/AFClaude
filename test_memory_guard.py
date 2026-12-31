@@ -196,6 +196,14 @@ class Choice(Host):
         self.guard().tick()
         self.assertEqual(self.killed(), [2001])
 
+    def test_when_memory_falls_fast_it_looks_at_once(self) -> None:
+        self.tick()
+        self.tool(2000, mb=6 * GB + 1)
+        self.memory(16 * GB - 199)
+        self.assertEqual(self.tick(0.1), [])
+        self.memory(16 * GB - 201)
+        self.assertEqual([e["limit"] for e in self.tick(0.1)], ["session"])
+
     def test_at_the_floor_small_commands_are_left_alone(self) -> None:
         self.tool(2000, mb=20)
         self.memory(1 * GB)

@@ -5,7 +5,7 @@ standard library only. Part of the host kit: guard_start.py (docker/host-kit) st
 
     python3 memory_guard.py --data DIR --config-dir DIR [--config-dir DIR ...] [--dry-run | --check]
 
-Every 0.1 s it reads the host's available memory, every 0.5 s (at once when that is below the floor) the processes. It
+Every 0.1 s it reads the host's available memory, every 0.5 s (at once when that is below the floor or falls fast) the processes. It
 ends (SIGKILL) the biggest command when one session's commands or all sessions together are above their cap or the
 available memory is below the floor, and the command with the most processes when a session has too many. A command is
 what claude started directly (one Bash call, one MCP server, one hook) with everything below it.
@@ -71,7 +71,7 @@ MB = 1024 ** 2
 TICK = 0.1                 # the available memory
 SCAN = 0.5                 # the processes of the sessions and new ones
 FULL_SCAN = 2.0            # all processes (one may have become a session by exec), or at once when FULL_DROP is used up since
-FULL_DROP = 200 * MB
+FULL_DROP = 200 * MB       # so much less available since the last look: the next one comes at once
 BEAT = 5.0
 END_WAIT = 10.0            # a victim still there after this is reported
 STOP_WAIT = 2.0            # at most this long for stopping a command that keeps forking
@@ -269,7 +269,7 @@ class Guard:
         self._unwritten: List[str] = []
         self._events = 0
         self._last_beat = self._last_scan = self._last_full = float("-inf")
-        self._full_available = 0
+        self._full_available = self._scan_available = 0
         self._slowest = 0.0
         self._worked = time.monotonic()
         self._idle_floor = False
@@ -872,9 +872,10 @@ class Guard:
         """What the loop does every TICK."""
         now = time.monotonic()
         self.available = self._memory()[1]
-        if now - self._last_scan < SCAN and (self.available >= self.limits.floor or self._idle_floor):
+        if now - self._last_scan < SCAN and self.available >= self._scan_available - FULL_DROP \
+                and (self.available >= self.limits.floor or self._idle_floor):
             return
-        self._last_scan = now
+        self._last_scan, self._scan_available = now, self.available
         everything = now - self._last_full >= FULL_SCAN or self.available < self._full_available - FULL_DROP
         if everything:
             self._last_full, self._full_available = now, self.available

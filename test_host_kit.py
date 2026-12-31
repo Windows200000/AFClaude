@@ -69,7 +69,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "afclaude": "092d9252ef7300c96592b84ad9f55213c5a33fff88a78eb99652ddacf5ce7169",  # public-check: allow (sha256 pin)
                        "session_limit.sh": "0e2e61794e7afc25b55f15dc8b57c37a97250ceb317451578ea29d0c7b92d508",  # public-check: allow (sha256 pin)
                        "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
-                       "memory_guard.py": "0ab71a6660414c5fe68176063cc3645db57d38d73370285e8b2a25c7b00ec8ec",  # public-check: allow (sha256 pin)
+                       "memory_guard.py": "079e036ddd1a98e56b75dabaf55d7062eff2541b1b82fb14c53f324488dbf0c8",  # public-check: allow (sha256 pin)
                        "memcap.py": "f5d70fa684672578336d6ad4ca15a25ffd5dede5a510af4c9d251925add59bf1",  # public-check: allow (sha256 pin)
                        "docker": "f954df3b38effc825d487e68427106a1d81a3f5c811d352a99911462d2cdea43",  # public-check: allow (sha256 pin)
                        "systemd-run": "f954df3b38effc825d487e68427106a1d81a3f5c811d352a99911462d2cdea43"}}  # public-check: allow (sha256 pin)

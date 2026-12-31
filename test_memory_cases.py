@@ -132,6 +132,10 @@ class Cases(unittest.TestCase):
     def test_2_many_small_ones(self) -> None:
         self.ended(f"for n in 1 2 3 4; do {self.hog(mb=80, wait=0.1)} & done; wait")
 
+    def test_2_many_at_full_speed(self) -> None:
+        result = self.ended(f"for n in 1 2 3 4 5 6; do {self.hog(mb=80)} & done; wait")
+        self.assertLess(result["gone"], 5)
+
     def test_3_setsid_and_an_empty_environment_at_once(self) -> None:
         result = self.play(f"for n in 1 2 3 4; do (setsid env -i {self.hog(mb=80, wait=0.1)} &) ; done")
         # no trace of their session is left; each is a command of its own, and they are ended until the rest is below the cap
