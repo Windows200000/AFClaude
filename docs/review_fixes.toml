@@ -1631,3 +1631,33 @@ tests = [
 ]
 commit = "3be9772"
 decisions = ["D-180"]
+
+[[fix]]
+id = "RF-101"
+review = "review: last stretch top-up"
+date = "2026-12-23"
+wrong = "A top-up of the last stretch was typed into a run that had been cleared mid-run."
+protects = "A top-up looks for the run under the session's current id."
+places = [
+  {file = "keepalive.py", symbol = "refire_plan"},
+]
+tests = [
+  "test_last_stretch.py::Refire.test_no_top_up_into_a_run_cleared_mid_run",
+]
+commit = "b14d881"
+decisions = ["D-368", "D-328"]
+
+[[fix]]
+id = "RF-102"
+review = "review: last stretch top-up"
+date = "2026-12-23"
+wrong = "A top-up was typed into a session with a turn still running, such as a long tool call."
+protects = "No top-up while a turn is open."
+places = [
+  {file = "keepalive.py", symbol = "refire_plan"},
+]
+tests = [
+  "test_last_stretch.py::Refire.test_no_top_up_while_a_turn_runs",
+]
+commit = "b14d881"
+decisions = ["D-368", "D-204"]
