@@ -876,6 +876,13 @@ def linear_eval(usage, now, reason_suffix=""):
             "recheck_at": None, "last_mile": lm, "session_cap": 100.0 if lm else 85.0, "mode": "linear"}
 
 
+def week_aim(resets_at, now):
+    """What the week is paced toward at `now` (week_goal.Aim; D-681): the stored goal's time and top, else the weekly
+    reset and the week target. The callers of the last-stretch code below keep passing the weekly reset; what is
+    counted back from the end of the week resolves it here."""
+    return afclaude_config.week_aim(resets_at, now, _fillup_ratio)
+
+
 def last_mile_hours(weekly_pct, resets_at=None, now=None):
     """Last-stretch length in hours: the last_mile_hours setting, by default "auto" =
     min(ceil(session windows of quota left), 2) x session length (pacing.py)."""
@@ -6827,8 +6834,56 @@ def prompt_watch_tick(sid, now, args):
     return {"status": "ok", "note": note}
 
 
+def goal_past_reset_notice(goal_at, reset):
+    """The owner's notice when the weekly reset moved before the date set for a full week (D-681, D-345)."""
+    return ("The date for a full week no longer applies",
+            f"The weekly reset moved to {_day_hm(reset, goal_at)}, which is before the date you had set "
+            f"({_day_hm(goal_at, reset)}).\n"
+            "What it means: the date and the reserve are cleared, and the week is filled right before its reset, as usual.\n"
+            "What you can do: nothing is needed. Set a new date if you still want one in the new week.")
+
+
+def week_goal_tick(now, args):
+    """Once per watch tick: a stored week goal (D-681) whose week is over is cleared, one whose weekly reset moved gets
+    the new time, or is cleared with a notice when the goal now lies after the reset (week_goal.fate). Reads the
+    usage cache only while a goal is stored, and only a reading taken since it was set counts."""
+    import actions
+    import store
+    import week_goal
+    try:
+        g = afclaude_config.week_goal()
+        if g is None:
+            return {"note": ""}
+        u = usage_cache_checked() or {}
+        reset = (u.get("weekly") or {}).get("resets_at") if u.get("fetched_at") and u["fetched_at"] >= g.set_at else None
+        what = week_goal.fate(g, reset, now)
+        if what == "keep":
+            return {"note": ""}
+        set_at, who = g.set_at.isoformat(), {"actor": "runner:keepalive", "via": "runner"}
+        conn = store.connect()
+        try:
+            if what == "moved":
+                actions.perform(conn, "goal.moved", {"set_at": set_at, "weekly_reset": reset.isoformat()}, **who)
+                note = f"the weekly reset moved to {berlin(reset)}, the week goal stays"
+            else:
+                if what == "past_reset":
+                    title, text = goal_past_reset_notice(g.at, reset)
+                    actions.perform(conn, "notice.post_once", {"title": title, "text": text,
+                                                               "source": f"week-goal:{set_at}:past-reset"}, **who)
+                note = "the weekly reset moved before the goal" if what == "past_reset" else "its week is over"
+                actions.perform(conn, "goal.clear", {"set_at": set_at, "reason": note}, **who)
+                note = f"week goal cleared: {note}"
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235); the tick goes on
+        fail_stop(f"week goal check failed: {type(e).__name__}", str(e)[:500])
+        return {"note": "the week goal check failed"}
+    log(note)
+    return {"note": note}
+
+
 TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
-TICK_ONCE = {"compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
+TICK_ONCE = {"watch": week_goal_tick, "compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
 
 
 def _act_last_stretch(sid, now, args, key):

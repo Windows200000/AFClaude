@@ -403,6 +403,7 @@ TICK_PICKS = ("compaction_check",)   # ticks that run pick_start's passes (PICK_
 # a tick's once-per-tick part (keepalive.TICK_ONCE): (module, function, timeout s, the keepalive constant
 # that bounds its calls, or None for one call)
 TICK_ONCE_CALLS: dict[str, tuple[tuple[str, str, int, str | None], ...]] = {
+    "watch": (("host", "usage_cache", 30, None),),           # a stored week goal: its weekly reset (week_goal_tick)
     "compaction_check": (("host", "usage_cache", 30, None), ("keepalive", "tmux_has", 30, "LONG_RUN_TMUX_MAX")),
 }
 TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
