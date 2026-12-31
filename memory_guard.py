@@ -14,11 +14,21 @@ Whose process is it? A session AFClaude started is a claude process whose own en
 folder and the launch mark (ka_resume.sh sets both, after `env -i`), and nothing of a tool shell or a terminal. Its commands:
   - every process below it;
   - one that left the tree (setsid, double fork, `at`) and still has both marks in its environment;
-  - one that left the tree without them (env -i), if a pass saw it, or a process above it, while it was still in the tree.
-Never signalled: claude, tmux, sshd, the guard itself, pid 0 and 1, and everything below a tmux server, an sshd or somebody
-else's claude, whatever its environment says: a tmux server started by a session gives its marks to every later pane, the
-owner's too. Not caught, therefore: a command in a tmux server of its own (reported: `outside`), one that cleared its
-environment and left the tree within one pass, `systemd-run --user`, cron, what a docker daemon starts, files in a tmpfs.
+  - one that left the tree without them, if a pass saw it, or a process above it, while it was still in the tree;
+  - one that left it without them unseen (env -i, `systemd-run`), by the hard limits session_limit.sh set: no process can take
+    them off or raise them, all it starts inherit them, and the number is one only AFClaude sets (SIGNED);
+  - one in a tmux server that a session's command started, when nobody ever attached to that tmux session and it does not come
+    from an ssh login: asked again right before it is ended. Anything else in such a server may be the owner's.
+Two things a docker daemon runs are counted to a session, and never signalled (they are root's):
+  - a container whose id tool_shim.py noted down when a session's command made it (<share>/afclaude/containers/), while that
+    session runs: it is ended through docker, by that id;
+  - the steps of an image build, while every program on this host that is building with docker belongs to a session: they
+    count to the build command started last, and end with it.
+Shared memory: a file in a tmpfs or a memfd counts to the command that has it open for writing. At the floor, with no command
+big enough, the one that has just written what the shared memory grew by is ended. Files are never deleted.
+Never signalled: claude, tmux, sshd, the guard itself and its keeper, pid 0 and 1, and everything below another tmux server, an
+sshd or somebody else's claude, whatever its environment says. Not caught, therefore: a pane somebody attached to (reported:
+`outside`), cron, a unit file of systemd's, `at` with a cleared environment, a container made past tool_shim.py.
 
 In the data folder:
   memory_guard_limits.json   read, optional: {"session_mb", "total_mb", "floor_mb", "procs"}, each optional; read again on change
@@ -40,7 +50,11 @@ import errno
 import fcntl
 import json
 import os
+import shutil
 import signal
+import socket
+import stat as st_mode
+import subprocess
 import sys
 import time
 import traceback
@@ -69,9 +83,15 @@ FLOOR_VICTIM_MIN = 50 * MB  # at the floor, ending anything smaller helps nobody
 LAUNCH_MARK = "CLAUDE_GUARD_DISABLE"             # =1: ka_resume.sh sets it, for the sessions it starts only
 TERMINALS = ("TMUX", "STY", "SSH_CONNECTION")    # somebody's terminal: never a command of a session (ka_resume.sh: env -i)
 WALLS = ("tmux", "sshd")                         # comm starts with; also "tmux: server", "sshd-session"
+SIGNED = 659                                     # the hard RLIMIT_DATA in KB modulo 1024 (afclaude_host.py: SIGNED)
 EMBEDDED = ("rg", "ugrep", "bfs")                # search tools inside the claude binary, told apart by argv[0]
 ENV_READ = frozenset(os.fsencode(n) for n in ("CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_PID", LAUNCH_MARK, *TERMINALS))
 NO_LINK = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC    # how the files in the data folder are opened
+PANES_FRESH = 10.0                               # tmux is asked again after this, and before one of its panes is ended
+SHARED_GROWN = 64 * MB                           # from here on it is worth looking for files in shared memory
+WRITTEN_MIN = 20 * MB                            # between two looks: a writer that keeps no file open
+NOTES = os.path.join(os.path.dirname(os.path.dirname(HERE)), "containers")    # <share>/afclaude: tool_shim.py writes there
+DOCKER_WAIT = 3.0
 UNKNOWN = 1                                      # stands for the session of an orphan that doesn't name one
 PIDFD_OPEN = 434                                 # the same number everywhere; python3.9 on EL8 has no os.pidfd_open
 
@@ -94,6 +114,23 @@ class Facts(NamedTuple):
     tool: bool          # started by a claude (CLAUDECODE)
     claude: bool
     claude_pid: int     # the claude that started it, 0: none
+    signed: bool = False    # has the hard limits of a tool shell; only looked at without the marks
+    remote: bool = False    # from an ssh login
+    tmux: str = ""          # $TMUX: the socket of the tmux server it runs in, and more
+
+
+class Container(NamedTuple):
+    """One a session's command made."""
+    session: int
+    pids: List[int]
+    size: int
+    socket: str
+
+
+class Args(NamedTuple):
+    start: int
+    comm: str
+    words: List[str]
 
 
 class View(NamedTuple):
@@ -101,9 +138,14 @@ class View(NamedTuple):
     procs: Dict[int, Stat]
     sessions: Dict[int, int]            # claude pid: size of claude itself
     group: Dict[int, int]               # every process of a session (claude itself not): the session's claude pid
-    size: Dict[int, int]                # of those, in bytes
+    size: Dict[int, int]                # of those and of the containers' processes, in bytes
     units: Dict[Tuple[int, int], List[int]]   # (session, key): the pids of one command, what may be ended
-    outside: List[int]                  # marked, but below a tmux server and the like
+    outside: List[int]                  # perhaps a session's: marked, but below a tmux server and the like
+    panes: Dict[int, int]               # first process of a pane that is a session's: its tmux server
+    containers: Dict[str, Container]
+    builds: Dict[Tuple[int, int], int]  # the command that builds an image: the size of its steps
+    steps: int                          # the size of all steps of image builds on this host, whoever's
+    written: Dict[int, int]             # what a process has written since the last look, if shared memory grew
 
 
 class Victim(NamedTuple):
@@ -111,6 +153,7 @@ class Victim(NamedTuple):
     key: int
     size: int
     pids: List[int]
+    container: str = ""
 
 
 class Broken(NamedTuple):
@@ -138,6 +181,29 @@ def _send(fd: int, pid: int, sig: int) -> None:
         signal.pidfd_send_signal(fd, sig)  # type: ignore[attr-defined,unused-ignore]  # 3.9+, not in every build
     else:
         os.kill(pid, sig)
+
+
+def _docker_kill(path: str, container: str) -> int:
+    """End a container through the daemon's socket; -> the HTTP status."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(DOCKER_WAIT)
+        sock.connect(path)
+        sock.sendall(f"POST /containers/{container}/kill HTTP/1.1\r\nHost: docker\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".encode())
+        head = sock.recv(4096)
+    return int(head.split(b" ", 2)[1])
+
+
+def _ask_tmux(path: str) -> str:
+    """All panes of a tmux server: its pid, the pane's first process, when somebody last attached to the session ("": never)."""
+    tmux = shutil.which("tmux", path="/usr/local/bin:/usr/bin:/bin")
+    if tmux is None:
+        return ""
+    try:
+        r = subprocess.run([tmux, "-S", path, "list-panes", "-a", "-F", "#{pid} #{pane_pid} #{session_last_attached}"], cwd="/",
+                           env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):     # no answer is no proof: its panes are not touched, and reported
+        return ""
+    return r.stdout if r.returncode == 0 else ""
 
 
 # --- limits ---
@@ -174,12 +240,14 @@ def read_limits(path: str, ram: int) -> Limits:
 # --- the guard ---
 
 class Guard:
-    def __init__(self, data: str, folders: Sequence[str], *, dry_run: bool = False, proc: str = "/proc") -> None:
+    def __init__(self, data: str, folders: Sequence[str], *, dry_run: bool = False, proc: str = "/proc", notes: str = NOTES) -> None:
         self.data, self.dry_run, self.proc = data, dry_run, proc
         self.folders = {os.path.realpath(f) for f in folders}
-        self.me = os.getpid()
+        self.me, self.keeper, self.notes = os.getpid(), os.getppid(), notes
+        self.shared = 0
         self._meminfo = os.open(f"{proc}/meminfo", os.O_RDONLY | os.O_CLOEXEC)
         self.ram, self.available = self._memory()
+        self._shared_least = self._shared_last = self.shared
         self.limits_path = os.path.join(data, "memory_guard_limits.json")
         self._limits_stamp = self._stamp()
         self.limits = read_limits(self.limits_path, self.ram)
@@ -190,6 +258,12 @@ class Guard:
         self._dying: Dict[int, Tuple[int, float]] = {}            # pid: (start, since)
         self._stuck: Dict[int, int] = {}                          # pid: start; could not be ended
         self._foreign: Dict[int, Stat] = {}                       # nobody's at the last look
+        self._args: Dict[int, Args] = {}
+        self._panes: Dict[int, Tuple[float, Set[int]]] = {}       # tmux server: (when asked, panes nobody ever attached to)
+        self._ending: Dict[str, float] = {}                       # container: since
+        self._stuck_containers: Set[str] = set()
+        self._build_ended = float("-inf")
+        self._wchar: Dict[int, Tuple[int, int]] = {}              # pid: (start, bytes written so far)
         self._skip: Set[int] = set()                              # not to be chosen again from the current look
         self._told: Dict[str, float] = {}
         self._unwritten: List[str] = []
@@ -200,17 +274,18 @@ class Guard:
         self._worked = time.monotonic()
         self._idle_floor = False
         self.stopping = False
-        self.view = View({}, {}, {}, {}, {}, [])
+        self.view = View({}, {}, {}, {}, {}, [], {}, {}, {}, 0, {})
 
     # reading
 
     def _memory(self) -> Tuple[int, int]:
-        """(all, available) in bytes."""
-        found = {}
+        """(all, available) in bytes; also sets `shared`: all tmpfs files and other shared memory."""
+        found = {b"Shmem:": 0}
         for line in os.pread(self._meminfo, 4096, 0).splitlines():
-            if line.startswith((b"MemTotal:", b"MemAvailable:")):
-                found[line[:line.index(b":")]] = int(line.split()[1]) * 1024
-        return found[b"MemTotal"], found[b"MemAvailable"]
+            if line.startswith((b"MemTotal:", b"MemAvailable:", b"Shmem:")):
+                found[line[:line.index(b":") + 1]] = int(line.split()[1]) * 1024
+        self.shared = found[b"Shmem:"]
+        return found[b"MemTotal:"], found[b"MemAvailable:"]
 
     def _read_facts(self, stat: Stat) -> Facts:
         base = f"{self.proc}/{stat.pid}"
@@ -224,11 +299,32 @@ class Guard:
         except PermissionError:   # another user's, or one that hides itself: it can only count by its place in the tree
             return Facts(False, False, False, False, 0)
         claude_pid = env.get("CLAUDE_PID", "")
-        return Facts(marked=env.get(LAUNCH_MARK) == "1" and env.get("CLAUDE_CONFIG_DIR", "") in self.folders,
+        marked = env.get(LAUNCH_MARK) == "1" and env.get("CLAUDE_CONFIG_DIR", "") in self.folders
+        return Facts(marked=marked,
                      terminal=any(name in env for name in TERMINALS),
                      tool="CLAUDECODE" in env or "CLAUDE_PID" in env,
                      claude=_is_claude_program(stat.comm, exe, args),
-                     claude_pid=int(claude_pid) if claude_pid.isdigit() else 0)
+                     claude_pid=int(claude_pid) if claude_pid.isdigit() else 0,
+                     signed=not marked and self._signed(stat.pid),
+                     remote="SSH_CONNECTION" in env, tmux=env.get("TMUX", ""))
+
+    def _signed(self, pid: int) -> bool:
+        """Has it the hard limits session_limit.sh sets, and nobody else."""
+        try:
+            lines = memcap.read_bytes(f"{self.proc}/{pid}/limits").splitlines()
+        except PermissionError:
+            return False
+        hard = {line[:25].strip(): line[25:].split()[1] for line in lines[1:] if len(line[25:].split()) > 1}
+        data = hard.get(b"Max data size", b"")
+        return data.isdigit() and int(data) % MB == SIGNED * 1024 and hard.get(b"Max core file size") == b"0"
+
+    def _words(self, stat: Stat) -> List[str]:
+        """Its command line, read once."""
+        known = self._args.get(stat.pid)
+        if known is None or (known.start, known.comm) != (stat.start, stat.comm):
+            text = memcap.read_bytes(f"{self.proc}/{stat.pid}/cmdline")
+            known = self._args[stat.pid] = Args(stat.start, stat.comm, [os.fsdecode(a) for a in text.split(b"\0")])
+        return known.words
 
     def facts(self, stat: Stat) -> Facts:
         key = (stat.start, stat.env_start, stat.comm)
@@ -242,7 +338,7 @@ class Guard:
         return stat.comm == "claude" or self.facts(stat).claude
 
     def _protected(self, stat: Stat) -> bool:
-        return stat.pid <= 1 or stat.pid == self.me or stat.comm.startswith(WALLS) or self._is_claude(stat)
+        return stat.pid <= 1 or stat.pid in (self.me, self.keeper) or stat.comm.startswith(WALLS) or self._is_claude(stat)
 
     def _read_procs(self, everything: bool) -> Dict[int, Stat]:
         """Every process; those that were nobody's at the last look only again with `everything` (or when their parent
@@ -263,13 +359,17 @@ class Guard:
         procs = self._read_procs(everything)
         for old in [pid for pid in self._facts if pid not in procs]:
             del self._facts[old]
+        self._args = {pid: args for pid, args in self._args.items() if pid in procs}
+        self._panes = {pid: asked for pid, asked in self._panes.items() if pid in procs}
+        panes: Dict[int, int] = {}
         children = memcap.children_of(procs)
         sessions: Dict[int, int] = {}
         group: Dict[int, int] = {}
         orphans: List[int] = []
         outside: List[int] = []
         order: List[int] = []
-        # where a process stands: a session's pid, 0 (nobody's), -1 (behind a wall), -2 (an orphan's, its session comes below)
+        # where a process stands: a session's pid, 0 (nobody's), -1 (behind a wall), -2 (an orphan's, its session comes below),
+        # -3 (a tmux server a session's command started), -4 (in one of its panes that may be the owner's)
         place: Dict[int, int] = {}
         todo = [pid for pid, stat in procs.items() if stat.ppid not in procs]
         while todo:
@@ -281,22 +381,36 @@ class Guard:
             seen = self._seen.get(pid)
             claude, wall = self._is_claude(stat), stat.comm.startswith(WALLS)
             here = above
+            mine = (facts.marked or facts.signed) and pid not in (self.me, self.keeper) and not wall
             if above <= 0 and above != -2:
                 if claude and facts.marked and not facts.tool and not facts.terminal:
                     here = pid
                     sessions[pid] = 0
-                elif (above == 0 or lost_parent) and not wall and seen is not None and seen[0] == stat.start:
+                elif above == -3:
+                    if not wall and not facts.remote and pid in self._never_attached(stat.ppid, facts.tmux):
+                        here = -2
+                        orphans.append(pid)
+                        panes[pid] = stat.ppid
+                    else:
+                        here = -4
+                elif (above == 0 or lost_parent) and not wall and seen is not None and seen[0] == stat.start \
+                        and pid not in (self.me, self.keeper):
                     here = seen[1]
                     orphans.append(pid)
-                elif above == 0 and facts.marked and not facts.terminal and pid != self.me and not wall:
+                elif above == 0 and mine and not facts.terminal:
                     here = -2
                     orphans.append(pid)
-                elif facts.marked and pid != self.me and not claude and not wall and not lost_parent:
+                elif above == 0 and stat.comm.startswith("tmux") and not facts.terminal \
+                        and (facts.signed or (facts.marked and facts.tool)):
+                    here = -3
+                elif mine and not claude and not lost_parent and above != -4:
                     outside.append(pid)
-            if here not in (0, -1) and here != pid:
+            if here == -4 and not claude and not wall:
+                outside.append(pid)
+            if here not in (0, -1, -3, -4) and here != pid:
                 group[pid] = here
                 order.append(pid)
-            place[pid] = -1 if wall or (claude and here in (0, -1)) else here
+            place[pid] = -3 if here == -3 else -1 if wall or (claude and here in (0, -1, -4)) else here
             todo.extend(children.get(pid, []))
         # an orphan and all below it belong to the session of the claude that started it, or to one that has ended
         for pid in order:
@@ -305,13 +419,149 @@ class Guard:
                 starter = self.facts(procs[pid]).claude_pid or UNKNOWN
                 its = group.get(starter, starter)
                 group[pid] = above if above != -2 else its if its != -2 else starter
-        self._foreign = {pid: procs[pid] for pid, where in place.items() if where in (0, -1) and pid not in group}
+        self._foreign = {pid: procs[pid] for pid, where in place.items() if where in (0, -1, -3, -4) and pid not in group}
         self._seen = {pid: (procs[pid].start, group[pid]) for pid in group}
 
         size = {pid: 0 if procs[pid].state in "ZX" else memcap.read_size(pid, self.proc) for pid in group}
         for pid in sessions:
             sessions[pid] = memcap.read_size(pid, self.proc)
-        return View(procs, sessions, group, size, self._units(procs, children, group, order, set(orphans)), outside)
+        written = self._shared_memory(procs, order, size)
+        units = self._units(procs, children, group, order, set(orphans))
+        containers = self._containers(procs, children, sessions, group, size)
+        builds, steps = self._builds(procs, children, units)
+        return View(procs, sessions, group, size, units, outside, panes, containers, builds, steps, written)
+
+    def _never_attached(self, server: int, tmux: str) -> Set[int]:
+        """The panes (first process) of the tmux sessions of this server nobody has ever attached to: a session's command can
+        only make them, the owner works in one he has attached to."""
+        path = tmux.partition(",")[0]
+        now = time.monotonic()
+        known = self._panes.get(server)
+        if known is None or now - known[0] > PANES_FRESH:
+            never: Set[int] = set()
+            ever: Set[int] = set()
+            for line in (_ask_tmux(path) if os.path.isabs(path) else "").splitlines():
+                words = line.split()
+                if len(words) in (2, 3) and words[0] == str(server) and words[1].isdigit():
+                    (never if len(words) == 2 else ever).add(int(words[1]))
+            known = self._panes[server] = (now, never - ever)
+        return known[1]
+
+    def _below(self, pid: int, children: Dict[int, List[int]]) -> List[int]:
+        found: List[int] = []
+        todo = list(children.get(pid, []))
+        while todo:
+            pid = todo.pop()
+            found.append(pid)
+            todo.extend(children.get(pid, []))
+        return found
+
+    def _containers(self, procs: Dict[int, Stat], children: Dict[int, List[int]], sessions: Dict[int, int], group: Dict[int, int],
+                    size: Dict[int, int]) -> Dict[str, Container]:
+        """Those with a note of tool_shim.py whose session still runs."""
+        found: Dict[str, Container] = {}
+        try:
+            noted = set(os.listdir(self.notes))
+        except FileNotFoundError:
+            return found
+        if not noted:
+            return found
+        for pid, stat in procs.items():
+            if not stat.comm.startswith("containerd-shim"):
+                continue
+            words = self._words(stat)
+            container = next((b for a, b in zip(words, words[1:]) if a == "-id"), "")
+            if container not in noted:
+                continue
+            try:
+                with open(os.path.join(self.notes, container), encoding="ascii") as fh:
+                    doc = json.load(fh)
+            except FileNotFoundError:      # taken away just now: tool_shim.py removes the notes of old containers
+                continue
+            starter = procs.get(doc["session"])
+            if starter is None or starter.start != doc["start"]:
+                continue
+            session = starter.pid if starter.pid in sessions else group.get(starter.pid, 0)
+            if session in sessions:
+                pids = self._below(pid, children)
+                size.update({p: memcap.read_size(p, self.proc) for p in pids})
+                found[container] = Container(session, pids, sum(size[p] for p in pids), doc["socket"])
+        return found
+
+    def _builds(self, procs: Dict[int, Stat], children: Dict[int, List[int]],
+                units: Dict[Tuple[int, int], List[int]]) -> Tuple[Dict[Tuple[int, int], int], int]:
+        """The steps of image builds are the only children of dockerd that runc starts directly (a container has a shim)."""
+        steps = [p for pid, stat in procs.items() if stat.comm == "dockerd" for run in children.get(pid, [])
+                 if procs[run].comm.startswith("runc") for p in self._below(run, children)]
+        total = sum(memcap.read_size(p, self.proc) for p in steps)
+        if not total:
+            return {}, 0
+        unit_of = {pid: key for key, pids in units.items() for pid in pids}
+        builders = [stat for stat in procs.values() if stat.comm in ("docker", "docker-buildx", "docker-compose") and stat.state not in "ZX"
+                    and _is_building(stat.comm, self._words(stat))]
+        if not builders or any(b.pid not in unit_of for b in builders):
+            return {}, total
+        return {unit_of[max(builders, key=lambda b: (b.start, b.pid)).pid]: total}, total
+
+    def _shared_memory(self, procs: Dict[int, Stat], order: List[int], size: Dict[int, int]) -> Dict[int, int]:
+        """Add the open files in shared memory to the size of the process that writes them; -> what each has written since the
+        last look, if shared memory grew by enough. Nothing to do while there is hardly more of it than there ever was."""
+        self._shared_least = min(self._shared_least, self.shared)
+        grown, self._shared_last = self.shared - self._shared_last, self.shared
+        if self.shared - self._shared_least < SHARED_GROWN:
+            self._wchar = {}
+            return {}
+        devices = self._shared_devices()
+        counted: Set[Tuple[int, int]] = set()
+        written: Dict[int, int] = {}
+        before, self._wchar = self._wchar, {}
+        for pid in order:
+            held = self._held(pid, devices, counted)
+            if held:
+                status = memcap.read_bytes(f"{self.proc}/{pid}/status").splitlines()
+                mapped = sum(int(line.split()[1]) * 1024 for line in status if line.startswith(b"RssShmem:"))
+                size[pid] += held - min(held, mapped)
+            total = sum(int(line.split()[1]) for line in memcap.read_bytes(f"{self.proc}/{pid}/io").splitlines() if line.startswith(b"wchar:"))
+            start = procs[pid].start
+            self._wchar[pid] = (start, total)
+            if grown >= WRITTEN_MIN and pid in before and before[pid][0] == start:
+                written[pid] = total - before[pid][1]
+        return written
+
+    def _shared_devices(self) -> Set[int]:
+        fd = os.memfd_create("guard")
+        try:
+            found = {os.fstat(fd).st_dev}
+        finally:
+            os.close(fd)
+        for line in memcap.read_bytes("/proc/self/mounts").splitlines():
+            words = line.split()
+            if len(words) > 2 and words[2] == b"tmpfs":
+                try:
+                    found.add(os.stat(words[1]).st_dev)
+                except OSError:      # another user's
+                    pass
+        return found
+
+    def _held(self, pid: int, devices: Set[int], counted: Set[Tuple[int, int]]) -> int:
+        """Bytes in shared memory files it has open for writing, each file counted once per look."""
+        total = 0
+        try:
+            for fd in os.listdir(f"{self.proc}/{pid}/fd"):
+                try:
+                    info = os.stat(f"{self.proc}/{pid}/fd/{fd}")
+                except OSError:      # closed meanwhile
+                    continue
+                if not st_mode.S_ISREG(info.st_mode) or info.st_dev not in devices or (info.st_dev, info.st_ino) in counted:
+                    continue
+                flags = next((line.split()[1] for line in memcap.read_bytes(f"{self.proc}/{pid}/fdinfo/{fd}").splitlines()
+                              if line.startswith(b"flags:")), b"0")
+                if int(flags, 8) & os.O_ACCMODE != os.O_RDONLY:
+                    counted.add((info.st_dev, info.st_ino))
+                    total += info.st_blocks * 512
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            pass
+        return total
 
     def _units(self, procs: Dict[int, Stat], children: Dict[int, List[int]], group: Dict[int, int], order: List[int],
                orphans: Set[int]) -> Dict[Tuple[int, int], List[int]]:
@@ -370,7 +620,10 @@ class Guard:
         for (session, key), pids in view.units.items():
             left = [p for p in pids if self._usable(p, view)]
             if left:
-                found.append(Victim(session, key, sum(view.size[p] for p in left), left))
+                found.append(Victim(session, key, sum(view.size[p] for p in left) + view.builds.get((session, key), 0), left))
+        for name, box in view.containers.items():
+            if name not in self._ending and name not in self._stuck_containers and box.pids:
+                found.append(Victim(box.session, box.pids[0], box.size, box.pids, name))
         return found
 
     def _broken(self, view: View, victims: List[Victim]) -> List[Broken]:
@@ -378,9 +631,16 @@ class Guard:
         limits = self.limits
         found: List[Broken] = []
         by_size = max(victims, key=lambda v: v.size, default=None)
-        freed = sum(view.size.get(p, 0) for p in self._dying)
+        freed = sum(view.size.get(p, 0) for p in self._dying) + sum(box.size for name, box in view.containers.items() if name in self._ending)
+        builds = {key: used for key, used in view.builds.items() if any(self._usable(p, view) for p in view.units[key])}
+        if time.monotonic() - self._build_ended < END_WAIT and not builds:
+            freed += view.steps        # the build command has ended, its steps are about to
         if self.available + freed < limits.floor:
             enough = by_size if by_size and by_size.size >= FLOOR_VICTIM_MIN else None
+            if enough is None and view.written:
+                wrote = {id(v): sum(view.written.get(p, 0) for p in v.pids) for v in victims}
+                writer = max(victims, key=lambda v: wrote[id(v)], default=None)
+                enough = writer if writer and wrote[id(writer)] >= WRITTEN_MIN else None
             found.append(Broken("floor", limits.floor, self.available, enough))
         sizes: Dict[int, int] = {}
         counts: Dict[int, int] = {}
@@ -388,11 +648,16 @@ class Guard:
             if self._usable(pid, view) and view.procs[pid].state not in "ZX":
                 sizes[session] = sizes.get(session, 0) + view.size[pid]
                 counts[session] = counts.get(session, 0) + 1
+        for (session, _key), used in builds.items():
+            sizes[session] = sizes.get(session, 0) + used
+        for name, box in view.containers.items():
+            if name not in self._ending and name not in self._stuck_containers:
+                sizes[box.session] = sizes.get(box.session, 0) + box.size
         for session, used in sizes.items():
             own = [v for v in victims if v.session == session]
             if used > limits.session:
                 found.append(Broken("session", limits.session, used, max(own, key=lambda v: v.size, default=None)))
-            if counts[session] > limits.procs:
+            if counts.get(session, 0) > limits.procs:
                 found.append(Broken("procs", limits.procs, counts[session], max(own, key=lambda v: len(v.pids), default=None)))
         if sum(sizes.values()) > limits.total:
             found.append(Broken("total", limits.total, sum(sizes.values()), by_size))
@@ -411,6 +676,13 @@ class Guard:
         for pid, start in list(self._stuck.items()):
             if pid not in view.procs or view.procs[pid].start != start:
                 del self._stuck[pid]
+        self._stuck_containers &= set(view.containers)
+        for name, since in list(self._ending.items()):
+            if name not in view.containers:
+                del self._ending[name]
+            elif now - since > END_WAIT:
+                del self._ending[name]
+                self._container_not_ended(name, f"still there {END_WAIT:.0f} s after docker was told to end it")
 
         self._idle_floor = False
         self._skip = set()
@@ -419,6 +691,8 @@ class Guard:
             broken = [b for b in self._broken(view, self._victims(view)) if not (floor_done and b.limit == "floor")]
             for item in broken:
                 about: Dict[str, Any] = {"limit": item.limit}
+                if item.limit == "floor":
+                    about["shared_mb"] = self.shared // MB
                 about.update({"allowed": item.allowed, "measured": item.measured} if item.limit == "procs"
                              else {"allowed_mb": item.allowed // MB, "measured_mb": item.measured // MB})
                 if item.victim is None:
@@ -436,6 +710,14 @@ class Guard:
 
     def _end(self, view: View, victim: Victim, about: Dict[str, Any]) -> None:
         """Stop the whole command first (then none of it can fork away), then kill it. Told afterwards: writing can block."""
+        if victim.container:
+            self._end_container(view, victim, about)
+            return
+        if not self._still_a_sessions(view, victim):
+            self._skip.update(victim.pids)
+            return
+        if (victim.session, victim.key) in view.builds:
+            self._build_ended = time.monotonic()
         targets: Dict[int, Stat] = {}
         failed: Dict[int, str] = {}
         described: Dict[str, Any] = {}
@@ -463,6 +745,33 @@ class Guard:
         self._skip.update(targets)    # also what ended by itself or is protected now: not chosen again from this look
         if any(pid in self._dying for pid in targets):
             self._event("ended", **about, **described, processes=len(targets))
+
+    def _still_a_sessions(self, view: View, victim: Victim) -> bool:
+        """Somebody may have attached to a tmux session since tmux was last asked: then its panes are his."""
+        for pid in victim.pids:
+            if pid in view.panes:
+                self._panes.pop(view.panes[pid], None)
+                if pid not in self._never_attached(view.panes[pid], self.facts(view.procs[pid]).tmux):
+                    return False
+        return True
+
+    def _end_container(self, view: View, victim: Victim, about: Dict[str, Any]) -> None:
+        described = self._describe(view, victim)
+        try:
+            status = _docker_kill(view.containers[victim.container].socket, victim.container)
+        except (OSError, ValueError, IndexError) as err:
+            self._container_not_ended(victim.container, f"docker did not end it: {type(err).__name__}: {err}")
+            return
+        if status not in (204, 404, 409):      # 404, 409: it has ended by itself
+            self._container_not_ended(victim.container, f"docker did not end it: status {status}")
+            return
+        self._ending[victim.container] = time.monotonic()
+        if status == 204:
+            self._event("ended", **about, **described, processes=len(victim.pids), container=victim.container[:12])
+
+    def _container_not_ended(self, name: str, why: str) -> None:
+        self._stuck_containers.add(name)
+        self._event("not_ended", pid=0, program="docker", container=name[:12], why=f"container {name[:12]}: {why}")
 
     def _try(self, stat: Stat, sig: int, failed: Dict[int, str]) -> bool:
         try:
@@ -525,7 +834,8 @@ class Guard:
                 "limits": {"session_mb": self.limits.session // MB, "total_mb": self.limits.total // MB,
                            "floor_mb": self.limits.floor // MB, "procs": self.limits.procs},
                 "limits_error": self.limits_error, "sessions": sessions, "tools_mb": sum(view.size.values()) // MB,
-                "outside": len(view.outside), "not_ended": sorted(self._stuck), "events": self._events,
+                "outside": len(view.outside), "containers": len(view.containers), "builds_mb": sum(view.builds.values()) // MB,
+                "shared_mb": self.shared // MB, "not_ended": sorted(self._stuck), "events": self._events,
                 "pidfd": self.pidfd, "slowest_pass_ms": round(self._slowest * 1000, 1), **more}
         path = os.path.join(self.data, "memory_guard.json")
         try:
@@ -607,6 +917,13 @@ def _is_claude_program(comm: str, exe: str, args: List[str]) -> bool:
         return os.path.basename(args[0]) not in EMBEDDED
     script = args[1] if len(args) > 1 and os.path.basename(exe) in ("node", "bun") else ""
     return os.path.basename(script) == "claude" or "/claude-code/" in script
+
+
+def _is_building(comm: str, words: List[str]) -> bool:
+    """May this docker program be building an image: rather yes, a `compose up` can."""
+    if any(w in ("build", "bake", "--build") for w in words):
+        return True
+    return (comm == "docker-compose" or "compose" in words) and any(w in ("up", "run", "create", "watch") for w in words)
 
 
 def _now() -> str:

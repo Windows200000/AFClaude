@@ -416,12 +416,12 @@ class LeftTheTree(Host):
         self.tick()
         self.assertEqual(self.killed(), [2000, 2001, 2002])
 
-    def test_not_caught_empty_environment_and_out_before_the_first_look(self) -> None:
+    def test_not_caught_with_neither_marks_nor_limits(self) -> None:
         self.tool(2000, 1, mb=self.HOG, env={})
         self.untouched()
         self.assertEqual(self.events(), [])
 
-    def test_not_caught_a_tmux_server_of_its_own_but_told(self) -> None:
+    def test_a_tmux_server_of_its_own_without_a_proof_is_told(self) -> None:
         self.add(950, 1, "tmux: server", env=tool_env())
         self.tool(2000, 950, mb=self.HOG, env=tool_env(TMUX="x"))
         self.untouched()
@@ -434,6 +434,289 @@ class LeftTheTree(Host):
         self.tool(2000, 1200, mb=self.HOG, env=tool_env(1200))
         self.tick()
         self.assertEqual(self.killed(), [2000])
+
+
+LIMITS = """Limit                     Soft Limit           Hard Limit           Units
+Max data size             {0:<20} {0:<20} bytes
+Max core file size        {1:<20} {1:<20} bytes
+"""
+SIGNED = (4096 * 1024 + memory_guard.SIGNED) * 1024
+BOX, OTHER_BOX = "a" * 64, "b" * 64
+
+
+class Proofs(Host):
+    """What left the tree without the marks, containers, builds and shared memory: ended only with the proof, and each time
+    the owner's own, which looks the same but for the proof, is not."""
+
+    HOG = 6 * GB + 1
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.notes = os.path.join(self.dir, "containers")
+        os.mkdir(self.notes)
+        self.panes = ""
+        self.asked: List[str] = []
+        self.docker: List[Tuple[str, str]] = []
+        self.docker_says: Any = 204
+        for patch in (mock.patch.object(memory_guard, "_ask_tmux", self._tmux), mock.patch.object(memory_guard, "_docker_kill", self._docker)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def guard(self, dry_run: bool = False) -> Guard:
+        if self._guard is None:
+            self._guard = Guard(self.data, [FOLDER], dry_run=dry_run, proc=self.proc, notes=self.notes)
+        return self._guard
+
+    def _tmux(self, path: str) -> str:
+        self.asked.append(path)
+        return self.panes
+
+    def _docker(self, path: str, container: str) -> int:
+        self.docker.append((path, container))
+        if isinstance(self.docker_says, Exception):
+            raise self.docker_says
+        return int(self.docker_says)
+
+    def sign(self, pid: int, data: Any = SIGNED, core: Any = 0) -> int:
+        with open(f"{self.proc}/{pid}/limits", "w") as fh:
+            fh.write(LIMITS.format(data, core))
+        return pid
+
+    # the hard limits
+
+    def test_an_empty_environment_and_out_at_once_is_known_by_its_limits(self) -> None:
+        self.sign(self.tool(2000, 1, mb=self.HOG, env={}))
+        self.assertEqual([(e["kind"], e["session_pid"]) for e in self.tick()], [("ended", memory_guard.UNKNOWN)])
+        self.assertEqual(self.killed(), [2000])
+
+    def test_systemd_run(self) -> None:
+        self.add(700, 1, "systemd")
+        self.sign(self.tool(2000, 700, mb=self.HOG, env={}))
+        self.tick()
+        self.assertEqual(self.killed(), [2000])
+
+    def test_the_owners_process_with_other_limits(self) -> None:
+        for n, (data, core) in enumerate((("unlimited", 0), (SIGNED, "unlimited"), (SIGNED + 1024, 0), (4 * GB * MB, 0), (0, 0))):
+            self.sign(self.tool(2000 + n, 1, mb=self.HOG, env={}), data, core)
+        self.untouched()
+
+    def test_limits_below_the_owners_tmux_or_ssh_prove_nothing(self) -> None:
+        self.add(960, 1, "sshd")
+        self.sign(self.tool(2000, 960, mb=self.HOG, env={}))
+        self.sign(self.tool(2001, 900, mb=self.HOG, env={}))
+        self.sign(self.tool(2002, 1, mb=self.HOG, env={"SSH_CONNECTION": "x"}))
+        self.untouched()
+
+    def test_the_keeper_a_session_started(self) -> None:
+        self.guard().keeper = 2000
+        self.sign(self.tool(2000, 1, mb=self.HOG, env={}))
+        self.untouched()
+
+    # tmux
+
+    def own_tmux(self, **env: str) -> None:
+        self.add(950, 1, "tmux: server", env=tool_env())
+        self.tool(2000, 950, comm="bash", env=tool_env(TMUX="/s/default,950,0", **env))
+        self.tool(2001, 2000, mb=self.HOG, sid=2000, env={})
+
+    def test_a_pane_nobody_attached_to(self) -> None:
+        self.own_tmux()
+        self.panes = "950 2000 \n"
+        self.assertEqual([(e["kind"], e["session_pid"]) for e in self.tick()], [("ended", SESSION)])
+        self.assertEqual(self.killed(), [2000, 2001])
+        self.assertEqual(self.asked, ["/s/default"] * 2)      # and again right before
+
+    def test_a_server_known_by_its_limits_only(self) -> None:
+        self.sign(self.add(950, 1, "tmux: server"))
+        self.tool(2000, 950, mb=self.HOG, env={"TMUX": "/s/default,950,0"})
+        self.panes = "950 2000\n"
+        self.tick()
+        self.assertEqual(self.killed(), [2000])
+
+    def test_a_pane_the_owner_attached_to(self) -> None:
+        self.own_tmux()
+        self.panes = "950 2000 1798758625\n"
+        self.untouched()
+        self.assertEqual([(e["kind"], e["pids"]) for e in self.events()], [("outside", [2000, 2001])])
+
+    def test_a_pane_shown_in_two_sessions_one_of_them_attached(self) -> None:
+        self.own_tmux()
+        self.panes = "950 2000 \n950 2000 1798758625\n"
+        self.untouched()
+
+    def test_the_owner_attaches_right_before_the_end(self) -> None:
+        self.own_tmux()
+        self.panes = "950 2000 \n"
+        self.guard().look()
+        self.panes = "950 2000 1798758625\n"
+        self.untouched()
+
+    def test_a_pane_from_the_owners_ssh_login(self) -> None:
+        self.own_tmux(SSH_CONNECTION="x")
+        self.panes = "950 2000 \n"
+        self.untouched()
+
+    def test_no_answer_or_another_servers_is_no_proof(self) -> None:
+        self.own_tmux()
+        for self.panes in ("", "951 2000 \n", "950 2001 \n", "nonsense"):
+            self.guard()._panes.clear()
+            self.untouched()
+
+    def test_a_pane_of_a_server_no_session_started(self) -> None:
+        self.tool(2000, 900, mb=self.HOG, env=tool_env(TMUX="/s/default,900,0"))
+        self.panes = "900 2000 \n"
+        self.untouched()
+        self.assertEqual(self.asked, [])
+
+    def test_a_session_started_in_such_a_server_is_one(self) -> None:
+        self.add(950, 1, "tmux: server", env=tool_env())
+        self.add(1200, 950, "claude", env=MARKS)
+        self.tool(2000, 1200, mb=self.HOG, env=tool_env(1200))
+        self.tick()
+        self.assertEqual(self.killed(), [2000])
+
+    # containers
+
+    def box(self, name: str = BOX, pid: int = 3000, mb: int = 1, note: bool = True, session: int = SESSION, start: int = 0) -> None:
+        self.add(pid, 1, "containerd-shim", args=("/usr/bin/containerd-shim-runc-v2", "-namespace", "moby", "-id", name, "-address", "x"))
+        self.add(pid + 1, pid, "java", mb=mb)
+        if note:
+            with open(f"{self.notes}/{name}", "w") as fh:
+                json.dump({"session": session, "start": start or self.starts[session], "socket": "/s/docker.sock"}, fh)
+
+    def test_a_container_a_session_made(self) -> None:
+        self.box(mb=4 * GB)
+        self.tool(2000, mb=3 * GB)
+        (event,) = self.tick()
+        self.assertEqual((event["kind"], event["limit"], event["program"], event["session_pid"], event["container"]),
+                         ("ended", "session", "java", SESSION, BOX[:12]))
+        self.assertEqual((self.docker, self.sent), ([("/s/docker.sock", BOX)], []))
+        self.assertEqual(self.tick(), [])                     # on its way: not again, and it no longer counts
+        self.assertEqual(self.killed(), [])
+
+    def test_a_container_of_a_nested_claude(self) -> None:
+        self.add(1500, SESSION, "claude", env=tool_env())
+        self.box(mb=self.HOG, session=1500)
+        self.tick()
+        self.assertEqual(len(self.docker), 1)
+
+    def test_somebody_elses_container(self) -> None:
+        self.box(mb=self.HOG, note=False)
+        self.box(OTHER_BOX, 3100)
+        self.memory(1 * GB)
+        self.untouched()
+        self.assertEqual(self.docker, [])
+
+    def test_a_container_whose_session_has_ended(self) -> None:
+        self.box(mb=self.HOG, start=77)                       # its number is another claude's now
+        self.box(OTHER_BOX, 3100, mb=self.HOG, session=2000, start=5)
+        self.untouched()
+        self.assertEqual(self.docker, [])
+
+    def test_a_container_docker_does_not_end(self) -> None:
+        self.box(mb=self.HOG)
+        for self.docker_says in (TimeoutError("timed out"), 500):
+            self.guard()._stuck_containers.clear()
+            self.assertEqual([e["kind"] for e in self.tick()], ["not_ended"])
+            self.assertEqual(self.tick(), [])
+        self.docker_says = 204
+        self.guard()._stuck_containers.clear()
+        self.assertEqual([e["kind"] for e in self.tick()], ["ended"])
+        self.guard()._ending[BOX] -= 11
+        self.assertEqual([e["kind"] for e in self.tick()], ["not_ended"])
+
+    # image builds
+
+    def build(self, mb: int) -> None:
+        self.add(400, 1, "dockerd")
+        self.add(401, 400, "docker-proxy", mb=mb)
+        self.add(410, 400, "runc")
+        self.add(411, 410, "cc1plus", mb=mb)
+
+    def client(self, pid: int, ppid: int, *args: str) -> None:
+        self.add(pid, ppid, args[0], args=args, env=tool_env() if ppid == SESSION else {})
+
+    def test_the_steps_of_a_build_end_with_the_build_command(self) -> None:
+        self.build(self.HOG)
+        self.client(2000, SESSION, "docker", "build", ".")
+        self.client(2001, SESSION, "docker", "run", "x")
+        (event,) = self.tick()
+        self.assertEqual((event["limit"], event["program"], event["size_mb"] > 6 * GB), ("session", "docker", True))
+        self.assertEqual(self.killed(), [2000])
+        self.tool(2002, mb=100)
+        self.memory(1 * GB)                                    # the steps are about to end: nobody else has to
+        self.tick()
+        self.assertEqual(self.killed(), [2000])
+
+    def test_a_build_while_somebody_else_builds(self) -> None:
+        self.build(self.HOG)
+        self.client(2000, SESSION, "docker", "build", ".")
+        self.client(2100, 1, "docker-compose", "compose", "up")
+        self.untouched()
+
+    def test_a_build_of_nobody(self) -> None:
+        self.build(self.HOG)
+        self.client(2000, SESSION, "docker", "ps")
+        self.untouched()
+
+    # shared memory
+
+    def shared(self, mb: int, available_mb: int) -> None:
+        self.memory(available_mb)
+        with open(f"{self.proc}/meminfo", "a") as fh:
+            fh.write(f"Shmem: {mb * 1024:>12} kB\n")
+
+    def opened(self, pid: int, fd: int, file: int, flags: str) -> None:
+        for name in ("fd", "fdinfo"):
+            os.makedirs(f"{self.proc}/{pid}/{name}", exist_ok=True)
+        os.symlink(f"/proc/self/fd/{file}", f"{self.proc}/{pid}/fd/{fd}")
+        with open(f"{self.proc}/{pid}/fdinfo/{fd}", "w") as fh:
+            fh.write(f"pos:\t0\nflags:\t{flags}\n")
+
+    def test_an_open_file_counts_to_its_writer_only(self) -> None:
+        file = os.memfd_create("test")
+        self.addCleanup(os.close, file)
+        os.write(file, b"x" * 30 * MB)
+        self.limits(session_mb=64)
+        self.tool(2000, mb=40)
+        self.tool(2001, mb=40, env=tool_env())
+        self.opened(2000, 5, file, "0100000")                  # reads it
+        self.limits(session_mb=100)
+        self.guard()
+        self.shared(200, 16 * GB)
+        self.untouched()
+        self.opened(2001, 5, file, "0100002")
+        self.opened(2001, 6, file, "0100002")                  # the same file, once
+        (event,) = self.tick()
+        self.assertEqual((event["measured_mb"], event["size_mb"]), (110, 70))
+        self.assertEqual(self.killed(), [2001])
+
+    def io(self, pid: int, mb: int) -> None:
+        with open(f"{self.proc}/{pid}/io", "w") as fh:
+            fh.write(f"rchar: 1\nwchar: {mb * MB}\n")
+
+    def test_at_the_floor_the_one_that_writes_with_no_file_open(self) -> None:
+        self.tool(2000)
+        self.tool(2001)
+        self.io(2000, 5000)
+        self.io(2001, 10)
+        self.guard()
+        self.shared(500, 16 * GB)
+        self.tick()
+        self.io(2001, 500)
+        self.shared(1000, 2 * GB)
+        self.assertEqual([(e["kind"], e["limit"], e["shared_mb"]) for e in self.tick()], [("ended", "floor", 1000)])
+        self.assertEqual(self.killed(), [2001])
+
+    def test_shared_memory_nobody_of_a_session_writes(self) -> None:
+        self.tool(2000)
+        self.io(2000, 10)
+        self.guard()
+        self.shared(500, 16 * GB)
+        self.tick()
+        self.shared(9000, 2 * GB)
+        self.assertEqual([(e["kind"], e["shared_mb"]) for e in self.tick()], [("no_victim", 9000)])
+        self.untouched()
 
 
 class Failures(Host):

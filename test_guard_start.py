@@ -250,6 +250,18 @@ class Ensure(Kit):
         self.assertEqual(self.beat()["pid"], self.guard().pid)
 
 
+    def test_its_keeper_ends_one_that_hangs_and_starts_it_again(self) -> None:
+        self.install("17", guard_start=lambda t: t.replace("HANGING = 15.0", "HANGING = 2.0").replace("LOOK = 5.0", "LOOK = 0.5"))
+        guard = self.started()
+        time.sleep(4)
+        self.assertEqual(self.guard().pid, guard.pid)          # one that works stays
+        os.kill(guard.pid, signal.SIGSTOP)
+        began = time.monotonic()
+        self.until(lambda: not gs.still(guard) and [p.pid for p in self.ours("memory_guard.py")] not in ([], [guard.pid]))
+        self.assertLess(time.monotonic() - began, 8)
+        self.assertIn("keeper: the guard did nothing for", read(os.path.join(self.base, "memory_guard.log")))
+
+
 class Refused(Kit):
     def test_a_bad_limits_file(self) -> None:
         path = self.limits('{"session_mb": 1}')

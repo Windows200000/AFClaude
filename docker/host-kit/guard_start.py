@@ -19,7 +19,8 @@ come from too (afclaude_host.py). Folders in `data_dirs` get no guard and no hea
 heartbeat is fresh. Anything else (no guard, one of another kit version or with other folders, one that hangs) is replaced,
 and only after the new one has shown that it can run (`--check`): one that can't leaves the old one running.
 The keeper is a process of its own: no terminal, no child of the session or its tmux server, none of their environment. It
-starts the guard again when that fails (PAUSES between the tries; then it gives up until the next `ensure`).
+starts the guard again when that fails (PAUSES between the tries; then it gives up until the next `ensure`), and ends one that
+does nothing any more (stopped, hanging) after about HANGING seconds.
 
 <share>/afclaude/memory_guard.log (and .1): what the guard and the keeper print, LOG_MAX each.
 Exit codes: 0 good, 1 no guard (the reason in one line on stderr), 2 wrong arguments.
@@ -63,6 +64,8 @@ STOP_WAIT = 10.0
 KILL_WAIT = 5.0
 PAUSES = (1.0, 2.0, 5.0, 15.0, 30.0)                      # before each new try; after the last one the keeper gives up
 STEADY = 600.0             # a guard that ran this long starts the count again
+LOOK = 5.0                 # how often the keeper looks at its guard
+HANGING = 15.0             # the guard's loop sleeps ten times a second: without one new sleep for so long it hangs
 LOG_MAX = 256 * 1024
 BEAT_MAX = 1024 * 1024
 
@@ -296,6 +299,14 @@ def ensure(args: List[str]) -> str:
 
 # --- the keeper ---
 
+def sleeps(pid: int) -> int:
+    """How often it has gone to sleep by itself (voluntary context switches)."""
+    for line in memcap.read_bytes(f"/proc/{pid}/status").splitlines():
+        if line.startswith(b"voluntary_ctxt_switches:"):
+            return int(line.split()[1])
+    return -1
+
+
 class Keeper:
     def __init__(self, args: List[str], tell: int) -> None:
         self.args, self.tell_fd = args, tell
@@ -350,14 +361,23 @@ class Keeper:
         child = subprocess.Popen([*PYTHON, os.path.join(KIT_DIR, GUARD), *self.args], env=clean_env(), cwd="/", stdin=subprocess.DEVNULL,
                                  stdout=self.log, stderr=self.log)
         asked = 0.0
+        turns, turned, looked = -1, time.monotonic(), time.monotonic()
         while child.poll() is None:
+            now, last = time.monotonic(), turns
+            turns = sleeps(child.pid)
+            if turns != last or now - looked > 2 * LOOK:       # or the keeper itself was held up: a slow host, not a guard that hangs
+                turned = now
+            looked = now
+            if not self.stopping and now - turned > HANGING:
+                self.say(f"keeper: the guard did nothing for {now - turned:.0f} s, ended")
+                child.kill()
             if self.stopping and not asked:
                 asked = time.monotonic()
                 child.terminate()
             elif asked and time.monotonic() - asked > STOP_WAIT - 2:
                 child.kill()
             self.trim()
-            self.rest(0.5 if asked else 5.0)
+            self.rest(0.5 if asked else LOOK)
         size = os.fstat(self.log).st_size
         said = os.pread(self.log, 8192, max(before if before <= size else 0, size - 8192))
         return child.returncode, last_line(said.decode("utf-8", "replace"))

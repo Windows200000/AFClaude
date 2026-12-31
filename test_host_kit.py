@@ -64,13 +64,15 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
                        "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
                 # 16 = 15 + the memory protection (D-659, D-667): session_limit.sh, the two local hooks, the guard and its start, `guard-ensure`, --push-only
-                "16": {"whitelist": "e390a5a123012fed", "host_exec.py": "b3227f34c4b5c63ff6e3ba83546f64d31f6dc7f3ef2e71d507a3f53140b28c04",  # public-check: allow (sha256 pin)
+                "16": {"whitelist": "e390a5a123012fed", "host_exec.py": "371ba2ca43c0499b0e46eee183593a85fd7ce7ae9c10f838a2fb5cae02080fba",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "0d27744ab8040636c012eecc16f0ae0bd8f690969396fc53c13fc49e44a9c1dc",  # public-check: allow (sha256 pin)
-                       "afclaude": "5d0e1d26745ba440eb5105113eb7f3f0b35e03660f47d9ffc7fcca7c94a4d406",  # public-check: allow (sha256 pin)
-                       "session_limit.sh": "189dfccdf4b94b20622c563e9108ac3e61c0c27c246d6175601d6e085066a2cd",  # public-check: allow (sha256 pin)
-                       "guard_start.py": "cdafb9baa3b6f644e2febe7948c01040706201f6eb207eebb7bb33ff6acc27e3",  # public-check: allow (sha256 pin)
-                       "memory_guard.py": "8d7a24aa75ad0741e88ef92d43739df95496d00c0af4cdc6042f5447e5b93c48",  # public-check: allow (sha256 pin)
-                       "memcap.py": "f5d70fa684672578336d6ad4ca15a25ffd5dede5a510af4c9d251925add59bf1"}}  # public-check: allow (sha256 pin)
+                       "afclaude": "092d9252ef7300c96592b84ad9f55213c5a33fff88a78eb99652ddacf5ce7169",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "0e2e61794e7afc25b55f15dc8b57c37a97250ceb317451578ea29d0c7b92d508",  # public-check: allow (sha256 pin)
+                       "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                       "memory_guard.py": "0ab71a6660414c5fe68176063cc3645db57d38d73370285e8b2a25c7b00ec8ec",  # public-check: allow (sha256 pin)
+                       "memcap.py": "f5d70fa684672578336d6ad4ca15a25ffd5dede5a510af4c9d251925add59bf1",  # public-check: allow (sha256 pin)
+                       "docker": "f954df3b38effc825d487e68427106a1d81a3f5c811d352a99911462d2cdea43",  # public-check: allow (sha256 pin)
+                       "systemd-run": "f954df3b38effc825d487e68427106a1d81a3f5c811d352a99911462d2cdea43"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
