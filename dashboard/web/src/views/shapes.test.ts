@@ -90,3 +90,8 @@ test("a project's cover has no paint of its own, so that one colour moves (D-674
   assert.ok(readFileSync(new URL("../styles.css", import.meta.url), "utf8")
     .includes(".block-link--bare[aria-expanded]::before {\n  content: none;\n}"));
 });
+
+test("no tooltip wrapper takes a block's class: it would take the block's white words with it", () => {
+  const source = readFileSync(new URL("./messages.ts", import.meta.url), "utf8");
+  assert.ok(!/className: "block"/.test(source) && source.includes('className: "wide-wrap"'));
+});

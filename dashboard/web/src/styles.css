@@ -1181,8 +1181,8 @@ h3 {
   color: var(--accent-text);
 }
 
-/* a wrapper around something that takes its whole row */
-.tooltip.block {
+/* a wrapper around something that takes its whole row; never "block": that is a project's block */
+.tooltip.wide-wrap {
   display: flex;
   flex-direction: column;
 }
