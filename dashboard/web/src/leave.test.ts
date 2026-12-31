@@ -151,6 +151,15 @@ test("a part that goes is filled and drained while what is below comes up, in on
   assert.deepEqual(list.children, [second!.card]);
 });
 
+test("the next thing is only a box to write in: the focus goes past it, no keyboard opens (D-673)", () => {
+  const { list, found } = cards(1);
+  const box = new Fake("textarea", 40);
+  list.append(box);
+  click(found[0]!.button);
+  take(found[0]!.card);
+  assert.notEqual(page.activeElement, box);
+});
+
 test("a second one put away while the first still leaves: both leave, the earlier movement gives way", () => {
   const { list, after, found } = cards(3);
   const [first, second, third] = found;

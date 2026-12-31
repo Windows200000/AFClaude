@@ -43,6 +43,19 @@ test("pressing one sends exactly its words; they are gone once answered", async 
   assert.equal(page.root.querySelectorAll("button").filter((button) => button.textContent.startsWith("Keep")).length, 0);
 });
 
+test("chosen by keys, the focus goes to the conversation, never to its box (D-673)", async () => {
+  const page = mount(h(Bubbles, { messages: [reply(["Send it"])], clock: CLOCK, onSuggest: () => {} }));
+  const button = page.button("Send it");
+  const attributes: string[] = [];
+  const card = { setAttribute: (name: string) => { attributes.push(name); },
+    focus: () => { page.document.activeElement = button; },
+    querySelector: () => assert.fail("the box is not looked for") };
+  Object.assign(button, { closest: () => card });
+  button.dispatch("click", { detail: 0 });
+  assert.deepEqual(attributes, ["tabindex"]);
+  assert.equal(page.document.activeElement, button);
+});
+
 test("a reader who can't write is offered none, and so is a list without a way to send", () => {
   const messages = [reply(["Send it"])];
   for (const props of [{ canWrite: false, onSuggest: () => {} }, {}]) {
