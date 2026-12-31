@@ -1254,3 +1254,131 @@ tests = [
 ]
 commit = "ab1f4ca"
 decisions = []
+
+[[fix]]
+id = "RF-153"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "While only single sign-on signed in, a save of another client secret, scopes, groups claim or a first group role could lock everybody out."
+protects = "Such a save allows every way again in the same transaction; the lock wants a session begun after their last change."
+places = [
+  {file = "actions.py", symbol = "auth_oidc_configure"},
+  {file = "actions.py", symbol = "OIDC_PROOF_KEYS"},
+  {file = "actions.py", symbol = "_require_sso_proof"},
+]
+tests = [
+  "test_signin_options.py::Reopening.test_a_wrong_client_secret",
+  "test_signin_options.py::Reopening.test_the_first_group_role",
+  "test_signin_options.py::Reopening.test_no_lock_with_a_session_older_than_the_groups_claim",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-154"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "A raise of one's role by a provider group showed older role changes of others in the history."
+protects = "A raise by a group is written down with the grant's id and dates the manager's view."
+places = [
+  {file = "actions.py", symbol = "grant_sync_groups"},
+  {file = "dashboard/pages/history.py", symbol = "_Judge._manager_since"},
+]
+tests = [
+  "test_signin_options.py::RolesFromGroups.test_a_raise_by_a_group_shows_no_older_role_changes_of_others",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-155"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "Resetting a sign-in under single sign-on only removed the provider link, so the person was cut off from the account."
+protects = "While only the provider signs in a reset keeps the link to it."
+places = [
+  {file = "actions.py", symbol = "_clear_factors"},
+  {file = "store.py", symbol = "delete_identities"},
+]
+tests = [
+  "test_signin_options.py::Reset.test_under_single_sign_on_the_link_stays",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-156"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "A new project gave a raised all: role to people who had not signed in since the map changed."
+protects = "A new project gives at most the level already held from that group."
+places = [
+  {file = "actions.py", symbol = "_fill_all_grants"},
+]
+tests = [
+  "test_signin_options.py::RolesFromGroups.test_a_new_project_gives_no_more_than_is_held",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-157"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "With an all: role in the group map a project made by mistake could not be deleted."
+protects = "Deleting it removes the roles from groups there, audited; roles given by hand still block."
+places = [
+  {file = "actions.py", symbol = "project_delete"},
+]
+tests = [
+  "test_signin_options.py::RolesFromGroups.test_a_project_made_by_mistake_goes_with_its_all_roles",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-158"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "The alert about a provider that is down named a password sign-in as the way in under single sign-on only."
+protects = "The alert names the server command then."
+places = [
+  {file = "dashboard/oidc_login.py", symbol = "_record"},
+]
+tests = [
+  "test_signin_options.py::Provider.test_the_alert_names_the_way_back_under_single_sign_on",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-159"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "Tests of a hanging provider address took the sign-ins' slots, and slow headers held a call without a limit."
+protects = "The test has slots of its own and every call to the provider is waited for only up to a deadline."
+places = [
+  {file = "dashboard/oidc_login.py", symbol = "OidcService.call"},
+  {file = "dashboard/oidc_login.py", symbol = "test_provider"},
+]
+tests = [
+  "test_signin_options.py::Provider.test_a_hanging_test_leaves_the_sign_ins_slots_and_ends_in_time",
+  "test_signin_options.py::Provider.test_the_test_call_uses_its_own_slots",
+]
+commit = "e285080"
+decisions = ["D-622"]
+
+[[fix]]
+id = "RF-160"
+review = "security: sign-in options"
+date = "2026-12-31"
+wrong = "A provider address with a user name and password was accepted and logged in clear."
+protects = "An address with a user part is refused."
+places = [
+  {file = "actions.py", symbol = "_oidc_issuer"},
+]
+tests = [
+  "test_signin_options.py::Provider.test_an_address_with_a_name_and_password_is_refused",
+]
+commit = "e285080"
+decisions = ["D-622"]
