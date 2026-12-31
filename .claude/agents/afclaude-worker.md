@@ -33,6 +33,7 @@ You are a worker subagent of the AFClaude task-manager. The brief you get names 
 ## Code
 - UI tasks: read `docs/dashboard_design/15_ui_guidelines.md` first.
 - Match the surrounding code: comment density, naming, idiom. Keep the README's file table current when you add or change a module's role.
+- A place listed in `docs/review_fixes.toml` (`python3 change_manifest.py --fixes FILE...`) protects a fix from a review (D-679): never undo or weaken it without saying so in your report.
 - Tests: run every suite your change can affect with the venv python (`.venv/bin/python -m unittest <module>`; in a worktree link it first: `ln -s ../AFClaude/.venv .venv`): the host's `python3` silently skips every test that needs the venv (mcp_server, the starlette modules), which once hid a regression for weeks. Then the type gate `.venv/bin/python -m unittest test_typing` (mypy --strict over the files in mypy.ini; files on that list stay passing). Add tests for new behaviour. The pre-commit hook runs the same gate.
 - Every test run and build goes through `tools/memcap.py` (memory and time limit; a runaway test once froze the host), single files too, e.g. in `dashboard/web`: `PATH="$(python3 ../../tools/node.py --node-bin):$PATH" python3 ../../tools/memcap.py -- node --test --test-timeout=120000 src/router.test.ts`; Python: `python3 tools/memcap.py -- unshare -Urpf --mount-proc .venv/bin/python -m unittest <module>` (longer: `--time 1800`).
   A test or build that hangs or is ended (exit 97 memory, 98 time) is read for an endless loop, never just started again.
