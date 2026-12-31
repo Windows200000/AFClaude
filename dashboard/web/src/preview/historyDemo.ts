@@ -76,12 +76,16 @@ function sampleChanges(now: string, projects: readonly HistoryProject[], older: 
   return changes;
 }
 
+/** How long the made-up person who isn't an owner has had their project. */
+const MINE_FOR_MS = 48 * 3_600_000;
+
 /** The made-up server's answer (dashboard/pages/history.py, D-620): an owner gets everything, anyone else only the
- *  changes of the projects they can read, so nothing about another project, a global setting or another person;
- *  a viewer is told they can't take one back. */
-function answered(changes: Change[], role: Role, mine: readonly string[]): Change[] {
+ *  changes of the projects they can read, made since they can read them, so nothing about another project, a global
+ *  setting or another person; a viewer is told they can't take one back. */
+function answered(changes: Change[], role: Role, mine: readonly string[], now: string): Change[] {
   if (role === "owner") return changes;
-  const own = changes.filter((change) => change.project !== null && mine.includes(change.project.id));
+  const own = changes.filter((change) => change.project !== null && mine.includes(change.project.id)
+    && Date.parse(change.at) >= Date.parse(now) - MINE_FOR_MS);
   return role === "viewer"
     ? own.map((change) => ({ ...change, undo: { can: false, why: "Your role only reads here." } }))
     : own;
@@ -90,14 +94,19 @@ function answered(changes: Change[], role: Role, mine: readonly string[]): Chang
 export function historySample(state: HistoryDemoState, now: string,
   projects: readonly HistoryProject[], older = false): HistoryData {
   if (state === "loading" || state === "failed") return { load: state };
-  const base = { load: "ok", older: !older, fetching: false, undoing: {} } as const;
+  const role = historyRole(state);
+  const mine = projects.slice(0, 1).map((project) => project.id);
+  // "Show older" only when the answer has something older
+  const more = !older && answered(sampleChanges(now, projects, true), role, mine, now)
+    .some((change) => change.id.startsWith("old-"));
+  const base = { load: "ok", older: more, fetching: false, undoing: {} } as const;
   if (state === "empty") return { ...base, older: false, changes: [] };
   let changes = sampleChanges(now, projects, older);
   if (state === "since") {
     changes = changes.map((change) => change.id !== "stop-at" ? change : { ...change,
       since: { value: "90%", by: "Sam", at: new Date(Date.parse(now) - 600_000).toISOString() } });
   }
-  changes = answered(changes, historyRole(state), projects.slice(0, 1).map((project) => project.id));
+  changes = answered(changes, role, mine, now);
   return { ...base, changes, undoing: state !== "undofail" ? {}
     : { "stop-at": { state: "failed", why: "The server did not answer." } } };
 }

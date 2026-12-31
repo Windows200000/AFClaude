@@ -23,8 +23,11 @@ test("the made-up server leaves out what a viewer can't read, and the page shows
   const viewer = all("viewer");
   assert.ok(owner.some((change) => change.project === null));
   assert.ok(viewer.length > 0 && viewer.every((change) => change.project?.id === "a" && !change.undo.can));
+  const since = Date.parse(NOW) - 48 * 3_600_000;
+  assert.ok(viewer.every((change) => Date.parse(change.at) >= since));
+  assert.ok(owner.some((change) => change.project?.id === "a" && Date.parse(change.at) < since));
   const html = drawn("viewer");
-  for (const change of owner.filter((change) => change.project?.id !== "a")) {
+  for (const change of owner.filter((change) => !viewer.some((seen) => seen.id === change.id))) {
     assert.ok(!html.includes(change.say), change.say);
   }
 });

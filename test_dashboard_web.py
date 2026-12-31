@@ -137,11 +137,13 @@ class FrontendScaffold(unittest.TestCase):
         self.assertTrue(any(f.endswith(".css") for f in os.listdir(assets)))
         # served from the site's root, and without any of the preview's made-up data
         self.assertEqual(_asset_urls(os.path.join(WEB, "dist", "index.html"), "/assets/"), [])
-        for name in os.listdir(assets):
-            with open(os.path.join(assets, name), encoding="utf-8") as fh:
-                text = fh.read()
-            for dummy in ("made-up data", "Garden planner"):
-                self.assertNotIn(dummy, text, f"{name} holds something from src/preview/")
+        # sub-folders too (pdf.js ships as its own folder of assets)
+        for folder, _, names in os.walk(assets):
+            for name in names:
+                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                for dummy in ("made-up data", "Garden planner"):
+                    self.assertNotIn(dummy, text, f"{name} holds something from src/preview/")
 
     def test_preview_build(self) -> None:
         """docs/phase6a_plan.md W4 (§3.9, D-211): dummy-data-only, disconnected from any

@@ -1,6 +1,11 @@
 """History (docs/phase6c_plan.md §4.13, §5 S13; D-620): the audit log, only the items the caller may see.
 
-Who may see a change is who may read the thing it changed, by the rule that guards reading it: a project's things
+A change counts only for who may read the thing now and already could when it happened ("by monitoring for
+changes"): an owner sees all; anyone else a project's item from the start of their earliest grant still held on that
+project (every project it touches), an install-wide decision from their earliest grant at all, and another's role
+grant, as a manager, from when they became manager there. Their own account's items and grants are not cut by time.
+
+Who may read the thing is decided by the rule that guards reading it: a project's things
 (and the project itself) need a role on that project (Call.visible_projects, the check every project endpoint
 uses), global settings and everything install-wide are the owner's (D-149), an account's sign-in data is the
 person's own (GET /account) or the owner's, a role grant is its project's managers' (D-192), the person's and the
@@ -71,12 +76,40 @@ class HistoryResponse(Model):
     next_before: int | None
 
 
+def _by_then(since: str | None, row: store.Row) -> bool:
+    """Had the access begun when the row was written? (now_iso strings compare in time order.)"""
+    return since is not None and since <= str(row["ts"])
+
+
 class _Judge:
     """One request's reading rights over audit rows."""
 
     def __init__(self, conn: sqlite3.Connection, user_id: int, visibility: Visibility) -> None:
         self.conn, self.user_id, self.visibility = conn, user_id, visibility
         self._names: dict[str, HistoryActor] = {}
+        self._grants = store.list_grants(conn, user_id)
+        self._managed: dict[int, str | None] = {}
+
+    def _held_since(self, project_id: int | None) -> str | None:
+        """When the caller's earliest grant on the project (None: on anything) still held began."""
+        return min((str(g["created_at"]) for g in self._grants
+                    if project_id is None or g["project_id"] == project_id), default=None)
+
+    def _manager_since(self, project_id: int) -> str | None:
+        """When the caller became manager there, by the earliest manager grant still held. grant.set changes a
+        level in place, so a later promotion is its audit row, not the grant's created_at."""
+        if project_id not in self._managed:
+            starts = []
+            for g in self._grants:
+                if g["project_id"] != project_id or g["level"] != "manager":
+                    continue
+                raised = next((str(a["ts"]) for a in store.audit_log(self.conn, -1, "grant", g["id"])
+                               if a["action"] == "grant.set" and a["before"] is not None
+                               and a["before"].get("level") != "manager"
+                               and (a["after"] or {}).get("level") == "manager"), None)
+                starts.append(raised or str(g["created_at"]))
+            self._managed[project_id] = min(starts, default=None)
+        return self._managed[project_id]
 
     def project_of(self, row: store.Row) -> tuple[bool, HistoryProject | None]:
         """-> (may see, the project to show)."""
@@ -96,12 +129,13 @@ class _Judge:
             if after.get("user_id", before.get("user_id")) == self.user_id:
                 return True, shown
             return bool(touched) and all(
-                i is not None and role_allows(self.visibility.role_on(i), "manager") for i in touched), shown
+                i is not None and role_allows(self.visibility.role_on(i), "manager")
+                and _by_then(self._manager_since(i), row) for i in touched), shown
         if kind in ("project", "decision"):
             # every project the change touches (a task or decision moved between two) has to be readable
             return bool(touched) and all(
-                role_allows(self.visibility.role_on(i), "viewer") if i is not None else kind == "decision"
-                for i in touched), shown
+                (role_allows(self.visibility.role_on(i), "viewer") if i is not None else kind == "decision")
+                and _by_then(self._held_since(i), row) for i in touched), shown
         return False, None
 
     def _touched(self, row: store.Row, kind: Reader, before: dict[str, Any], after: dict[str, Any]) -> list[int | None]:

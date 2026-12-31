@@ -127,6 +127,60 @@ class History(DbCase):
         self.assertLessEqual({mine, theirs, moved, gone, refused, unknown, everywhere},
                              {i["id"] for i in self.seen("owner")["items"]})
 
+    def test_only_from_when_the_access_began(self):
+        def change(project):
+            self.clock.advance(seconds=1)
+            return self.add("task.finish", "task", 999999, {"project_id": project})
+
+        def grant_item(project):
+            self.clock.advance(seconds=1)
+            return self.add("grant.set", "grant", 999999, {"project_id": project, "user_id": 1})
+
+        def decision():
+            self.clock.advance(seconds=1)
+            return self.add("decision.add", "decision", "D-999", {"project_id": None})
+
+        uid = self.users["no grant"]
+        early = [change(self.a), change(self.b), decision(), grant_item(self.a)]
+        self.clock.advance(seconds=1)
+        actions.perform(self.conn, "grant.set", {"user_id": uid, "scope": "project", "project": "alpha",
+                                                 "level": "viewer"}, actor="cli", via="cli")
+        on_a, on_b, anyones, before_manager = change(self.a), change(self.b), decision(), grant_item(self.a)
+        self.clock.advance(seconds=1)
+        store.add_grant(self.conn, uid, "project", self.b, "viewer", "manual", "test")
+        both_later = self.add("task.edit", "task", 999999, {"project_id": self.a}, {"project_id": self.b})
+        b_later = change(self.b)
+        self.clock.advance(seconds=1)
+        actions.perform(self.conn, "grant.set", {"user_id": uid, "scope": "project", "project": "alpha",
+                                                 "level": "manager"}, actor="cli", via="cli")
+        as_manager = grant_item(self.a)
+        # a second, later grant on alpha moves no start: the earliest one still held counts
+        self.clock.advance(seconds=1)
+        store.add_grant(self.conn, uid, "project", self.a, "viewer", "oidc:late", "test")
+        self.conn.commit()
+        ours = {*early, on_a, on_b, anyones, before_manager, both_later, b_later, as_manager}
+        got = {i["id"] for i in self.seen("no grant", limit=200)["items"]}
+        self.assertEqual(got & ours, {on_a, anyones, both_later, b_later, as_manager})
+        self.assertLessEqual(ours, {i["id"] for i in self.seen("owner", limit=200)["items"]})
+
+    def test_own_items_are_not_cut_by_time(self):
+        uid = self.users["viewer"]
+        self.clock.advance(days=-1)
+        own = self.add("auth.set_totp", "user", uid)
+        granted = self.add("grant.set", "grant", 999999, {"project_id": self.a, "user_id": uid})
+        self.clock.advance(days=1)
+        self.assertLessEqual({own, granted}, {i["id"] for i in self.seen("viewer", limit=200)["items"]})
+
+    def test_a_sign_in_keeps_an_unchanged_group_grant(self):
+        uid = self.users["no grant"]
+        params = {"user_id": uid, "groups": ["g"], "provider": "p",
+                  "group_map": [{"group": "g", "grant": "project:alpha:viewer"}]}
+        actions.perform(self.conn, "grant.sync_groups", params, actor="cli", via="cli")
+        first = store.list_grants(self.conn, uid)
+        self.clock.advance(days=1)
+        actions.perform(self.conn, "grant.sync_groups", params, actor="cli", via="cli")
+        self.assertEqual(store.list_grants(self.conn, uid), first)
+
     def test_search_paging_and_counts_tell_nothing_of_hidden_items(self):
         mine = [self.add("task.finish", "task", 1, {"project_id": self.a}) for _ in range(3)]
         for _ in range(5):
