@@ -829,3 +829,13 @@ test("the last run shows one block a project with its number, and a notice put a
   assert.equal(after.past[0]?.more?.text, notice.text);
   assert.ok(!sample("guest").past.some((item) => item.more !== undefined));
 });
+
+test("the signed-out card and the pause banner put a command in a box with its Copy button (D-680)", () => {
+  const data = sample("problem");
+  const html = render(h(Home, { data: { ...data, paused: { ...data.paused!, reason: "Stopped.\n```\ndo this\n```" } },
+    actions: NO_ACTIONS }));
+  assert.match(html, /aria-label="Copy CLAUDE_CONFIG_DIR=[^"]* claude auth login"/);
+  assert.match(html, /<strong[^>]*>Stopped\.<\/strong>/);
+  assert.match(html, /aria-label="Copy do this"/);
+  assert.equal(html.includes("```"), false);
+});
