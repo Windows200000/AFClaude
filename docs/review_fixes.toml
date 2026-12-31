@@ -2429,6 +2429,7 @@ wrong = "Dismissing on a stale page hid a reply that had just arrived."
 protects = "A thread with more replies than the card showed stays."
 places = [
   {file = "actions.py", symbol = "_dismiss_notice_thread"},
+  {file = "actions.py", symbol = "_unshown_replies"},
 ]
 tests = [
   "test_notices.py::Replies.test_a_reply_the_card_did_not_show_keeps_the_thread",
