@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import afclaude_config  # noqa: E402
+import fillup  # noqa: E402
 import keepalive as ka  # noqa: E402
+import pacing  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
 import week_goal as wg  # noqa: E402
@@ -259,6 +261,147 @@ class Stored(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("needs both", err)
         self.assertIsNone(afclaude_config.week_goal())
+
+
+SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+RUN = "continued-in-place"
+
+
+class InKeepalive(unittest.TestCase):
+    """keepalive.py's last stretch, linear rule, pace, run timing and fill-up with a stored goal (Sun 24:00, reset
+    Thu 17:00), a full session = 12%."""
+    def setUp(self):
+        testenv.fresh_db(self)
+        self.addCleanup(testenv.clear_settings)
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+        self.week = {"percent": 80.0, "resets_at": RESET}
+        self.usage = {"fetched_at": NOW, "weekly": self.week, "session": {}}
+        self.st = {"handled": {}, "fires": {}}
+        for m, name, v in ((ka, "_fillup_ratio", lambda: 0.12), (pacing, "ratio_info", lambda rows=None: (0.12, "test")),
+                           (ka, "usage_cache_checked", lambda: self.usage), (ka, "read_usage_cache", lambda: self.usage),
+                           (ka, "_fillup_rows", lambda: []), (ka, "transcript_path", lambda sid: None),
+                           (ka, "run_active", lambda *a: None), (ka, "log", lambda *a: None),
+                           (ka, "load_state", lambda: self.st)):
+            p = mock.patch.object(m, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+        self.store(0.0)
+
+    def store(self, reserve):
+        store.put_setting(self.conn, actions.WEEK_GOAL_KEY, wg.to_row(goal(reserve=reserve)), "test")
+        self.conn.commit()
+
+    def handled(self, key, at):
+        self.st["handled"][key] = {"at": at.isoformat(), "result": RUN, "session": SID}
+
+    def test_case_6_the_slots_count_back_from_the_goal(self):
+        now = GOAL - 7 * H
+        self.assertEqual(ka.last_mile_left(RESET, now, 80.0), 7 * H)
+        self.assertEqual(ka.last_mile_next_start(now), GOAL - 5 * H)
+        p = ka.last_stretch_plan(SID, now, self.st)
+        self.assertEqual((p["key"], p["slot"], p["resets_at"]), (ka.last_mile_key(GOAL, 2), 2, GOAL))
+        self.store(10.0)                                      # 10% left to the top: one window
+        self.assertIsNone(ka.last_mile_left(RESET, now, 80.0))
+        self.assertIsNone(ka.last_stretch_plan(SID, now, self.st))
+        self.assertEqual(ka.last_mile_next_start(now), GOAL - 5 * H)
+
+    def test_the_two_stretches_never_share_a_key(self):
+        self.handled(ka.last_mile_key(GOAL, 1), GOAL - 4 * H)
+        self.assertIs(ka.last_mile_next_slot(GOAL - 3 * H, self.st), False)
+        self.assertEqual(ka.last_mile_next_start(GOAL - 3 * H), RESET - 10 * H)      # then the reset's own stretch
+        p = ka.last_stretch_plan(SID, RESET - 3 * H, self.st)
+        self.assertEqual(p["key"], ka.last_mile_key(RESET, 1))
+
+    def test_a_top_up_stops_at_the_goal_and_at_the_top(self):
+        key = ka.last_mile_key(GOAL, 1)
+        self.handled(key, GOAL - 4 * H)
+        p = ka.last_stretch_plan(SID, GOAL - 3 * H, self.st)
+        self.assertEqual((p["key"], p["resets_at"]), (f"{key}-r1", GOAL))
+        self.assertIsNone(ka.last_stretch_plan(SID, GOAL - timedelta(minutes=10), self.st))
+        self.store(10.0)
+        self.week["percent"] = 89.0
+        self.assertIsNone(ka.last_stretch_plan(SID, GOAL - 3 * H, self.st))
+        self.assertIn("target 90%", ka.refire_blocked(self.usage, GOAL - 3 * H))
+
+    def test_the_slot_s_start_ends_at_the_goal_and_fills_to_the_top(self):
+        self.store(10.0)
+        fired = []
+        p = ka.last_stretch_plan(SID, GOAL - 5 * H, self.st)
+        with mock.patch.object(ka, "automation_paused", return_value=False), \
+                mock.patch.object(ka, "skip_for_sprint", return_value=None), \
+                mock.patch.object(ka, "stall_status", return_value=("NO_STALL", "x", None)), \
+                mock.patch.object(ka, "fresh_usage", return_value=self.usage), \
+                mock.patch.object(ka, "decided", return_value=True), \
+                mock.patch.object(ka, "handle_fire", side_effect=lambda sid, stall, *a: fired.append(stall)):
+            ka.last_stretch_act(SID, GOAL - 5 * H, self.st, mock.Mock(arm=True), p)
+        self.assertEqual((fired[0]["start_at"], fired[0]["run_end"]), (GOAL - 5 * H, GOAL))
+        self.assertEqual(fired[0]["fields"], {"last_stretch_target_pct": "90"})
+        self.assertIn("up to 90%", fired[0]["budget"])
+
+    def test_the_pace_aims_at_the_goal(self):
+        t = ka.last_stretch_pace_text(GOAL - 3 * H, self.usage)
+        self.assertIn("(80% to 99%) by 23:45 CET (2h45m)", t)
+        self.assertIn("date set for a full week (00:00 CET) counts here", t)
+        self.assertIn("before the goal at 00:00", ka.last_stretch_pace_text(GOAL - timedelta(minutes=5), self.usage))
+        self.store(10.0)
+        text = ka.run_pace_text(SID, {}, GOAL - 3 * H, self.usage)
+        self.assertIn("fill the week to 90%", text)
+        t = ka.last_stretch_pace_text(RESET - 3 * H, self.usage)        # after the goal: the reset again, still up to 90%
+        self.assertIn("(80% to 90%) by 16:45 CET", t)
+        self.assertNotIn("date set", t)
+
+    def test_case_13_no_start_is_planned_past_the_goal(self):
+        testenv.set_setting("last_mile_hours", 0)                 # else Sun 23:00 is in the last stretch and starts at once
+        testenv.set_setting("run_start_factor", 1.0)
+        d = {"headroom": 1.2, "last_mile": False}         # a small budget: planned late in the window
+        for at, latest in ((GOAL - H, GOAL - fillup.PACE_AIM_BEFORE), (GOAL + 23 * H, GOAL + 28 * H)):
+            t = ka.run_timing(SID, at, self.usage, d)
+            self.assertEqual(t["end"], latest)
+            self.assertTrue(at <= t["start"] < latest, t)
+        with mock.patch.object(ka, "pending_deferral", return_value=None):
+            self.assertLess(ka.planned_next_start(SID, GOAL - 2 * H, self.usage, [], 0.12), GOAL)
+        testenv.set_setting("last_mile_hours", "auto")
+        go = ka.budget_eval(self.usage, GOAL - H)
+        self.assertTrue(go["go"] and go["last_mile"], go["reason"])
+        self.assertIsNone(ka.run_timing(SID, GOAL - H, self.usage, go))
+
+    def test_case_17_the_linear_rule(self):
+        testenv.set_setting("usage_model", "linear")
+        now = NOW
+        self.week["percent"] = 35.0
+        with mock.patch.object(ka, "_limit_ratio", return_value=0.12):
+            d = ka.budget_eval(self.usage, now)               # 29 h into the week, 50 h to the goal: 35 -> 95%
+            self.assertEqual((d["go"], d["phase"]), (False, "before"), d["reason"])
+            self.assertIn("at the goal", d["reason"])
+            self.week["percent"] = 32.0
+            self.assertTrue(ka.budget_eval(self.usage, now)["go"])
+            self.store(10.0)                                  # less the reserve: 87% is over 80
+            self.assertFalse(ka.budget_eval(self.usage, now)["go"])
+            self.week["percent"] = 84.0
+            d = ka.budget_eval(self.usage, GOAL - H)
+            self.assertEqual((d["go"], round(d["headroom"], 6), d["top"]), (True, 6.0, 90.0), d["reason"])
+            self.week["percent"] = 90.0                       # the reset soon after the window end is no way past the top
+            for at in (GOAL - H, GOAL + D, RESET - H):
+                d = ka.budget_eval(self.usage, at)
+                self.assertEqual((d["go"], d["headroom"]), (False, 0.0), d["reason"])
+
+    def test_no_fill_up_passes_the_top(self):
+        at = GOAL + 4 * H                                     # Mon 04:00, a session window that resets at 05:00
+        self.usage["session"] = {"percent": 40.0, "resets_at": at + H}
+        run = {"at": (at - H).isoformat(), "result": RUN, "session": SID, "budget_pct": 12.0,
+               "usage": {"weekly": {"percent": 80.0}}}
+        self.st["handled"]["window-start-x"] = run
+        self.week["percent"] = 84.0
+        with mock.patch.object(ka, "pending_deferral", return_value=None), \
+                mock.patch.object(ka, "_limit_hit_in", return_value=False), \
+                mock.patch.object(pacing, "minutes_since_user", return_value=600.0):
+            free = ka.fillup_decision(SID, at, self.usage)
+            self.assertNotIn("week goal", free["reason"])
+            self.store(10.0)                                  # 7.2% would go to 91%
+            d = ka.fillup_decision(SID, at, self.usage)
+        self.assertEqual(d["status"], "skip")
+        self.assertIn("left to the week goal's 90%", d["reason"])
 
 
 if __name__ == "__main__":
