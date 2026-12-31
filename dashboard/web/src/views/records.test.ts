@@ -211,7 +211,7 @@ test("a project opens into titles; a title opens into everything, with the box t
   const { view, all, press, buttons, row } = pressable(data,
     { ...ACTIONS, close: (id: number) => closed.push(id) });
   assert.equal(all().filter((node) => node.localName === "li").length, 0);
-  await press(buttons().filter((node) => node.className === "block-link")[1]);
+  await press(buttons().filter((node) => node.className.startsWith("block-link"))[1]);
   const garden = data.decisions.filter((d) => d.project === "garden");
   assert.equal(buttons().filter((node) => node.className === "dec-row").length, garden.length);
   for (const decision of garden) assert.ok(!view.text().includes(decision.words), "only titles");
@@ -278,7 +278,7 @@ test("what touches a decision shows from both ends, and what its text names", ()
 test("a title it touches opens that one, with a way back; a keyword shows the others", async () => {
   const data = decisionSample("normal");
   const { view, press, buttons, row, named } = pressable(data);
-  await press(buttons().filter((node) => node.className === "block-link")[1]);
+  await press(buttons().filter((node) => node.className.startsWith("block-link"))[1]);
   await press(row("Dates as day and month"));
   await press(buttons().find((node) => node.className.startsWith("dec-link")
     && node.textContent.startsWith("Plants by their common names")));
