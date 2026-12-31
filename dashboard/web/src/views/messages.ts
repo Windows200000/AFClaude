@@ -1,6 +1,7 @@
 // Messages to a project's task-manager (design F14, D-178, D-324): bubbles, one per message
 // (D-387), the thread card with its reply field, and the list and the send state at the message box. A
 // message still waiting shows yellow, also one kept for the next run (D-378).
+import { focusBlock } from "../leave.ts";
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -73,8 +74,10 @@ function Suggestions(props: { readonly offered: readonly string[]; readonly onSu
         onClick: (event: MouseEvent) => {
           const button = event.currentTarget as HTMLElement;
           choosing(button);
-          // by keyboard the focus goes on to the box, as the button is gone with the answer
-          if (event.detail === 0) button.closest?.("article")?.querySelector("textarea")?.focus();
+          // the button is gone with the answer: by keys or by ear the focus goes to its conversation, never to
+          // the box, which would open the phone's keyboard (D-673)
+          const card = event.detail === 0 ? button.closest?.<HTMLElement>("article") : null;
+          if (card) focusBlock(card);
           props.onSuggest(text);
         },
       }, text),

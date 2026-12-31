@@ -137,7 +137,8 @@ export function Field(props: FieldProps) {
     onKeyDown: (event: KeyboardEvent) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        send();
+        // as a press of the button: the part it takes away leaves the same way and the focus moves on (leave.ts)
+        form.current?.querySelector<HTMLButtonElement>(".button--send")?.click();
       }
     },
   });

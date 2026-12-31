@@ -929,14 +929,6 @@ h3 {
   justify-content: center;
 }
 
-.tile--warn {
-  border-color: var(--status-warn);
-}
-
-.tile--error {
-  border-color: var(--status-error);
-}
-
 .tile-caption {
   white-space: nowrap;
 }
@@ -992,7 +984,7 @@ h3 {
 }
 
 .note-old {
-  color: var(--status-warn);
+  font-weight: 700;
 }
 
 .bar {
@@ -1004,14 +996,6 @@ h3 {
 
 .bar rect {
   fill: var(--accent);
-}
-
-.bar--warn rect {
-  fill: var(--status-warn);
-}
-
-.bar--error rect {
-  fill: var(--status-error);
 }
 
 .input-cost {
@@ -1833,7 +1817,7 @@ button {
   scale: 0.92;
 }
 
-:root:not([data-motion="off"]) .tile:not(.tile--warn, .tile--error):active {
+:root:not([data-motion="off"]) .sv-tile:active {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 }
 
@@ -9443,4 +9427,77 @@ span.pr-chip[data-marked="true"] {
 .pdf-bar .viewer-caption {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Home's tiles are paint (D-672): no box, an uneven area of the state's colour behind the words (tiles.ts
+   draws its outline), purple where there is no state. Deep on the dark page and light on the light one, so
+   that plain text reads on every one of them. */
+.tiles > .tile {
+  border: 0;
+  padding: calc(0.5rem + 1px) calc(0.6rem + 1px);
+  background: none;
+  color: var(--fg);
+  --paint: color-mix(in srgb, var(--paint-of) 55%, #000);
+}
+
+:root[data-theme="light"] .tiles > .tile {
+  --paint: color-mix(in srgb, var(--paint-of) 55%, #fff);
+}
+
+/* the bright tone of each state; a reader's own meaning colour takes its place (palette.ts) */
+.tiles > .tile--ok { --paint-of: var(--status-ok-paint, #22c55e); }
+.tiles > .tile--info { --paint-of: var(--status-info-paint, #38bdf8); }
+.tiles > .tile--warn { --paint-of: var(--status-warn-paint, #f59e0b); }
+.tiles > .tile--error { --paint-of: var(--status-error-paint, #ef4444); }
+.tiles > .tile--purple { --paint-of: var(--accent); }
+.tiles > .tile--neutral { --paint-of: var(--neutral); }
+
+.tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 70%, #000); }
+:root[data-theme="light"] .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 40%, #fff); }
+.tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 22%, var(--surface)); }
+:root[data-theme="light"] .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 30%, var(--surface)); }
+
+.tile-paint {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--paint);
+  pointer-events: none;
+}
+
+/* the words lie on the paint */
+.tiles > .tile > :is(.tile-caption, .tile-value, .tile-note, .bar) {
+  position: relative;
+}
+
+.tiles .tile-caption,
+.tiles .tile-note {
+  color: var(--fg);
+}
+
+.tile-counts small {
+  font-size: 12px;
+}
+
+.tiles .bar {
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 25%, transparent);
+}
+
+.tiles .bar rect {
+  fill: var(--fg);
+}
+
+.tiles .donut-afclaude {
+  stroke: var(--fg);
+}
+
+.tiles .donut-you {
+  stroke: color-mix(in srgb, var(--fg) 35%, transparent);
+}
+
+.tiles > .tile:active > .tile-paint {
+  filter: brightness(1.15);
 }

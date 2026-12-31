@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { sample, type Scenario } from "../preview/samples.ts";
-import { cacheMinutes, contextLevel, rereadLevel, UsageTiles } from "./tiles.ts";
+import { cacheMinutes, contextLevel, paintOutline, rereadLevel, UsageTiles } from "./tiles.ts";
 import type { HomeData } from "./types.ts";
 
 /** Without the marks around words explained further. */
@@ -22,10 +22,21 @@ const state = (html: string): string =>
 const tile = (html: string, caption: string): string =>
   html.split('class="tooltip tile').find((part) => part.includes(`>${caption}</span>`)) ?? "";
 
+/** Whether this tile is painted in that colour. */
+const is = (html: string, paint: string): boolean => html.startsWith(` tile--${paint}`);
+
+test("a tile's paint is its own, the same every time, and stays inside the tile", () => {
+  const one = paintOutline(194, 92, "Session");
+  assert.equal(one, paintOutline(194, 92, "Session"));
+  assert.notEqual(one, paintOutline(194, 92, "Week"));
+  const numbers = [...one.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map((match) => [Number(match[1]), Number(match[2])]);
+  for (const [x, y] of numbers) assert.ok(x! > -2 && x! < 196 && y! > -2 && y! < 94, `${x} ${y}`);
+});
+
 test("the owner gets every tile, anyone else the two usage lines and the next start (D-298)", () => {
-  assert.deepEqual(captions(of("typical")), ["Session", "Week", "Holding until", "Context", "Cache", "Cost after a long break",
+  assert.deepEqual(captions(of("typical")), ["Holding until", "Session", "Week", "Context", "Cache", "Cost after a long break",
     "Server checks", "AFClaude / you", "Usage review"]);
-  assert.deepEqual(captions(of("guest")), ["Session", "Week", "Holding until"]);
+  assert.deepEqual(captions(of("guest")), ["Holding until", "Session", "Week"]);
   assert.ok(!of("guest").includes('class="donut"'));
   for (const hidden of ["holds back", "Expected at the reset", "usual use", "Last run"]) {
     assert.ok(!of("guest").includes(hidden), `a guest must not see: ${hidden}`);
@@ -34,25 +45,30 @@ test("the owner gets every tile, anyone else the two usage lines and the next st
 
 test("a warm cache shows the minutes left, a cold one says so and marks the next message", () => {
   const warm = of("typical");
-  assert.ok(tile(warm, "Cache").includes('status-ok">60m<'));
-  assert.ok(tile(warm, "Cost after a long break").includes('status-ok">2.1%<'));
-  assert.ok(!/^ tile--(ok|warn|error|info)/.test(tile(warm, "Cost after a long break")), "not edged while it costs nothing yet");
-  assert.ok(tile(of("quiet"), "Cache").includes('status-warn">8m<'));
+  assert.ok(is(tile(warm, "Cache"), "ok") && tile(warm, "Cache").includes(">60m<"));
+  assert.ok(is(tile(warm, "Cost after a long break"), "ok") && tile(warm, "Cost after a long break").includes(">2.1%<"));
+  assert.ok(is(tile(of("quiet"), "Cache"), "warn") && tile(of("quiet"), "Cache").includes(">8m<"));
   const cold = of("problem");
-  assert.ok(tile(cold, "Cache").includes('status-info">cold<'));
+  assert.ok(is(tile(cold, "Cache"), "info") && tile(cold, "Cache").includes(">cold<"));
   assert.ok(tile(cold, "Next message").startsWith(" tile--error"));
 });
 
-test("the state of each figure shows as a colour", () => {
+test("each tile is paint in the colour of its state, purple without one; the words are plain (D-672)", () => {
   const good = of("typical");
-  assert.ok(tile(good, "Context").includes('status-ok">80k<'));
-  assert.ok(tile(good, "Server checks").includes('status-ok">✓<'));
-  assert.ok(tile(of("quiet"), "Context").includes('status-warn">128k<'));
+  for (const [caption, value] of [["Context", "80k"], ["Server checks", "✓"]] as const) {
+    assert.ok(is(tile(good, caption), "ok") && tile(good, caption).includes(`>${value}<`), caption);
+  }
+  for (const caption of ["AFClaude / you", "Usage review", "Holding until"]) assert.ok(is(tile(good, caption), "purple"), caption);
+  assert.ok(is(tile(good, "Session"), "ok") && is(tile(good, "Week"), "ok"));
+  assert.ok(!good.includes("status-"), "no text carries a status colour");
+  assert.equal((good.match(/class="tile-paint"/g) ?? []).length, captions(good).length);
+  assert.ok(is(tile(of("quiet"), "Context"), "warn") && tile(of("quiet"), "Context").includes(">128k<"));
   const bad = of("problem");
   assert.ok(tile(bad, "Context").startsWith(" tile--error"));
   assert.ok(tile(bad, "Week").startsWith(" tile--warn tile--usage"), tile(bad, "Week").slice(0, 60));
   assert.ok(tile(bad, "Week").includes("bar--warn") && !tile(bad, "Session").includes("bar--warn"));
-  assert.ok(tile(bad, "Server checks").includes('<span class="status-error">1</span><span class="status-warn">2</span>'));
+  assert.ok(is(tile(bad, "Server checks"), "error"));
+  assert.ok(tile(bad, "Server checks").includes("<span>1<small> fail</small></span><span>2<small> warn</small></span>"));
   assert.ok(bad.includes("1 failing: Safety copy."));
   assert.ok(bad.includes("2 warnings: Disk space, Updates."));
   assert.ok(bad.includes("The Server page says how to fix each."));
@@ -71,7 +87,7 @@ test("the state tile is one word when there is no time to show", () => {
   for (const [scenario, word, level] of [["quiet", "Running", "ok"], ["problem", "Paused", "warn"]] as const) {
     const html = state(of(scenario));
     assert.ok(html.includes("tile--word"), scenario);
-    assert.ok(html.includes(`<span class="tile-value status-${level}">${word}</span>`), scenario);
+    assert.ok(is(html, level) && html.includes(`<span class="tile-value">${word}</span>`), scenario);
     assert.ok(!html.includes("tile-caption"), `${scenario}: no caption`);
   }
   const until = state(of("typical"));
@@ -96,7 +112,7 @@ test("the split is a ring, its figures only in the tooltip and the label (D-297'
   assert.ok(only.includes('stroke-dasharray="100 0"') && !only.includes('class="donut-afclaude"'));
   const none = tile(tiles({ ...data, owner: { ...data.owner, split: { afclaudePoints: 0, ownPoints: 0 } } }),
     "AFClaude / you");
-  assert.ok(!none.includes("<svg") && none.includes(">–<"));
+  assert.ok(!none.includes('class="donut"') && none.includes(">–<"));
 });
 
 test("a figure that could not be read shows as unknown, its tile stays", () => {
@@ -143,7 +159,8 @@ test("old host check results are not shown as fine", () => {
   const data = sample("typical");
   assert.ok(data.owner !== null && data.owner.host !== null);
   const host = { ...data.owner.host, ranAt: "2027-03-17T09:00:00+01:00" };
-  assert.ok(tile(tiles({ ...data, owner: { ...data.owner, host } }), "Server checks").includes('status-warn">old<'));
+  assert.ok(is(tile(tiles({ ...data, owner: { ...data.owner, host } }), "Server checks"), "warn"));
+  assert.ok(tile(tiles({ ...data, owner: { ...data.owner, host } }), "Server checks").includes(">old<"));
 });
 
 test("minutes left and the price colour", () => {
