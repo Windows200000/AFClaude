@@ -1254,3 +1254,380 @@ tests = [
 ]
 commit = "ab1f4ca"
 decisions = []
+
+[[fix]]
+id = "RF-077"
+review = "security: phase 5b K1"
+date = "2026-11-08"
+wrong = "A containerised caller compared the project path with the code folder, not the host checkout."
+protects = "AFClaude's own project is found by the host checkout path."
+places = [
+  {file = "permissions.py", symbol = "afclaude_project_id"},
+]
+tests = [
+  "test_host.py::RepoPaths.test_the_install_wide_own_project_flag_follows_the_host_path",
+]
+commit = "80d63d7"
+decisions = []
+
+[[fix]]
+id = "RF-078"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "A lost key file could be replaced by a new key over a database that already had one."
+protects = "No new master key is made when the database has a key check."
+places = [
+  {file = "masterkey.py", symbol = "find_key"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_lost_key_file_with_a_check_makes_no_new_key",
+]
+commit = "f68d835"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-079"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "A master key file readable by others was accepted."
+protects = "A key file with any group or other access is refused."
+places = [
+  {file = "masterkey.py", symbol = "_read_file"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_key_file_accessible_to_others_is_refused",
+]
+commit = "f68d835"
+decisions = []
+
+[[fix]]
+id = "RF-080"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "Sealed blobs were decoded loosely and a purpose could end in a newline."
+protects = "Blob base64 is canonical and a purpose must match as a whole."
+places = [
+  {file = "masterkey.py", symbol = "_unb64"},
+  {file = "masterkey.py", symbol = "_purpose_key"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_blob_base64_is_strict_and_purpose_fullmatch",
+]
+commit = "5b31b94"
+decisions = []
+
+[[fix]]
+id = "RF-081"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "The server over HTTP could resolve a caller from its own environment."
+protects = "A tool call of the served MCP needs an authenticated machine."
+places = [
+  {file = "mcp_http.py", symbol = "require_remote"},
+  {file = "mcp_server.py", line = "if remote is None and mcp_http.REQUIRE_REMOTE:"},
+]
+tests = [
+  "test_mcp_http.py::Http.test_the_serve_process_refuses_a_tool_call_without_a_remote_machine",
+  "test_mcp_service.py::StartTest.test_serve_hands_the_gated_app_to_uvicorn",
+]
+commit = "78694492"
+decisions = ["D-343"]
+
+[[fix]]
+id = "RF-082"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "The machine token file was followed through links, could block on a FIFO and ignored its folder."
+protects = "A token is read only from a plain private file of this user in a folder others can't write."
+places = [
+  {file = "identity.py", symbol = "read_token"},
+]
+tests = [
+  "test_identity.py::Table.test_a_linked_file_or_a_writable_directory_is_not_used",
+  "test_identity.py::Table.test_a_directory_of_another_user_is_not_used",
+]
+commit = "2bd1a8b"
+decisions = []
+
+[[fix]]
+id = "RF-083"
+review = "security: phase 5a A4 proposals"
+date = "2026-11-08"
+wrong = "An agent could decide a proposal review, its own included."
+protects = "Agents are refused as reviewers of proposals."
+places = [
+  {file = "permissions.py", line = '"proposal.review": Perm('},
+  {file = "actions.py", symbol = "proposal_review"},
+]
+tests = [
+  "test_proposals.py::ReviewGuards.test_an_agent_cannot_review",
+]
+commit = "ad16eba"
+decisions = ["D-182"]
+
+[[fix]]
+id = "RF-084"
+review = "security: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "INSERT OR REPLACE replaced a protected backup row without firing the delete triggers."
+protects = "A backup row is never replaced."
+places = [
+  {file = "store.py", line = "CREATE TRIGGER IF NOT EXISTS backups_no_replace BEFORE INSERT ON backups"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_insert_or_replace_cannot_replace_a_row",
+]
+commit = "dff8585"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-085"
+review = "review: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "A killed backup run left full copies of the database that nothing removed."
+protects = "Leftover work files are removed by the next run, under the run's lock."
+places = [
+  {file = "backup.py", symbol = "clean_leftovers"},
+  {file = "backup.py", symbol = "run_scheduled"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_a_killed_run_leaves_work_files_the_next_run_removes_and_keeps_bundles",
+  "test_backup.py::Scheduled.test_two_runs_at_once_are_refused",
+]
+commit = "dff8585"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-086"
+review = "review: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "The job could delete a bundle it had just recorded."
+protects = "A recorded bundle is never removed by the failure path."
+places = [
+  {file = "backup.py", symbol = "run_scheduled"},
+  {file = "backup.py", symbol = "_is_recorded"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_a_recorded_bundle_is_never_removed_by_the_failure_path",
+]
+commit = "4280fb1"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-087"
+review = "security: phase 5c B6 restore"
+date = "2026-12-10"
+wrong = "A restore could produce an install without its key that cannot start, and say nothing."
+protects = "The key is checked against the database before the database is put in place."
+places = [
+  {file = "backup.py", symbol = "_check_restore_key"},
+]
+tests = [
+  "test_backup.py::MasterKey.test_a_format_1_bundle_of_a_database_with_a_check_needs_the_key_in_place",
+  "test_backup.py::MasterKey.test_a_key_in_the_environment_that_differs_refuses_the_restore_and_leaves_no_key",
+]
+commit = "9f04d75"
+decisions = ["D-379", "D-235"]
+
+[[fix]]
+id = "RF-088"
+review = "security: phase 5c B6 restore"
+date = "2026-12-10"
+wrong = "The key member of a bundle was read into memory without a size bound."
+protects = "An oversized key member is refused before it is read."
+places = [
+  {file = "backup.py", line = "if name == KEY_MEMBER and by_name[name].size > KEY_MAX:"},
+]
+tests = [
+  "test_backup.py::MasterKey.test_an_oversized_key_member_is_refused_before_it_is_read",
+]
+commit = "9f04d75"
+decisions = []
+
+[[fix]]
+id = "RF-089"
+review = "review: phase 5c B6 history"
+date = "2026-12-17"
+wrong = "A moment after a move with no new archive silently became the move's moment, days earlier."
+protects = "The gap after a move ends at the restore, never at now, and an unreadable active archive is refused."
+places = [
+  {file = "rollback.py", symbol = "pick"},
+]
+tests = [
+  "test_rollback.py::PickAcrossMove.test_the_gap_without_a_new_archive_ends_at_the_restore_never_at_now",
+  "test_rollback.py::PickAcrossMove.test_a_gap_moment_with_an_active_archive_that_cannot_be_read_is_refused",
+]
+commit = "eee985f"
+decisions = ["D-388", "D-235"]
+
+[[fix]]
+id = "RF-090"
+review = "review: phase 5c B6 history"
+date = "2026-12-17"
+wrong = "A saved retention of 0 or below would have removed every kept undo archive."
+protects = "An out of range or non-number retention removes nothing and fails the check."
+places = [
+  {file = "wal_archive.py", symbol = "prune_kept"},
+  {file = "wal_archive.py", symbol = "prune_due"},
+]
+tests = [
+  "test_wal_archive.py::PruneKept.test_an_out_of_range_retention_removes_nothing",
+  "test_wal_archive.py::PruneHourly.test_a_bool_or_a_value_that_is_not_an_int_is_a_failed_check_and_removes_nothing",
+]
+commit = "eee985f"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-091"
+review = "review: phase 5c B6 follow-ups"
+date = "2026-12-17"
+wrong = "The move's restore was found by comparing two servers' clocks."
+protects = "The restore is matched to the archive by the bundle's own creation time."
+places = [
+  {file = "rollback.py", symbol = "pick"},
+]
+tests = [
+  "test_rollback.py::PickAcrossMove.test_a_restore_of_an_older_bundle_does_not_bound_its_gap",
+  "test_rollback.py::PickAcrossMove.test_a_later_rollback_restore_does_not_unbound_the_moves_gap",
+]
+commit = "eee985f"
+decisions = ["D-388"]
+
+[[fix]]
+id = "RF-092"
+review = "security: phase 5c B6 follow-ups"
+date = "2026-12-17"
+wrong = "The helper that copies the last changes of a move could outlive a killed move."
+protects = "The child dies with its parent and exits when the parent is already gone."
+places = [
+  {file = "wal_archive.py", symbol = "_die_with_parent"},
+  {file = "wal_archive.py", symbol = "spawn_child"},
+]
+tests = [
+  "test_wal_archive.py::DiesWithParent.test_sigkill_of_the_parent_ends_the_child",
+  "test_wal_archive.py::DiesWithParent.test_a_parent_that_is_not_the_caller_makes_the_child_exit",
+]
+commit = "b72c010"
+decisions = []
+
+[[fix]]
+id = "RF-093"
+review = "security: phase 5c B7 data folder"
+date = "2026-12-22"
+wrong = "The choice of the data folder could be left half written."
+protects = "The environment file is replaced whole and keeps its mode."
+places = [
+  {file = "setup_cli.py", symbol = "save_choice"},
+]
+tests = [
+  "test_data_dir.py::Setup.test_the_env_file_is_replaced_whole_and_keeps_its_mode",
+]
+commit = "c4d2731"
+decisions = ["D-180"]
+
+[[fix]]
+id = "RF-094"
+review = "security: kit meta (subagent-meta)"
+date = "2026-12-23"
+wrong = "A deeply nested meta file ended the host kit in a traceback without a denial line."
+protects = "A recursion error in a meta read is a denial."
+places = [
+  {file = "docker/host-kit/host_exec.py", line = "except RecursionError:"},
+]
+tests = [
+  "test_host_kit.py::KitReads.test_subagent_meta_a_recursion_error_is_a_denial_not_a_traceback",
+]
+commit = "8a0ecca"
+decisions = []
+
+[[fix]]
+id = "RF-095"
+review = "review: kit meta (subagent-meta)"
+date = "2026-12-23"
+wrong = "An unreadable or malformed subagent meta file was skipped silently in mount mode."
+protects = "A bad meta file fails the usage report."
+places = [
+  {file = "usage_report.py", symbol = "load_meta"},
+]
+tests = [
+  "test_usage_report.py::LoadMetaMount.test_invalid_json_raises",
+  "test_usage_report.py::LoadMetaMount.test_non_object_raises",
+]
+commit = "7e99b52"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-096"
+review = "security: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "The task-manager could choose the working root and the setup's plan and time zone."
+protects = "Only the owner runs install.working_root and install.setup_setting."
+places = [
+  {file = "permissions.py", line = '"install.working_root"'},
+  {file = "permissions.py", line = '"install.setup_setting"'},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_only_the_owner_runs_the_setup_actions",
+]
+commit = "29844db"
+decisions = ["D-187"]
+
+[[fix]]
+id = "RF-097"
+review = "review: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "A damaged setup record could block every launch of an install that predates the setup."
+protects = "The legacy root launches without reading the setup record."
+places = [
+  {file = "actions.py", line = 'if values["working_root_origin"] == workroot.ORIGIN_LEGACY:'},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_a_damaged_record_does_not_block_a_legacy_install",
+]
+commit = "a21373d"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-098"
+review = "review: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "Running the setup on a legacy install wrote into its database before failing."
+protects = "The setup refuses a legacy install before any write."
+places = [
+  {file = "setup_steps.py", symbol = "begin"},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_the_setup_refuses_a_legacy_install_before_any_write",
+]
+commit = "29844db"
+decisions = []
+
+[[fix]]
+id = "RF-099"
+review = "security: phase 5e E1 paths"
+date = "2026-12-22"
+wrong = "The export of the working root could read projects' backlogs at any depth and hidden folders."
+protects = "Only a project's own backlog one or two levels below the root, never in a hidden folder."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "project_local_depth"},
+]
+tests = [
+  "test_host_kit_claude_export.py::List.test_a_projects_local_files_are_listed_and_nothing_else_of_it",
+]
+commit = "4477657"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-100"
+review = "review: phase 5e E1 paths"
+date = "2026-12-22"
+wrong = "A deploy could start with a quickview environment that names no or another data folder."
+protects = "The deploy refuses before draining anything."
+places = [
+  {file = "tools/deploy.py", symbol = "check_quickview_env"},
+]
+tests = [
+  "test_deploy.py::ThreeServicesTest.test_check_quickview_env_needs_the_same_data_folder_as_docker_env",
+]
+commit = "3be9772"
+decisions = ["D-180"]
