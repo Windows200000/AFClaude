@@ -2405,3 +2405,48 @@ tests = [
 ]
 commit = "c8e9ebd"
 decisions = []
+
+[[fix]]
+id = "RF-150"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing a notice hid a thread whose follow-up had failed."
+protects = "A failed message keeps the thread as a card, with its error and Retry."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_failed_follow_up_keeps_the_thread_as_a_card",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-151"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing on a stale page hid a reply that had just arrived."
+protects = "A thread with more replies than the card showed stays."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_reply_the_card_did_not_show_keeps_the_thread",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-152"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "A follow-up on a notice did not quote the notice as the owner saw it when writing."
+protects = "The quote is the notice as shown, or the card's quote once dismissed."
+places = [
+  {file = "actions.py", symbol = "inbox_post"},
+]
+tests = [
+  "test_notices.py::Replies.test_the_quote_is_the_notice_as_it_stood_when_the_owner_wrote",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
