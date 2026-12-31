@@ -955,3 +955,176 @@ tests = [
 ]
 commit = "c2ef865"
 decisions = ["D-173"]
+
+[[fix]]
+id = "RF-059"
+review = "security: 5d X1 working root"
+date = "2026-12-19"
+wrong = "A setting import could write settings that are read-only, and separate config mode could be set while the root was the legacy one."
+protects = "Imports skip read-only settings and `separate` is refused on the legacy root."
+places = [
+  {file = "actions.py", symbol = "setting_import"},
+  {file = "actions.py", symbol = "_config_mode"},
+]
+tests = [
+  "test_workroot.py::Settings.test_import_respects_read_only_and_the_root",
+  "test_workroot.py::Settings.test_separate_is_refused_while_the_root_is_the_legacy_one",
+]
+commit = "03fa0d1"
+decisions = []
+
+[[fix]]
+id = "RF-060"
+review = "security: 5d X1 working root"
+date = "2026-12-19"
+wrong = "A launch went on when its folder could not be marked trusted, and the default config dir could be passed as a separate one."
+protects = "A failed trust mark stops the launch and the default dir is passed only as no --config-dir."
+places = [
+  {file = "ka_resume.sh", line = "could not mark $CWD trusted"},
+  {file = "ka_resume.sh", line = "is the default dir: pass no --config-dir for it"},
+]
+tests = [
+  "test_workroot.py::KaResume.test_a_failed_trust_mark_stops_the_launch_with_or_without_the_flag",
+  "test_workroot.py::KaResume.test_the_default_dir_is_no_config_dir",
+]
+commit = "03fa0d1"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-061"
+review = "security: 5d X2 config apply"
+date = "2026-12-19"
+wrong = "The config provisioning could be used to run other code on the host or to overwrite the owner's files."
+protects = "The kit accepts only fixed settings keys and hook shapes, copies the owner's original hook and follows no link."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "check_settings"},
+  {file = "docker/host-kit/host_exec.py", symbol = "config_apply_target"},
+]
+tests = [
+  "test_host_kit_claude_config.py::Apply.test_refused_files_paths_and_keys_change_nothing",
+  "test_host_kit_claude_config.py::Apply.test_the_kit_copies_the_owners_original_and_never_the_callers_bytes",
+  "test_host_kit_claude_config.py::Apply.test_links_are_never_followed",
+  "test_host_kit_claude_config.py::Apply.test_an_owner_hook_that_is_a_link_or_whose_settings_are_a_link_is_refused",
+  "test_host_kit_claude_config.py::Apply.test_a_config_dir_with_a_dot_claude_component_anywhere_is_refused",
+]
+commit = "d66fe1d"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-062"
+review = "security: 5d X2 config apply"
+date = "2026-12-19"
+wrong = "A data folder inside a root's .claude would let the container write the hooks the kit trusts."
+protects = "Such a host.json is invalid."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "check_outside_data"},
+]
+tests = [
+  "test_host_kit_claude_config.py::Apply.test_a_data_dir_inside_a_roots_dot_claude_makes_host_json_invalid",
+  "test_host_kit.py::InstallScript.test_a_data_dir_inside_a_roots_dot_claude_stops_the_install",
+]
+commit = "d66fe1d"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-063"
+review = "security: 5d X4 export"
+date = "2026-12-20"
+wrong = "An export could carry the owner's own memory, projects and history, or follow links."
+protects = "The root scope lists only its allowed files and every step of the walk opens without following links."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "root_file_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "root_walk_ok"},
+]
+tests = [
+  "test_host_kit_claude_export.py::List.test_the_root_scope_reads_nothing_but_the_claude_files",
+  "test_host_kit_claude_export.py::List.test_a_link_in_the_way_of_a_prefix_is_refused_and_a_link_as_the_prefix_is_listed",
+  "test_host_kit_claude_export.py::Tar.test_paths_outside_or_through_links_are_refused",
+]
+commit = "49c282c"
+decisions = ["D-165"]
+
+[[fix]]
+id = "RF-064"
+review = "security: 5d X5 restore"
+date = "2026-12-22"
+wrong = "A restore could bring back programs, instruction files or API keys from a bundle."
+protects = "A restore writes only markdown notes, known session shapes and allowlisted state; the login only when asked, API keys never."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "project_local_file_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_state_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_json_check"},
+  {file = "docker/host-kit/host_exec.py", symbol = "RESTORE_JSON_NEVER"},
+]
+tests = [
+  "test_host_kit_claude_restore.py::Allowlist.test_a_backlog_takes_only_markdown_notes",
+  "test_host_kit_claude_restore.py::Allowlist.test_no_instruction_file_is_restored_anywhere",
+  "test_host_kit_claude_restore.py::Allowlist.test_the_login_is_restored_only_with_the_credentials_argument",
+  "test_host_kit_claude_restore.py::Allowlist.test_projects_take_only_encoded_dirs_with_transcripts_and_memory",
+]
+commit = "49c282c"
+decisions = ["D-401", "D-174"]
+
+[[fix]]
+id = "RF-065"
+review = "security: 5d X5 restore"
+date = "2026-12-22"
+wrong = "A restore onto the same machine into the same root could overwrite the running installation."
+protects = "The same host is told by its hashed machine id and an equal root there is refused."
+places = [
+  {file = "restore_claude.py", line = "old_id = c.get(\"host_id\")"},
+]
+tests = [
+  "test_restore_claude.py::ThroughTheRealKit.test_the_same_host_is_told_by_the_kits_machine_id_recorded_in_the_bundle",
+  "test_restore_claude.py::SeparateRoundTrip.test_an_equal_root_on_the_same_host_is_refused_by_host_identity_even_when_host_json_lists_it_once",
+]
+commit = "49c282c"
+decisions = []
+
+[[fix]]
+id = "RF-066"
+review = "security: 5d X6 validation"
+date = "2026-12-22"
+wrong = "The override of a failed post-restore validation could be used by an autonomous caller."
+protects = "Only a person lifts the pending validation; task-managers, agents and runners cannot."
+places = [
+  {file = "validate_restore.py", symbol = "record_part"},
+  {file = "permissions.py", line = "\"install.validation\": OWNER_RUNNER"},
+]
+tests = [
+  "test_validate_restore.py::Record.test_force_lifts_it_for_a_person_not_an_agent",
+  "test_validate_restore.py::Record.test_force_counts_for_the_principal_not_for_the_autonomy_flag",
+]
+commit = "fb54ae0"
+decisions = []
+
+[[fix]]
+id = "RF-067"
+review = "security: 5e E2 move file"
+date = "2026-12-22"
+wrong = "A killed move left a plain staging copy of the login and the database on disk."
+protects = "Every move needs a password and the next move removes only its own marked staging folders."
+places = [
+  {file = "move.py", symbol = "_sweep_leftovers"},
+]
+tests = [
+  "test_move_claude.py::PasswordRefusals.test_no_move_of_any_kind_without_a_password_and_nothing_changes",
+  "test_move_claude.py::PasswordRefusals.test_a_killed_moves_plain_staging_directories_are_swept_at_the_next_move",
+]
+commit = "7bdddff"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-068"
+review = "review: 5e E4 cut-over driver"
+date = "2026-12-22"
+wrong = "A setup answer without its install epoch switched off the check that the new install had not been restored again."
+protects = "The driver refuses an answer without the epoch."
+places = [
+  {file = "tools/cutover_5e.py", line = "setup's answer has no restore_record.install_epoch"},
+]
+tests = [
+  "test_cutover_5e.py::ApplyTest.test_setup_output_without_the_install_epoch_is_refused_not_a_reason_to_skip_the_epoch_check",
+]
+commit = "a635f17"
+decisions = []
