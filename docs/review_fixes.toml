@@ -1128,3 +1128,114 @@ tests = [
 ]
 commit = "a635f17"
 decisions = []
+
+[[fix]]
+id = "RF-069"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "A message held during a sprint reached its deadline, errored and paused the project, which stopped the sprint."
+protects = "A held message has no deadline while the sprint keeps the starts back."
+places = [
+  {file = "inbox.py", symbol = "held_deadline"},
+  {file = "keepalive.py", symbol = "sprint_held"},
+]
+tests = [
+  "test_sprint_gate.py::Beside.test_a_message_held_during_a_sprint_has_no_deadline",
+  "test_sprint_gate.py::Beside.test_after_the_sprint_the_deadline_counts_from_its_end",
+]
+commit = "5dee562"
+decisions = ["D-422"]
+
+[[fix]]
+id = "RF-070"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "An agent's proposal or a run-now could start a second run beside a sprint."
+protects = "Proposal wakes wait while a sprint is going and a run-now on the sprint's project is refused."
+places = [
+  {file = "inbox_worker.py", symbol = "proposal_wake"},
+  {file = "run_now.py", symbol = "work_on_now"},
+]
+tests = [
+  "test_sprint_gate.py::Beside.test_an_agents_proposal_starts_no_other_project",
+  "test_sprint_gate.py::Beside.test_run_now_on_the_sprints_own_project",
+]
+commit = "5dee562"
+decisions = ["D-405"]
+
+[[fix]]
+id = "RF-071"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "After a sprint was stopped, other projects' starts could wait hours for an end message."
+protects = "Other projects wait at most a bounded time for the end message."
+places = [
+  {file = "keepalive.py", symbol = "sprint_hold"},
+  {file = "keepalive.py", symbol = "SPRINT_ENDING_OTHERS"},
+]
+tests = [
+  "test_sprint_gate.py::OtherStarts.test_an_end_message_that_never_comes_holds_no_start",
+]
+commit = "5dee562"
+decisions = []
+
+[[fix]]
+id = "RF-072"
+review = "review: sprint S5"
+date = "2026-12-23"
+wrong = "The estimate gave an open sprint's sessions to every project's stages."
+protects = "Sprint slots serve only the sprint project's stages."
+places = [
+  {file = "stage_eta.py", line = "sprint_project: Optional[str] = None"},
+]
+tests = [
+  "test_stage_eta.py::SprintProject.test_another_projects_stage_waits_for_the_normal_plan",
+]
+commit = "f64c688"
+decisions = ["D-403"]
+
+[[fix]]
+id = "RF-073"
+review = "review: sprint S5"
+date = "2026-12-23"
+wrong = "An oversized project number in a sprint request was answered as a server error."
+protects = "The sprint endpoint takes only a project name."
+places = [
+  {file = "inbox_api.py", symbol = "sprint_request"},
+]
+tests = [
+  "test_inbox.py::SprintEndpoint.test_start_stop_and_refusals",
+]
+commit = "f64c688"
+decisions = []
+
+[[fix]]
+id = "RF-074"
+review = "review: message box follow-ups"
+date = "2026-12-10"
+wrong = "A reply to an earlier message marked a later follow-up, never seen by the task-manager, as answered."
+protects = "Only a reply on a later message covers an earlier one."
+places = [
+  {file = "inbox.py", symbol = "covered"},
+]
+tests = [
+  "test_inbox.py::View.test_a_reply_on_the_first_message_does_not_cover_a_noted_follow_up",
+  "test_inbox.py::View.test_a_reply_on_the_follow_up_alone_answers_the_thread",
+]
+commit = "4419e5b"
+decisions = ["D-378"]
+
+[[fix]]
+id = "RF-075"
+review = "review: message box follow-ups"
+date = "2026-12-10"
+wrong = "A delivered message without a reply dropped out of the box while the owner still waited."
+protects = "A delivered, unanswered message stays in view."
+places = [
+  {file = "inbox.py", symbol = "thread"},
+]
+tests = [
+  "test_inbox.py::View.test_a_delivered_message_without_a_reply_stays_in_view",
+]
+commit = "4419e5b"
+decisions = ["D-378"]
