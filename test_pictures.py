@@ -20,6 +20,7 @@ import pictures  # noqa: E402
 import store  # noqa: E402
 import test_inbox as ti  # noqa: E402  (its DB, Served and CLI bases)
 import test_proposals as tp  # noqa: E402  (its roles base)
+import owner_text  # noqa: E402
 import tools.node as node_tool  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -329,7 +330,7 @@ class PageLinks(unittest.TestCase):
             self.skipTest(f"no pinned Node: {e}")
         with open(PAGE) as f:
             page = f.read()
-        src = page[page.index("  function esc(s) {"):page.index("  // a question's, notice's or reply's markdown")]
+        src = page[page.index("  function esc(s) {"):page.index("  // copies exactly the box's text")]
         p = subprocess.run([os.path.join(node.bin_dir, "node"), "-e", src + f"process.stdout.write({expression})"],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -353,6 +354,20 @@ class PageLinks(unittest.TestCase):
         out = self.links('https://e.org/"onmouseover="alert(1)')
         self.assertIn('href="https://e.org/"', out)
         self.assertNotIn('"onmouseover="', out)
+
+    def test_a_block_to_copy_is_a_box_with_its_text_escaped(self):
+        """D-680: the same blocks as owner_text.BLOCK; the box holds exactly the text, never markup."""
+        cmd = "a <b>x</b> && c --y='z'"
+        out = self.run_js(f"rich({json.dumps('Run:' + chr(10) + '  ```sh' + chr(10) + '  ' + cmd + chr(10) + '  ```' + chr(10) + 'then')}, linkify)")
+        self.assertIn("<pre><code>a &lt;b&gt;x&lt;/b&gt; &amp;&amp; c --y=&#39;z&#39;</code></pre>", out)
+        self.assertEqual(out.count('class="cp-btn"'), 1)
+        self.assertNotIn("```", out)
+        self.assertNotIn("<b>", out)
+        self.assertTrue(out.startswith("Run:<div") and out.endswith("then"), out)
+        for text in ("```\nnever closed", "no ``` block here"):
+            self.assertNotIn("cp-btn", self.run_js(f"rich({json.dumps(text)}, linkify)"), text)
+        two = "a\n```\none\n```\nb\n```\ntwo\nlines\n```"
+        self.assertEqual(self.run_js(f"rich({json.dumps(two)}, linkify)").count('class="cp-btn"'), len(owner_text.BLOCK.findall(two)))
 
     def test_the_markdown_renderer_is_the_safe_one(self):
         with open(PAGE) as f:

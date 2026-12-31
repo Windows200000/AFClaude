@@ -30,6 +30,8 @@ Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else d
     the deploy with its last health output, alerted). afclaude-mcp is in the compose profile `mcp` (K5 part 2a): it
     is neither started nor waited for unless COMPOSE_PROFILES (environment, else docker/.env) names `mcp`.
 
+Exit 1 too (also with --force) when the host has less than 4 GB of memory available (check_build_memory, D-659):
+before the drain, and again right before the build.
 Steps: 0) refuse within START_GUARD (30 min) before or after a scheduled session-window start
 (schedule.py): from phase 3a S5 on, a restart during a start is an alert + pause (D-257), and a
 start missed by the restart gap is one too; the refusal prints the next safe time.
@@ -89,6 +91,8 @@ DEFAULT_CLEAR_WAIT = timedelta(minutes=10)
 START_GUARD = timedelta(minutes=30)           # no rebuild this close to a session-window start
 DEFAULT_HEALTHY_WAIT = timedelta(minutes=6)   # runner start_period 120 s + a check every 60 s, with slack
 HEALTH_POLL = 5.0
+MEMINFO = "/proc/meminfo"
+BUILD_MIN_AVAILABLE_KB = 4 * 1024 * 1024      # no image build with less memory free on the host (D-659)
 PRUNE_LIMIT = 300                             # seconds for one prune command
 BUILD_CACHE_KEEP = "48h"                      # build cache last used longer ago than this is removed (D-354)
 # The cleanup after a successful rebuild (D-354): never -a / --all, never volumes, containers or networks.
@@ -160,6 +164,25 @@ def start_guard(now: datetime, cfg: schedule.Config,
             return near, t
         near = near or close[0]
         t = close[-1] + guard
+
+
+def check_build_memory(path: str = MEMINFO) -> bool:
+    """False (refused, printed) when the host has less than 4 GB of memory available: the image build runs inside dockerd,
+    where no limit of ours reaches it (D-659). An unreadable value refuses too (D-235)."""
+    try:
+        with open(path, encoding="ascii") as fh:
+            found = re.search(r"(?m)^MemAvailable:\s+(\d+) kB$", fh.read())
+        if found is None:
+            raise ValueError("no MemAvailable line")
+    except (OSError, ValueError) as e:
+        print(f"deploy refused: the host's free memory could not be read from {path} ({e}).")
+        return False
+    free = int(found.group(1))
+    if free >= BUILD_MIN_AVAILABLE_KB:
+        return True
+    print(f"deploy refused: the host has only {free / 1024 / 1024:.1f} GB of memory available and a build needs "
+          f"{BUILD_MIN_AVAILABLE_KB / 1024 / 1024:.0f} GB: end what is using it (or wait), then run the deploy again.")
+    return False
 
 
 def check_start_guard(force: bool, now: Optional[datetime] = None,
@@ -741,6 +764,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
         return 1
+    if not check_build_memory():               # --force does not skip it: a build on a full host can hang the machine
+        print("Nothing was drained.")
+        return 1
     if not check_start_guard(args.force):
         return 1
     conn = store.connect()
@@ -764,7 +790,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not (drained and cleared) and not args.force:
             print("deploy aborted: not drained/clear (see above); rerun with --force to rebuild anyway")
             return lift()
-        if not check_start_guard(args.force):  # again: the drain and the clear wait can be long
+        # again: the drain and the clear wait can be long
+        if not (check_build_memory() and check_start_guard(args.force)):
             return lift()
     finally:
         conn.close()

@@ -71,6 +71,7 @@ class Env(unittest.TestCase):
         with open(self.src, "w", encoding="utf-8") as fh:
             fh.write(SOURCE)
         self.conn = store.connect(self.db, create=True)
+        testenv.no_decision_gate(self)
         patch = mock.patch.object(dec, "DEFAULT_SOURCE", os.path.join(self.tmp, "none.md"))   # no file: ids from D-001
         patch.start()
         self.addCleanup(patch.stop)
@@ -122,6 +123,7 @@ def patch_source(path):
 class V4Env(unittest.TestCase):
     """A v4 database (the old decisions table, schema_version 4) under v5 code."""
     def setUp(self):
+        testenv.no_decision_gate(self)
         self.tmp = tempfile.mkdtemp(prefix="afc-decmig-")
         self.path = os.path.join(self.tmp, "afclaude.db")
         src = os.path.join(self.tmp, "DECISIONS.md")
@@ -133,7 +135,8 @@ class V4Env(unittest.TestCase):
                         actor="cli", via="cli")
         # make it a v4 database: the old table shape, the old version mark, no new tables
         rows = [dict(r) for r in conn.execute("SELECT * FROM decisions")]
-        self.old_cols = [c for c in rows[0] if c not in ("slug", "project_id", "author", "origin", "confirmed_at", "confirmed_by")]
+        self.old_cols = [c for c in rows[0] if c not in ("slug", "project_id", "author", "origin", "confirmed_at", "confirmed_by",
+                                                              "firmness")]
         conn.executescript("DROP TABLE decision_topics; DROP TABLE decision_links; DROP TABLE decisions;")
         conn.executescript(V4_DDL)
         conn.execute("CREATE TRIGGER decisions_version AFTER UPDATE ON decisions FOR EACH ROW WHEN NEW.version IS "
@@ -591,10 +594,24 @@ class Edit(Env):
     def test_the_owners_entries_stay_with_the_owner(self):
         self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):                              # D-104
-            self.do("decision.edit", decision="D-001", title="x", actor="task-manager:abc", via="mcp", autonomous=True)
+            self.do("decision.edit", decision="D-001", scope="x", actor="task-manager:abc", via="mcp", autonomous=True)
         own = self.do("decision.add", title="Own", topics=["t"], author="task-manager")
         r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(r["title"], "Reworded")
+
+
+class Topics(Env):
+    def test_the_task_manager_changes_the_topics_of_an_owners_entry(self):
+        """D-665: topics are a recall aid, like keywords; one must stay (D-284)."""
+        self.task_manager("abc")
+        self.add()
+        who = dict(actor="task-manager:abc", via="cli", autonomous=True)
+        self.do("decision.topics", decision="D-001", op="add", topics=["backend"], **who)
+        self.do("decision.topics", decision="D-001", op="remove", topics=["lists"], **who)
+        self.assertEqual(store.get_decision_entry(self.conn, "D-001")["topics"], ["backend"])
+        self.assertEqual(self.audit("decision.topics")[0]["after"]["topics"], ["backend"])
+        with self.assertRaisesRegex(ValueError, "at least one topic"):
+            self.do("decision.topics", decision="D-001", op="remove", topics=["backend"], **who)
 
 
 class Remove(Env):

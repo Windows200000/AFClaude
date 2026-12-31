@@ -174,6 +174,66 @@ class State(StateBase):
         self.assertTrue(doc["auth"]["expired"])
 
 
+class Places(StateBase):
+    """D-676: which place's login expired, and the command for each."""
+    CDIR = "/srv/work/.claude-afclaude"
+
+    def setUp(self):
+        super().setUp()
+        self.p(claude_auth, "_install", lambda: (self.CDIR, True))
+        self.p(claude_auth, "_host_check_says", lambda: False)
+
+    def commands(self):
+        return claude_auth.login_commands(ka.USAGE_STATE_FILE)
+
+    def test_the_alert_carries_the_commands(self):
+        claude_auth.record_expired("usage read", "f")
+        self.assertIn("`claude auth login`", claude_auth.failure_detail("f"))
+        self.assertNotIn("{tell}", claude_auth.failure_detail("f"))
+
+    def test_one_place_only_that_one(self):
+        self.assertEqual(self.commands(), [])
+        claude_auth.record_expired("usage read", "f", ka.USAGE_STATE_FILE)
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_DEFAULT, "claude auth login")])
+
+    def test_two_places_each_cleared_by_its_own_success(self):
+        claude_auth.record_expired("usage read", "f", ka.USAGE_STATE_FILE)
+        claude_auth.record_expired("push notification", "g", ka.USAGE_STATE_FILE, place=claude_auth.OWN)
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_DEFAULT, "claude auth login"),
+                                           (claude_auth.WORDS_OWN, f"CLAUDE_CONFIG_DIR={self.CDIR} claude auth login")])
+        self.assertFalse(claude_auth.record_ok("usage read", ka.USAGE_STATE_FILE))        # the other one still stands
+        self.assertEqual([w for w, _ in self.commands()], [claude_auth.WORDS_OWN])
+        self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+        self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE, claude_auth.DEFAULT))
+        self.assertTrue(claude_auth.record_ok("push notification", ka.USAGE_STATE_FILE, place=claude_auth.OWN))
+        self.assertEqual(self.commands(), [])
+
+    def test_a_shared_install_has_one_plain_name(self):
+        self.p(claude_auth, "_install", lambda: (None, True))
+        claude_auth.record_expired("usage read", "f", ka.USAGE_STATE_FILE)
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_SHARED, "claude auth login")])
+
+    def test_a_state_stored_without_its_place(self):
+        ka._save_usage_state({"auth": {"expired": True, "source": "push notification", "since": "x", "last": "x"}})
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_UNKNOWN, "")])
+        ka._save_usage_state({"auth": {"expired": True, "source": "inbox triage", "since": "x", "last": "x"}})
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_DEFAULT, "claude auth login")])
+
+    def test_the_host_check_names_the_sessions_folder(self):
+        self.p(claude_auth, "_host_check_says", lambda: True)
+        self.assertEqual(self.commands(), [(claude_auth.WORDS_OWN, f"CLAUDE_CONFIG_DIR={self.CDIR} claude auth login")])
+
+    def test_a_push_tries_afclaudes_folder_again_later(self):
+        t0 = datetime(2026, 11, 2, 13, 0, tzinfo=UTC)
+        claude_auth.record_expired("push notification", "g", ka.USAGE_STATE_FILE, t0, place=claude_auth.OWN)
+        path = ka.USAGE_STATE_FILE
+        self.assertTrue(claude_auth.blocks_push(claude_auth.OWN, path, t0 + timedelta(minutes=1)))
+        self.assertFalse(claude_auth.blocks_push(claude_auth.OWN, path, t0 + claude_auth.OWN_PUSH_RETRY))
+        self.assertFalse(claude_auth.blocks_push(claude_auth.DEFAULT, path, t0))       # the owner's folder expiry only
+        claude_auth.record_expired("usage read", "f", path, t0)
+        self.assertTrue(claude_auth.blocks_push(claude_auth.DEFAULT, path, t0 + timedelta(days=1)))
+
+
 class UsageRead(StateBase):
     """The usage read when the token-refresh request is refused for an expired login (the 02.11. incident)."""
     def setUp(self):
@@ -414,20 +474,22 @@ class QuickviewBlock(StateBase):
         claude_auth.record_ok("usage read", ka.USAGE_STATE_FILE)
         self.assertFalse(qv.auth_block()["expired"])
 
-    def test_the_card_text_is_plain_words_without_a_command(self):
-        """D-345/D-347: what the owner reads on the card has no command, no CLI message, no file name."""
+    def test_the_card_text_is_plain_words_with_the_command_to_copy(self):
+        """D-345/D-347: plain words, no CLI message, no file name; the only command is the block to copy (D-676)."""
         import actions
+        import owner_text
         claude_auth.record_expired("usage read", EXPIRED_RESULT, ka.USAGE_STATE_FILE)
         o = qv.auth_block()["owner"]
-        self.assertIn("sign in to Claude again", o["text"])
-        self.assertIn("automatic runs", o["text"])
+        self.assertIn("\n```\nclaude auth login\n```\n", o["text"])
+        self.assertIn("paste it back", o["text"])
+        self.assertIn("goes away by itself", o["text"])
         texts = [(o["title"], o["text"])]
         import owner_text
         texts.append((owner_text.LOGIN_UNKNOWN_TITLE, owner_text.LOGIN_UNKNOWN))
         for title, text in texts:
             self.assertEqual(actions.notice_unreadable(title, text), [])
             for bad in ("`", "/login", "claude -p", "~/", "keepalive"):
-                self.assertNotIn(bad, title + text)
+                self.assertNotIn(bad, owner_text.outside_blocks(title + text))
 
     def test_unknown_only_for_the_auth_state_own_failed_load(self):
         import runner_state

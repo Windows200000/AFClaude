@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import claude_auth  # noqa: E402
+import owner_text  # noqa: E402
 import host  # noqa: E402
 import remote_control  # noqa: E402
 import runner_state  # noqa: E402
@@ -178,12 +179,13 @@ def send(text: str, tmux: Optional[str] = None) -> str:
     session = str(uuid.uuid4())
     name = tmux or f"{TMUX}-{session[:4]}"
     try:
-        if claude_auth.is_expired():
-            return f"{FAILED}: {claude_auth.SHORT}"
         place = _place()
+        where = claude_auth.OWN if place.config_arg else claude_auth.DEFAULT
+        if claude_auth.blocks_push(where):
+            return f"{FAILED}: {claude_auth.SHORT}"
         if tmux:
             _end(name, place)                                 # what an interrupted run of the job left
-        prompt = PROMPT.format(quiet=QUIET, text=" ".join(text.split()))
+        prompt = PROMPT.format(quiet=QUIET, text=" ".join(owner_text.plain(text).split()))
         _record(session, prompt)
         try:
             r = _host([os.path.join(host.repo_dir(), "ka_resume.sh"), "--session", session, "--tmux", name, "--message", prompt,
@@ -191,14 +193,14 @@ def send(text: str, tmux: Optional[str] = None) -> str:
                        *(["--config-dir", place.config_arg] if place.config_arg else [])], place, 120)
             if r.returncode != 0:
                 return f"{FAILED}: the session did not start: {(r.stderr or r.stdout).strip()[:200]}"
-            return _wait(session, place)
+            return _wait(session, place, where)
         finally:
             _end(name, place)
     except Exception as e:  # noqa: BLE001 - every way to fail is a failed push with its reason, for the caller to record
         return f"{FAILED}: {type(e).__name__}: {e}"[:300]
 
 
-def _wait(session: str, place: workroot.LaunchPlan) -> str:
+def _wait(session: str, place: workroot.LaunchPlan, where: str) -> str:
     end = time.monotonic() + ANSWER_WITHIN
     while True:
         time.sleep(POLL)
@@ -209,7 +211,9 @@ def _wait(session: str, place: workroot.LaunchPlan) -> str:
                 time.sleep(SETTLE)
                 found = None if got == SENT else claude_auth.detect(1, got.split("answer: ", 1)[-1], "")
                 if found:                                     # D-320: the dashboard shows the login card
-                    claude_auth.record_expired("push notification", found)
+                    claude_auth.record_expired("push notification", found, place=where)
+                elif got == SENT:                             # it ran and answered: this folder's login works
+                    claude_auth.record_ok("push notification", place=where)
                 return got
         if time.monotonic() >= end:
             return f"{FAILED}: no answer from the session within {ANSWER_WITHIN} s"

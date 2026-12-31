@@ -85,7 +85,11 @@ services:
       start_period: 120s
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    pids_limit: 512
+    # memory and process limits (D-659, docs/memory_protection_plan.md); no swap; docker/env.example
+    mem_limit: ${AFCLAUDE_RUNNER_MEM:-2g}
+    memswap_limit: ${AFCLAUDE_RUNNER_MEM:-2g}
+    pids_limit: ${AFCLAUDE_RUNNER_PIDS:-512}
+    oom_score_adj: ${AFCLAUDE_OOM_SCORE_ADJ:-0}
     tmpfs:
       - /tmp:exec,mode=1777          # exec: the unit tests put stub binaries in temp dirs
   afclaude-mcp:
@@ -108,8 +112,10 @@ services:
       timeout: 15s
       retries: 3
       start_period: 60s
-    pids_limit: 128
-    mem_limit: 512m
+    mem_limit: ${AFCLAUDE_MCP_MEM:-1g}
+    memswap_limit: ${AFCLAUDE_MCP_MEM:-1g}
+    pids_limit: ${AFCLAUDE_MCP_PIDS:-128}
+    oom_score_adj: ${AFCLAUDE_OOM_SCORE_ADJ:-0}
     tmpfs:
       - /tmp:mode=1777
       - /app/data/bridge:ro,size=4k,mode=0555   # hides the bridge's private key (D-339)
@@ -134,8 +140,10 @@ services:
       timeout: 15s
       retries: 3
       start_period: 60s
-    pids_limit: 128
-    mem_limit: 256m
+    mem_limit: ${AFCLAUDE_WEB_MEM:-256m}
+    memswap_limit: ${AFCLAUDE_WEB_MEM:-256m}
+    pids_limit: ${AFCLAUDE_WEB_PIDS:-128}
+    oom_score_adj: ${AFCLAUDE_OOM_SCORE_ADJ:-0}
     tmpfs:
       - /tmp:mode=1777
       - /app/data/bridge:ro,size=4k,mode=0555   # hides the bridge's private key (D-339)

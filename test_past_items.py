@@ -216,7 +216,7 @@ class Page(unittest.TestCase):
         self.assertNotIn("innerHTML = " + "i.", js)
         for field in ("i.ref", "i.at_berlin", "i.title", "p.who"):
             self.assertRegex(js, r"esc\(([^()]|\([^()]*\))*" + field.replace(".", r"\."))
-        self.assertIn("linkify(p.text)", js)       # escapes all but its own web links (test_pictures.PageLinks)
+        self.assertIn("rich(p.text, linkify)", js)  # escapes all but its own web links and boxes (test_pictures.PageLinks)
         self.assertIn("white-space: pre-wrap", self.page[self.page.index("#past .pt"):][:80])
         self.assertIn("Show more", js)
 

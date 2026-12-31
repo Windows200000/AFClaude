@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Every current decision on a topic in full, newest first: what a worker reads before it starts (D-567).
 
-    python3 tools/ui_decisions.py [TOPIC ...] > FILE      # default topics: ui dashboard
+    python3 tools/ui_decisions.py [TOPIC ...] > FILE      # default topics: ui dashboard; other topics can be passed
 
 A title can mislead (D-176) and a hand-picked list leaves things out, so UI workers get all UI decisions whole.
 """
