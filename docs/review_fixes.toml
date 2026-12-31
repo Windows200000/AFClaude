@@ -1239,3 +1239,18 @@ tests = [
 ]
 commit = "4419e5b"
 decisions = ["D-378"]
+
+[[fix]]
+id = "RF-076"
+review = "usage review 2026-10-17 (F5)"
+date = "2026-10-17"
+wrong = "The cached usage forecast was keyed on a frozen file, so it was refitted only once a day or fell back to a straight line."
+protects = "The cache key follows the database samples, the runs, the parameters and the hour."
+places = [
+  {file = "pacing.py", symbol = "profile"},
+]
+tests = [
+  "test_pacing.py::ProfileCache.test_new_samples_and_a_new_hour_refit",
+]
+commit = "ab1f4ca"
+decisions = []
