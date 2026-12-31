@@ -45,8 +45,13 @@
   --column: 46rem;
 }
 
-/* light only when the reader switched (D-443): the system's setting is not asked */
+/* light only when the reader switched (D-443): the system's setting is not asked. .turn-page is the copy of the
+   page that a change of look pours in (themeTurn.ts): every light rule holds in it too */
+.turn-page[data-theme="light"],
 :root[data-theme="light"] {
+  --on-accent: #fff;
+  --edge: var(--accent);
+  --app: var(--accent);
   color-scheme: light;
   --accent: #6a45ef;
   --accent-text: #5a35df;
@@ -88,7 +93,7 @@
   --edge: var(--p);
 }
 
-:root[data-theme="light"] .themed {
+:is(:root, .turn-page)[data-theme="light"] .themed {
   --p: var(--p-light);
   --p-fill: var(--p-fill-light);
   --p-on: var(--p-on-light);
@@ -2382,7 +2387,7 @@ select {
   opacity: 0.82;
 }
 
-:root[data-theme="light"] .welcome-pool {
+:is(:root, .turn-page)[data-theme="light"] .welcome-pool {
   opacity: 0.6;
 }
 
@@ -2602,7 +2607,7 @@ body:has(.welcome-pool) .preview-banner,
   background: color-mix(in srgb, var(--c) 14%, transparent);
 }
 
-:root[data-theme="light"] .next-choice {
+:is(:root, .turn-page)[data-theme="light"] .next-choice {
   border-color: color-mix(in srgb, var(--c) 72%, #000);
 }
 
@@ -4355,7 +4360,7 @@ button.pill {
   line-height: 1;
 }
 
-:root[data-theme="light"] button.pill { --tone-ink: #fff; }
+:is(:root, .turn-page)[data-theme="light"] button.pill { --tone-ink: #fff; }
 button.pill[data-tone="warn"] { --tone: var(--status-warn); }
 button.pill[data-tone="error"] { --tone: var(--status-error); }
 
@@ -5760,7 +5765,7 @@ a.pp-tile {
 }
 
 /* on the light page a lighter step would lose the white times */
-:root[data-theme="light"] .hr-row:not(.hr-row--reached):not(.hr-row--tonight) .hr-segment {
+:is(:root, .turn-page)[data-theme="light"] .hr-row:not(.hr-row--reached):not(.hr-row--tonight) .hr-segment {
   background: color-mix(in srgb, var(--accent) 88%, var(--surface));
 }
 
@@ -5983,7 +5988,7 @@ a.pp-tile {
   --p-on: var(--fg);
 }
 
-:root[data-theme="light"] .chats .block {
+:is(:root, .turn-page)[data-theme="light"] .chats .block {
   --ch-fill: color-mix(in srgb, var(--p) 30%, var(--bg));
 }
 
@@ -7700,8 +7705,8 @@ button.pl-everything { --flow-fill: color-mix(in srgb, var(--accent) 78%, #000);
 .block--error { --p: #c81e1e; --p-fill: #c81e1e; --p-on: #fff; --p-ink: var(--status-error); }
 .block--ok { --p: var(--status-ok); --p-fill: var(--status-ok); --p-on: #07130b; --p-ink: var(--status-ok); }
 .block--warn { --p: #f59e0b; --p-fill: #f59e0b; --p-on: #1a1000; --p-ink: var(--status-warn); }
-:root[data-theme="light"] .block--wait { --p: #8a6400; --p-ink: #8a6400; }
-:root[data-theme="light"] .block--ok { --p-on: #fff; }
+:is(:root, .turn-page)[data-theme="light"] .block--wait { --p: #8a6400; --p-ink: #8a6400; }
+:is(:root, .turn-page)[data-theme="light"] .block--ok { --p-on: #fff; }
 
 .block--drained {
   color: var(--p-ink);
@@ -8135,7 +8140,7 @@ a.block-button {
 
 .door--ok { background: var(--status-ok); color: #07130b; }
 .door--bad { background: #c81e1e; color: #fff; }
-:root[data-theme="light"] .door--ok { color: #fff; }
+:is(:root, .turn-page)[data-theme="light"] .door--ok { color: #fff; }
 .door--ok .door-state,
 .door--bad .door-state { color: inherit; }
 
@@ -9184,22 +9189,46 @@ span.pr-chip[data-marked="true"] {
 
 /* ---- light and dark turning (themeTurn.ts, D-543) ------------------------- */
 
-/* the paint: one flat sheet over the live page; only its outline and opacity move. As tall as the window is with the
-   browser's bars away, so nothing shows past it. (The rest undoes what a popover comes with.) */
-.turn-paint {
-  position: fixed;
+/* the page in its light look, over the live one (components/pageCopy.ts): placed from the page's own origin and as
+   large as what is in it; only its outline moves. (Most of this undoes what a popover comes with.) */
+.turn-page {
+  position: absolute;
   inset: 0 0 auto 0;
   z-index: 100;
+  display: block;
   width: 100%;
-  height: 100vh;
-  height: max(100vh, 100lvh);
+  height: auto;
+  max-width: none;
+  max-height: none;
   margin: 0;
   padding: 0;
   border: 0;
+  overflow: visible;
+  background: transparent;
+  color: var(--fg);
   pointer-events: none;
 }
 
-/* the new look is complete under the paint at once */
+/* its ground: the whole window, also as tall as it is with the browser's bars away */
+.turn-page::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: -1;
+  height: 100vh;
+  height: max(100vh, 100lvh);
+  background: var(--bg);
+  /* and on past every side: where a phone shows more than the window for a moment, it is painted too */
+  box-shadow: 0 0 0 160px var(--bg);
+}
+
+.turn-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 101;
+}
+
+/* the live page changes its look at once, without easing */
 :root[data-turn] body * {
   transition: none !important;
 }
@@ -9454,7 +9483,7 @@ span.pr-chip[data-marked="true"] {
   --paint: color-mix(in srgb, var(--paint-of) 55%, #000);
 }
 
-:root[data-theme="light"] .tiles > .tile {
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile {
   --paint: color-mix(in srgb, var(--paint-of) 55%, #fff);
 }
 
@@ -9467,9 +9496,9 @@ span.pr-chip[data-marked="true"] {
 .tiles > .tile--neutral { --paint-of: var(--neutral); }
 
 .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 70%, #000); }
-:root[data-theme="light"] .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 40%, #fff); }
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 40%, #fff); }
 .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 22%, var(--surface)); }
-:root[data-theme="light"] .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 30%, var(--surface)); }
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 30%, var(--surface)); }
 
 .tile-paint {
   position: absolute;
