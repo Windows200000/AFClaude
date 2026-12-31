@@ -1,0 +1,502 @@
+# Fixes from reviews that later changes must not undo (D-679). One [[fix]] per fix; test_review_fixes.py checks that
+# every place and test exists, so a rename updates this list. `python3 change_manifest.py --fixes FILE...` looks them up.
+# place: a symbol as change_manifest names it (function, Class.method, constant), or a distinctive line where there is none.
+# tests = [] is a finding: the fix has no proving test. Public repo: fixed problems only, never an open one.
+
+[[fix]]
+id = "RF-001"
+review = "security: host kit K2"
+date = "2026-11-11"
+wrong = "The container could write the host's bridge settings over SSH."
+protects = "The host kit only reads host.json; no bridge command writes it."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "COMMANDS"},
+]
+tests = [
+  "test_host_kit.py::HostConfigIsReadOnly.test_every_set_shape_is_denied_and_the_file_stays",
+  "test_host_kit.py::HostConfigIsReadOnly.test_the_image_has_no_such_shape_and_the_kit_has_no_writer",
+]
+commit = "31910f7"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-002"
+review = "security: host kit K2"
+date = "2026-11-11"
+wrong = "The bridge log sat where the container could write, followed links and took raw caller text."
+protects = "The log is outside the container's reach, never followed through a link, private, one escaped line per entry."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "log"},
+  {file = "docker/host-kit/host_exec.py", symbol = "printable"},
+  {file = "docker/host_exec.py", symbol = "log"},
+]
+tests = [
+  "test_host_kit.py::HostJson.test_log_symlink_is_refused_not_followed",
+  "test_host_kit.py::HostJson.test_log_is_beside_host_json_not_in_the_data_dir",
+  "test_host.py::BridgeHardening.test_the_log_is_not_followed_through_a_symlink",
+  "test_host.py::BridgeHardening.test_the_log_lives_outside_data_and_is_private",
+]
+commit = "cfd4715"
+decisions = []
+
+[[fix]]
+id = "RF-003"
+review = "security: host kit K2"
+date = "2026-11-11"
+wrong = "Host Claude ran in a folder the container could write, so it loaded settings from there."
+protects = "Headless calls run in a private folder of the kit with the user's settings only."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "safe_cwd"},
+  {file = "docker/host-kit/host_exec.py", symbol = "SETTINGS_ARGS"},
+  {file = "docker/host_exec.py", symbol = "claude_cwd"},
+  {file = "docker/host_exec.py", symbol = "USER_SETTINGS"},
+  {file = "host.py", symbol = "headless_cwd"},
+]
+tests = [
+  "test_host_kit.py::KitReads.test_headless_claude_runs_in_the_kits_own_directory_with_user_settings_only",
+  "test_host.py::BridgeHardening.test_headless_calls_run_in_a_private_dir_outside_data_with_user_settings_only",
+]
+commit = "cfd4715"
+decisions = []
+
+[[fix]]
+id = "RF-004"
+review = "security: host kit K2"
+date = "2026-11-11"
+wrong = "Public-key text from a container-writable file went into authorized_keys."
+protects = "The installer derives the public key from the private one and accepts one plain line only."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "PUBOUT=\"$(ssh-keygen -y -f \"$KEY\")\""},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_the_public_key_is_derived_never_copied_from_the_data_dir",
+  "test_host_kit.py::InstallScript.test_a_private_key_whose_comment_is_hostile_is_refused_or_neutralised",
+]
+commit = "31910f7"
+decisions = []
+
+[[fix]]
+id = "RF-005"
+review = "security: host kit K2 re-review"
+date = "2026-11-12"
+wrong = "A link in the data folder could redirect the key publishing to the owner's own key."
+protects = "The bridge key stays host-only and is published into data without following links."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "could not put the bridge key into $1/bridge"},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_a_symlinked_data_key_or_dir_never_reaches_the_owners_key_n1",
+]
+commit = "efc0e97"
+decisions = []
+
+[[fix]]
+id = "RF-006"
+review = "security: host kit K2 re-review"
+date = "2026-11-12"
+wrong = "The authorized_keys from= option accepted wildcards, which let any host connect."
+protects = "The installer takes only addresses and networks for --from."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "--from: only addresses and networks (no wildcards"},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_from_refuses_wildcards",
+]
+commit = "efc0e97"
+decisions = []
+
+[[fix]]
+id = "RF-007"
+review = "security: bridge hotfix"
+date = "2026-11-11"
+wrong = "The working-directory check of a resumed session could be passed with a path through a link."
+protects = "A --cwd must be its own real path, is checked outside the data folders, and the script enters exactly that resolved path."
+places = [
+  {file = "docker/host_exec.py", symbol = "check_ka_resume"},
+  {file = "docker/host_exec.py", symbol = "under_data"},
+  {file = "ka_resume.sh", line = "CWD_REAL=\"$(realpath -m -- \"$CWD\")\""},
+  {file = "ka_resume.sh", line = "cd -P -- %q || exit 1"},
+]
+tests = [
+  "test_host.py::BridgeHardening.test_ka_resume_cwd_must_be_its_own_realpath",
+  "test_host.py::BridgeHardening.test_ka_resume_sh_uses_the_resolved_cwd_with_cd_minus_P",
+]
+commit = "c0f36c3"
+decisions = []
+
+[[fix]]
+id = "RF-008"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "A restore could bring in instruction files and state entries in any shape."
+protects = "claude-restore takes only the exact shapes Claude Code writes and no instruction file."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_state_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_member"},
+  {file = "docker/host-kit/host_exec.py", symbol = "INSTRUCTION_FILES"},
+]
+tests = [
+  "test_host_kit_claude_restore.py::Allowlist.test_the_state_dirs_take_only_the_exact_shapes_claude_code_writes",
+  "test_host_kit_claude_restore.py::Allowlist.test_no_instruction_file_is_restored_anywhere",
+]
+commit = "96bb3cc"
+decisions = ["D-400", "D-401"]
+
+[[fix]]
+id = "RF-009"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "A session could be started inside a Claude config folder the container fills."
+protects = "ka_resume refuses a working directory in or below a config folder."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "in_config_dir"},
+  {file = "docker/host-kit/host_exec.py", symbol = "check_ka_resume"},
+]
+tests = [
+  "test_host_kit_data_dirs.py::SecondDataFolder.test_no_session_starts_in_or_below_a_config_dir",
+]
+commit = "96bb3cc"
+decisions = []
+
+[[fix]]
+id = "RF-010"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "Opening the default Claude folder to the container never ended."
+protects = "Shared mode carries an end date in host.json and closes by itself."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "not_shared_why"},
+  {file = "docker/host-kit/host_exec.py", symbol = "SHARED_DAYS"},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_shared_ends_by_itself_and_the_days_can_be_changed",
+]
+commit = "6a5180b"
+decisions = ["D-416"]
+
+[[fix]]
+id = "RF-011"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "The installer could lose or change other lines of authorized_keys."
+protects = "Every other line stays byte for byte, checked before the file is replaced."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "other line(s) in authorized_keys, the rewritten file differs"},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_every_other_line_stays_whatever_bytes_the_file_holds",
+]
+commit = "e52292e"
+decisions = []
+
+[[fix]]
+id = "RF-012"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "A restored .claude.json could mark any path as trusted."
+protects = "Trust marks are restored only for paths at or below a working root."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "trust_path_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_projects_ok"},
+]
+tests = [
+  "test_host_kit_claude_restore.py::Allowlist.test_a_trust_mark_is_restored_only_for_a_path_at_or_below_a_root",
+]
+commit = "182621a"
+decisions = []
+
+[[fix]]
+id = "RF-013"
+review = "security: kit 14"
+date = "2026-12-22"
+wrong = "A module in the current folder or PYTHONPATH could run as the owner from the host scripts."
+protects = "Host-side scripts run python3 -I."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "VERSION=\"$(python3 -I \"$SRC_EXEC\" --print-version)\""},
+  {file = "ka_resume.sh", line = "python3 -I"},
+]
+tests = [
+  "test_host_kit.py::InstallScript.test_no_module_from_the_current_folder_or_pythonpath_runs",
+  "test_host_kit.py::InstallScript.test_the_host_side_scripts_run_python_isolated",
+]
+commit = "62c4256"
+decisions = []
+
+[[fix]]
+id = "RF-014"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "An unauthenticated client could write unlimited audit rows and hold the database's write lock."
+protects = "Refused tokens write a bounded number of audit rows."
+places = [
+  {file = "actions.py", symbol = "record_token_refusal"},
+  {file = "actions.py", symbol = "REFUSAL_AUDIT_EVERY"},
+]
+tests = [
+  "test_mcp_http.py::Http.test_an_unauthenticated_client_cannot_make_new_audit_rows_with_new_ids_or_hosts",
+  "test_roles_actions.py::Authenticate.test_remote_refusals_write_a_bounded_number_of_rows",
+]
+commit = "651807c"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-015"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "A token set in the container's own environment would act as that machine over stdio."
+protects = "stdio refuses a container-side token the host wrapper did not bring."
+places = [
+  {file = "mcp_http.py", symbol = "check_stdio_env"},
+]
+tests = [
+  "test_mcp_http.py::Http.test_a_container_side_token_is_refused_for_stdio",
+  "test_mcp_http.py::Http.test_the_stdio_entry_point_refuses_a_container_side_token_and_never_serves",
+]
+commit = "651807c"
+decisions = ["D-330"]
+
+[[fix]]
+id = "RF-016"
+review = "security: K5 token folder"
+date = "2026-11-15"
+wrong = "The token folder fix could change permissions of the home, the current or a linked folder."
+protects = "The token folder is only tightened when it is a plain folder of the user; cwd, home and links are refused."
+places = [
+  {file = "tasks.py", symbol = "secure_token_dir"},
+]
+tests = []
+commit = "3fcdd87"
+decisions = []
+
+[[fix]]
+id = "RF-017"
+review = "security: phase 5a A8 role rules"
+date = "2026-12-23"
+wrong = "Writes could get around the role rules through targets the matrix did not find, keys of another actor or a crashing check."
+protects = "The permission matrix refuses what it cannot place or check, and resolves references as the action does."
+places = [
+  {file = "permissions.py", symbol = "_project_ref"},
+  {file = "permissions.py", symbol = "_afclaude_scope"},
+  {file = "permissions.py", symbol = "check"},
+]
+tests = [
+  "test_permissions.py::Around.test_a_target_the_matrix_cannot_find_never_lets_a_write_through",
+  "test_permissions.py::Around.test_a_reference_is_read_as_the_action_reads_it",
+  "test_permissions.py::Around.test_another_projects_session_is_not_reached_through_a_project_of_ones_own",
+  "test_permissions.py::Around.test_a_crashing_check_refuses_and_is_alerted",
+  "test_permissions.py::Around.test_an_idempotency_key_never_hands_its_answer_to_another_actor",
+]
+commit = "0e6509a"
+decisions = []
+
+[[fix]]
+id = "RF-018"
+review = "security: dashboard 6a S5"
+date = "2026-12-23"
+wrong = "The dashboard did not check a role per project, and a missing check went unnoticed."
+protects = "Every endpoint declares its access, the project is checked before the handler, an unchecked read fails."
+places = [
+  {file = "dashboard/routes.py", symbol = "check_access"},
+  {file = "dashboard/routes.py", symbol = "_dispatch"},
+]
+tests = [
+  "test_dashboard_sessions.py::RealRows.test_the_declared_project_is_checked_before_the_handler",
+  "test_dashboard_sessions.py::RealRows.test_a_read_that_checks_no_project_is_a_500",
+]
+commit = "566ec61"
+decisions = []
+
+[[fix]]
+id = "RF-019"
+review = "security: identity hook"
+date = "2026-12-25"
+wrong = "A worker's decision writes could count as its task-manager's in some permission modes."
+protects = "The hook names a worker as a worker in every mode, so its writes only propose."
+places = [
+  {file = "identity_hook.py", symbol = "bash_output"},
+]
+tests = [
+  "test_decisions_conflicts.py::Workers.test_the_hook_names_a_worker_for_decision_writes_in_every_mode",
+  "test_decisions_conflicts.py::Mcp.test_a_workers_call_only_proposes",
+]
+commit = "cceebfc"
+decisions = []
+
+[[fix]]
+id = "RF-020"
+review = "security: usage-review write rights"
+date = "2026-12-03"
+wrong = "A worker could open the usage review's direct-write window itself, and the window had no end."
+protects = "Only a runner-created review task opens it, only for one night run, and it closes once the report exists."
+places = [
+  {file = "permissions.py", symbol = "_review_tasks"},
+  {file = "permissions.py", symbol = "_night_start"},
+  {file = "permissions.py", symbol = "_p_review_writer"},
+  {file = "permissions.py", symbol = "_p_review_report"},
+]
+tests = [
+  "test_permissions.py::Rules.test_a_worker_cannot_open_the_window_itself",
+  "test_permissions.py::Rules.test_a_cli_task_stays_the_clis_after_a_runner_resave",
+  "test_permissions.py::Rules.test_the_window_ends_with_the_night_run",
+  "test_permissions.py::Rules.test_report_is_bound_to_afclaudes_project",
+]
+commit = "4379128"
+decisions = ["D-291"]
+
+[[fix]]
+id = "RF-021"
+review = "security: pictures review"
+date = "2026-12-23"
+wrong = "Uploaded pictures had no size limit on dimensions and kept unknown metadata segments."
+protects = "Huge dimensions are refused and JPEGs keep only the known segments."
+places = [
+  {file = "pictures.py", symbol = "_jpeg"},
+  {file = "pictures.py", symbol = "MAX_PIXELS"},
+  {file = "pictures.py", symbol = "MAX_BYTES"},
+]
+tests = [
+  "test_pictures.py::Checks.test_huge_dimensions_are_refused",
+  "test_pictures.py::Checks.test_jpeg_keeps_only_the_known_app_segments",
+]
+commit = "321a942"
+decisions = []
+
+[[fix]]
+id = "RF-022"
+review = "review: phase 5c B6 move fence"
+date = "2026-12-10"
+wrong = "A write waiting for the lock could commit after a move's fence, and a failed bundle step could lift the fence."
+protects = "The fence is checked again at commit; a move keeps it once a bundle exists."
+places = [
+  {file = "store.py", symbol = "TimedConnection.commit"},
+  {file = "store.py", symbol = "TimedConnection._fence_guard"},
+  {file = "move.py", symbol = "move"},
+]
+tests = [
+  "test_move.py::WriteLockWindow.test_a_raw_write_that_waits_for_the_lock_is_refused_at_its_commit",
+  "test_move.py::Failures.test_an_interrupt_after_the_rename_keeps_the_fence_and_names_the_bundle_m2",
+  "test_move.py::Failures.test_an_error_after_the_rename_keeps_the_fence_whatever_create_says_m2",
+]
+commit = "277444d"
+decisions = ["D-383"]
+
+[[fix]]
+id = "RF-023"
+review = "security: phase 5c B6 move fence"
+date = "2026-12-10"
+wrong = "Ending a move fence was checked after the fence had ended and was not limited to the owner."
+protects = "Only a human owner ends a move fence, checked before anything changes."
+places = [
+  {file = "move.py", symbol = "unfence"},
+  {file = "permissions.py", line = "\"install.unfenced\": OWNER"},
+]
+tests = [
+  "test_move.py::Fence.test_unfence_is_for_a_human_owner_and_refused_before_the_fence_ends_d383",
+]
+commit = "277444d"
+decisions = ["D-383"]
+
+[[fix]]
+id = "RF-024"
+review = "review: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "A backup record could be overwritten with INSERT OR REPLACE, and a missing gate row let records be deleted."
+protects = "Backup records are insert-only and a missing gate row refuses deletes."
+places = [
+  {file = "store.py", line = "BEFORE INSERT ON backups"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_insert_or_replace_cannot_replace_a_row",
+  "test_backup.py::Scheduled.test_a_missing_gate_row_refuses_deletes",
+]
+commit = "dff8585"
+decisions = []
+
+[[fix]]
+id = "RF-025"
+review = "security: phase 5c B6 restore"
+date = "2026-12-10"
+wrong = "Restored archive folders were readable beyond the owner."
+protects = "Every restored archive directory is private at every level."
+places = [
+  {file = "backup.py", symbol = "_read"},
+]
+tests = []
+commit = "1850d88"
+decisions = []
+
+[[fix]]
+id = "RF-026"
+review = "security: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "Setup actions were not limited to the owner."
+protects = "Only the owner runs the setup actions."
+places = [
+  {file = "permissions.py", line = "\"install.setup_step\""},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_only_the_owner_runs_the_setup_actions",
+]
+commit = "a21373d"
+decisions = []
+
+[[fix]]
+id = "RF-027"
+review = "architecture review 2026-10-04 (A1)"
+date = "2026-10-04"
+wrong = "Code could write a database made by newer code, and any process migrated on connect."
+protects = "A newer schema is read-only and non-additive changes need the explicit migrate step."
+places = [
+  {file = "store.py", symbol = "migrate"},
+  {file = "store.py", symbol = "SchemaTooNew"},
+]
+tests = [
+  "test_tasks.py::SchemaGuard.test_newer_db_reads_but_refuses_writes",
+]
+commit = "9bcfa1f"
+decisions = []
+
+[[fix]]
+id = "RF-028"
+review = "usage review 2026-12-02"
+date = "2026-12-02"
+wrong = "The user forecast weighed old weeks like new ones and the weekly budget pulled it below the rate forecast."
+protects = "Newer closed weeks weigh more by real age and the budget only raises the forecast by default."
+places = [
+  {file = "pacing.py", symbol = "PREDICTOR_DEFAULTS"},
+  {file = "pacing.py", symbol = "fit_profile"},
+]
+tests = [
+  "test_pacing.py::Predictor.test_recency_weighting",
+]
+commit = "92dc22c"
+decisions = ["D-372"]
+
+[[fix]]
+id = "RF-029"
+review = "usage review prompt (D-139)"
+date = "2026-10-01"
+wrong = "The usage review implemented changes itself."
+protects = "The review only suggests architectural changes and never implements them."
+places = [
+  {file = "prompts/usage_review.md", line = "but you never implement them"},
+]
+tests = []
+commit = "818e1d3"
+decisions = ["D-139"]
+
+[[fix]]
+id = "RF-030"
+review = "review: usage split S3"
+date = "2026-12-10"
+wrong = "A failed cost split lost the usage row and its raw tokens."
+protects = "The row and the unpriced raw tokens are kept when the split fails."
+places = [
+  {file = "usage_sampler.py", symbol = "split_field"},
+  {file = "usage_sampler.py", symbol = "split_failures"},
+]
+tests = [
+  "test_usage_split.py::Tally.test_an_unpriced_model_keeps_its_raw_tokens_per_category_and_marks_the_split",
+]
+commit = "ae78f78"
+decisions = ["D-382"]
