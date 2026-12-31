@@ -264,7 +264,12 @@ protects = "The token folder is only tightened when it is a plain folder of the 
 places = [
   {file = "tasks.py", symbol = "secure_token_dir"},
 ]
-tests = []
+tests = [
+  "test_tasks.py::TokenDir.test_the_current_folder_is_not_changed",
+  "test_tasks.py::TokenDir.test_the_home_folder_is_not_changed",
+  "test_tasks.py::TokenDir.test_a_link_is_not_followed",
+  "test_tasks.py::TokenDir.test_a_plain_folder_loses_group_write",
+]
 commit = "3fcdd87"
 decisions = []
 
@@ -421,7 +426,9 @@ protects = "Every restored archive directory is private at every level."
 places = [
   {file = "backup.py", symbol = "_read"},
 ]
-tests = []
+tests = [
+  "test_backup.py::RestoredDirs.test_every_level_of_a_restored_archive_is_private",
+]
 commit = "1850d88"
 decisions = []
 
@@ -481,7 +488,9 @@ protects = "The review only suggests architectural changes and never implements 
 places = [
   {file = "prompts/usage_review.md", line = "but you never implement them"},
 ]
-tests = []
+tests = [
+  "test_usage_review.py::Monthly.test_the_review_brief_says_it_never_implements_architectural_changes",
+]
 commit = "818e1d3"
 decisions = ["D-139"]
 
@@ -500,3 +509,748 @@ tests = [
 ]
 commit = "ae78f78"
 decisions = ["D-382"]
+
+[[fix]]
+id = "RF-031"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "A missing inbox key left the web service answering 503 while health still said ok."
+protects = "A missing or unreadable inbox key makes the health check unhealthy and is alerted."
+places = [
+  {file = "service.py", symbol = "health_report"},
+  {file = "web.py", symbol = "serve"},
+]
+tests = [
+  "test_web.py::Served.test_health_is_503_when_the_inbox_key_is_missing_or_empty",
+  "test_web.py::Serve.test_no_inbox_key_exits_1_and_alerts_like_the_old_supervisor_did",
+]
+commit = "c0b265e"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-032"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The network-facing services could read the host bridge's private key from the shared data folder."
+protects = "In the split layout web and MCP see an empty tmpfs where the bridge key lies."
+places = [
+  {file = "docker/compose.services.yml", line = "/app/data/bridge:ro,size=4k,mode=0555"},
+]
+tests = [
+  "test_services.py::ComposeShape.test_the_services_say_so_and_web_and_mcp_do_not_see_the_bridge_key",
+]
+commit = "c0b265e"
+decisions = ["D-339"]
+
+[[fix]]
+id = "RF-033"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The inbox API waited for the body of a caller who had not shown a key."
+protects = "The key is checked before a POST body is read."
+places = [
+  {file = "inbox_api.py", line = "if request.method == \"POST\":     # the key first"},
+]
+tests = [
+  "test_inbox.py::Endpoint.test_a_post_without_the_key_is_answered_before_its_body_is_waited_for",
+]
+commit = "c0b265e"
+decisions = []
+
+[[fix]]
+id = "RF-034"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The MCP gate passed every non-HTTP request to the app without a token check."
+protects = "Only lifespan and HTTP requests reach the app; a websocket is closed."
+places = [
+  {file = "mcp_service.py", symbol = "Gate"},
+]
+tests = [
+  "test_mcp_service.py::GateTest.test_a_websocket_is_refused_and_never_reaches_the_app",
+]
+commit = "c0b265e"
+decisions = []
+
+[[fix]]
+id = "RF-035"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "An SSH failure was read as a transcript that no longer exists, so outages passed as normal."
+protects = "Only the kit's own exact refusal means a file is gone; every other failure is an error."
+places = [
+  {file = "txsource.py", symbol = "_call"},
+  {file = "txsource.py", symbol = "GONE"},
+]
+tests = [
+  "test_txsource.py::Failures.test_an_ssh_failure_is_never_a_gone_transcript",
+  "test_txsource.py::Failures.test_a_transcript_gone_on_the_host_is_file_not_found",
+]
+commit = "9fa0164"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-036"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "The kit's transcript read could hang on a pipe, serve a hard link to another file or accept non-ASCII digits."
+protects = "The read opens without blocking, takes only regular files with one link and ASCII numbers."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "UINT"},
+  {file = "docker/host-kit/host_exec.py", line = "if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:"},
+  {file = "docker/host-kit/host_exec.py", symbol = "transcript_read_json"},
+]
+tests = [
+  "test_host_kit.py::KitReads.test_transcript_read_hardening",
+]
+commit = "9fa0164"
+decisions = []
+
+[[fix]]
+id = "RF-037"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "The local transcript copy was written through links another process could plant in the data folder."
+protects = "The mirror never follows a link and one writer holds a file lock."
+places = [
+  {file = "txsource.py", symbol = "mirror"},
+]
+tests = [
+  "test_txsource.py::Hardening.test_the_mirror_does_not_follow_links",
+]
+commit = "9fa0164"
+decisions = []
+
+[[fix]]
+id = "RF-038"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "The writers rollback ran as a literal cli actor, so any host caller was recorded and checked as the owner."
+protects = "The rollback runs under the caller's own identity and only the owner and AFClaude's task-manager may set it."
+places = [
+  {file = "store.py", line = "actor=identity.cli_identity(conn).actor, via=\"cli\")"},
+  {file = "permissions.py", line = "\"writers.set\": Perm(task_manager=\"self_project\","},
+]
+tests = [
+  "test_writers.py::Rollback.test_the_rollback_is_audited_under_the_callers_identity_not_a_literal_cli",
+  "test_permissions.py::Matrix.test_action_by_principal",
+]
+commit = "d1fd6be"
+decisions = ["D-344", "D-182"]
+
+[[fix]]
+id = "RF-039"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "A connection opened on the host before the writers mark was set kept writing, and a refused write left no trace the owner saw."
+protects = "The mark is checked again in every write transaction and a refused runner write is recorded and alerted."
+places = [
+  {file = "store.py", symbol = "check_writable"},
+]
+tests = [
+  "test_writers.py::LateMark.test_a_connection_opened_before_the_mark_is_refused_at_its_next_write",
+  "test_writers.py::RefusedHostRecords.test_a_refused_runner_write_alerts_the_owner_once_per_actor_and_action",
+]
+commit = "d1fd6be"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-040"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "A deploy's drain through the container had no time limit."
+protects = "A hung container command is stopped after a limit, alerted and the deploy aborts."
+places = [
+  {file = "tools/deploy.py", symbol = "container_runner"},
+]
+tests = [
+  "test_deploy.py::DrainViaContainerTest.test_a_hung_container_drain_alerts_and_aborts_without_a_rebuild",
+]
+commit = "d1fd6be"
+decisions = ["D-234"]
+
+[[fix]]
+id = "RF-041"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "The doc writer tool could write another project's log into a repository or write through a link."
+protects = "It writes only the three named files of the export's own project, refuses links and stages before renaming."
+places = [
+  {file = "tools/write_docs.py", symbol = "parse"},
+  {file = "tools/write_docs.py", symbol = "target"},
+  {file = "tools/write_docs.py", symbol = "run"},
+]
+tests = [
+  "test_write_docs.py::Helper.test_a_symlink_is_refused_and_nothing_else_is_written",
+  "test_write_docs.py::Helper.test_a_name_outside_the_whitelist_is_refused",
+  "test_write_docs.py::Helper.test_another_projects_log_is_refused",
+]
+commit = "d1fd6be"
+decisions = []
+
+[[fix]]
+id = "RF-042"
+review = "review: K6 host checks"
+date = "2026-11-15"
+wrong = "One slow or dropped bridge answer at a window start paused automation."
+protects = "The bridge check retries once on no answer or an SSH failure before it fails."
+places = [
+  {file = "hostcheck.py", symbol = "check_bridge"},
+]
+tests = [
+  "test_hostcheck.py::BridgeRetry.test_rc_255_then_an_answer_is_ok",
+  "test_hostcheck.py::BridgeRetry.test_two_timeouts_fail",
+]
+commit = "1254396"
+decisions = []
+
+[[fix]]
+id = "RF-043"
+review = "review: K6 host checks"
+date = "2026-11-15"
+wrong = "A failing non-blocking check first recorded by the command line was never alerted."
+protects = "The scheduled run alerts a failure that nobody was told about, once per episode."
+places = [
+  {file = "hostcheck.py", symbol = "report_failures"},
+  {file = "store.py", symbol = "put_host_check"},
+]
+tests = [
+  "test_hostcheck.py::Episodes.test_a_fail_the_cli_recorded_first_is_still_alerted_once_by_the_job",
+]
+commit = "1254396"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-044"
+review = "security: phase 5a A5 delivery"
+date = "2026-11-08"
+wrong = "A run summary was claimed as delivered before its text existed, so a failure lost it."
+protects = "The text is built first; the delivered claim comes last."
+places = [
+  {file = "delivery.py", symbol = "notice_for_session"},
+  {file = "delivery.py", symbol = "agent_hook"},
+]
+tests = [
+  "test_delivery.py::Bounded.test_a_text_that_cant_be_built_leaves_the_run_unclaimed",
+]
+commit = "6458b14"
+decisions = []
+
+[[fix]]
+id = "RF-045"
+review = "security: phase 5a A5 delivery"
+date = "2026-11-08"
+wrong = "Proposal notices had no size limit, so a start message could grow too long to type and fail every window."
+protects = "Held notices stay inside one budget and the rest become markers and a count."
+places = [
+  {file = "inbox.py", symbol = "held_insert"},
+  {file = "inbox.py", symbol = "NOTICE_MARKERS"},
+]
+tests = [
+  "test_proposal_wake.py::Together.test_notices_stay_inside_the_held_budget",
+]
+commit = "6458b14"
+decisions = ["D-194"]
+
+[[fix]]
+id = "RF-046"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "Each refused write could send its own push, one per subagent, and held up the refused call."
+protects = "One alerts-doc entry per actor kind, action and project or session and hour, with no push."
+places = [
+  {file = "actions.py", symbol = "_refusal_key"},
+  {file = "actions.py", symbol = "_refusal_after"},
+]
+tests = [
+  "test_enforce.py::Refusals.test_one_alert_per_actor_kind_action_and_hour_but_every_refusal_is_audited",
+]
+commit = "38ae928"
+decisions = ["D-160"]
+
+[[fix]]
+id = "RF-047"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "A refusal on the proposal review path left no audit row and no alert."
+protects = "Refusals of a reviewer are audited and alerted like all others."
+places = [
+  {file = "actions.py", symbol = "_apply_proposed"},
+]
+tests = [
+  "test_enforce.py::Refusals.test_the_reviewer_path_refusal_is_audited_and_alerted",
+]
+commit = "38ae928"
+decisions = ["D-160"]
+
+[[fix]]
+id = "RF-048"
+review = "security: phase 5a A7 role rules"
+date = "2026-11-11"
+wrong = "A failed step while registering the host machine left a user with a token but no grant."
+protects = "A failed step undoes the registration or prints the token and the fix."
+places = [
+  {file = "tasks.py", symbol = "register_host"},
+]
+tests = [
+  "test_enforce.py::HostRegistration.test_a_failing_owner_grant_undoes_the_registration",
+  "test_enforce.py::HostRegistration.test_a_failing_token_file_write_undoes_the_registration_after_the_grant",
+]
+commit = "38ae928"
+decisions = []
+
+[[fix]]
+id = "RF-049"
+review = "security: bridge kit switch"
+date = "2026-11-15"
+wrong = "A bridge key set by interpolation or an env file slipped past the deploy's kit guard."
+protects = "The deploy refuses when it cannot tell whether the layout uses the kit."
+places = [
+  {file = "tools/deploy.py", symbol = "kit_mode"},
+]
+tests = [
+  "test_deploy.py::KitGuardTest.test_a_key_set_by_interpolation_refuses_the_deploy_instead_of_skipping_the_guard",
+  "test_deploy.py::KitGuardTest.test_a_passed_through_key_or_an_env_file_refuses_the_deploy",
+]
+commit = "a53c398"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-050"
+review = "security: bridge kit switch"
+date = "2026-11-15"
+wrong = "A multiplexed SSH connection opened with the old key could carry calls after a key switch."
+protects = "The control socket's name depends on the key."
+places = [
+  {file = "host.py", symbol = "ssh_argv"},
+]
+tests = [
+  "test_host.py::SshArgv.test_the_multiplexing_socket_depends_on_the_key",
+]
+commit = "aa47eb7"
+decisions = ["D-121"]
+
+[[fix]]
+id = "RF-051"
+review = "security: inbox inject"
+date = "2026-12-22"
+wrong = "Two delivery paths marking the same note raised an error and a pasted keep-alive message took the owner's notes."
+protects = "A note already included is skipped, any other state still raises, and pasted keep-alive text gets no notes."
+places = [
+  {file = "actions.py", symbol = "inbox_include"},
+  {file = "hooks/delegation_reminder.py", line = "unwrap_paste"},
+]
+tests = [
+  "test_inbox.py::Actions.test_include_only_noted",
+  "test_delivery.py::InboxPrompt.test_a_pasted_keep_alive_message_gets_none_and_a_pasted_owner_text_does",
+]
+commit = "f55981e"
+decisions = ["D-393"]
+
+[[fix]]
+id = "RF-052"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-19"
+wrong = "A cut-over drain that failed or timed out stayed set, leaving the runner drained with no alert."
+protects = "Any attempted drain is lifted when the cut-over fails."
+places = [
+  {file = "tools/cutover_5b.py", line = "self.drained = True      # runner.drain sets its mark first"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_a_drain_that_fails_lifts_it_and_stops_nothing",
+  "test_cutover_5b.py::ApplyTest.test_a_drain_exec_that_times_out_is_lifted_too",
+]
+commit = "ae7613a"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-053"
+review = "review: phase 5c B4 WAL archive"
+date = "2026-11-20"
+wrong = "A connection closing while replication was running checkpointed the database, forcing a full re-copy on every stop."
+protects = "Every container connection leaves checkpoints to the replicator."
+places = [
+  {file = "store.py", symbol = "keep_wal_on_close"},
+]
+tests = [
+  "test_wal_archive.py::Config.test_every_connection_leaves_the_checkpoints_to_litestream",
+]
+commit = "34aa4f8"
+decisions = []
+
+[[fix]]
+id = "RF-054"
+review = "review: phase 5c B4 WAL archive"
+date = "2026-11-20"
+wrong = "The change archive had no size bound and no disk check, so it could fill the data volume."
+protects = "The check fails and alerts when the archive passes its size limit or the disk its free floor."
+places = [
+  {file = "wal_archive.py", symbol = "check"},
+]
+tests = [
+  "test_wal_archive.py::Checks.test_size_over_the_limit_checkpoints_and_reports_the_gap",
+  "test_wal_archive.py::FailedChecks.test_a_full_disk_is_worded_for_freeing_space",
+]
+commit = "34aa4f8"
+decisions = ["D-366"]
+
+[[fix]]
+id = "RF-055"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A maintenance fence had no bound, so a killed rollback stopped all writes without anyone hearing of it."
+protects = "A fence older than its limit is alerted once, and again after it ended."
+places = [
+  {file = "store.py", symbol = "fence_alert_if_stale"},
+  {file = "store.py", symbol = "FENCE_STALE_S"},
+]
+tests = [
+  "test_rollback.py::StaleFence.test_a_stale_fence_is_alerted_once_over_all_services_and_again_after_it_ended",
+]
+commit = "c2ef865"
+decisions = ["D-234", "D-257"]
+
+[[fix]]
+id = "RF-056"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A connection opened before the database was swapped kept writing into the replaced file."
+protects = "A write checks that the file is still the one opened and refuses otherwise."
+places = [
+  {file = "store.py", symbol = "TimedConnection._check_same_file"},
+  {file = "store.py", symbol = "check_writable"},
+]
+tests = [
+  "test_rollback.py::ReplacedFile.test_an_old_connection_is_refused_after_the_swap_and_a_new_one_works",
+]
+commit = "c2ef865"
+decisions = []
+
+[[fix]]
+id = "RF-057"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A rollback fenced the database without first draining the runner's sessions."
+protects = "The runner is drained before the fence and a failed drain takes no fence."
+places = [
+  {file = "rollback.py", symbol = "drain_runner"},
+]
+tests = [
+  "test_rollback.py::Drain.test_the_drain_comes_before_the_fence_and_a_failed_drain_takes_no_fence",
+]
+commit = "c2ef865"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-058"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A rolled-back database could resume automation by itself."
+protects = "A rollback always restores paused, whatever the restore setting says."
+places = [
+  {file = "actions.py", symbol = "install_restored"},
+]
+tests = [
+  "test_rollback.py::Restored.test_a_rollback_always_pauses_whatever_restore_starts_paused_says",
+]
+commit = "c2ef865"
+decisions = ["D-173"]
+
+[[fix]]
+id = "RF-059"
+review = "security: 5d X1 working root"
+date = "2026-12-19"
+wrong = "A setting import could write settings that are read-only, and separate config mode could be set while the root was the legacy one."
+protects = "Imports skip read-only settings and `separate` is refused on the legacy root."
+places = [
+  {file = "actions.py", symbol = "setting_import"},
+  {file = "actions.py", symbol = "_config_mode"},
+]
+tests = [
+  "test_workroot.py::Settings.test_import_respects_read_only_and_the_root",
+  "test_workroot.py::Settings.test_separate_is_refused_while_the_root_is_the_legacy_one",
+]
+commit = "03fa0d1"
+decisions = []
+
+[[fix]]
+id = "RF-060"
+review = "security: 5d X1 working root"
+date = "2026-12-19"
+wrong = "A launch went on when its folder could not be marked trusted, and the default config dir could be passed as a separate one."
+protects = "A failed trust mark stops the launch and the default dir is passed only as no --config-dir."
+places = [
+  {file = "ka_resume.sh", line = "could not mark $CWD trusted"},
+  {file = "ka_resume.sh", line = "is the default dir: pass no --config-dir for it"},
+]
+tests = [
+  "test_workroot.py::KaResume.test_a_failed_trust_mark_stops_the_launch_with_or_without_the_flag",
+  "test_workroot.py::KaResume.test_the_default_dir_is_no_config_dir",
+]
+commit = "03fa0d1"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-061"
+review = "security: 5d X2 config apply"
+date = "2026-12-19"
+wrong = "The config provisioning could be used to run other code on the host or to overwrite the owner's files."
+protects = "The kit accepts only fixed settings keys and hook shapes, copies the owner's original hook and follows no link."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "check_settings"},
+  {file = "docker/host-kit/host_exec.py", symbol = "config_apply_target"},
+]
+tests = [
+  "test_host_kit_claude_config.py::Apply.test_refused_files_paths_and_keys_change_nothing",
+  "test_host_kit_claude_config.py::Apply.test_the_kit_copies_the_owners_original_and_never_the_callers_bytes",
+  "test_host_kit_claude_config.py::Apply.test_links_are_never_followed",
+  "test_host_kit_claude_config.py::Apply.test_an_owner_hook_that_is_a_link_or_whose_settings_are_a_link_is_refused",
+  "test_host_kit_claude_config.py::Apply.test_a_config_dir_with_a_dot_claude_component_anywhere_is_refused",
+]
+commit = "d66fe1d"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-062"
+review = "security: 5d X2 config apply"
+date = "2026-12-19"
+wrong = "A data folder inside a root's .claude would let the container write the hooks the kit trusts."
+protects = "Such a host.json is invalid."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "check_outside_data"},
+]
+tests = [
+  "test_host_kit_claude_config.py::Apply.test_a_data_dir_inside_a_roots_dot_claude_makes_host_json_invalid",
+  "test_host_kit.py::InstallScript.test_a_data_dir_inside_a_roots_dot_claude_stops_the_install",
+]
+commit = "d66fe1d"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-063"
+review = "security: 5d X4 export"
+date = "2026-12-20"
+wrong = "An export could carry the owner's own memory, projects and history, or follow links."
+protects = "The root scope lists only its allowed files and every step of the walk opens without following links."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "root_file_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "root_walk_ok"},
+]
+tests = [
+  "test_host_kit_claude_export.py::List.test_the_root_scope_reads_nothing_but_the_claude_files",
+  "test_host_kit_claude_export.py::List.test_a_link_in_the_way_of_a_prefix_is_refused_and_a_link_as_the_prefix_is_listed",
+  "test_host_kit_claude_export.py::Tar.test_paths_outside_or_through_links_are_refused",
+]
+commit = "49c282c"
+decisions = ["D-165"]
+
+[[fix]]
+id = "RF-064"
+review = "security: 5d X5 restore"
+date = "2026-12-22"
+wrong = "A restore could bring back programs, instruction files or API keys from a bundle."
+protects = "A restore writes only markdown notes, known session shapes and allowlisted state; the login only when asked, API keys never."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "project_local_file_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_state_ok"},
+  {file = "docker/host-kit/host_exec.py", symbol = "restore_json_check"},
+  {file = "docker/host-kit/host_exec.py", symbol = "RESTORE_JSON_NEVER"},
+]
+tests = [
+  "test_host_kit_claude_restore.py::Allowlist.test_a_backlog_takes_only_markdown_notes",
+  "test_host_kit_claude_restore.py::Allowlist.test_no_instruction_file_is_restored_anywhere",
+  "test_host_kit_claude_restore.py::Allowlist.test_the_login_is_restored_only_with_the_credentials_argument",
+  "test_host_kit_claude_restore.py::Allowlist.test_projects_take_only_encoded_dirs_with_transcripts_and_memory",
+]
+commit = "49c282c"
+decisions = ["D-401", "D-174"]
+
+[[fix]]
+id = "RF-065"
+review = "security: 5d X5 restore"
+date = "2026-12-22"
+wrong = "A restore onto the same machine into the same root could overwrite the running installation."
+protects = "The same host is told by its hashed machine id and an equal root there is refused."
+places = [
+  {file = "restore_claude.py", line = "old_id = c.get(\"host_id\")"},
+]
+tests = [
+  "test_restore_claude.py::ThroughTheRealKit.test_the_same_host_is_told_by_the_kits_machine_id_recorded_in_the_bundle",
+  "test_restore_claude.py::SeparateRoundTrip.test_an_equal_root_on_the_same_host_is_refused_by_host_identity_even_when_host_json_lists_it_once",
+]
+commit = "49c282c"
+decisions = []
+
+[[fix]]
+id = "RF-066"
+review = "security: 5d X6 validation"
+date = "2026-12-22"
+wrong = "The override of a failed post-restore validation could be used by an autonomous caller."
+protects = "Only a person lifts the pending validation; task-managers, agents and runners cannot."
+places = [
+  {file = "validate_restore.py", symbol = "record_part"},
+  {file = "permissions.py", line = "\"install.validation\": OWNER_RUNNER"},
+]
+tests = [
+  "test_validate_restore.py::Record.test_force_lifts_it_for_a_person_not_an_agent",
+  "test_validate_restore.py::Record.test_force_counts_for_the_principal_not_for_the_autonomy_flag",
+]
+commit = "fb54ae0"
+decisions = []
+
+[[fix]]
+id = "RF-067"
+review = "security: 5e E2 move file"
+date = "2026-12-22"
+wrong = "A killed move left a plain staging copy of the login and the database on disk."
+protects = "Every move needs a password and the next move removes only its own marked staging folders."
+places = [
+  {file = "move.py", symbol = "_sweep_leftovers"},
+]
+tests = [
+  "test_move_claude.py::PasswordRefusals.test_no_move_of_any_kind_without_a_password_and_nothing_changes",
+  "test_move_claude.py::PasswordRefusals.test_a_killed_moves_plain_staging_directories_are_swept_at_the_next_move",
+]
+commit = "7bdddff"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-068"
+review = "review: 5e E4 cut-over driver"
+date = "2026-12-22"
+wrong = "A setup answer without its install epoch switched off the check that the new install had not been restored again."
+protects = "The driver refuses an answer without the epoch."
+places = [
+  {file = "tools/cutover_5e.py", line = "setup's answer has no restore_record.install_epoch"},
+]
+tests = [
+  "test_cutover_5e.py::ApplyTest.test_setup_output_without_the_install_epoch_is_refused_not_a_reason_to_skip_the_epoch_check",
+]
+commit = "a635f17"
+decisions = []
+
+[[fix]]
+id = "RF-069"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "A message held during a sprint reached its deadline, errored and paused the project, which stopped the sprint."
+protects = "A held message has no deadline while the sprint keeps the starts back."
+places = [
+  {file = "inbox.py", symbol = "held_deadline"},
+  {file = "keepalive.py", symbol = "sprint_held"},
+]
+tests = [
+  "test_sprint_gate.py::Beside.test_a_message_held_during_a_sprint_has_no_deadline",
+  "test_sprint_gate.py::Beside.test_after_the_sprint_the_deadline_counts_from_its_end",
+]
+commit = "5dee562"
+decisions = ["D-422"]
+
+[[fix]]
+id = "RF-070"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "An agent's proposal or a run-now could start a second run beside a sprint."
+protects = "Proposal wakes wait while a sprint is going and a run-now on the sprint's project is refused."
+places = [
+  {file = "inbox_worker.py", symbol = "proposal_wake"},
+  {file = "run_now.py", symbol = "work_on_now"},
+]
+tests = [
+  "test_sprint_gate.py::Beside.test_an_agents_proposal_starts_no_other_project",
+  "test_sprint_gate.py::Beside.test_run_now_on_the_sprints_own_project",
+]
+commit = "5dee562"
+decisions = ["D-405"]
+
+[[fix]]
+id = "RF-071"
+review = "review: sprint S4"
+date = "2026-12-23"
+wrong = "After a sprint was stopped, other projects' starts could wait hours for an end message."
+protects = "Other projects wait at most a bounded time for the end message."
+places = [
+  {file = "keepalive.py", symbol = "sprint_hold"},
+  {file = "keepalive.py", symbol = "SPRINT_ENDING_OTHERS"},
+]
+tests = [
+  "test_sprint_gate.py::OtherStarts.test_an_end_message_that_never_comes_holds_no_start",
+]
+commit = "5dee562"
+decisions = []
+
+[[fix]]
+id = "RF-072"
+review = "review: sprint S5"
+date = "2026-12-23"
+wrong = "The estimate gave an open sprint's sessions to every project's stages."
+protects = "Sprint slots serve only the sprint project's stages."
+places = [
+  {file = "stage_eta.py", line = "sprint_project: Optional[str] = None"},
+]
+tests = [
+  "test_stage_eta.py::SprintProject.test_another_projects_stage_waits_for_the_normal_plan",
+]
+commit = "f64c688"
+decisions = ["D-403"]
+
+[[fix]]
+id = "RF-073"
+review = "review: sprint S5"
+date = "2026-12-23"
+wrong = "An oversized project number in a sprint request was answered as a server error."
+protects = "The sprint endpoint takes only a project name."
+places = [
+  {file = "inbox_api.py", symbol = "sprint_request"},
+]
+tests = [
+  "test_inbox.py::SprintEndpoint.test_start_stop_and_refusals",
+]
+commit = "f64c688"
+decisions = []
+
+[[fix]]
+id = "RF-074"
+review = "review: message box follow-ups"
+date = "2026-12-10"
+wrong = "A reply to an earlier message marked a later follow-up, never seen by the task-manager, as answered."
+protects = "Only a reply on a later message covers an earlier one."
+places = [
+  {file = "inbox.py", symbol = "covered"},
+]
+tests = [
+  "test_inbox.py::View.test_a_reply_on_the_first_message_does_not_cover_a_noted_follow_up",
+  "test_inbox.py::View.test_a_reply_on_the_follow_up_alone_answers_the_thread",
+]
+commit = "4419e5b"
+decisions = ["D-378"]
+
+[[fix]]
+id = "RF-075"
+review = "review: message box follow-ups"
+date = "2026-12-10"
+wrong = "A delivered message without a reply dropped out of the box while the owner still waited."
+protects = "A delivered, unanswered message stays in view."
+places = [
+  {file = "inbox.py", symbol = "thread"},
+]
+tests = [
+  "test_inbox.py::View.test_a_delivered_message_without_a_reply_stays_in_view",
+]
+commit = "4419e5b"
+decisions = ["D-378"]
+
+[[fix]]
+id = "RF-076"
+review = "usage review 2026-10-17 (F5)"
+date = "2026-10-17"
+wrong = "The cached usage forecast was keyed on a frozen file, so it was refitted only once a day or fell back to a straight line."
+protects = "The cache key follows the database samples, the runs, the parameters and the hour."
+places = [
+  {file = "pacing.py", symbol = "profile"},
+]
+tests = [
+  "test_pacing.py::ProfileCache.test_new_samples_and_a_new_hour_refit",
+]
+commit = "ab1f4ca"
+decisions = []

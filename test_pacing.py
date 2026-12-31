@@ -1349,5 +1349,23 @@ class Config(unittest.TestCase):
             self.assertEqual(afclaude_config.usage_model(), "pacing")
 
 
+class ProfileCache(unittest.TestCase):
+    """A review fix (usage review 2026-10-17 F5): the cached forecast is fitted again when the samples change and hourly."""
+    def test_new_samples_and_a_new_hour_refit(self):
+        sig = [("db", 1)]
+        fits = []
+        now = datetime(2026, 10, 17, 10, 15, tzinfo=timezone.utc)
+        with mock.patch.dict(pm._PROFILE_CACHE, clear=True), \
+                mock.patch.object(pm.telemetry, "signature", side_effect=lambda _f: sig[0]), \
+                mock.patch.object(pm, "fit_rows", return_value=[]), mock.patch.object(pm, "fire_times", return_value=[]), \
+                mock.patch.object(pm, "predictor_params", return_value=(dict(pm.DEFAULTS), "")), \
+                mock.patch.object(pm, "fit_profile", side_effect=lambda *a: fits.append(a) or (len(fits), "")):
+            call = lambda at: pm.profile(now=at, runs=[])[0]
+            self.assertEqual((call(now), call(now + timedelta(minutes=30))), (1, 1))
+            self.assertEqual(call(now + timedelta(minutes=50)), 2)
+            sig[0] = ("db", 2)
+            self.assertEqual(call(now + timedelta(minutes=50)), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
