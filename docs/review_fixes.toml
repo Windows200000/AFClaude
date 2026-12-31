@@ -846,3 +846,112 @@ tests = [
 ]
 commit = "f55981e"
 decisions = ["D-393"]
+
+[[fix]]
+id = "RF-052"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-19"
+wrong = "A cut-over drain that failed or timed out stayed set, leaving the runner drained with no alert."
+protects = "Any attempted drain is lifted when the cut-over fails."
+places = [
+  {file = "tools/cutover_5b.py", line = "self.drained = True      # runner.drain sets its mark first"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_a_drain_that_fails_lifts_it_and_stops_nothing",
+  "test_cutover_5b.py::ApplyTest.test_a_drain_exec_that_times_out_is_lifted_too",
+]
+commit = "ae7613a"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-053"
+review = "review: phase 5c B4 WAL archive"
+date = "2026-11-20"
+wrong = "A connection closing while replication was running checkpointed the database, forcing a full re-copy on every stop."
+protects = "Every container connection leaves checkpoints to the replicator."
+places = [
+  {file = "store.py", symbol = "keep_wal_on_close"},
+]
+tests = [
+  "test_wal_archive.py::Config.test_every_connection_leaves_the_checkpoints_to_litestream",
+]
+commit = "34aa4f8"
+decisions = []
+
+[[fix]]
+id = "RF-054"
+review = "review: phase 5c B4 WAL archive"
+date = "2026-11-20"
+wrong = "The change archive had no size bound and no disk check, so it could fill the data volume."
+protects = "The check fails and alerts when the archive passes its size limit or the disk its free floor."
+places = [
+  {file = "wal_archive.py", symbol = "check"},
+]
+tests = [
+  "test_wal_archive.py::Checks.test_size_over_the_limit_checkpoints_and_reports_the_gap",
+  "test_wal_archive.py::FailedChecks.test_a_full_disk_is_worded_for_freeing_space",
+]
+commit = "34aa4f8"
+decisions = ["D-366"]
+
+[[fix]]
+id = "RF-055"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A maintenance fence had no bound, so a killed rollback stopped all writes without anyone hearing of it."
+protects = "A fence older than its limit is alerted once, and again after it ended."
+places = [
+  {file = "store.py", symbol = "fence_alert_if_stale"},
+  {file = "store.py", symbol = "FENCE_STALE_S"},
+]
+tests = [
+  "test_rollback.py::StaleFence.test_a_stale_fence_is_alerted_once_over_all_services_and_again_after_it_ended",
+]
+commit = "c2ef865"
+decisions = ["D-234", "D-257"]
+
+[[fix]]
+id = "RF-056"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A connection opened before the database was swapped kept writing into the replaced file."
+protects = "A write checks that the file is still the one opened and refuses otherwise."
+places = [
+  {file = "store.py", symbol = "TimedConnection._check_same_file"},
+  {file = "store.py", symbol = "check_writable"},
+]
+tests = [
+  "test_rollback.py::ReplacedFile.test_an_old_connection_is_refused_after_the_swap_and_a_new_one_works",
+]
+commit = "c2ef865"
+decisions = []
+
+[[fix]]
+id = "RF-057"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A rollback fenced the database without first draining the runner's sessions."
+protects = "The runner is drained before the fence and a failed drain takes no fence."
+places = [
+  {file = "rollback.py", symbol = "drain_runner"},
+]
+tests = [
+  "test_rollback.py::Drain.test_the_drain_comes_before_the_fence_and_a_failed_drain_takes_no_fence",
+]
+commit = "c2ef865"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-058"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-07"
+wrong = "A rolled-back database could resume automation by itself."
+protects = "A rollback always restores paused, whatever the restore setting says."
+places = [
+  {file = "actions.py", symbol = "install_restored"},
+]
+tests = [
+  "test_rollback.py::Restored.test_a_rollback_always_pauses_whatever_restore_starts_paused_says",
+]
+commit = "c2ef865"
+decisions = ["D-173"]
