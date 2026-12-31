@@ -487,6 +487,13 @@ class Tldr(Env):
         for i, p in enumerate(parts, 1):
             self.assertLess(len(dec.tldr_text(p, i, 3)), dec.HOOK_CONTEXT_CAP)
 
+    def test_the_last_spare_part_says_so_before_anything_is_cut(self):
+        lines = [f"D-{n:03d} " + "x" * 90 for n in range(1, 130)]                  # two parts' worth
+        with mock.patch.object(dec, "tldr_lines", return_value=lines):
+            out = dec.hook_output(3, 3, {"source": "clear", "cwd": dec.HERE}, self.db)
+            self.assertIn("NEARLY FULL", out["hookSpecificOutput"]["additionalContext"])
+            self.assertIsNone(dec.hook_output(4, 4, {"source": "clear", "cwd": dec.HERE}, self.db))
+
     def test_overflow_is_named(self):
         lines = [f"D-{n:03d} " + "x" * 90 for n in range(1, 400)]
         parts = dec.split_parts(lines, 2)
@@ -563,6 +570,11 @@ class Hook(Env):
         self.assertEqual(set(mine[0]["matcher"].split("|")), set(dec.HOOK_SOURCES))
         cmds = [h["command"] for h in mine[0]["hooks"]]
         of = len(cmds)
+        # room for 1.6 times what the store held when the parts were counted (~520 current entries, ~100 characters a
+        # line): this fails when the parts are cut down or the header grows too much
+        lines = [f"D-{n:04d} " + "x" * 100 for n in range(850)]
+        split = dec.split_parts(lines, of)
+        self.assertEqual((sum(split, []), split[-1]), (lines, []))
         self.assertEqual(cmds, [f'python3 "$CLAUDE_PROJECT_DIR/decisions.py" hook --part {i} --of {of}'
                                 for i in range(1, of + 1)])
 

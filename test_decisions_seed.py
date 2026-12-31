@@ -315,6 +315,7 @@ class After(Seed):
         self.assertEqual(self.row("D-001")["topics"], ["budget", "more"])
 
     def test_new_ids_come_from_the_floor(self):
+        testenv.no_decision_gate(self)
         out = self.perform("decision.add", {"title": "Next", "topics": ["x"], "author": "task-manager"})
         self.assertEqual(out["id"], "D-007")
 

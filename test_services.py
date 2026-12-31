@@ -35,6 +35,8 @@ COMPOSE = os.path.join(HERE, "docker", "compose.services.yml")
 # what compose.services.yml requires besides AFCLAUDE_DATA (throwaway values: nothing reaches a host account)
 REQUIRED = {"AFCLAUDE_HOST_NAME": "test-host", "AFCLAUDE_HOST_REPO": "/nonexistent/repo", "AFCLAUDE_BRIDGE_USER": "nobody",
             "HOST_HOME": "/nonexistent/home"}
+# every container a test starts itself: the runner's limits, no swap, ended first when the host runs short (D-659)
+TEST_LIMITS = ["--memory", "2g", "--memory-swap", "2g", "--pids-limit", "512", "--oom-score-adj", "500"]
 
 
 def read(rel):
@@ -172,6 +174,51 @@ class ComposeShape(unittest.TestCase):
         for name in ("afclaude-mcp", "afclaude-web"):
             self.assertIn("      - /app/data/bridge:ro,", service_block(text, name), name)
         self.assertNotIn("/app/data/bridge", service_block(text, "afclaude-runner"))
+
+
+class ComposeLimits(unittest.TestCase):
+    """D-659: every service of every compose file has a memory limit without swap, a process limit and a victim score,
+    all from env variables with defaults (docker/env.example): nothing has to be set."""
+    MB = 1024 * 1024
+    WANT = {"afclaude": (2048, 512), "afclaude-runner": (2048, 512), "afclaude-mcp": (1024, 128),
+            "afclaude-web": (256, 128), "quickview": (64, 128)}
+    SETS = (("docker/compose.services.yml",), ("docker/compose.services.yml", "docker/compose.services.dev.yml"),
+            ("docker/compose.services.yml", "docker/compose.host-mounts.yml", "docker/compose.tunnel.yml"),
+            ("docker/compose.yml",), ("docker/compose.yml", "docker/compose.dev.yml"), ("docker/compose.single.yml",),
+            ("quickview/docker-compose.yml",))
+
+    def resolved(self, files, **extra):
+        if not shutil.which("docker"):
+            self.skipTest("no docker")
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
+        env.update(REQUIRED, AFCLAUDE_DATA="/nonexistent/data", AFCLAUDE_QUICKVIEW_HOST="quickview.invalid", **extra)
+        argv = ["docker", "compose", "--env-file", "/dev/null", "--profile", "mcp"]
+        for f in files:
+            argv += ["-f", os.path.join(HERE, f)]
+        r = subprocess.run(argv + ["config", "--format", "json"], capture_output=True, text=True, timeout=60, env=env)
+        if r.returncode != 0 and "unknown" in r.stderr:
+            self.skipTest("no docker compose")
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        return json.loads(r.stdout)["services"]
+
+    def limits(self, s):
+        return (int(s["mem_limit"]), int(s["memswap_limit"]), int(s["pids_limit"]), int(s.get("oom_score_adj") or 0))
+
+    def test_the_defaults(self):
+        for files in self.SETS:
+            for name, s in self.resolved(files).items():
+                mb, pids = self.WANT[name]
+                self.assertEqual(self.limits(s), (mb * self.MB, mb * self.MB, pids, 0), (files, name))
+
+    def test_each_value_comes_from_its_variable_and_the_env_example_names_it(self):
+        names = {f"AFCLAUDE_{s}_{k}": v for s in ("RUNNER", "MCP", "WEB", "QUICKVIEW") for k, v in (("MEM", "300m"), ("PIDS", "99"))}
+        names["AFCLAUDE_OOM_SCORE_ADJ"] = "500"
+        for files in self.SETS:
+            for name, s in self.resolved(files, **names).items():
+                self.assertEqual(self.limits(s), (300 * self.MB, 300 * self.MB, 99, 500), (files, name))
+        example = read("docker/env.example")
+        for name in names:
+            self.assertIn(f"#{name}=", example)
 
 
 class McpProfile(unittest.TestCase):
@@ -316,7 +363,7 @@ class ThreeServicesInContainers(unittest.TestCase):
                      f"  afclaude-web:\n    healthcheck: {hc}\n    volumes:\n"
                      f"      - {cls.keyfile}:/run/secrets/afclaude_quickview.key:ro\n")
         cls.env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
-        cls.env.update(AFCLAUDE_DATA=cls.data, AFCLAUDE_CODE_VERSION=cls.tag, AFCLAUDE_NAME=cls.project,
+        cls.env.update(AFCLAUDE_OOM_SCORE_ADJ="500", AFCLAUDE_DATA=cls.data, AFCLAUDE_CODE_VERSION=cls.tag, AFCLAUDE_NAME=cls.project,
                        **dict(REQUIRED, HOST_HOME=cls.override_dir))
         cls.started = False
         require_files(cls.keyfile)
@@ -467,7 +514,7 @@ class ThreeServicesInContainers(unittest.TestCase):
             os.chmod(other, 0o700)
             subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(other, "afclaude.db")],
                            check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=other))
-            cmd = ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:mode=1777",
+            cmd = ["docker", "run", "--rm", *TEST_LIMITS, "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:mode=1777",
                    "-e", "AFCLAUDE_LAYOUT=services", "-e", "AFCLAUDE_HOST_REPO=/srv/afclaude", "-v", f"{other}:/app/data",
                    f"afclaude:{self.tag}", "web"]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -499,7 +546,7 @@ class ThreeServicesInContainers(unittest.TestCase):
         self.assertEqual(ps.stdout.strip(), "")
 
     def run_image(self, svc, *extra, mount=True):
-        cmd = ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:mode=1777", "-e", "AFCLAUDE_LAYOUT=services", *extra]
+        cmd = ["docker", "run", "--rm", *TEST_LIMITS, "--read-only", "--cap-drop", "ALL", "--tmpfs", "/tmp:mode=1777", "-e", "AFCLAUDE_LAYOUT=services", *extra]
         if mount:
             cmd += ["-v", f"{self.data}:/app/data"]
         return subprocess.run(cmd + [f"afclaude:{self.tag}", svc], capture_output=True, text=True, timeout=120)
@@ -570,7 +617,7 @@ class SingleLayoutInContainer(unittest.TestCase):
                      "    healthcheck: {interval: 3s, timeout: 20s, retries: 5, start_period: 0s}\n")
         cls.env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")}
         cls.env.update(AFCLAUDE_HOST_REPO=cls.repo, HOST_HOME=cls.home, AFCLAUDE_BRIDGE_USER="nobody",
-                       AFCLAUDE_SCHEDULER="runner", AFCLAUDE_SUBNET=free_subnet(), AFCLAUDE_CODE_VERSION=cls.tag,
+                       AFCLAUDE_SCHEDULER="runner", AFCLAUDE_OOM_SCORE_ADJ="500", AFCLAUDE_SUBNET=free_subnet(), AFCLAUDE_CODE_VERSION=cls.tag,
                        AFCLAUDE_HOST_NAME="test-host")
         subprocess.run([sys.executable, os.path.join(HERE, "store.py"), "init", "--db", os.path.join(cls.data, "afclaude.db")],
                        check=True, capture_output=True, env=dict(os.environ, AFCLAUDE_DATA=cls.data))

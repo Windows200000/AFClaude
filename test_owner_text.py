@@ -74,7 +74,8 @@ class Texts(unittest.TestCase):
 
     def test_the_frequent_subjects_have_their_own_sentence(self):
         for subject, text in KNOWN.items():
-            self.assertEqual(ot.for_subject(subject), text, subject)
+            got = ot.for_subject(subject)
+            self.assertEqual(ot.LOGIN if text == ot.LOGIN and got.startswith((ot.LOGIN, ot.LOGIN_WAS)) else got, text, subject)
         for subject in OTHER:
             self.assertNotEqual(ot.for_subject(subject), ot.GENERIC, subject)
 
@@ -88,6 +89,48 @@ class Texts(unittest.TestCase):
         self.assertEqual(set(runner.JOBS) - set(ot.JOBS), set())
         self.assertEqual(ot.for_subject("sampler timed out"),
                          "The regular reading of your Claude usage took too long and was stopped.")
+
+
+class Login(unittest.TestCase):
+    """D-676/D-680: the expired login names a command to copy for each place."""
+    OWN = "CLAUDE_CONFIG_DIR=/srv/work/.claude-afclaude claude auth login"
+    ONE = [("The sign-in", "claude auth login")]
+    TWO = [("Yours", "claude auth login"), ("AFClaude's", OWN)]
+
+    def test_one_place_and_two(self):
+        one, two = ot.login_text(self.ONE), ot.login_text(self.TWO)
+        self.assertIn(ot.LOGIN_ONE, one)
+        self.assertIn("\n```\nclaude auth login\n```\n", one)
+        self.assertEqual(one.count("```"), 2)
+        self.assertIn(ot.LOGIN_MORE, two)
+        self.assertIn(f"AFClaude's:\n```\n{self.OWN}\n```", two)
+        for text in (one, two):
+            self.assertEqual(actions.notice_unreadable("t", text), [])
+
+    def test_an_unknown_place_gets_no_made_up_command(self):
+        text = ot.login_text([("x", "")])
+        self.assertNotIn("claude auth login", text)
+        self.assertIn(ot.LOGIN_NO_COMMAND, text)
+        over = ot.login_text([])                  # the pause reason after a new sign-in: nothing is expired any more
+        self.assertNotIn("has expired", over)
+        self.assertEqual(actions.notice_unreadable("t", over), [])
+        self.assertIn(ot.LOGIN_NO_COMMAND, ot.login_text(self.ONE + [("x", "")]))
+
+    def test_only_blocks_may_hold_a_command(self):
+        self.assertEqual(actions.notice_unreadable("t", "Run this:\n```bash\ngit push origin x.py\n```\ndone"), [])
+        self.assertTrue(actions.notice_unreadable("t", "Run git push now."))
+        self.assertTrue(actions.notice_unreadable("t", "```\nnever closed: git push"))
+        self.assertTrue(actions.notice_unreadable("t", "```\nx\n```\nthen tasks.py\n```\ny\n```"))
+        self.assertEqual(ot.plain("a\n```\nb c\n```\nd"), "a\nb c\nd")
+
+    def test_the_push_keeps_a_command_whole_or_leaves_it_out(self):
+        for commands, want in ((self.ONE, "claude auth login"), ([("x", "c " * 200)], ot.LOGIN_ELSEWHERE),
+                               ([], ot.LOGIN_ELSEWHERE)):
+            with mock.patch.object(claude_auth, "login_commands", return_value=commands):
+                line = ot.push_line("AFClaude STOPPED: " + claude_auth.SUBJECT)
+            self.assertTrue(line.startswith("AFClaude paused: "), line)
+            self.assertIn(want, line)
+            self.assertLessEqual(len(line), ot.PUSH_MAX)
 
 
 class Push(unittest.TestCase):

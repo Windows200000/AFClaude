@@ -50,6 +50,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py inbox list [--all]            the owner's messages from the dashboard (D-241): open ones
                                            (--all: the recent ones), newest first
     tasks.py inbox show ID                 one message in full, with its verdict, status and answer
+    (In a question, notice or reply, a part between lines of ``` shows with a Copy button: for a command.)
     tasks.py inbox reply ID "answer" [--needs-input [--option O ...]]   answer it (the owner reads it on the dashboard);
                                            --needs-input: the reply asks the owner something or waits for
                                            their decision (it then shows under "Needs your input");
@@ -140,6 +141,13 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            owner's entry), remove an expired one-off or one that no longer
                                            applies (audited with the old text), the owner's confirmation of a
                                            proposal
+    tasks.py decision judge NEW OLD VERDICT           the judging of add, for two saved entries
+    tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
+    tasks.py decision ask ID ID2 [--note T]   ask again about one the answer didn't settle
+    tasks.py decision area TOPIC...        their current decisions in full (words, keywords)
+    tasks.py decision long-titles          entries whose title is over the limit (reads only)
+    tasks.py decision uncovered --since "YYYY-MM-DD [HH:MM]"   owner messages with parts no entry quotes
+    tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]   mark such a part (D-588)
     tasks.py decision link ID refines|requires|conflicts TO [--remove]   relate two decisions
     tasks.py refusals [--all] [--project P]   permission prompts refused during runs, by cause (D-425)
     tasks.py refusals show ID | solve ID --note TEXT | reopen ID
@@ -189,16 +197,20 @@ import getpass
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
+import textwrap
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import store  # noqa: E402  (reads)
+import decisions  # noqa: E402  (pure: the entry text, the writing rules)
 import actions  # noqa: E402  (every write: validation, one transaction, audit row)
 import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
@@ -978,8 +990,11 @@ EXPAND_NOTICE = ("(The full entry above is what to act on: a title, a list line 
 
 
 def decision_out(d):
-    """A decision's full entry, plus what the DB adds: state, topics, links, changed keywords."""
+    """A decision's full entry, plus what the DB adds: state, topics, links, changed keywords, and first what a
+    reader must know before following it (conflict)."""
     print(d["body"])
+    for m in store.decision_marks(d):
+        print(f"- ({m})")
     if d["state"] == "proposed":
         print("- (proposed: not yet confirmed by the owner)")
     if d.get("confirmed_at"):
@@ -1053,20 +1068,81 @@ def decision_move(conn, args):
     return None
 
 
+def run_uncovered(conn, args):
+    """decision uncovered: the owner's messages of a time span with parts no entry quotes."""
+    if who(conn).actor.startswith("agent:"):
+        raise actions.Forbidden("decision uncovered lists the owner's messages: not for an agent")
+
+    def at(text):
+        t = datetime.fromisoformat(text)
+        return t if t.tzinfo else t.replace(tzinfo=decisions_berlin())
+
+    rows = actions.decision_uncovered(conn, at(args.since), args.until and at(args.until), args.session or ())
+    if args.json:
+        return dump(rows)
+    for r in rows:
+        print(f"{r['ref']}  {r['at']}")
+        print("\n".join(f"  [{x['part']}] {x['text']}" for x in r["parts"]))
+    print(f"{len(rows)} message(s) with parts no entry quotes."
+          + (" Mark: tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]" if rows else ""))
+    return None
+
+
+def decisions_berlin():
+    import decisions
+    return decisions.BERLIN
+
+
+def repeat_add(argv, e):
+    """The refused `decision add` again, with a placeholder for everything still missing (nothing typed is lost)."""
+    extra = [a for i in e.missing for a in ("--judge", f"{i}=VERDICT")]
+    return shlex.join(["python3", "tasks.py", *argv, *extra])
+
+
+def repeat_title(argv):
+    """The refused `decision add` again with the title left to shorten."""
+    out = list(argv)
+    for i, a in enumerate(out):
+        if a == "--title":
+            out[i + 1] = "SHORTER TITLE"
+        elif a.startswith("--title="):
+            out[i] = "--title=SHORTER TITLE"
+    return shlex.join(["python3", "tasks.py", *out])
+
+
 def decision_write(conn, args):
-    """decision add|edit|expire|delete|confirm|link|topics: one audited action each."""
+    """decision add|edit|expire|delete|confirm|resolve|link|topics: one audited action each."""
     dc = args.decision_cmd
     if dc == "add":
         r = act(conn, "decision.add", title=args.title, topics=args.topic, author=args.author, words=args.words,
                 summary=args.summary, scope=args.scope, source=args.source, interpretation=args.interpretation,
                 date=args.date, status=args.status, keywords=args.keyword, project=args.project, slug=args.slug,
-                supersedes=args.supersedes, ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+                supersedes=args.supersedes, ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                judged=args.judge, none_touch=args.none_touch, shown=args.shown)
+    elif dc == "resolve":
+        r = act(conn, "decision.resolve", decision=args.id, other=args.other, keep=args.keep, words=args.words,
+                ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
+        if args.json:
+            return dump(r)
+        return print(f"{r['newer']} / {r['older']} settled: {r['resolution']}")
+    elif dc == "judge":
+        r = act(conn, "decision.judge", decision=args.id, other=args.other, verdict=args.verdict)
+        if args.json:
+            return dump(r)
+        asked = r.get("conflict_questions", {}).get(r["other"])
+        return print(f"{r['id']} against {r['other']}: {r['verdict']}" + (f", question #{asked}" if asked else ""))
+    elif dc == "ask":
+        r = act(conn, "decision.ask", decision=args.id, other=args.other, note=args.note)
+        if args.json:
+            return dump(r)
+        return print(f"asked again about {r['newer']} / {r['older']}: question #{r['question_id']}")
     elif dc == "edit":
         fields = {k: getattr(args, k) for k in ("title", "date", "status", "summary", "words", "source", "scope",
                                                 "interpretation", "slug") if getattr(args, k) is not None}
         r = act(conn, "decision.edit", decision=args.id, version=args.version, **fields)
     elif dc == "expire":
-        r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version)
+        r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version, words=args.words,
+                ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
     elif dc == "delete":
         r = act(conn, "decision.delete", decision=args.id, reason=args.reason, version=args.version)
     elif dc == "confirm":
@@ -1093,8 +1169,14 @@ def decision_write(conn, args):
         print(f"went to: {r['where']} (change: tasks.py decision move --project NAME|none {r['id']})")
     if r.get("evidence"):
         print(f"recorded against the owner's message {r['evidence']}")
+    if r.get("uncovered"):
+        print("No entry quotes these parts of that message yet. Store each wish among them, or mark it "
+              f"(tasks.py decision covered {r['evidence']} --in D-n | --nothing WHY [--part ID]):")
+        print("\n".join(f"  [{x['part']}] {x['text']}" for x in r["uncovered"]))
     if r.get("replaced"):
         print(f"replaced (deleted, in the audit log): {', '.join(r['replaced'])}")
+    for old, qid in (r.get("conflict_questions") or {}).items():
+        print(f"OPEN CONFLICT with {old}: neither holds; the owner is asked (question #{qid}). Work on this point waits.")
     for k in ("new_topics", "topic_note"):
         if r.get(k):
             print(f"{k.replace('_', ' ')}: {r[k] if isinstance(r[k], str) else ', '.join(r[k])}"
@@ -1124,7 +1206,40 @@ def run_decision(conn, args):
     if dc == "keywords":
         r = act(conn, "decision.keywords", decision=args.id, op=args.op, keywords=args.keywords)
         return dump(r) if args.json else print(f"{r['id']} keywords: {', '.join(r['keywords'])}")
-    if dc in ("add", "edit", "expire", "delete", "confirm", "link", "topics"):
+    if dc == "add":
+        try:
+            return decision_write(conn, args)
+        except decisions.Unjudged as e:
+            raise ValueError(f"{e}\n\nRepeat with:\n{repeat_add(args.argv, e)}") from e
+        except decisions.TitleTooLong as e:
+            raise ValueError(f"{e}\n\nRepeat with:\n{repeat_title(args.argv)}") from e
+    if dc == "area":
+        entries = store.list_decision_entries(conn)
+        known = {t for d in entries for t in d["topics"]}
+        unknown = [t for t in args.topics if t not in known]
+        if unknown:
+            raise ValueError(f"no decision has the topic {', '.join(unknown)} (tasks.py decision topics lists them)")
+        entries = visible(conn, "decisions", entries, lambda d: d["project_id"], public_global=True)
+        text = decisions.area_text(entries, args.topics)
+        return dump({"text": text}) if args.json else print(text)
+    if dc == "long-titles":
+        rows = [d for d in store.list_decision_entries(conn, ("active", "partial", "proposed"))
+                if len(d["title"]) > decisions.TITLE_MAX]
+        if args.json:
+            return dump([{"id": d["id"], "length": len(d["title"]), "title": d["title"]} for d in rows])
+        for d in rows:
+            print(f"{d['id']} ({len(d['title'])}) {d['title']}")
+        return print(f"{len(rows)} title(s) over {decisions.TITLE_MAX} characters.")
+    if dc == "uncovered":
+        return run_uncovered(conn, args)
+    if dc == "covered":
+        r = act(conn, "decision.covered", ref=args.ref, decision=args.in_decision, nothing=args.nothing,
+                parts=args.part)
+        if args.json:
+            return dump(r)
+        return print(f"{r['ref']}: {', '.join(r['marked'])} marked "
+                     + (f"as stored in {r['decision']}" if r["decision"] else f"as nothing to store: {r['nothing']}"))
+    if dc in ("edit", "expire", "delete", "confirm", "resolve", "judge", "ask", "link", "topics"):
         return decision_write(conn, args)
     hits = store.find_decision_entries(conn, args.keywords, None if args.all else decisions.CURRENT)
     shown = hits if args.limit == 0 else hits[:args.limit]
@@ -1801,6 +1916,17 @@ def run_notice(conn, args):
     return dump(n) if args.json else print(f"notice #{n['id']}: {'dismissed' if n['dismissed_at'] else 'posted'}")
 
 
+class _RemovedFlag(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error(f"{option_string} was removed (D-661): there are no 'maybe' marks. Save the owner's words exactly "
+                     "as said, leave the flag out")
+
+
+def _removed_maybe_flags(q):
+    """--maybe / --firm: refused with the reason, not silently taken."""
+    q.add_argument("--maybe", "--firm", nargs=0, action=_RemovedFlag, help=argparse.SUPPRESS)
+
+
 def parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip(),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1919,7 +2045,7 @@ def parser():
     q.add_argument("id", type=int)
     q = ibs.add_parser("reply", parents=[js], help="answer a message (shown on the dashboard)")
     q.add_argument("id", type=int)
-    q.add_argument("answer")
+    q.add_argument("answer", help="a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--needs-input", action="store_true",
                    help="the reply asks the owner something or waits for their decision: it shows under "
                         "'Needs your input' until they answer or dismiss it (D-324)")
@@ -2073,8 +2199,11 @@ def parser():
     q.add_argument("id", nargs="?", help="D-NNN or M-NNN; without it the topics in use are listed")
     q.add_argument("op", nargs="?", choices=("add", "remove"))
     q.add_argument("topics", nargs="*", help="one or more topics")
-    q = dcs.add_parser("add", parents=[js], help="write a decision into the DB")
-    q.add_argument("--title", required=True)
+    q = dcs.add_parser("add", parents=[js], help="write a decision into the DB",
+                       formatter_class=argparse.RawDescriptionHelpFormatter,
+                       epilog=textwrap.fill(decisions.HOW_FULL, 100))
+    q.add_argument("--title", required=True, help="where it is relevant, never the rule; at most "
+                   f"{decisions.TITLE_MAX} characters")
     q.add_argument("--topic", action="append", required=True, help="a topic (repeat; at least one, D-284)")
     q.add_argument("--author", choices=store.DECISION_AUTHORS, required=True,
                    help="owner: the owner's words, active at once (not for an autonomous session); "
@@ -2094,6 +2223,44 @@ def parser():
     q.add_argument("--keyword", action="append", help="a keyword (repeat)")
     q.add_argument("--project", help="a project, or none for all projects (default: that of the superseded "
                                      "entries, else all projects)")
+    q.add_argument("--judge", action="append", metavar="ID=VERDICT", help="fits | refines | replaces[:QUOTE] | "
+                   "conflicts, for each current decision the refused add listed (repeat)")
+    q.add_argument("--none-touch", metavar="WHY", help="none of the listed ones touches this, and why (kept); "
+                   "needs --shown")
+    q.add_argument("--shown", type=lambda s: s.split(","), metavar="ID,ID", help="the ids --none-touch covers")
+    _removed_maybe_flags(q)
+    q = dcs.add_parser("judge", parents=[js], help="judge two saved entries against each other (audited)")
+    q.add_argument("id", metavar="NEW")
+    q.add_argument("other", metavar="OLD")
+    q.add_argument("verdict", metavar="VERDICT", help="fits | refines | replaces:QUOTE (from NEW's words) | "
+                   "conflicts")
+    q = dcs.add_parser("resolve", parents=[js], help="settle an open conflict the owner answered outside its "
+                       "question (audited)")
+    q.add_argument("id", metavar="ID")
+    q.add_argument("other", metavar="ID2")
+    q.add_argument("--keep", required=True, help="the id that holds, or both")
+    q.add_argument("--words", help="the owner's words (required for both, and for an autonomous session)")
+    q.add_argument("--from", dest="ref", metavar="inbox:N|chat:SESSION:UUID")
+    q = dcs.add_parser("ask", parents=[js], help="ask the owner again about a conflict still open after their "
+                       "answer (audited)")
+    q.add_argument("id", metavar="ID")
+    q.add_argument("other", metavar="ID2")
+    q.add_argument("--note", help="what is still unclear, shown in the question")
+    q = dcs.add_parser("area", parents=[js], help="all current decisions of the topics, in full with words and "
+                       "keywords (load once at a session's start)")
+    q.add_argument("topics", nargs="+", metavar="TOPIC")
+    dcs.add_parser("long-titles", parents=[js], help="current entries whose title is too long (reads only)")
+    q = dcs.add_parser("uncovered", parents=[js], help="owner messages with parts no entry quotes (Berlin time)")
+    q.add_argument("--since", required=True, metavar="YYYY-MM-DD[ HH:MM]")
+    q.add_argument("--until", metavar="YYYY-MM-DD[ HH:MM]")
+    q.add_argument("--session", action="append", help="another session to read (repeat)")
+    q = dcs.add_parser("covered", parents=[js], help="mark those parts: stored in an entry, or nothing to store "
+                       "(audited)")
+    q.add_argument("ref", metavar="inbox:N|chat:SESSION:UUID")
+    g = q.add_mutually_exclusive_group(required=True)
+    g.add_argument("--in", dest="in_decision", metavar="D-n", help="the entry that holds it")
+    g.add_argument("--nothing", metavar="WHY", help="a question, a one-off order, chatter")
+    q.add_argument("--part", action="append", metavar="ID", help="only these parts (default: all open ones)")
     q = dcs.add_parser("move", parents=[js], help="move decisions to a project, all or nothing (audited)")
     q.add_argument("ids", nargs="*", metavar="ID", help="D-NNN or M-NNN")
     q.add_argument("--project", required=True, help="the target project, or none for all projects")
@@ -2106,9 +2273,13 @@ def parser():
     for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--version", type=int, help="the version you read (refuse if it changed)")
+    _removed_maybe_flags(q)
     q = dcs.add_parser("expire", parents=[js], help="an expired one-off leaves the list for the change history")
     q.add_argument("id")
     q.add_argument("--reason", help="added to 'expired' in the audit row")
+    q.add_argument("--words", help="the owner's yes, exactly as written (an autonomous task-manager, for an owner's "
+                                   "entry; with --from)")
+    q.add_argument("--from", dest="ref", metavar="inbox:N", help="the owner message the words are from")
     q.add_argument("--version", type=int)
     q = dcs.add_parser("delete", parents=[js], help="remove a decision that no longer applies (audited, old text kept)")
     q.add_argument("id")
@@ -2128,7 +2299,7 @@ def parser():
     p = sub.add_parser("question", help="questions for the owner (phase 4b Q3): ask | list | answer | close")
     qs = p.add_subparsers(dest="question_cmd", required=True)
     q = qs.add_parser("ask", parents=[js], help="ask the owner: plain words, the whole question in the text")
-    q.add_argument("text")
+    q.add_argument("text", help="a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--title", help="a short heading (default: the first line of the text)")
     q.add_argument("--option", action="append", help="a short answer choice (repeat for more); the owner may "
                                                      "always type an answer of their own")
@@ -2163,7 +2334,7 @@ def parser():
     q = ns.add_parser("post", parents=[js], help="post a notice (shown until the owner dismisses it)")
     q.add_argument("--title", required=True, help=f"one line, at most {store.NOTICE_TITLE_MAX} characters")
     q.add_argument("--text", required=True, help=f"the full content, at most {store.NOTICE_TEXT_MAX} "
-                                                 "characters; - = stdin")
+                                                 "characters; - = stdin; a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--project", help="name or directory of the project it is about (default: none)")
     q.add_argument("--cutover", action="store_true",
                    help="only for tools/cutover_5e.py's steps for the owner: written as runner:cutover, once per --source")
@@ -2291,6 +2462,7 @@ def main(argv=None):
 
 def _entry(argv=None):
     args = parser().parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)
     if args.cmd == "machine" and args.machine_cmd == "register" and "://" in (args.target or ""):
         try:                   # no data folder, no database: the other computer's side (machine_remote.py)
             return register_remote(args) or 0

@@ -58,6 +58,7 @@ def typed_entry(text, **kw):
 
 class Env(unittest.TestCase):
     def setUp(self):
+        testenv.no_decision_gate(self)
         self.tmp = tempfile.mkdtemp(prefix="afc-ownerwords-")
         self.db = os.path.join(self.tmp, "afclaude.db")
         self.proj = os.path.join(self.tmp, "projects")

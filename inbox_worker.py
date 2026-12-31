@@ -276,7 +276,7 @@ def triage_retry(conn: Any, m: dict[str, Any], e: inbox.TriageTransient, now: da
                                f"the account is at its {word}usage limit, resets {reset.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')}")
         return triage_wait(conn, m, now + wait, attempts, f"the account is at its {word}usage limit (no reset time known)")
     if login:
-        return triage_wait(conn, m, now + wait, attempts, f"{HOLD_LOGIN}: log in again on the host")
+        return triage_wait(conn, m, now + wait, attempts, f"{HOLD_LOGIN}: the command to sign in is at the top of the dashboard")
     return triage_wait(conn, m, now + wait, attempts, f"triage failed ({e.label}: {str(e)[:120]})")
 
 
@@ -286,7 +286,7 @@ def triage_due(m: dict[str, Any], now: datetime) -> bool:
     retry = store.parse_iso(m.get("retry_after"))
     if retry is None or now >= retry:
         return True
-    return str(m.get("hold") or "").startswith(HOLD_LOGIN) and not claude_auth.is_expired(ka.USAGE_STATE_FILE)
+    return str(m.get("hold") or "").startswith(HOLD_LOGIN) and not claude_auth.is_expired(ka.USAGE_STATE_FILE, claude_auth.DEFAULT)
 
 
 def load_state() -> Any:

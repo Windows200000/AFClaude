@@ -17,6 +17,9 @@ id out of that full set. --docs-diff adds a word diff of the remaining docs/*.md
 already shown) to the compact view; with --full or --sections it changes nothing (section 2 already
 has them).
 
+A "review fixes touched" part (D-679, docs/review_fixes.toml) comes first in every mode whenever a change
+touches a protected place or proving test, or one is gone; `--fixes FILE...` looks fixes up for a brief.
+
 Sections (plain text, each headed with its approximate token count; only shown with --full or
 --sections):
   1  manifest: per file +/- lines; Python functions/classes/constants added, removed or changed
@@ -69,6 +72,8 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+
+import review_fixes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -1134,6 +1139,7 @@ class Manifest:
     prompt_diff: str = ""
     compact_hunks: str = ""
     docs_word_diff: str = ""
+    fixes_touched: str = ""      # D-679: shown whenever not empty, in every mode
 
 
 def _fmt_sym(c: SymChange) -> str:
@@ -1364,6 +1370,7 @@ def build(base: str, head: str, *, cwd: str | None = None, decisions: list[Decis
     note = "" if mapping is not None else \
         "(no --mapping passed: decision-matched hunks only, unmapped symbols not checked)\n"
     man.compact_hunks = note + ("\n".join(render_hunks(combined.values(), reason=reasons)) or "none")
+    man.fixes_touched = review_fixes_part(base, head, files + tests, all_changes, cwd)
     return man
 
 
@@ -1386,6 +1393,75 @@ def render(man: Manifest, only: Sequence[str] = SECTIONS) -> str:
 
 def budget(man: Manifest, only: Sequence[str] = SECTIONS) -> str:
     return budget_parts([(sid, *man.sections[sid]) for sid in only])
+
+
+# ---------------------------------------------------------------- review fixes (D-679)
+
+def _symbols(text: str) -> set[str]:
+    return set(parse_py(text).syms)
+
+
+def review_fixes_part(base: str, head: str, files: list[FileChange], changes: list[SymChange],
+                      cwd: str | None = None) -> str:
+    """Every fix of docs/review_fixes.toml whose protected place (or proving test) base..head changes or removes,
+    and a warning for a place or test that no longer exists on head. Entries are read from both ends, so a branch
+    cannot hide a touched fix by dropping or editing its entry. Empty when there is nothing to show."""
+    def at(rev: str) -> review_fixes.Reader:
+        def read(path: str) -> str | None:
+            try:
+                return show(rev, path, cwd)
+            except ManifestError:
+                if git("ls-tree", "--name-only", rev, "--", path, cwd=cwd).strip():
+                    raise
+                return None
+        return read
+
+    old_r, new_r = at(base), at(head)
+    old_list, new_list = old_r(review_fixes.PATH), new_r(review_fixes.PATH)
+    old_fixes = {f.id: f for f in review_fixes.parse(old_list)} if old_list else {}
+    new_fixes = {f.id: f for f in review_fixes.parse(new_list)} if new_list else {}
+    renamed = {f.old: f.path for f in files if f.old != f.path}
+    changed: dict[str, set[str]] = {}
+    for c in changes:
+        changed.setdefault(c.path, set()).add(c.qual)
+        if c.base is not None:
+            changed[c.path].add(c.base.qual)
+    touched_paths = {f.path for f in files} | set(renamed)
+    out: list[str] = []
+    for fid in sorted(set(old_fixes) | set(new_fixes)):
+        fix = new_fixes.get(fid) or old_fixes[fid]
+        places = list(dict.fromkeys((old_fixes[fid].places if fid in old_fixes else ()) + fix.places))
+        tests = list(dict.fromkeys((old_fixes[fid].tests if fid in old_fixes else ()) + fix.tests))
+        hits: list[str] = []
+        for p in places:
+            if p.file not in touched_paths:
+                continue
+            if p.file in renamed:
+                hits.append(f"place {p} (file renamed to {renamed[p.file]})")
+            elif p.symbol:
+                if review_fixes.symbol_touched(p.symbol, changed.get(p.file, set())):
+                    hits.append(f"place {p}")
+            elif review_fixes.line_touched(p.line, old_r(p.file), new_r(p.file)):
+                hits.append(f"place {p}")
+        for t in tests:
+            path, _, qual = t.partition("::")
+            if path in touched_paths:
+                before, after = old_r(path), new_r(path)
+                b = parse_py(before).syms.get(qual) if before else None
+                a = parse_py(after).syms.get(qual) if after else None
+                if b is not None and (a is None or a.body_key != b.body_key):
+                    hits.append(f"proving test changed or removed: {t}")
+        gone = review_fixes.missing(fix, new_r, _symbols) if fid in new_fixes else []
+        warn = [f"WARNING: {m} does not exist on the branch" for m in gone]
+        if fid not in new_fixes:
+            warn.append(f"WARNING: {fid} was removed from {review_fixes.PATH}")
+        elif fid in old_fixes and old_fixes[fid] != fix:
+            hits.append(f"its entry in {review_fixes.PATH} was edited")
+        if hits or warn:
+            out.append(f"{fid} protects: {fix.protects}")
+            out += [f"    {h}" for h in hits + warn]
+            out.append("    test: " + (", ".join(fix.tests) or "none"))
+    return "\n".join(out)
 
 
 def compact_parts(man: Manifest, *, docs_diff: bool = False) -> list[Part]:
@@ -1427,10 +1503,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "section 1 + 5, a word diff of changed prompts/*.md, and the full hunks of "
                          "symbols matching a decision or (with --mapping) missing from it")
     g2.add_argument("--sections", help=f"comma list of {','.join(SECTIONS)}, full text, instead of the default")
+    ap.add_argument("--fixes", nargs="+", metavar="FILE",
+                    help=f"print the review fixes ({review_fixes.PATH}, D-679) protecting anything in FILE..., "
+                         "for a brief, and exit")
     ap.add_argument("--docs-diff", action="store_true",
                     help="compact view only: also a word diff of the remaining docs/*.md (not prompts, "
                          "already full); no effect with --full or --sections (section 2 already has them)")
     a = ap.parse_args(argv)
+    if a.fixes:
+        try:
+            with open(os.path.join(HERE, review_fixes.PATH), encoding="utf-8") as fh:
+                found = review_fixes.for_files(review_fixes.parse(fh.read()), a.fixes)
+        except (OSError, review_fixes.ReviewFixError) as e:
+            print(f"change_manifest: ERROR: {e}", file=sys.stderr)
+            return 2
+        print("\n".join(review_fixes.describe(f) for f in found) or "no review fix protects anything in these files")
+        return 0
     if a.db is None:
         import store as _store
         try:
@@ -1463,13 +1551,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         man = build(base, head, decisions=load_decisions(a.decisions) if a.decisions else load_decisions_db(a.db),
                     mapping=load_mapping(a.mapping) if a.mapping else None,
                     db=a.db, since=since, until=a.until, compare=compare, live_hunks=a.live_hunks)
-    except ManifestError as e:
+    except (ManifestError, review_fixes.ReviewFixError) as e:
         print(f"change_manifest: ERROR: {e}", file=sys.stderr)
         return 2
     if a.full or a.sections:
         parts: list[Part] = [(sid, *man.sections[sid]) for sid in only]
     else:
         parts = compact_parts(man, docs_diff=a.docs_diff)
+    if man.fixes_touched:
+        parts.insert(0, ("fixes", "review fixes touched", man.fixes_touched))
     sys.stdout.write(budget_parts(parts) if a.budget else render_parts(parts))
     if man.parse_errors:
         print("change_manifest: ERROR: Python files that don't parse: " + "; ".join(man.parse_errors),
