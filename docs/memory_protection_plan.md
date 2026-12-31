@@ -209,7 +209,11 @@ from the containers; stages 2 to 4 cover the case that happened; stage 5 makes i
 
 `docker/host-kit/session_limit.sh` and two local hooks in the kit's `afclaude` (kit 16). This replaces the "`ulimit -S -d` =
 max(8 GB, R/3)" of layer A and the table below: the limit is hard, 3/4 of the session cap (24 GB host: 4.4 GB). Smallest
-value each tool still passes with (4 cores, 26.12.2026 tree): see MEASURED below.
+`RLIMIT_DATA` each tool still passes with / its peak data size unlimited (4 cores, MB): node start 327 / 304, git on this
+repo (status, log -p, grep, pack-objects) 119 / 104, the largest Python suite (test_cutover_5e) 39 / 47, mypy --strict
+over mypy.ini 359 / 345; on the rebuilt dashboard (6b) the type check 2563 / 2363, `npm test` 582 / 1428, the preview
+build 359 / 348. `RLIMIT_DATA` counts per process. `claude` itself run from a tool command sizes its reservations to the
+limit (6.5 GB unlimited, still runs under 512 MB for its help subcommands; a headless model call under it: not tried).
 Not covered: hooks, MCP servers, shared memory and tmpfs, what a daemon starts, and a tool that needs more than the limit
 on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
 starts the guard.
