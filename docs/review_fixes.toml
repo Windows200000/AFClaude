@@ -509,3 +509,213 @@ tests = [
 ]
 commit = "ae78f78"
 decisions = ["D-382"]
+
+[[fix]]
+id = "RF-031"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "A missing inbox key left the web service answering 503 while health still said ok."
+protects = "A missing or unreadable inbox key makes the health check unhealthy and is alerted."
+places = [
+  {file = "service.py", symbol = "health_report"},
+  {file = "web.py", symbol = "serve"},
+]
+tests = [
+  "test_web.py::Served.test_health_is_503_when_the_inbox_key_is_missing_or_empty",
+  "test_web.py::Serve.test_no_inbox_key_exits_1_and_alerts_like_the_old_supervisor_did",
+]
+commit = "c0b265e"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-032"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The network-facing services could read the host bridge's private key from the shared data folder."
+protects = "In the split layout web and MCP see an empty tmpfs where the bridge key lies."
+places = [
+  {file = "docker/compose.services.yml", line = "/app/data/bridge:ro,size=4k,mode=0555"},
+]
+tests = [
+  "test_services.py::ComposeShape.test_the_services_say_so_and_web_and_mcp_do_not_see_the_bridge_key",
+]
+commit = "c0b265e"
+decisions = ["D-339"]
+
+[[fix]]
+id = "RF-033"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The inbox API waited for the body of a caller who had not shown a key."
+protects = "The key is checked before a POST body is read."
+places = [
+  {file = "inbox_api.py", line = "if request.method == \"POST\":     # the key first"},
+]
+tests = [
+  "test_inbox.py::Endpoint.test_a_post_without_the_key_is_answered_before_its_body_is_waited_for",
+]
+commit = "c0b265e"
+decisions = []
+
+[[fix]]
+id = "RF-034"
+review = "security: K4a service split"
+date = "2026-11-12"
+wrong = "The MCP gate passed every non-HTTP request to the app without a token check."
+protects = "Only lifespan and HTTP requests reach the app; a websocket is closed."
+places = [
+  {file = "mcp_service.py", symbol = "Gate"},
+]
+tests = [
+  "test_mcp_service.py::GateTest.test_a_websocket_is_refused_and_never_reaches_the_app",
+]
+commit = "c0b265e"
+decisions = []
+
+[[fix]]
+id = "RF-035"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "An SSH failure was read as a transcript that no longer exists, so outages passed as normal."
+protects = "Only the kit's own exact refusal means a file is gone; every other failure is an error."
+places = [
+  {file = "txsource.py", symbol = "_call"},
+  {file = "txsource.py", symbol = "GONE"},
+]
+tests = [
+  "test_txsource.py::Failures.test_an_ssh_failure_is_never_a_gone_transcript",
+  "test_txsource.py::Failures.test_a_transcript_gone_on_the_host_is_file_not_found",
+]
+commit = "9fa0164"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-036"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "The kit's transcript read could hang on a pipe, serve a hard link to another file or accept non-ASCII digits."
+protects = "The read opens without blocking, takes only regular files with one link and ASCII numbers."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "UINT"},
+  {file = "docker/host-kit/host_exec.py", line = "if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:"},
+  {file = "docker/host-kit/host_exec.py", symbol = "transcript_read_json"},
+]
+tests = [
+  "test_host_kit.py::KitReads.test_transcript_read_hardening",
+]
+commit = "9fa0164"
+decisions = []
+
+[[fix]]
+id = "RF-037"
+review = "security: K4b readers"
+date = "2026-11-12"
+wrong = "The local transcript copy was written through links another process could plant in the data folder."
+protects = "The mirror never follows a link and one writer holds a file lock."
+places = [
+  {file = "txsource.py", symbol = "mirror"},
+]
+tests = [
+  "test_txsource.py::Hardening.test_the_mirror_does_not_follow_links",
+]
+commit = "9fa0164"
+decisions = []
+
+[[fix]]
+id = "RF-038"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "The writers rollback ran as a literal cli actor, so any host caller was recorded and checked as the owner."
+protects = "The rollback runs under the caller's own identity and only the owner and AFClaude's task-manager may set it."
+places = [
+  {file = "store.py", line = "actor=identity.cli_identity(conn).actor, via=\"cli\")"},
+  {file = "permissions.py", line = "\"writers.set\": Perm(task_manager=\"self_project\","},
+]
+tests = [
+  "test_writers.py::Rollback.test_the_rollback_is_audited_under_the_callers_identity_not_a_literal_cli",
+  "test_permissions.py::Matrix.test_action_by_principal",
+]
+commit = "d1fd6be"
+decisions = ["D-344", "D-182"]
+
+[[fix]]
+id = "RF-039"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "A connection opened on the host before the writers mark was set kept writing, and a refused write left no trace the owner saw."
+protects = "The mark is checked again in every write transaction and a refused runner write is recorded and alerted."
+places = [
+  {file = "store.py", symbol = "check_writable"},
+]
+tests = [
+  "test_writers.py::LateMark.test_a_connection_opened_before_the_mark_is_refused_at_its_next_write",
+  "test_writers.py::RefusedHostRecords.test_a_refused_runner_write_alerts_the_owner_once_per_actor_and_action",
+]
+commit = "d1fd6be"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-040"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "A deploy's drain through the container had no time limit."
+protects = "A hung container command is stopped after a limit, alerted and the deploy aborts."
+places = [
+  {file = "tools/deploy.py", symbol = "container_runner"},
+]
+tests = [
+  "test_deploy.py::DrainViaContainerTest.test_a_hung_container_drain_alerts_and_aborts_without_a_rebuild",
+]
+commit = "d1fd6be"
+decisions = ["D-234"]
+
+[[fix]]
+id = "RF-041"
+review = "security: K5 part 2b writers fence"
+date = "2026-11-16"
+wrong = "The doc writer tool could write another project's log into a repository or write through a link."
+protects = "It writes only the three named files of the export's own project, refuses links and stages before renaming."
+places = [
+  {file = "tools/write_docs.py", symbol = "parse"},
+  {file = "tools/write_docs.py", symbol = "target"},
+  {file = "tools/write_docs.py", symbol = "run"},
+]
+tests = [
+  "test_write_docs.py::Helper.test_a_symlink_is_refused_and_nothing_else_is_written",
+  "test_write_docs.py::Helper.test_a_name_outside_the_whitelist_is_refused",
+  "test_write_docs.py::Helper.test_another_projects_log_is_refused",
+]
+commit = "d1fd6be"
+decisions = []
+
+[[fix]]
+id = "RF-042"
+review = "review: K6 host checks"
+date = "2026-11-15"
+wrong = "One slow or dropped bridge answer at a window start paused automation."
+protects = "The bridge check retries once on no answer or an SSH failure before it fails."
+places = [
+  {file = "hostcheck.py", symbol = "check_bridge"},
+]
+tests = [
+  "test_hostcheck.py::BridgeRetry.test_rc_255_then_an_answer_is_ok",
+  "test_hostcheck.py::BridgeRetry.test_two_timeouts_fail",
+]
+commit = "1254396"
+decisions = []
+
+[[fix]]
+id = "RF-043"
+review = "review: K6 host checks"
+date = "2026-11-15"
+wrong = "A failing non-blocking check first recorded by the command line was never alerted."
+protects = "The scheduled run alerts a failure that nobody was told about, once per episode."
+places = [
+  {file = "hostcheck.py", symbol = "report_failures"},
+  {file = "store.py", symbol = "put_host_check"},
+]
+tests = [
+  "test_hostcheck.py::Episodes.test_a_fail_the_cli_recorded_first_is_still_alerted_once_by_the_job",
+]
+commit = "1254396"
+decisions = ["D-235"]
