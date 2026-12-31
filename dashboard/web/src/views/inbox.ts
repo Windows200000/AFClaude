@@ -106,7 +106,7 @@ function ProposalCard(props: { readonly proposal: Proposal; readonly project: Pr
     ]),
     note("p", `What Claude suggests to change, and why. Nothing changes before ${
       mine ? "you confirm" : "the owner confirms"}.`,
-      { className: "item-text" }, proposal.text),
+      { className: "item-text" }, rich(proposal.text)),
     !props.canAnswer ? note("p", "Only the owner can say yes or no to this.", { className: "dec-meta" },
       "Waiting for the owner.") : h("div", { className: "actions" }, [
       h(Tooltip, {

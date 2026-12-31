@@ -77,7 +77,8 @@ const TYPICAL: HomeData = {
     {
       id: "q-trash",
       project: "recipes",
-      text: "Should a deleted recipe be kept for 30 days, in case it was a mistake?",
+      text: "Should a deleted recipe be kept for 30 days, in case it was a mistake? To see how many were deleted "
+        + "lately, run this on the server:\n```\nrecipe-book list --deleted --since 90-days\n```",
       options: [],
       blocking: false,
       at: ago(1 * DAYS),
@@ -97,7 +98,8 @@ const TYPICAL: HomeData = {
       id: "n-night",
       project: null,
       title: "Last night was skipped",
-      text: "Your weekly usage was nearly full, so no work was done. It carries on tonight.",
+      text: "Your weekly usage was nearly full, so no work was done. It carries on tonight. To see how full it is, "
+        + "run this on the server:\n```\nafclaude status\n```",
       at: ago(8 * HOURS),
       replies: [],
     },
@@ -326,7 +328,8 @@ const PROBLEM: HomeData = {
     byError: true },
   problems: [
     { kind: "backup", since: ago(2 * DAYS) },
-    { kind: "login", since: "2027-03-16T23:40:00+01:00" },
+    { kind: "login", since: "2027-03-16T23:40:00+01:00", text: "Paste this into a terminal on the server (Remote "
+      + "Control can't do it):\n```\nCLAUDE_CONFIG_DIR=/srv/afclaude/claude claude auth login\n```" },
   ],
   usage: {
     session: { percent: 8, resetsAt: "2027-03-17T19:00:00+01:00" },

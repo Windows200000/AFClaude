@@ -9515,3 +9515,62 @@ span.pr-chip[data-marked="true"] {
 .tiles > .tile:active > .tile-paint {
   filter: brightness(1.15);
 }
+
+/* ---- a text to copy (D-676, D-680) ---------------------------------------- */
+
+/* no box: a line at its side in the project's colour (D-442, D-577) */
+.cp {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0.45rem 0;
+  font-weight: 400;
+}
+
+/* a long command breaks inside, so the page never scrolls sideways */
+.cp-code {
+  display: block;
+  padding: 0.15rem 0 0.15rem 0.6rem;
+  border-left: 3px solid var(--accent);
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cp-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  margin-top: 0.35rem;
+}
+
+.cp-button {
+  min-height: 44px;
+  min-width: 5.5rem;
+}
+
+.cp-said {
+  font-size: 13px;
+}
+
+.cp-said--bad {
+  color: var(--status-error);
+}
+
+/* the hidden field of the second way to copy; 16px: the phone doesn't zoom to it */
+.cp-field {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  font-size: 16px;
+}
+
+.stopped-more {
+  flex-basis: 100%;
+}
