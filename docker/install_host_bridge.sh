@@ -235,8 +235,8 @@ for d in ${ADD_REPO[@]+"${ADD_REPO[@]}"}; do EDITS+=(--add-repo "$d"); done
 for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
 command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
-SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"
-[ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF)"
+SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"; SRC_LIM="$DIR/host-kit/session_limit.sh"
+[ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] && [ -f "$SRC_LIM" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM)"
 VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
@@ -403,6 +403,7 @@ fi
 mkd "$KITS"; chmod 700 "$BASE" "$KITS"
 if [ -d "$VDIR" ]; then
   cmp -s "$SRC_EXEC" "$VDIR/host_exec.py" && cmp -s "$SRC_KA" "$VDIR/ka_resume.sh" && cmp -s "$SRC_AF" "$VDIR/afclaude" \
+    && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
   echo "kit version $VERSION already installed: $VDIR"
 else
@@ -410,6 +411,7 @@ else
   install -m 755 "$SRC_EXEC" "$STAGE/host_exec.py"
   install -m 755 "$SRC_KA" "$STAGE/ka_resume.sh"
   install -m 755 "$SRC_AF" "$STAGE/afclaude"
+  install -m 644 "$SRC_LIM" "$STAGE/session_limit.sh"
 fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)

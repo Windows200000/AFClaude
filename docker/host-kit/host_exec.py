@@ -181,7 +181,7 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "15"
+HOST_KIT_VERSION = "16"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
@@ -190,7 +190,7 @@ COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-expo
             "transcripts", "usage-cache")
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
-KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude")   # what `kit-version` hashes (the install copies exactly these;
+KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude", "session_limit.sh")   # what `kit-version` hashes (the install copies exactly these;
                                                          # `afclaude` is docker/host-kit/afclaude_host.py, the host wrapper, K5)
 # Run by sshd (a forced command with a client command) SSH_ORIGINAL_COMMAND is set: then no env override below
 # is read (sshd's AcceptEnv / PermitUserEnvironment must never be able to move host.json or the log) and the

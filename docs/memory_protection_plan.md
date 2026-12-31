@@ -205,6 +205,15 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 Order 1, 2, 3, 4, 5. Turn the pause in stage 3 on only after stage 4 has started the guard. Stage 1 alone protects the host
 from the containers; stages 2 to 4 cover the case that happened; stage 5 makes it hold even without the guard.
 
+## Stage 4, part a (built, not installed): the tool-shell limit and the line to the worker
+
+`docker/host-kit/session_limit.sh` and two local hooks in the kit's `afclaude` (kit 16). This replaces the "`ulimit -S -d` =
+max(8 GB, R/3)" of layer A and the table below: the limit is hard, 3/4 of the session cap (24 GB host: 4.4 GB). Smallest
+value each tool still passes with (4 cores, 26.12.2026 tree): see MEASURED below.
+Not covered: hooks, MCP servers, shared memory and tmpfs, what a daemon starts, and a tool that needs more than the limit
+on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
+starts the guard.
+
 ## Open questions for the owner
 
 1. Answered (D-666): no step by hand and no extra container (D-668); see layer B.

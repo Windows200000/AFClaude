@@ -62,7 +62,12 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 # 15 = 14 + the refusing hooks in every start and tmux-refuse (D-424)
                 "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
-                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 16 = 15 + session_limit.sh and the two local hooks (memory protection, D-659, D-667)
+                "16": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "caf1e963b95248d516ea61a7328fbd0139fff71474f8df4988ab0c8da76319d6",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
+                       "afclaude": "9e778d0e9838dffd13c978597281553fabfe620dc2131c8b0f01fae938c2fef6",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "bc1a67b9128221f3ca5b6320e1cb5c3dba32dcbaa5a431409d393c0130a6c1c8"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
@@ -907,7 +912,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "16"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -925,7 +930,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "16"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -1049,7 +1054,7 @@ class InstallScript(unittest.TestCase):
         """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 14 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "16"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -1061,8 +1066,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "15")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "15"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "16")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "16"))), ["afclaude", "host_exec.py", "ka_resume.sh", "session_limit.sh"])
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -1071,7 +1076,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("15", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("16", ["afclaude", "host_exec.py", "ka_resume.sh", "session_limit.sh"]))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -1384,7 +1389,7 @@ class InstallScript(unittest.TestCase):
 
     def test_a_stopped_change_of_an_install_leaves_no_new_folder(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "16"', 'HOST_KIT_VERSION = "99"')
         before, hj = self.tree(), self.host_json()
         d2 = os.path.join(self.tmp, "d2")
         r = self.run_install("--add-data", d2, "--add-root", d2 + "/r", args=["--data", self.data])
@@ -1434,7 +1439,7 @@ class InstallScript(unittest.TestCase):
 
     def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "16"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         write_json(os.path.join(stub, "ssh-keygen"),
