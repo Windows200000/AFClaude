@@ -10,7 +10,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 6. [x] Phase 5d, export of the Claude data: done, used for the move on 24.12.
 7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
 8. [x] After the move: first night and daily backup went well, and the old folder is gone with the owner's yes
-9. [~] UI, the look of all pages: built and in the preview; the new hints are in, about 20 wishes of 25.12. are left, then it is final
+9. [~] UI, the look of all pages: in the preview; the wishes of 26. to 29.12. are being finished (31.12.), then a few from 25.12. are left
 10. [~] Backend of the new dashboard: sign-in works; showing real data has 4 of 18 steps done, Home is next
 11. [ ] Backend for changing things from the new dashboard: tasks, answers, settings
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
@@ -18,7 +18,9 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 14. [ ] Usage optimisation: use the full limits with the measured session/week ratios
 15. [ ] Use the monthly extra usage of Team plans too, up to a limit the owner sets
 16. [ ] Shared review and experience store across AFClaude users
-17. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
+17. [~] Protection against running out of memory: first of 4 steps live since 26.12., the next ones follow in the promotion week
+18. [x] An expired Claude login shows the exact command to paste, with a copy button: live since 31.12.
+19. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
 
 ## Details of the earlier goals
 
