@@ -20,7 +20,8 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 16. [ ] Shared review and experience store across AFClaude users
 17. [~] Protection against running out of memory: first of 4 steps live since 26.12., the next ones follow in the promotion week
 18. [x] An expired Claude login shows the exact command to paste, with a copy button: live since 31.12.
-19. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
+19. [~] Fixes from reviews are recorded and shown when a later change touches one: live since 31.12., the older reviews are being added
+20. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
 
 ## Details of the earlier goals
 
