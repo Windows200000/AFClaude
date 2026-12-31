@@ -126,7 +126,7 @@ export interface FactorRequest {
  * `error.details` of a 403 with a reason.
  */
 export interface ForbiddenDetails {
-  readonly reason: "no_session" | "csrf_token" | "no_second_factor";
+  readonly reason: "no_session" | "csrf_token" | "no_second_factor" | "sso_only";
 }
 
 /**
@@ -245,7 +245,8 @@ export interface OidcBeginResponse {
 }
 
 /**
- * A group of the provider and what its members get: "owner" or "project:<name>:<manager|editor|viewer>".
+ * A group of the provider and what its members get: "owner", "all:<level>" (every project) or
+ * "project:<name>:<manager|editor|viewer>".
  */
 export interface OidcGroupEntry {
   readonly group: string;
@@ -258,6 +259,7 @@ export interface OidcGroupEntry {
 export interface OidcInfoResponse {
   readonly enabled: boolean;
   readonly label: string;
+  readonly only: boolean;
 }
 
 /**
@@ -273,6 +275,7 @@ export interface OidcSettingsRequest {
   readonly groups_claim?: string | null;
   readonly group_map?: readonly OidcGroupEntry[] | null;
   readonly backchannel_logout?: boolean | null;
+  readonly sign_in_ways?: "all" | "sso" | null;
 }
 
 /**
@@ -289,9 +292,27 @@ export interface OidcSettingsResponse {
   readonly group_map: readonly OidcGroupEntry[];
   readonly backchannel_logout: boolean;
   readonly backchannel_logout_supported: boolean | null;
+  readonly sign_in_ways: "all" | "sso";
+  readonly sso_only_blocked: string | null;
+  readonly accounts_without_sso: number;
   readonly redirect_uri: string;
   readonly backchannel_logout_uri: string;
   readonly docs: { readonly [key: string]: string };
+}
+
+/**
+ * The provider's address as typed on the page; nothing is stored.
+ */
+export interface OidcTestRequest {
+  readonly issuer: string;
+}
+
+/**
+ * Whether AFClaude can use this provider. It can't show that the client secret is right: a sign-in does.
+ */
+export interface OidcTestResponse {
+  readonly ok: boolean;
+  readonly problem: string | null;
 }
 
 export interface PasskeyAssertion {
@@ -618,6 +639,7 @@ export const ENDPOINTS = {
   auth_oidc_begin: { method: "POST", path: "/api/v1/auth/oidc/begin", access: "public", role: null, idempotent: false },
   auth_oidc_settings: { method: "GET", path: "/api/v1/auth/oidc/settings", access: "session", role: "owner", idempotent: false },
   auth_oidc_settings_save: { method: "POST", path: "/api/v1/auth/oidc/settings", access: "session", role: "owner", idempotent: false },
+  auth_oidc_test: { method: "POST", path: "/api/v1/auth/oidc/test", access: "session", role: "owner", idempotent: false },
   setup_status: { method: "GET", path: "/api/v1/setup/status", access: "public", role: null, idempotent: false },
   setup_check: { method: "POST", path: "/api/v1/setup/check", access: "public", role: null, idempotent: false },
   setup_begin: { method: "POST", path: "/api/v1/setup/begin", access: "public", role: null, idempotent: false },
@@ -667,6 +689,7 @@ export interface EndpointTypes {
   readonly auth_oidc_begin: { readonly params: null; readonly request: OidcBeginRequest; readonly response: OidcBeginResponse };
   readonly auth_oidc_settings: { readonly params: null; readonly request: null; readonly response: OidcSettingsResponse };
   readonly auth_oidc_settings_save: { readonly params: null; readonly request: OidcSettingsRequest; readonly response: OidcSettingsResponse };
+  readonly auth_oidc_test: { readonly params: null; readonly request: OidcTestRequest; readonly response: OidcTestResponse };
   readonly setup_status: { readonly params: null; readonly request: null; readonly response: SetupStatusResponse };
   readonly setup_check: { readonly params: null; readonly request: SetupCheckRequest; readonly response: SetupCheckResponse };
   readonly setup_begin: { readonly params: null; readonly request: SetupBeginRequest; readonly response: SetupBeginResponse };

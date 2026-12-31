@@ -4330,6 +4330,11 @@ def put_oidc_client_secret(conn: sqlite3.Connection, sealed: str | None, actor: 
                  (sealed, now_iso(), actor))
 
 
+def oidc_client_secret_saved_at(conn: sqlite3.Connection) -> str | None:
+    r = conn.execute("SELECT updated_at FROM oidc_client_secret WHERE id=1").fetchone()
+    return None if r is None else str(r[0])
+
+
 def reseal_oidc_client_secret(conn: sqlite3.Connection, old: str, new: str) -> bool:
     return conn.execute("UPDATE oidc_client_secret SET secret=? WHERE id=1 AND secret=?",
                         (new, old)).rowcount == 1

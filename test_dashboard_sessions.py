@@ -98,7 +98,7 @@ class Settings(DbCase):
                           "auth_reauth_window_min": 10, "auth_max_sessions_per_user": 10,
                           "auth_login_rate": {"account_failures": 5, "ip_failures": 20, "window_min": 15},
                           "auth_trusted_proxies": [],
-                          "auth_mds_max_age_days": 30,
+                          "auth_mds_max_age_days": 30, "auth_sign_in_ways": "all",
                           "auth_oidc_enabled": False, "auth_oidc_issuer": "", "auth_oidc_client_id": "",
                           "auth_oidc_client_secret": False, "auth_oidc_label": "Single sign-on",
                           "auth_oidc_scopes": "openid profile email groups", "auth_oidc_groups_claim": "groups",
@@ -511,7 +511,7 @@ BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup
                # the passkey ceremonies before a session: test_dashboard_passkey
                "auth_passkey_login_begin", "auth_passkey_login_finish", "auth_passkey_factor_begin",
                "auth_passkey_factor_finish", "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm",
-               "machines_register", "auth_oidc_begin", "auth_oidc_settings_save")      # test_dashboard_oidc
+               "machines_register", "auth_oidc_begin", "auth_oidc_settings_save", "auth_oidc_test")      # test_dashboard_oidc
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
 OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "auth_stepup_passkey_begin",
                "auth_stepup_passkey_finish", "auth_stepup_oidc_begin", "account_password", "account_app_begin",
@@ -565,7 +565,7 @@ class RoleMatrix(unittest.TestCase):
         self.assertEqual({e.name: e.role for e in ENDPOINTS if e.access == "session" and e not in PAGE_ENDPOINTS},
                          {"api_schema": "viewer", "auth_logout": "signed_in", "account_time_zone": "signed_in",
                           **dict.fromkeys(OWN_SIGN_IN, "signed_in"),
-                          "auth_oidc_settings": "owner", "auth_oidc_settings_save": "owner"})
+                          "auth_oidc_settings": "owner", "auth_oidc_settings_save": "owner", "auth_oidc_test": "owner"})
         for ep in ENDPOINTS + EXTRA:
             if ep.name in BODY_WRITES:          # writes with a body: the login, setup and machine registration tests
                 continue

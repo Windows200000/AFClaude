@@ -673,7 +673,7 @@ class SettingActions(Base):
                           "auth_oidc_enabled": False, "auth_oidc_issuer": "", "auth_oidc_client_id": "",
                           "auth_oidc_client_secret": False, "auth_oidc_label": "Single sign-on",
                           "auth_oidc_scopes": "openid profile email groups", "auth_oidc_groups_claim": "groups",
-                          "auth_oidc_group_map": [], "auth_oidc_backchannel_logout": True,
+                          "auth_oidc_group_map": [], "auth_oidc_backchannel_logout": True, "auth_sign_in_ways": "all",
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
                           "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
@@ -1377,7 +1377,8 @@ class EveryAction(Base):
                                                  # the sign-in provider's: need a set-up provider (test_dashboard_oidc)
                                                  "auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow",
                                                  "auth.oidc_identity", "auth.oidc_refused",
-                                                 "auth.oidc_backchannel_logout"})
+                                                 "auth.oidc_backchannel_logout",
+                                                 "auth.sso_only_off"})      # test_signin_options
         extra = 0                               # decision.confirm also audits the deletion of what it replaces
         for i, (name, params) in enumerate(script, 1):
             if name == "grant.sync_groups":     # a person user, as phase 6a will create them

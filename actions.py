@@ -927,7 +927,32 @@ def _project(conn: sqlite3.Connection, project: Any) -> store.Row:
 def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any = None, path: Any = None,
                 rank: Any = None) -> Result:
     p = store.add_project(conn, name, description, path, rank)
-    return Result(p, p["id"], None, p)
+    given = _fill_all_grants(conn, ctx, p["id"])
+    return Result(p, p["id"], None, {**p, "group_grants_added": given} if given else p)
+
+
+def _fill_all_grants(conn: sqlite3.Connection, ctx: Ctx, project_id: int) -> int:
+    """D-622: a new project gets the role an `all:<level>` entry of the group map gives, for everyone who holds a
+    role from that group (as of their last sign-in; who holds none yet gets it at their next). -> grants added."""
+    saved = get_setting(conn, "auth_oidc_group_map")
+    if not saved or not get_setting(conn, "auth_oidc_enabled"):
+        return 0
+    from dashboard.auth import oidc_groups as og
+    added = 0
+    for e in og.parse_group_map(saved):
+        if e.scope != "all" or e.level is None:
+            continue
+        source = f"{roles.OIDC_PREFIX}{e.group}"
+        for uid in sorted({g["user_id"] for g in store.list_grants(conn) if g["source"] == source}):
+            if _user(conn, uid)["revoked_at"] is not None:
+                continue
+            old = store.get_grant(conn, uid, "project", project_id, source)
+            if old is None:
+                store.add_grant(conn, uid, "project", project_id, e.level, source, ctx.actor)
+                added += 1
+            elif og.LEVELS.index(e.level) > og.LEVELS.index(old["level"]):
+                store.set_grant_level(conn, old["id"], e.level)
+    return added
 
 
 def _group_map_entries_of(conn: sqlite3.Connection, project_id: int) -> tuple[list[dict[str, str]], list[int]]:
@@ -1758,6 +1783,11 @@ SETTINGS: dict[str, Setting] = {
                                    "manager), recomputed at every sign-in. No matching group = an account with no "
                                    "access. A group mapped to owner gives its members every right",
                                    section="auth", kind="group_map", readonly=True),
+    # written only by auth.oidc_configure (the lock) and auth.sso_only_off (the server's way back, D-293)
+    "auth_sign_in_ways": Setting("all", _choice(("all", "sso")), "Dashboard: which ways to sign in are allowed: "
+                                 "every way, or only through your sign-in provider (single sign-on). On the server, "
+                                 "`afclaude admin sso-only off` switches it back to every way",
+                                 section="auth", kind="enum", choices=("all", "sso"), readonly=True),
     "auth_oidc_backchannel_logout": Setting(True, _bool, "OpenID Connect: end a person's sessions when the provider "
                                             "tells AFClaude they signed out there (back-channel logout)",
                                             section="auth", kind="boolean", readonly=True),
@@ -6094,6 +6124,8 @@ def auth_session_login(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, id_sha2
     _same_passkey(conn, uid, passkey_id)
     new_hash, csrf = _sha256_hex(id_sha256, "id_sha256"), _sha256_hex(csrf_sha256, "csrf_sha256")
     done, agent = _factor_list(factors), _user_agent(user_agent)
+    if "oidc" not in done and sso_only(conn):         # in this transaction: a switch in between can't be missed
+        raise SsoOnly("only single sign-on signs in here")
     place = None if address_key is None else _sha256_hex(address_key, "address_key")
     lifetimes = AuthLifetimes(conn)
     now = store._utcnow()
@@ -6499,7 +6531,9 @@ def auth_reset_user(conn: sqlite3.Connection, ctx: Ctx, user_id: Any) -> Result:
     uid = _person(conn, user_id, active=False)["id"]
     if uid == caller.user_id:
         raise Forbidden("auth.reset_user: not for your own account")
+    before_sso = _sso_owners(conn)
     result = _clear_factors(conn, uid)
+    _guard_sso_owner(conn, before_sso)
     alerts = []
     if result.changed:
         login = store.get_person_login(conn, uid)
@@ -6556,7 +6590,7 @@ class LastWayIn(Conflict):
 
 def ways_in(conn: sqlite3.Connection, user_id: int) -> list[str]:
     """How this person can complete a sign-in now (dashboard.auth.factors' rule, from what the login page can
-    start with): "passkey_hw"; "oidc", while the provider they are linked to is on; "password", with an
+    start with; with auth_sign_in_ways "sso" only "oidc" counts): "passkey_hw"; "oidc", while the provider they are linked to is on; "password", with an
     authenticator or a passkey as the second step; "passkey_synced", with an authenticator. Recovery codes are a
     one-time backup, not a way in."""
     usable = store.list_passkeys(conn, user_id, usable=True)
@@ -6571,7 +6605,79 @@ def ways_in(conn: sqlite3.Connection, user_id: int) -> list[str]:
         ways.append("password")
     if totp and any(r["kind"] == "synced" for r in usable):
         ways.append("passkey_synced")
-    return ways
+    return [w for w in ways if w == "oidc"] if sso_only(conn) else ways
+
+
+# ---- single sign-on only (D-622): who may switch it on, and what must stay true while it is on ----
+
+SIGN_IN_WAYS_KEY = "auth_sign_in_ways"
+
+
+class SsoOnly(Conflict):
+    """A sign-in that did not go through the provider, while only that is allowed."""
+
+
+class SsoNotProven(ValueError):
+    """"Single sign-on only" can't be switched on by this request (nothing was saved)."""
+
+
+def sso_only(conn: sqlite3.Connection) -> bool:
+    """Whether only the provider signs people in. A saved value that isn't one of the two counts as only the
+    provider: when in doubt it refuses (the server's command still switches it off)."""
+    value, source = effective_setting(conn, SIGN_IN_WAYS_KEY)
+    return bool(source.startswith("invalid") or value != "all")
+
+
+def _sso_owners(conn: sqlite3.Connection) -> frozenset[int]:
+    """While only the provider signs in: the manual person owners (D-183) linked to it. Else empty."""
+    if not sso_only(conn):
+        return frozenset()
+    issuer = get_setting(conn, "auth_oidc_issuer")
+    return frozenset(u for u in _owner_state(conn) if store.has_identity(conn, u, issuer))
+
+
+def _guard_sso_owner(conn: sqlite3.Connection, before: frozenset[int]) -> None:
+    """Call after the change, inside the transaction (before: _sso_owners ahead of it)."""
+    if before and not _sso_owners(conn):
+        raise LastWayIn("only single sign-on signs in, and this would leave no owner of your own (not from a "
+                        "provider group) who can: switch single sign-on only off first")
+
+
+def _require_sso_proof(conn: sqlite3.Connection, user_id: int, session_sha256: Any) -> None:
+    """The lock of "single sign-on only": `user_id` is an owner whose session of this request began at the provider
+    as it is set up now, and an owner of their own (D-183) is linked to it. SsoNotProven else."""
+    if not get_setting(conn, "auth_oidc_enabled"):
+        raise SsoNotProven("switch the sign-in provider on first")
+    issuer = get_setting(conn, "auth_oidc_issuer")
+    if not any(g["scope"] == "owner" for g in store.list_grants(conn, user_id)):
+        raise SsoNotProven("only an owner can do this")
+    row = None if session_sha256 is None else store.get_auth_session(
+        conn, _sha256_hex(session_sha256, "session_sha256"))
+    if (row is None or row["user_id"] != user_id or "oidc" not in row["factors"]
+            or auth_session_state(row, AuthLifetimes(conn)) != "live" or not store.has_identity(conn, user_id, issuer)):
+        raise SsoNotProven("sign out and sign in through the sign-in provider first: that shows it works")
+    changed = [r["updated_at"] for k in ("auth_oidc_enabled", "auth_oidc_issuer", "auth_oidc_client_id")
+               if (r := store.get_setting_row(conn, k)) is not None]
+    secret_at = store.oidc_client_secret_saved_at(conn)
+    if any(row["created_at"] < at for at in [*changed, *([secret_at] if secret_at else [])]):
+        raise SsoNotProven("the provider's settings changed since you signed in: sign out and sign in through it again")
+    if not any(store.has_identity(conn, u, issuer) for u in _owner_state(conn)):
+        raise SsoNotProven("first give the owner role on the People page to an account that signs in through the "
+                           "provider: a role from a provider group can end with the group")
+
+
+def sso_only_status(conn: sqlite3.Connection, user_id: int, session_sha256: str) -> tuple[str | None, int]:
+    """For the settings page. -> (why this session can't switch "single sign-on only" on, or None;
+    how many accounts have a way in now but none through the provider)."""
+    blocked = None
+    try:
+        _require_sso_proof(conn, user_id, session_sha256)
+    except SsoNotProven as e:
+        blocked = str(e)
+    issuer = get_setting(conn, "auth_oidc_issuer")
+    lost = sum(1 for u in store.list_users(conn, "person") if u["revoked_at"] is None and ways_in(conn, u["id"])
+               and not store.has_identity(conn, u["id"], issuer))
+    return blocked, lost
 
 
 def _keeps_a_way_in(conn: sqlite3.Connection, user_id: int, before: list[str]) -> None:
@@ -7164,9 +7270,10 @@ def grant_remove(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, scope: Any, p
         raise store.NotFound(f"user {user['id']} has no manual {sc} grant there{hint}")
     _check_version(old, version, f"grant #{old['id']}")
     _check_grantor(conn, ctx, sc, pid, None, old["level"])
-    before_owners = _owner_state(conn)
+    before_owners, before_sso = _owner_state(conn), _sso_owners(conn)
     store.delete_grant(conn, old["id"])
     _guard_last_owner(conn, before_owners)
+    _guard_sso_owner(conn, before_sso)
     return Result({**old, "removed": True}, old["id"], dict(old), {"removed": True})
 
 
@@ -7186,7 +7293,9 @@ def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: 
     if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
         raise ValueError("groups must be a list of strings")
     entries = og.parse_group_map(group_map)
-    names_to_ids: dict[str, int] = {}
+    projects = {p["name"]: int(p["id"]) for p in store.list_projects(conn)}
+    entries = og.expand(entries, projects)
+    names_to_ids: dict[str, int] = {n: i for n, i in projects.items()}
     for e in entries:
         if e.project is not None and e.project not in names_to_ids:
             names_to_ids[e.project] = int(_project(conn, e.project)["id"])   # NotFound names the project
@@ -7196,9 +7305,19 @@ def grant_sync_groups(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, groups: 
             name = None if stored["project_id"] is None else store._project_row(conn, stored["project_id"])["name"]
             row_of[og.Grant(stored["scope"], name, stored["level"], stored["source"])] = stored
     plan = roles.plan_group_sync(list(row_of), groups, entries)
-    for gone in plan.remove:                     # first: a level change is a remove and an add of one key
+    def key(g: og.Grant) -> tuple[str, str | None, str]:
+        return g.scope, g.project, g.source
+    was = {key(g): g for g in plan.remove}
+    for new in plan.add:                         # a level change stays the same row, with its date (D-620)
+        old = was.pop(key(new), None)
+        if old is not None:
+            store.set_grant_level(conn, row_of[old]["id"], str(new.level))
+    for gone in was.values():
         store.delete_grant(conn, row_of[gone]["id"])
+    changed_in_place = {key(g) for g in plan.remove} & {key(g) for g in plan.add}
     for new in plan.add:
+        if key(new) in changed_in_place:
+            continue
         store.add_grant(conn, user["id"], new.scope, None if new.project is None else names_to_ids[new.project],
                         new.level, new.source, ctx.actor)
     def fmt(g: og.Grant) -> dict[str, Any]:
@@ -7249,37 +7368,58 @@ def oidc_config_allowed(ctx: Ctx) -> bool:
         ctx.via == "dashboard" and roles.parse_actor(ctx.actor).kind == "user")
 
 
-def _drop_ungiven_group_grants(conn: sqlite3.Connection, group_map: Any) -> list[dict[str, Any]]:
+def _drop_ungiven_group_grants(conn: sqlite3.Connection, group_map: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Remove every `oidc:` grant that no entry of this map gives (grant.sync_groups only sees a person at their next
-    sign-in, and one who never comes back would keep the role). -> the removed ones."""
+    sign-in, and one who never comes back would keep the role). A lower level takes effect in the same row; a higher
+    one waits for the person's sign-in, which shows they are still in the group. -> (the removed ones, the lowered ones as they were)."""
     from dashboard.auth import oidc_groups as og
-    given = {(f"{roles.OIDC_PREFIX}{e.group}", e.scope,
-              None if e.project is None else int(_project(conn, e.project)["id"]), e.level)
-             for e in og.parse_group_map(group_map)}
-    gone = [g for g in store.list_grants(conn) if g["source"].startswith(roles.OIDC_PREFIX)
-            and (g["source"], g["scope"], g["project_id"], g["level"]) not in given]
-    for g in gone:
-        store.delete_grant(conn, g["id"])
-    return [{k: g[k] for k in ("user_id", "scope", "project_id", "level", "source")} for g in gone]
+    parsed = og.parse_group_map(group_map)
+    projects = {p["name"]: int(p["id"]) for p in store.list_projects(conn)}
+    named = {e.project: int(_project(conn, e.project)["id"]) for e in parsed if e.project is not None}
+    given = {(g.source, g.scope, None if g.project is None else named.get(g.project, projects.get(g.project))): g.level
+             for g in og.desired_grants({e.group for e in parsed}, og.expand(parsed, projects))}
+    gone: list[dict[str, Any]] = []
+    lowered: list[dict[str, Any]] = []
+    for g in store.list_grants(conn):
+        if not g["source"].startswith(roles.OIDC_PREFIX):
+            continue
+        place = (g["source"], g["scope"], g["project_id"])
+        level = given.get(place)
+        if place not in given:
+            store.delete_grant(conn, g["id"])
+            into = gone
+        elif level is not None and og.LEVELS.index(level) < og.LEVELS.index(g["level"]):
+            store.set_grant_level(conn, g["id"], level)
+            into = lowered
+        else:
+            continue
+        into.append({k: g[k] for k in ("user_id", "scope", "project_id", "level", "source")})
+    return gone, lowered
 
 
-@action("auth.oidc_configure", "setting", secret=("client_secret",))
-def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_secret: Any = None) -> Result:
-    """Change the sign-in provider's settings together, after the caller ran discovery against the result
+@action("auth.oidc_configure", "setting", secret=("client_secret", "session_sha256"))
+def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_secret: Any = None,
+                        session_sha256: Any = None) -> Result:
+    """Change the sign-in provider's settings and auth_sign_in_ways together, after the caller ran discovery against the result
     (dashboard.oidc_login.save). values: {auth_oidc_* key: value, None = the default}; a key left out stays.
     client_secret: None = unchanged, False = remove it, else the value masterkey.seal made. A new issuer needs
     the secret given again (the old one must not be sent to another provider). Open sign-ins are dropped when
     the provider or client changes. Roles that came from a provider group end at once when the map stops giving
     them, the issuer changes or the sign-in is switched off; a sign-in brings back what still holds (D-183: the
     owner who isn't one through a group stays). Refused (LastWayIn) when no owner could sign in any more; the
-    alert names the others it leaves without a way in. -> {changed, alerts}."""
+    alert names the others it leaves without a way in.
+    "Single sign-on only" (D-622) is switched on only by _require_sso_proof (session_sha256: the request's session)
+    and not together with a change of the provider; it ends the sessions that did not come from the provider. A new
+    issuer or client id, or switching the provider off, allows every way again. -> {changed, alerts}."""
     if not oidc_config_allowed(ctx):
         raise Forbidden("the sign-in provider is changed by a signed-in owner on the dashboard only")
     _refuse_autonomous(conn, ctx, "auth.oidc_configure")
     _refuse_machine(ctx, "auth.oidc_configure")
-    if not isinstance(values, dict) or set(values) - set(OIDC_SETTINGS):
-        raise ValueError(f"values must be an object with keys of {', '.join(OIDC_SETTINGS)}")
+    keys = (*OIDC_SETTINGS, SIGN_IN_WAYS_KEY)
+    if not isinstance(values, dict) or set(values) - set(keys):
+        raise ValueError(f"values must be an object with keys of {', '.join(keys)}")
     before = {k: get_setting(conn, k) for k in OIDC_SETTINGS}
+    before[SIGN_IN_WAYS_KEY] = "sso" if sso_only(conn) else "all"
     after = dict(before)
     for key, value in values.items():
         spec = SETTINGS[key]
@@ -7287,7 +7427,19 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
             after[key] = spec.default() if value is None else spec.check(value, conn)
         except ValueError as e:
             raise ValueError(f"{key}: {e}") from None
-    changed = [k for k in OIDC_SETTINGS if after[k] != before[k]]
+    changed = [k for k in keys if after[k] != before[k]]
+    locking = SIGN_IN_WAYS_KEY in changed and after[SIGN_IN_WAYS_KEY] == "sso"
+    if locking:
+        if client_secret is not None or set(changed) & {"auth_oidc_enabled", "auth_oidc_issuer", "auth_oidc_client_id",
+                                                        "auth_oidc_scopes", "auth_oidc_groups_claim"}:
+            raise SsoNotProven("save the provider's settings first, sign in through it, then allow only single "
+                               "sign-on")
+    elif after[SIGN_IN_WAYS_KEY] == "sso" and (set(changed) & {"auth_oidc_issuer", "auth_oidc_client_id"}
+                                               or not after["auth_oidc_enabled"]):
+        if values.get(SIGN_IN_WAYS_KEY) == "sso":
+            raise SsoNotProven("another provider or client, or none, can't be kept as the only way in")
+        after[SIGN_IN_WAYS_KEY] = "all"
+        changed.append(SIGN_IN_WAYS_KEY)
     had_secret = store.get_oidc_client_secret(conn) is not None
     sealed = None if client_secret in (None, False) else _sealed(client_secret, "the client secret")
     has_secret = had_secret if client_secret is None else sealed is not None
@@ -7296,10 +7448,14 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if after["auth_oidc_enabled"] and not (after["auth_oidc_issuer"] and after["auth_oidc_client_id"]
                                            and has_secret):
         raise ValueError("sign-in through a provider needs the issuer, the client id and the client secret")
-    links_change = bool({"auth_oidc_issuer", "auth_oidc_enabled"} & set(changed))     # which provider links count
+    if locking:
+        _require_sso_proof(conn, _user_id(roles.parse_actor(ctx.actor).user_id), session_sha256)
+    # which ways in count
+    links_change = bool({"auth_oidc_issuer", "auth_oidc_enabled", SIGN_IN_WAYS_KEY} & set(changed))
     could, owner_could = _people_with_a_way_in(conn) if links_change else ({}, False)
     for key in changed:
-        store.put_setting(conn, key, None if values[key] is None else after[key], ctx.actor)
+        reset = key in values and values[key] is None
+        store.put_setting(conn, key, None if reset else after[key], ctx.actor)
     secret_change = None
     if sealed is not None:
         secret_change = "set"
@@ -7310,9 +7466,15 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
     if secret_change or {"auth_oidc_issuer", "auth_oidc_client_id", "auth_oidc_enabled"} & set(changed):
         store.delete_oidc_flows(conn)
     gone: list[dict[str, Any]] = []
+    lowered: list[dict[str, Any]] = []
     if {"auth_oidc_issuer", "auth_oidc_group_map", "auth_oidc_enabled"} & set(changed):
         same = after["auth_oidc_enabled"] and "auth_oidc_issuer" not in changed
-        gone = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
+        gone, lowered = _drop_ungiven_group_grants(conn, after["auth_oidc_group_map"] if same else [])
+    ended_other: list[int] = []
+    if locking:
+        for person in store.list_users(conn, "person"):
+            ended_other += [r["id"] for r in store.open_auth_sessions(conn, person["id"])
+                            if "oidc" not in r["factors"] and store.end_auth_session(conn, r["id"], "revoked")]
     shut_out: list[str] = []
     if links_change:
         can, owner_can = _people_with_a_way_in(conn)
@@ -7331,8 +7493,12 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
             owner += (f" {len(gone)} role(s) that came from provider groups ended; a new sign-in brings back those the "
                       "settings still give.")
         if shut_out:
-            owner += (f" {len(shut_out)} account(s) signed in only through the provider and have no way in now: "
+            owner += (f" {len(shut_out)} account(s) {'have' if locking else 'signed in only through the provider and have'} "
+                      "no way in now: "
                       f"{', '.join(shut_out[:10])}{', ...' if len(shut_out) > 10 else ''}.")
+        if locking:
+            owner += (f" Only single sign-on signs in now; {len(ended_other)} other session(s) ended. On the server, "
+                      "`afclaude admin sso-only off` allows every way again.")
         alerts = [{"subject": "dashboard sign-in settings changed",
                    "body": f"{ctx.actor} changed {', '.join(names)}.{owner}"}]
     audit_before: dict[str, Any] = {k: before[k] for k in changed}
@@ -7342,8 +7508,30 @@ def auth_oidc_configure(conn: sqlite3.Connection, ctx: Ctx, values: Any, client_
         audit_after["client_secret"] = secret_change
     if gone:
         audit_after["grants_removed"] = gone
+    if lowered:
+        audit_after["grants_lowered"] = lowered
+    if ended_other:
+        audit_after["ended_sessions"] = ended_other
     return Result({"changed": names, "alerts": alerts}, "auth_oidc", audit_before, audit_after,
                   changed=bool(names))
+
+
+@action("auth.sso_only_off", "setting")
+def auth_sso_only_off(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """Allow every way of signing in again: the server's own way back from "single sign-on only" (D-293, D-439;
+    `afclaude admin sso-only off`, which refuses a Claude chat). Never from the dashboard or an agent: there an
+    owner uses the settings page (auth.oidc_configure). -> {changed, alerts}."""
+    if ctx.via != "cli":
+        raise Forbidden("auth.sso_only_off: only `afclaude admin sso-only off` on the server")
+    _refuse_machine(ctx, "auth.sso_only_off")
+    _refuse_autonomous(conn, ctx, "auth.sso_only_off")
+    if not sso_only(conn):
+        return Result({"changed": False, "alerts": []}, SIGN_IN_WAYS_KEY, changed=False)
+    store.put_setting(conn, SIGN_IN_WAYS_KEY, "all", ctx.actor)
+    alerts = [{"subject": "dashboard sign-in: every way is allowed again",
+               "body": f"{ctx.actor} switched \"single sign-on only\" off on the server: passwords and passkeys sign "
+                       "in again. If that wasn't you, someone has access to the server."}]
+    return Result({"changed": True, "alerts": alerts}, SIGN_IN_WAYS_KEY, {"value": "sso"}, {"value": "all"})
 
 
 def _oidc_provider_is(conn: sqlite3.Connection, issuer: Any) -> None:
@@ -7512,7 +7700,7 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
     _check_version(user, version, f"user {user['id']}")
     if user["revoked_at"] is not None:
         return Result({**user, "unchanged": True}, user["id"], user, user, changed=False)
-    before_owners = _owner_state(conn)
+    before_owners, before_sso = _owner_state(conn), _sso_owners(conn)
     store.revoke_user_row(conn, user["id"])
     store.delete_known_addresses(conn, user["id"])
     tokens = store.revoke_machine_tokens(conn, user["id"]) if user["kind"] == "machine" else []
@@ -7521,6 +7709,7 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
         store.end_auth_session(conn, sid, "revoked")
     forgotten = store.revoke_remembered_devices(conn, user["id"])
     _guard_last_owner(conn, before_owners)
+    _guard_sso_owner(conn, before_sso)
     after = store._user_row(conn, user["id"])
     out = {**after, "revoked_tokens": tokens, "ended_sessions": ended,
            **({"forgotten_devices": forgotten} if forgotten else {})}

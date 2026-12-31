@@ -2,7 +2,9 @@
 docs/phase5a_plan.md §3.2, §3.5; D-149, D-172, D-183).
 
   parse_group_map()  the `auth_oidc_group_map` setting, `[{group, grant}]` with a grant `owner` or
-                     `project:<name>:<viewer|editor|manager>`; checked when it is saved and read
+                     `project:<name>:<viewer|editor|manager>` or `all:<level>` (D-622: that level on every
+                     project); checked when it is saved and read
+  expand()           the `all:<level>` entries written out as one project entry per project
   desired_grants()   the group grants a login's groups give: one per matching map entry, source
                      `oidc:<group>` (the grants table's form); no matching group = none (D-149)
   diff()             the user's current `oidc:` grants against the desired ones: what to add, what to
@@ -48,17 +50,22 @@ class Grant:
 @dataclass(frozen=True)
 class MapEntry:
     group: str
-    grant: str                      # as written: "owner" or "project:<name>:<level>"
-    scope: Literal["owner", "project"]
+    grant: str                      # as written: "owner", "all:<level>" or "project:<name>:<level>"
+    scope: Literal["owner", "project", "all"]
     project: Optional[str]
     level: Optional[Level]
 
 
-def _parse_grant(text: str) -> tuple[Literal["owner", "project"], Optional[str], Optional[Level]]:
+def _parse_grant(text: str) -> tuple[Literal["owner", "project", "all"], Optional[str], Optional[Level]]:
     if text == "owner":
         return "owner", None, None
+    if text.startswith("all:"):
+        for lv in get_args(Level):
+            if text == f"all:{lv}":
+                return "all", None, lv
+        raise GroupMapError(f"grant {text!r}: 'all:<level>' with a level of {', '.join(LEVELS)}")
     if not text.startswith("project:"):
-        raise GroupMapError(f"grant {text!r}: 'owner' or 'project:<name>:<level>'")
+        raise GroupMapError(f"grant {text!r}: 'owner', 'all:<level>' or 'project:<name>:<level>'")
     name, sep, level = text[len("project:"):].rpartition(":")
     if not sep or not name.strip() or name != name.strip():
         raise GroupMapError(f"grant {text!r}: no project name (or spaces around it)")
@@ -109,11 +116,35 @@ def require_groups(entries: tuple[MapEntry, ...], from_id_token: Optional[frozen
     return frozenset()
 
 
+def expand(entries: Iterable[MapEntry], projects: Iterable[str]) -> tuple[MapEntry, ...]:
+    """Each `all:<level>` entry as one `project` entry per name in `projects`; the others as they are."""
+    names = tuple(projects)
+    out: list[MapEntry] = []
+    for e in entries:
+        if e.scope != "all":
+            out.append(e)
+        else:
+            out.extend(MapEntry(e.group, e.grant, "project", name, e.level) for name in names)
+    return tuple(out)
+
+
 def desired_grants(groups: Iterable[str], entries: Iterable[MapEntry]) -> frozenset[Grant]:
-    """The grants these groups give: one per map entry whose group the user is in."""
+    """The grants these groups give: one per group and owner or project, the highest level where several entries
+    name the same (the grants table holds one per source). `all` entries have to be expanded first."""
     have = frozenset(groups)
-    return frozenset(Grant(scope=e.scope, project=e.project, level=e.level, source=f"oidc:{e.group}")
-                     for e in entries if e.group in have)
+    best: dict[tuple[str, Optional[str], str], Grant] = {}
+    for e in entries:
+        if e.group not in have:
+            continue
+        if e.scope == "all":
+            raise ValueError("expand() the all:<level> entries first")
+        grant = Grant(scope=e.scope, project=e.project, level=e.level, source=f"oidc:{e.group}")
+        key = (e.scope, e.project, e.group)
+        held = best.get(key)
+        if held is None or (held.level is not None and grant.level is not None
+                            and LEVELS.index(grant.level) > LEVELS.index(held.level)):
+            best[key] = grant
+    return frozenset(best.values())
 
 
 def gives_owner(grants: Iterable[Grant]) -> bool:

@@ -111,6 +111,7 @@ async def open_link(guard: login.LoginGuard, db_path: str | None, request: Reque
     link = await check(guard, db_path, request, token)
     if link.state != "open" or link.kind is None:
         raise _dead(link)
+    await login.require_way(db_path, "first_owner_link" if link.kind == "first_owner" else "reset_link")
     if link.username is not None:               # a reset link: the account has its name
         if username is not None and username.casefold() != link.username.casefold():
             raise ApiError(422, "validation", "this link is for another account")
@@ -150,6 +151,7 @@ def _write(conn: sqlite3.Connection, pending: Pending, step: int) -> tuple[list[
         link = setup.find_link(conn, pending.code_hash)
         if link.state != "open" or (link.kind, link.user_id) != (pending.link.kind, pending.link.user_id):
             raise _dead(link)
+        login.check_way(conn, "first_owner_link" if link.kind == "first_owner" else "reset_link")
 
         def act(name: str, **params: object) -> dict[str, object]:
             result: dict[str, object] = actions.perform(conn, name, params, actor="setup", via="dashboard")

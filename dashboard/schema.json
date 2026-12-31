@@ -410,7 +410,8 @@
       "enum": [
        "no_session",
        "csrf_token",
-       "no_second_factor"
+       "no_second_factor",
+       "sso_only"
       ],
       "title": "Reason",
       "type": "string"
@@ -856,7 +857,7 @@
    },
    "OidcGroupEntry": {
     "additionalProperties": false,
-    "description": "A group of the provider and what its members get: \"owner\" or \"project:<name>:<manager|editor|viewer>\".",
+    "description": "A group of the provider and what its members get: \"owner\", \"all:<level>\" (every project) or\n\"project:<name>:<manager|editor|viewer>\".",
     "properties": {
      "grant": {
       "title": "Grant",
@@ -885,11 +886,16 @@
      "label": {
       "title": "Label",
       "type": "string"
+     },
+     "only": {
+      "title": "Only",
+      "type": "boolean"
      }
     },
     "required": [
      "enabled",
-     "label"
+     "label",
+     "only"
     ],
     "title": "OidcInfoResponse",
     "type": "object"
@@ -1008,6 +1014,22 @@
       ],
       "default": null,
       "title": "Scopes"
+     },
+     "sign_in_ways": {
+      "anyOf": [
+       {
+        "enum": [
+         "all",
+         "sso"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Sign In Ways"
      }
     },
     "title": "OidcSettingsRequest",
@@ -1017,6 +1039,10 @@
     "additionalProperties": false,
     "description": "GET /api/v1/auth/oidc/settings (owners). The client secret is never in an answer.",
     "properties": {
+     "accounts_without_sso": {
+      "title": "Accounts Without Sso",
+      "type": "integer"
+     },
      "backchannel_logout": {
       "title": "Backchannel Logout",
       "type": "boolean"
@@ -1081,6 +1107,25 @@
      "scopes": {
       "title": "Scopes",
       "type": "string"
+     },
+     "sign_in_ways": {
+      "enum": [
+       "all",
+       "sso"
+      ],
+      "title": "Sign In Ways",
+      "type": "string"
+     },
+     "sso_only_blocked": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sso Only Blocked"
      }
     },
     "required": [
@@ -1094,11 +1139,56 @@
      "group_map",
      "backchannel_logout",
      "backchannel_logout_supported",
+     "sign_in_ways",
+     "sso_only_blocked",
+     "accounts_without_sso",
      "redirect_uri",
      "backchannel_logout_uri",
      "docs"
     ],
     "title": "OidcSettingsResponse",
+    "type": "object"
+   },
+   "OidcTestRequest": {
+    "additionalProperties": false,
+    "description": "The provider's address as typed on the page; nothing is stored.",
+    "properties": {
+     "issuer": {
+      "title": "Issuer",
+      "type": "string"
+     }
+    },
+    "required": [
+     "issuer"
+    ],
+    "title": "OidcTestRequest",
+    "type": "object"
+   },
+   "OidcTestResponse": {
+    "additionalProperties": false,
+    "description": "Whether AFClaude can use this provider. It can't show that the client secret is right: a sign-in does.",
+    "properties": {
+     "ok": {
+      "title": "Ok",
+      "type": "boolean"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Problem"
+     }
+    },
+    "required": [
+     "ok",
+     "problem"
+    ],
+    "title": "OidcTestResponse",
     "type": "object"
    },
    "PasskeyAssertion": {
@@ -3117,6 +3207,46 @@
      }
     },
     "summary": "Change the sign-in provider's settings; a new or enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any more), 422 a value or the provider refused.",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
+  "/api/v1/auth/oidc/test": {
+   "post": {
+    "operationId": "auth_oidc_test",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OidcTestRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/OidcTestResponse"
+        }
+       }
+      },
+      "description": "Whether the provider at an address answers as one: stores nothing, sends no secret. 403 step_up_required."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Whether the provider at an address answers as one: stores nothing, sends no secret. 403 step_up_required.",
     "x-access": "session",
     "x-role": "owner"
    }

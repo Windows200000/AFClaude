@@ -321,6 +321,11 @@ class JwksCache:
         self._keys, self._fetched_at = keys, self._clock()
         self.fetches += 1
 
+    def check(self) -> None:
+        """Fetch the keys now: a provider whose keys can't be read raises."""
+        with self._lock:
+            self._fetch()
+
     def key_for(self, kid: Optional[str], alg: str) -> jwk.Key:
         with self._lock:
             now = self._clock()

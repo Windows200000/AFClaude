@@ -32,7 +32,7 @@ import actions
 import masterkey
 import store
 from dashboard import credentials, login
-from dashboard.api_types import OidcGroupEntry, OidcSettingsResponse
+from dashboard.api_types import OidcGroupEntry, OidcSettingsResponse, OidcTestResponse
 from dashboard.auth import oidc, oidc_groups, ratelimit
 from dashboard.errors import ApiError
 from dashboard.security import PublicUrl, read_body
@@ -68,11 +68,15 @@ CLAIM_MAX = 200
 FIELDS = {"enabled": "auth_oidc_enabled", "issuer": "auth_oidc_issuer", "client_id": "auth_oidc_client_id",
           "label": "auth_oidc_label", "scopes": "auth_oidc_scopes", "groups_claim": "auth_oidc_groups_claim",
           "group_map": "auth_oidc_group_map", "backchannel_logout": "auth_oidc_backchannel_logout"}
+WAYS_FIELD = "sign_in_ways"         # -> auth_sign_in_ways, saved along with the provider's (not a provider setting)
 # what /login?error= and /auth/done?error= may say; the last two only a step-up
 ERROR_CODES = ("oidc_expired", "oidc_provider", "oidc_rejected", "oidc_groups", "oidc_revoked", "oidc_setup",
                "oidc_disabled", "oidc_rate_limited", "oidc_failed", "oidc_not_fresh", "oidc_other_account")
 _PROVIDER_FAILURES = frozenset({"timeout", "http", "http_status", "too_large", "not_json"})
 _STALE = frozenset({"auth_time_missing", "auth_time_too_old"})
+_TEST_PROBLEMS = {"timeout": "it did not answer in time", "http": "it can't be reached",
+                  "http_status": "it answered with an error", "too_large": "its answer is too large",
+                  "not_json": "its answer is not a provider's document"}
 # refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down, or
 # never asks again for a step-up, must not lock the password sign-in too)
 _UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled", "oidc_not_fresh"})
@@ -222,17 +226,20 @@ class OidcService:
 
 # ---- the settings -----------------------------------------------------------------------------
 
-async def settings(service: OidcService, db_path: str | None, public: PublicUrl) -> OidcSettingsResponse:
+async def settings(service: OidcService, db_path: str | None, public: PublicUrl, user_id: int,
+                   session_sha256: str) -> OidcSettingsResponse:
     """The settings page's answer, with what the saved provider says about back-channel logout (§3.7)."""
     issuer = (await login._db(db_path, read_config)).issuer
     supported = await service.offers_logout(issuer) if issuer else None
-    return await login._db(db_path, lambda conn: settings_view(conn, public, supported))
+    return await login._db(db_path, lambda conn: settings_view(conn, public, supported, user_id, session_sha256))
 
 
-def settings_view(conn: sqlite3.Connection, public: PublicUrl,
-                  logout_supported: bool | None) -> OidcSettingsResponse:
+def settings_view(conn: sqlite3.Connection, public: PublicUrl, logout_supported: bool | None, user_id: int,
+                  session_sha256: str) -> OidcSettingsResponse:
     c = read_config(conn)
+    blocked, lost = actions.sso_only_status(conn, user_id, session_sha256)
     return OidcSettingsResponse(
+        sign_in_ways="sso" if actions.sso_only(conn) else "all", sso_only_blocked=blocked, accounts_without_sso=lost,
         enabled=c.enabled, issuer=c.issuer, client_id=c.client_id,
         client_secret_set=store.get_oidc_client_secret(conn) is not None, label=c.label, scopes=" ".join(c.scopes),
         groups_claim=c.groups_claim, group_map=[OidcGroupEntry(**e) for e in c.group_map],
@@ -242,13 +249,39 @@ def settings_view(conn: sqlite3.Connection, public: PublicUrl,
         | {"client_secret": actions.SETTINGS[actions.OIDC_SECRET_KEY].doc})
 
 
-async def save(service: OidcService, db_path: str | None, user_id: int, changes: dict[str, Any]) -> None:
+async def test_provider(service: OidcService, issuer: str) -> OidcTestResponse:
+    """Discovery and the signing keys of the provider at `issuer`, as a save and a sign-in would read them, with the
+    same rules for addresses, time and size. Stores nothing and sends no secret."""
+    try:
+        issuer = str(actions.SETTINGS["auth_oidc_issuer"].check(issuer, None))
+    except ValueError as e:
+        return OidcTestResponse(ok=False, problem=f"the address {e}")
+    if not issuer:
+        return OidcTestResponse(ok=False, problem="enter the provider's address first")
+
+    def ask() -> None:
+        meta = service.discover(issuer)
+        oidc.JwksCache(meta.jwks_uri, transport=service.transport, timeout=service.timeout).check()
+    try:
+        await service.call(ask)
+    except SlotsBusy:
+        return OidcTestResponse(ok=False, problem="busy: try again in a moment")
+    except oidc.OidcError as e:
+        log.warning("sign-in settings: the test of a provider failed: %s", e)
+        reason = _TEST_PROBLEMS.get(e.code, "its discovery document or keys are not usable")
+        return OidcTestResponse(ok=False, problem=f"{reason} ({e.code})")
+    return OidcTestResponse(ok=True, problem=None)
+
+
+async def save(service: OidcService, db_path: str | None, user_id: int, session_sha256: str,
+               changes: dict[str, Any]) -> None:
     """Save the settings the owner changed (request field -> value, None = the default; client_secret: None = remove
     it). With an issuer set, turning the sign-in on or changing the issuer first runs discovery against it: an
     unreachable or unusable provider is refused and nothing is saved. Any other change (above all taking a group's
     role away) works while the provider is down."""
     secret = changes.get("client_secret")
-    values = {FIELDS[f]: v for f, v in changes.items() if f != "client_secret"}
+    values = {actions.SIGN_IN_WAYS_KEY if f == WAYS_FIELD else FIELDS[f]: v
+              for f, v in changes.items() if f != "client_secret"}
     now = await login._db(db_path, read_config)
     issuer = values.get("auth_oidc_issuer", now.issuer) or ""
     if issuer and (values.get("auth_oidc_enabled") or issuer != now.issuer):
@@ -264,7 +297,8 @@ async def save(service: OidcService, db_path: str | None, user_id: int, changes:
 
     def write(conn: sqlite3.Connection) -> None:
         try:
-            done = actions.perform(conn, "auth.oidc_configure", {"values": values, "client_secret": sealed},
+            done = actions.perform(conn, "auth.oidc_configure",
+                                   {"values": values, "client_secret": sealed, "session_sha256": session_sha256},
                                    actor=f"user:{user_id}", via="dashboard")
         except actions.Forbidden:
             raise

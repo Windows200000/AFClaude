@@ -97,7 +97,7 @@ CLASSES = [
       "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure "
       "auth.clear_failures passkey.register passkey.confirm passkey.rename passkey.remove passkey.used passkey.disable "
       "auth.oidc_begin auth.oidc_claim_flow auth.oidc_identity auth.oidc_refused "
-      "auth.oidc_backchannel_logout"
+      "auth.oidc_backchannel_logout auth.sso_only_off"
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code"}       # tested on their own below

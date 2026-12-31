@@ -51,7 +51,7 @@ from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaRespon
                                  AppConfirmRequest, BytesReply, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
                                  MeUser, Model, OidcBeginRequest, OidcBeginResponse, OidcInfoResponse,
-                                 OidcSettingsRequest, OidcSettingsResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
+                                 OidcSettingsRequest, OidcSettingsResponse, OidcTestRequest, OidcTestResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
                                  RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role,
                                  RotatedResponse, SetupBeginRequest, SetupBeginResponse, SetupCheckRequest,
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
@@ -957,7 +957,8 @@ async def auth_logout(call: Call) -> Reply:
 async def auth_oidc_info(call: Call) -> Reply:
     def read(conn: sqlite3.Connection) -> OidcInfoResponse:
         config = oidc_login.read_config(conn)
-        return OidcInfoResponse(enabled=config.enabled and store.has_person_owner(conn), label=config.label)
+        return OidcInfoResponse(enabled=config.enabled and store.has_person_owner(conn), label=config.label,
+                                only=actions.sso_only(conn))
     return Reply(await login._db(call.ctx.db_path, read))
 
 
@@ -971,17 +972,20 @@ async def auth_oidc_begin(call: Call) -> Reply:
 
 
 async def auth_oidc_settings(call: Call) -> Reply:
-    public = call.ctx.public
-    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
+    session, uid = _signed_in(call)
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, call.ctx.public, uid, session.id_sha256))
+
+
+async def auth_oidc_test(call: Call) -> Reply:
+    return Reply(await oidc_login.test_provider(call.ctx.oidc, call.json_body(OidcTestRequest).issuer))
 
 
 async def auth_oidc_settings_save(call: Call) -> Reply:
     body = call.json_body(OidcSettingsRequest)
-    _session, uid = _signed_in(call)
+    session, uid = _signed_in(call)
     changes = body.model_dump(include=body.model_fields_set)
-    await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, changes)
-    public = call.ctx.public
-    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
+    await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, session.id_sha256, changes)
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, call.ctx.public, uid, session.id_sha256))
 
 
 def _signed_in(call: Call) -> tuple[Session, int]:
@@ -1109,6 +1113,9 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any "
              "more), 422 a value or the provider refused.",
              step_up=True),
+    Endpoint("auth_oidc_test", "POST", "/api/v1/auth/oidc/test", "session", OidcTestRequest, OidcTestResponse,
+             auth_oidc_test, "Whether the provider at an address answers as one: stores nothing, sends no secret. 403 "
+             "step_up_required.", step_up=True),
     Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
              "Whether the first owner is still to be set up."),
     Endpoint("setup_check", "POST", "/api/v1/setup/check", "public", SetupCheckRequest, SetupCheckResponse,

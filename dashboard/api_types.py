@@ -65,8 +65,9 @@ class ErrorResponse(Model):
 
 # `error.details.reason` of the 403s a sign-in or setup screen has to tell apart. `no_session`: the cookie's
 # session is missing or expired (call `me` for a new one); `csrf_token`: the token isn't this session's (call
-# `me`); `no_second_factor`: the account can't sign in until its sign-in is reset on the server.
-ForbiddenReason = Literal["no_session", "csrf_token", "no_second_factor"]
+# `me`); `no_second_factor`: the account can't sign in until its sign-in is reset on the server; `sso_only`: only
+# the sign-in provider signs in here.
+ForbiddenReason = Literal["no_session", "csrf_token", "no_second_factor", "sso_only"]
 
 
 class ForbiddenDetails(Model):
@@ -151,6 +152,7 @@ class OidcInfoResponse(Model):
     """GET /api/v1/auth/oidc: what the sign-in page needs to offer the provider."""
     enabled: bool
     label: str
+    only: bool              # auth_sign_in_ways "sso": the provider is the only way in
 
 
 class OidcBeginRequest(Model):
@@ -162,7 +164,8 @@ class OidcBeginResponse(Model):
 
 
 class OidcGroupEntry(Model):
-    """A group of the provider and what its members get: "owner" or "project:<name>:<manager|editor|viewer>"."""
+    """A group of the provider and what its members get: "owner", "all:<level>" (every project) or
+    "project:<name>:<manager|editor|viewer>"."""
     group: str
     grant: str
 
@@ -179,6 +182,9 @@ class OidcSettingsResponse(Model):
     group_map: list[OidcGroupEntry]
     backchannel_logout: bool
     backchannel_logout_supported: bool | None   # the provider's discovery says so; None: not known right now
+    sign_in_ways: Literal["all", "sso"]
+    sso_only_blocked: str | None    # why this session can't switch "sso" on; None: it can
+    accounts_without_sso: int       # accounts that sign in now and would have no way in with "sso"
     redirect_uri: str       # to register at the provider
     backchannel_logout_uri: str     # likewise
     docs: dict[str, str]    # field -> what the setting does
@@ -195,6 +201,18 @@ class OidcSettingsRequest(Model):
     groups_claim: str | None = None
     group_map: list[OidcGroupEntry] | None = None
     backchannel_logout: bool | None = None
+    sign_in_ways: Literal["all", "sso"] | None = None
+
+
+class OidcTestRequest(Model):
+    """The provider's address as typed on the page; nothing is stored."""
+    issuer: str
+
+
+class OidcTestResponse(Model):
+    """Whether AFClaude can use this provider. It can't show that the client secret is right: a sign-in does."""
+    ok: bool
+    problem: str | None
 
 
 class AccountSession(Model):

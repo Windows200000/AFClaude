@@ -803,6 +803,7 @@ MATRIX: dict[str, Perm] = {
     "auth.forget_devices": Perm(kinds=("user",), kinds_if="self_user", note="an owner, or one's own"),
     # phase 6b P5: the sign-in provider (narrowed in actions.py by OIDC_CONFIG_HUMAN_ONLY) and its sign-in's steps
     "auth.oidc_configure": OWNER,
+    "auth.sso_only_off": Perm(human=None, note="admin sso-only off, on the host"),
     "auth.oidc_begin": Perm(human=None, kinds=("login",)),
     "auth.oidc_claim_flow": Perm(human=None, kinds=("login",)),
     "auth.oidc_identity": Perm(human=None, kinds=("login",)),

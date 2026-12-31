@@ -449,6 +449,7 @@ def _refuse() -> NoReturn:
 
 
 async def login_begin(pk: Passkeys, db_path: str | None, request: Request, session_id: str) -> RequestOptions:
+    await login.require_way(db_path, "passkey")
     await limit_begin(pk, db_path, request)
     challenge = await login._db(db_path, lambda conn: passkey_store.begin_challenge(
         conn, session_id=session_id, purpose="login", uv="required"))
@@ -472,6 +473,7 @@ async def login_finish(pk: Passkeys, sessions: SessionBackend, guard: login.Logi
                        device: str | None) -> tuple[login.SignIn, str | None]:
     """The passkey as the first step: a hardware one signs in alone, a synced one (or a hardware one while the
     FIDO list is too old) needs a remembered device or a code."""
+    await login.require_way(db_path, "passkey")
     credential_id, response = _assertion(sent)
 
     def look(conn: sqlite3.Connection) -> _Looked:
@@ -614,6 +616,7 @@ def _write_setup(conn: sqlite3.Connection, pending: SetupPending, verified: _Ver
         link = setup.find_link(conn, pending.code_hash)
         if link.state != "open" or (link.kind, link.user_id) != (pending.link.kind, pending.link.user_id):
             raise ApiError(404, "not_found", "this link isn't valid any more: make a new one")
+        login.check_way(conn, "first_owner_link" if link.kind == "first_owner" else "reset_link")
 
         def act(name: str, **params: object) -> dict[str, Any]:
             result: dict[str, Any] = actions.perform(conn, name, params, actor="setup", via="dashboard")
