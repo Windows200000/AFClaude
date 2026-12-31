@@ -1,6 +1,6 @@
 # Memory protection across AFClaude (plan, D-659)
 
-Status: stages 1, 2 and 4 are built; stage 4 waits for the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
+Status: stages 1 to 4 are built; stages 3 and 4 wait for the deploy and the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
 D-482, D-656, D-659.
 
 ## The goal, and the test for it (D-667)
@@ -198,7 +198,7 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 | --- | --- | --- | --- | --- | --- |
 | 1 | Container limits, `oom_score_adj` for runner job children, build pre-check | `docker/compose*.yml`, `runner.py`, `runner_jobs.py`, `tools/deploy.py`, `testenv.py`, README | compose values parsed; adj of a spawned child; deploy refuses when low | Sonnet | runner: yes |
 | 2 | Memory guard, reusing memcap's process code | `memory_guard.py`, `tools/memcap.py`, `mypy.ini` | fake `/proc`, signal helper patched; victim choice; never outside the marker; one 300 MB real run in a private PID namespace | Opus | no (nothing starts it yet) |
-| 3 | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
+| 3 (built, below) | Heartbeat check, alert and pause, owner notice, settings | `runner.py`, `actions.py`, `store.py` (additive), `status_snapshot.py`, `hostcheck.py` | stale heartbeat pauses; events become one notice each | Opus | yes |
 | 4 (built, parts a and b below) | Session side: env file, PostToolUse line, guard start | `claude_home/settings.json`, `claudehome.py`, a small hook script | settings merge; hook output; a throwaway session shows adj 900 and `ulimit` | Sonnet | affects every new session |
 | 5 | The six cases measured against stages 1 to 4; only for a gap that matters: the cgroup through the host kit's install | `ka_resume.sh`, `docker/host-kit/host_exec.py`, `host.py`, `setup_steps.py` | generated unit and run script; verification above on the host after the owner step | Opus | yes (launch) |
 
@@ -242,7 +242,7 @@ row ends the keeper until the next launch (ten minutes of running start the coun
 it at once. "Already running" ends it too; that other guard counts if it watches the same folders. Its own log and the
 guard's output: `<share>/afclaude/memory_guard.log`, 256 KB and the same in `.1`.
 
-**No guard.** No session is started: exit 1, the reason first on stderr, which the runner treats like every failed launch today
+**No guard.** No session is started (the phone message is the exception, stage 3): exit 1, the reason first on stderr, which the runner treats like every failed launch today
 (`launcher-failed`: alert and pause for a keep-alive start; an alert for a dispatcher continue; the inbox message is marked failed). A
 message into a session that already runs still goes out, with the reason on stderr (and so in the runner's log): held back, a save or
 stop message would leave the session as unprotected and unsupervised as well. The same check brings the guard to sessions that
@@ -290,9 +290,39 @@ the session and its tmux server.
    also when the launching ssh session has ended.
 5. After a reboot, the first launch starts it again.
 
-**For stage 3**: the heartbeat is stale after 60 s when the keeper has given up or was killed; until then nobody notices between two
-launches. The runner has to read it in host.json's first data folder. A phone message is a session too: without a guard
-it can't go out, so the alert about a missing guard reaches only the dashboard.
+## Stage 3 (built, not deployed): the runner's look at the guard
+
+`memory_watch.py`, the runner's `memory_watch` job, every minute, also while paused. It only acts with kit 16 or newer: with an older
+kit nothing pauses, and the host check says "the memory protection waits for the kit install".
+
+| What it finds | What follows |
+| --- | --- |
+| Heartbeat older than 60 s, none, `stopped` or a dry run, while a session with AFClaude's own Claude folder runs | the kit gets one try to bring the guard back (`guard-ensure`: a new bridge command without arguments, `guard_start.py ensure` for all folders of host.json). It works: a line in the job's log. It does not: alert and pause. While paused it tries again every 10 minutes, after the pause is lifted at once |
+| Brought back twice within an hour | alert and pause |
+| Events `not_ended`, `error`; `limits_error` in the heartbeat; an event line or a file that can't be read; a saved limit that does not fit this host | alert and pause |
+| A bridge that does not answer when the guard has to be brought back | alert and pause, if the last host check saw kit 16; else a line in the log |
+| `ended` | one notice for the owner, no pause. The same program in the same project: one in 24 hours, the next one says how often it happened meanwhile; more than 5 different ones in 24 hours: one last notice that says so |
+| The same session at a limit 3 times within an hour; `no_victim` | alert, no pause; the same one again after 6 hours |
+| `outside` (a command in a tmux server of its own above the session cap) | nothing yet: stage 5 |
+
+**Notice.** "AFClaude ended a command that used too much memory": 'AFClaude ended the program "python3" in the project X: it had grown to
+6.2 GB. The commands of one Claude session may use 6 GB together, so that the server keeps answering. The work goes on.' Never the
+command line: the guard no longer writes it into its event file either.
+
+**Settings** (registry, section host; "auto" is the formula above; the job writes what is set into `memory_guard_limits.json`, whole or
+not at all, so a file written by hand is replaced within a minute): `memory_session_mb` 1024 to all of the host's memory,
+`memory_total_mb` the same, `memory_floor_mb` 256 to a quarter of it, `memory_procs` 100 to 10000. Anything else is refused when it is set.
+The guard takes a change over at once, the limit of one command holds for sessions that start afterwards.
+
+**Kills in containers.** The runner reads its own container's `oom_kill` count (cgroup v1 and v2): one notice in 24 hours. It can't see the
+mcp, web and quickview containers or a session's own containers (`docker inspect` needs the docker socket, which AFClaude's containers
+don't get), nor its own death (the next start reports the unclean exit, D-257). With another install's data folder first in host.json it
+sees neither events nor heartbeat, only whether the guard runs.
+
+**The phone message** starts with `--push-only` from kit 16 on: the push tool and nothing else, no MCP server; a hook of `ka_resume.sh` does the
+waiting that a Bash `sleep` did. So it can start no process, and goes out without a guard as well, with the reason on stderr. Tried
+with Claude Code 2.1.358 and a scripted local API, headless: only the push tool is offered, the hook holds the call back. Not tried: a real
+phone. **To look at after the install:** the first phone message arrives.
 
 ## Open questions for the owner
 

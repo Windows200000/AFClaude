@@ -1460,7 +1460,7 @@ LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
 # change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
 LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
-KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
+KIT_ONLY = [["kit-version"], ["guard-ensure"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
 
@@ -1492,7 +1492,7 @@ class LegacyBridge(unittest.TestCase):
     def test_a_new_kit_command_is_known_to_the_legacy_list(self):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
-                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
+                         {"kit-version", "guard-ensure", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
                           "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):

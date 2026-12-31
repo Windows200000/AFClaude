@@ -280,7 +280,7 @@ class Refused(Kit):
         self.assertEqual(self.ours("memory_guard.py"), [])
 
     def test_wrong_arguments(self) -> None:
-        for args in ((), ("ensure",), ("ensure", "--data", "/x"), ("keep",), ("stop", "x")):
+        for args in ((), ("ensure", "--data", "/x"), ("ensure", "--config-dir"), ("keep",), ("stop", "x")):
             self.assertEqual(self.gs(*args).returncode, 2, args)
 
     def test_a_guard_that_keeps_failing_is_given_up(self) -> None:

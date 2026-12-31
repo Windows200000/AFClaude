@@ -24,6 +24,7 @@ import owner_text  # noqa: E402
 import runner_jobs  # noqa: E402
 import runner_state  # noqa: E402
 import store  # noqa: E402
+import test_memory_guard as guard_tests  # noqa: E402
 
 sys.path.insert(0, os.path.join(HERE, "docker", "host-kit"))
 import afclaude_host  # noqa: E402
@@ -476,6 +477,19 @@ class Container(Watch):
     def test_a_kernel_that_does_not_count_is_said(self) -> None:
         self.counts(None)
         self.assertIn("container kills not visible", self.look()[0])
+
+
+class WhatTheGuardWrites(guard_tests.Host):
+    def test_its_events_make_the_notices(self) -> None:
+        """The guard's own lines, not copies of them: one for a cap, one for the number of processes."""
+        self.tool(2000, mb=6 * guard_tests.GB + 1, args=("python3", "--password=hunter2"))
+        (event,) = self.tick()
+        self.assertIn('ended the program "python3" in one of its Claude sessions: it had grown to 6 GB.', mw.notice_for(event, None, 0)[1])
+        self.assertNotIn("hunter2", json.dumps(event))
+        for n in range(501):
+            self.tool(3000 + n, 3000 if n else guard_tests.SESSION, comm="bomb")
+        (event,) = self.tick()
+        self.assertIn("501 processes were running in its session. One session may run 500", mw.notice_for(event, None, 0)[1])
 
 
 class HasGuardKit(unittest.TestCase):

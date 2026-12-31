@@ -159,7 +159,6 @@ class Choice(Host):
                           "session_cwd": "/srv/afc/project", "processes": 3, "pid": 2002})
         self.assertNotIn("hunter2", json.dumps(events))                               # the program's name only, never its command line
         self.assertNotIn("hog.py", json.dumps(events))
-        self.assertIn('ended the program "python3"', memory_watch.notice_for(events[0], None, 0)[1])      # what the owner reads of it
         self.assertEqual(self.tick(), [])
 
     def test_all_sessions_together(self) -> None:
