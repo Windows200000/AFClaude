@@ -24,7 +24,9 @@ Two hooks are answered here on the host, without the container (the memory prote
 a session AFClaude started):
 
     afclaude hook session-limit    SessionStart: the session's CLAUDE_ENV_FILE sources session_limit.sh (beside this
-                                   file) before every Bash command; without that file variable the owner is told (exit 2)
+                                   file) before every Bash command, with the limit: 3/4 of the guard's cap of one session
+                                   (memory_guard_limits.json in host.json's data folder, else its formula). A failure
+                                   reaches the owner (exit 2), and with a limits file that can't be used no command runs
     afclaude hook memory-report    PostToolUse(Failure): one line about what the memory guard ended in this session
                                    since the last call of this agent (memory_guard_events.jsonl in host.json's data)
 
@@ -61,6 +63,9 @@ SEEN_DIR = "memory-seen"                              # in the session's config 
 REPORT_AGE = 3600                                     # an older event is nobody's news
 SEEN_AGE = 2 * 86400
 NAMED = 3                                             # events named in the line, the rest counted
+LIMITS_FILE = "memory_guard_limits.json"              # memory_guard.py's settings, in the data folder
+LEAST = {"session_mb": 64, "total_mb": 64, "floor_mb": 64, "procs": 20}     # memory_guard.py: read_limits
+LINE_START = "_AFCLAUDE_LIMIT_KB="                    # how our line of CLAUDE_ENV_FILE begins
 
 
 class Refused(Exception):
@@ -138,37 +143,95 @@ def limited_session(env: Mapping[str, str]) -> bool:
     return env.get("CLAUDE_GUARD_DISABLE") == "1" and bool(env.get("CLAUDE_CONFIG_DIR"))
 
 
-def env_line(script: str) -> str:
-    """The line of CLAUDE_ENV_FILE: source the limit script, and without it run nothing (D-235)."""
+def data_folder(kit_dir: str) -> str:
+    """host.json's data folder; host.json is two folders above the kit's version folder."""
+    with open(os.path.join(os.path.dirname(os.path.dirname(kit_dir)), "host.json"), encoding="utf-8") as fh:
+        data = json.load(fh)["data"]
+    if not isinstance(data, str):
+        raise ValueError("host.json names no data folder")
+    return data
+
+
+def limit_kb(path: str, ram_kb: int) -> int:
+    """The limit of one process of a tool command: 3/4 of the guard's cap of one session. The file is read and checked
+    as memory_guard.read_limits does (test_session_limit compares them); no file or no session_mb: the guard's formula."""
+    session = max(ram_kb // 4, 2048 * 1024)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return session * 3 // 4
+    except ValueError as e:
+        raise ValueError("%s: %s" % (path, e))
+    if not isinstance(data, dict):
+        raise ValueError("%s: not an object" % path)
+    for name, value in data.items():
+        if name not in LEAST:
+            raise ValueError("%s: unknown limit %r" % (path, name))
+        if type(value) is not int or value < LEAST[name]:
+            raise ValueError("%s: %s must be a whole number of at least %d, not %r" % (path, name, LEAST[name], value))
+    if data.get("floor_mb", 0) * 1024 > ram_kb // 2:
+        raise ValueError("%s: floor_mb is more than half of the memory" % path)
+    if "session_mb" in data:
+        session = data["session_mb"] * 1024
+    return session * 3 // 4
+
+
+def memory_kb(path: str = "/proc/meminfo") -> int:
+    with open(path, encoding="ascii") as fh:
+        for line in fh:
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1])
+    raise ValueError("%s has no MemTotal" % path)
+
+
+def env_line(script: str, kb: int) -> str:
+    """The line of CLAUDE_ENV_FILE: source the limit script with the limit, and without it run nothing (D-235). No
+    comment in it: Claude Code may put the command on the same line."""
     q = shlex.quote(script)
-    return ("if [ -r %s ]; then . %s; else echo 'AFClaude: command not run: its memory limit script is missing "
-            "(D-235); run the host kit install again' >&2; exit 1; fi" % (q, q))
+    return ("%s%d; if [ -r %s ]; then . %s; else echo 'AFClaude: command not run: its memory limit script is missing "
+            "(D-235); run the host kit install again' >&2; exit 1; fi" % (LINE_START, kb, q, q))
+
+
+def refusing_line(why: str) -> str:
+    """Instead of it when there is no limit to hand over: every command says why and does not run."""
+    text = " ".join(("AFClaude: command not run: no memory limit (D-235): %s" % why).split())
+    return "%s; echo %s >&2; exit 1" % (LINE_START, shlex.quote(text))
+
+
+def write_env(target: str, line: str) -> None:
+    """Our one line, the newest, after whatever else the file holds."""
+    try:
+        with open(target, encoding="utf-8") as fh:
+            have = fh.read().splitlines()
+    except FileNotFoundError:
+        have = []
+    keep = [x for x in have if not x.startswith(LINE_START)]
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write("".join(x + "\n" for x in keep + [line]))
 
 
 def session_limit(env: Mapping[str, str], kit_dir: str) -> int:
-    """SessionStart: put the line into CLAUDE_ENV_FILE (once). A failure reaches the owner (exit 2 of a SessionStart
-    hook shows stderr)."""
+    """SessionStart: put the line into CLAUDE_ENV_FILE. A failure reaches the owner (exit 2 of a SessionStart hook
+    shows stderr)."""
     if not limited_session(env):
         return 0
     prune_seen(env)
     target = env.get("CLAUDE_ENV_FILE")
     script = os.path.join(kit_dir, LIMIT_SCRIPT)
-    line = env_line(script)
     try:
         if not target:
             raise OSError("CLAUDE_ENV_FILE is not set")
-        if not os.path.isfile(script):
-            raise OSError("%s is missing" % script)
         try:
-            with open(target, encoding="utf-8") as fh:
-                have = fh.read()
-        except FileNotFoundError:
-            have = ""
-        if line not in have.splitlines():
-            with open(target, "a", encoding="utf-8") as fh:
-                fh.write(("\n" if have and not have.endswith("\n") else "") + line + "\n")
-    except OSError as e:
-        print("AFClaude: no memory limit on this session's commands: %s" % e, file=sys.stderr)
+            if not os.path.isfile(script):
+                raise OSError("%s is missing" % script)
+            kb = limit_kb(os.path.join(data_folder(kit_dir), LIMITS_FILE), memory_kb())
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            write_env(target, refusing_line(str(e)))
+            raise
+        write_env(target, env_line(script, kb))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print("AFClaude: no memory limit for this session's commands: %s" % e, file=sys.stderr)
         return EXIT_REFUSED
     return 0
 
@@ -233,8 +296,10 @@ def describe(event: Mapping[str, Any]) -> str:
                                      words[limit] % allowed if limit in words else "a limit")
 
 
-def ended_here(lines: List[str], mine: Set[int], now: float) -> List[str]:
+def ended_here(lines: List[str], mine: Set[int], now: float) -> Tuple[List[str], str]:
+    """-> (what was ended in this session, what is wrong with the lines that could not be read)."""
     found: List[str] = []
+    broken: List[str] = []
     for line in lines:
         try:
             event = json.loads(line)
@@ -244,19 +309,21 @@ def ended_here(lines: List[str], mine: Set[int], now: float) -> List[str]:
                 continue
             found.append(describe(event))
         except (ValueError, KeyError, TypeError, AttributeError) as e:
-            raise Refused("afclaude: a line of the memory guard's events is not readable: %r" % e)
-    return found
+            broken.append(repr(e))
+    if not broken:
+        return found, ""
+    return found, "afclaude: %d line(s) of the memory guard's events are not readable: %s" % (len(broken), broken[0])
 
 
-def memory_report(env: Mapping[str, str], kit_dir: str, payload: str, mine: Set[int]) -> str:
-    """-> the hook's answer: "" with nothing to tell. Raises Refused. No host.json or no events file yet: nothing."""
+def memory_report(env: Mapping[str, str], kit_dir: str, payload: str, mine: Set[int]) -> Tuple[str, str]:
+    """-> (the hook's answer, "" with nothing to tell; what could not be read, "" if all could). The reading position is
+    saved first, so a broken line is told once and hides nothing after it. Raises Refused. No host.json or no events
+    file yet: nothing."""
     if not limited_session(env):
-        return ""
+        return "", ""
     try:
         hook = json.loads(payload)
-        host_json = os.path.join(os.path.dirname(os.path.dirname(kit_dir)), "host.json")
-        with open(host_json, encoding="utf-8") as fh:
-            data = json.load(fh)["data"]
+        data = data_folder(kit_dir)
         key = "-".join(re.sub(r"[^A-Za-z0-9_-]", "", str(hook.get(n) or "main"))[:64] for n in ("session_id", "agent_id"))
         folder = os.path.join(env["CLAUDE_CONFIG_DIR"], SEEN_DIR)
         state = os.path.join(folder, key)
@@ -267,25 +334,28 @@ def memory_report(env: Mapping[str, str], kit_dir: str, payload: str, mine: Set[
         except FileNotFoundError:
             seen = (0, 0)
         lines, new = new_lines(os.path.join(data, EVENTS_FILE), seen)
-        found = ended_here(lines, mine, time.time())
         if new != seen:
             os.makedirs(folder, mode=0o700, exist_ok=True)
             with open(state + ".new", "w", encoding="ascii") as fh:
                 fh.write("%d %d" % new)
             os.replace(state + ".new", state)
+        found, broken = ended_here(lines, mine, time.time())
     except FileNotFoundError as e:
         if e.filename and os.path.basename(e.filename) == "host.json":
-            return ""
+            return "", ""
         raise Refused("afclaude: the memory report failed: %s" % e)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise Refused("afclaude: the memory report failed: %r" % e)
     if not found:
-        return ""
+        return "", broken
     more = " (and %d more)" % (len(found) - NAMED) if len(found) > NAMED else ""
     text = ("AFClaude's memory guard ended a command of this session: %s%s. Don't just run it again; find the growth."
             % ("; ".join(found[:NAMED]), more))
-    return json.dumps({"hookSpecificOutput": {"hookEventName": hook.get("hook_event_name", "PostToolUse"),
-                                              "additionalContext": text}})
+    answer: Dict[str, Any] = {"hookSpecificOutput": {"hookEventName": hook.get("hook_event_name", "PostToolUse"),
+                                                     "additionalContext": text}}
+    if broken:
+        answer["systemMessage"] = broken        # an answer is only read with exit 0: the owner sees it this way
+    return json.dumps(answer), broken
 
 
 def local_hook(name: str) -> int:
@@ -293,12 +363,15 @@ def local_hook(name: str) -> int:
     if name == "session-limit":
         return session_limit(os.environ, kit_dir)
     try:
-        answer = memory_report(os.environ, kit_dir, sys.stdin.read(), ancestors(os.getpid()))
+        answer, broken = memory_report(os.environ, kit_dir, sys.stdin.read(), ancestors(os.getpid()))
     except Refused as e:
         print(e, file=sys.stderr)
         return 1                                             # shown to the owner, the tool call goes on
     if answer:
         print(answer)
+    elif broken:
+        print(broken, file=sys.stderr)
+        return 1
     return 0
 
 

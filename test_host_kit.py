@@ -66,8 +66,8 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 # 16 = 15 + session_limit.sh and the two local hooks (memory protection, D-659, D-667)
                 "16": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "6820197a9abce16fe26998d08f9de0adccb357ec46cd6fb35ee4b8ba1b036fcc",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
-                       "afclaude": "fc07c64ee1e6827af430732eb27f413f61e1c82ab80376606e817601303270b2",  # public-check: allow (sha256 pin)
-                       "session_limit.sh": "41443df9fe3a950e520dbb3d2015c0793997d03020b65f8dcaa4bbdaedec7e6a"}}  # public-check: allow (sha256 pin)
+                       "afclaude": "56aaac1a00761946f0d051346b9bbf87921aa7b76b756ba9bc8e8ea3db6c939c",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "189dfccdf4b94b20622c563e9108ac3e61c0c27c246d6175601d6e085066a2cd"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
