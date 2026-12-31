@@ -8,7 +8,7 @@ import { projectVars } from "../projectColor.ts";
 import { openOut, PageHead, type LinkTo } from "./shapes.ts";
 
 /** "general" is the page shown as Config. */
-export type TileName = "window" | "colors" | "host" | "people" | "account" | "audit" | "prompts" | "general";
+export type TileName = "window" | "colors" | "host" | "people" | "account" | "signin" | "audit" | "prompts" | "general";
 
 export interface BoardData {
   /** A row per day, its session windows as shares of the row. */
@@ -22,6 +22,8 @@ export interface BoardData {
     readonly patches: readonly { readonly color: string | null; readonly looks: boolean }[] }[];
   /** A patch per protection of the sign-in, good or not. */
   readonly account?: { readonly good: readonly boolean[]; readonly state: string };
+  /** A patch per way of signing in: open or closed (D-622). */
+  readonly signin?: { readonly open: readonly boolean[]; readonly state: string };
   /** Today's changes, each in its project's colour (null = the app's). */
   readonly audit?: { readonly colors: readonly (string | null)[]; readonly state: string };
   /** A line per text, changed ones filled. */
@@ -63,6 +65,9 @@ function content(name: TileName, data: BoardData): ComponentChildren {
     case "account":
       return data.account === undefined ? null : h("span", { className: "door-keys" },
         data.account.good.map((good, at) => h("i", { key: at, className: good ? "good" : "amber" })));
+    case "signin":
+      return data.signin === undefined ? null : h("span", { className: "door-keys" },
+        data.signin.open.map((open, at) => h("i", { key: at, className: open ? "good" : "closed" })));
     case "audit":
       return data.audit === undefined ? null : h("span", { className: "door-log" },
         data.audit.colors.slice(0, 14).map((color, at) => h("span", { key: at }, painted(color, "patch"))));

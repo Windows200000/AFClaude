@@ -77,11 +77,12 @@ async def rotate(sessions: SessionBackend, apps: account.Pending[account.Pending
                  codes: account.Pending[account.PendingCodes], session: Session,
                  done: tuple[factors.Factor, ...] | None = None,
                  change: Callable[[sqlite3.Connection], None] | None = None,
-                 oidc_sid: str | None = None) -> tuple[Session, str]:
+                 oidc_sid: str | None = None, fresh: bool = True) -> tuple[Session, str]:
     """A passed step-up: a new session id with a fresh window, taking its open account changes along. `done`: the
     factors just shown, None to keep the session's (the provider's way, whose checks `change` makes in the
-    rotation's transaction; `oidc_sid`: the provider session it ended up in)."""
-    new, cookie = await account._rotate(sessions, session, done, step_up=True, change=change, oidc_sid=oidc_sid)
+    rotation's transaction; `oidc_sid`: the provider session it ended up in). fresh False: a new id that keeps the
+    window as it is (linking the account to the provider)."""
+    new, cookie = await account._rotate(sessions, session, done, step_up=fresh, change=change, oidc_sid=oidc_sid)
     apps.move(session.id_sha256, new.id_sha256)
     codes.move(session.id_sha256, new.id_sha256)
     return new, cookie

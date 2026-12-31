@@ -62,6 +62,7 @@ export const VIEW_LABELS: Readonly<Record<KnownView, string>> = {
   window: "Hours",
   colors: "Personalisation",
   people: "People",
+  signin: "Sign-in",
   account: "Account",
   prompts: "Prompts",
   host: "Server",
@@ -81,6 +82,7 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   window: "Keeps your day yours: set the hours in which AFClaude may start work.",
   colors: "So you know things at a glance: the colour of every project and meaning, and whose eyes they are checked for.",
   people: "So the right ones get in: who may use AFClaude, and what each may do.",
+  signin: "So only the right ones sign in: which ways are open, your provider, and what its groups get.",
   account: say`Keeps your sign-in safe: password, ${kw("passkey", "passkeys")}, second sign-in step and signed-in devices.`,
   prompts: "Lets you shape how Claude works: the texts AFClaude sends when it starts, which you can change.",
   host: "So your work survives: whether AFClaude is all right, its safety copies, and moving to another server.",
@@ -94,11 +96,11 @@ const MAIN_PAGES = ["inbox", "queue", "priority", "chats", "decisions", "setting
 
 /** The pages behind the Settings board, in the order of their line on a wide screen. */
 export const SETTINGS_PAGES: readonly KnownView[] = [
-  "general", "window", "colors", "people", "account", "prompts", "host", "audit",
+  "general", "window", "colors", "people", "account", "signin", "prompts", "host", "audit",
 ];
 
 /** The board's tiles: what one looks at most first (D-075). */
-const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "audit", "prompts", "general"];
+const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "signin", "audit", "prompts", "general"];
 
 /** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
  * A manager also needs Config, to let people into a project (D-192). The other pages show each reader their
@@ -110,6 +112,7 @@ const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
   host: ["owner"],
   general: ["owner", "manager"],
   people: ["owner", "manager"],
+  signin: ["owner"],
 };
 
 /** Shown without the app's frame, so no menu leads to them. */
@@ -287,6 +290,7 @@ function pageOf(view: ViewName, role: Role | null, views: Views): ComponentChild
     case "window": return views.hours;
     case "colors": return views.colors;
     case "people": return views.people;
+    case "signin": return views.signin;
     case "account": return views.account;
     case "prompts": return views.prompts;
     case "audit": return views.audit;
@@ -373,6 +377,7 @@ export interface ShellProps {
   readonly audit?: ComponentChildren;
   /** Settings, People. */
   readonly people?: ComponentChildren;
+  readonly signin?: ComponentChildren;
   /** Settings, Server. */
   readonly server?: ComponentChildren;
   /** The pages shown without the app's frame: nobody is signed in on them. */

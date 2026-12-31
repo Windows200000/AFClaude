@@ -51,7 +51,7 @@ from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaRespon
                                  AppConfirmRequest, BytesReply, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
                                  MeUser, Model, OidcBeginRequest, OidcBeginResponse, OidcInfoResponse,
-                                 OidcSettingsRequest, OidcSettingsResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
+                                 OidcSettingsRequest, OidcSettingsResponse, OidcTestRequest, OidcTestResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
                                  RecoveryCodesConfirmRequest, RemovedResponse, RemoveRequest, Role,
                                  RotatedResponse, SetupBeginRequest, SetupBeginResponse, SetupCheckRequest,
                                  SetupCheckResponse, SetupConfirmRequest, SetupConfirmResponse,
@@ -625,8 +625,8 @@ def browser_endpoint(route: BrowserRoute, ctx: AppContext) -> Callable[[Request]
 async def _oidc_callback(request: Request, ctx: AppContext) -> Response:
     return await oidc_login.callback(
         ctx.oidc, ctx.db_path, ctx.public, ctx.sessions, ctx.logins, request,
-        lambda session, change, sid: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change,
-                                                   oidc_sid=sid))
+        lambda session, change, sid, fresh: stepup.rotate(ctx.sessions, ctx.apps, ctx.codes, session, change=change,
+                                                          oidc_sid=sid, fresh=fresh))
 
 
 async def _oidc_logout(request: Request, ctx: AppContext) -> Response:
@@ -957,7 +957,8 @@ async def auth_logout(call: Call) -> Reply:
 async def auth_oidc_info(call: Call) -> Reply:
     def read(conn: sqlite3.Connection) -> OidcInfoResponse:
         config = oidc_login.read_config(conn)
-        return OidcInfoResponse(enabled=config.enabled and store.has_person_owner(conn), label=config.label)
+        return OidcInfoResponse(enabled=config.enabled and store.has_person_owner(conn), label=config.label,
+                                only=actions.sso_only(conn))
     return Reply(await login._db(call.ctx.db_path, read))
 
 
@@ -971,17 +972,20 @@ async def auth_oidc_begin(call: Call) -> Reply:
 
 
 async def auth_oidc_settings(call: Call) -> Reply:
-    public = call.ctx.public
-    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
+    session, uid = _signed_in(call)
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, call.ctx.public, uid, session.id_sha256))
+
+
+async def auth_oidc_test(call: Call) -> Reply:
+    return Reply(await oidc_login.test_provider(call.ctx.oidc, call.json_body(OidcTestRequest).issuer))
 
 
 async def auth_oidc_settings_save(call: Call) -> Reply:
     body = call.json_body(OidcSettingsRequest)
-    _session, uid = _signed_in(call)
+    session, uid = _signed_in(call)
     changes = body.model_dump(include=body.model_fields_set)
-    await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, changes)
-    public = call.ctx.public
-    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, public))
+    await oidc_login.save(call.ctx.oidc, call.ctx.db_path, uid, session.id_sha256, changes)
+    return Reply(await oidc_login.settings(call.ctx.oidc, call.ctx.db_path, call.ctx.public, uid, session.id_sha256))
 
 
 def _signed_in(call: Call) -> tuple[Session, int]:
@@ -998,6 +1002,21 @@ def _rotated(rotated: tuple[Session, str]) -> Reply:
 async def account_overview(call: Call) -> Reply:
     session, uid = _signed_in(call)
     return Reply(await login._db(call.ctx.db_path, lambda conn: account.overview(conn, uid, session.id_sha256)))
+
+
+async def account_provider_link(call: Call) -> Reply:
+    session, _ = _signed_in(call)
+    url = await oidc_login.begin_link(call.ctx.oidc, call.ctx.db_path, call.ctx.public, call.request, session)
+    return Reply(OidcBeginResponse(url=url))
+
+
+async def account_provider_unlink(call: Call) -> Reply:
+    session, uid = _signed_in(call)
+    alerts = await login._db(call.ctx.db_path,
+                             lambda conn: account.unlink_provider(conn, uid, session.id_sha256))
+    for alert in alerts:
+        login.send_alert(alert["subject"], alert["body"])
+    return await account_overview(call)
 
 
 async def auth_stepup_factor(call: Call) -> Reply:
@@ -1109,6 +1128,9 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "enabled provider is checked first. 403 step_up_required, 409 last_way_in (no owner could sign in any "
              "more), 422 a value or the provider refused.",
              step_up=True),
+    Endpoint("auth_oidc_test", "POST", "/api/v1/auth/oidc/test", "session", OidcTestRequest, OidcTestResponse,
+             auth_oidc_test, "Whether the provider at an address answers as one: stores nothing, sends no secret. 403 "
+             "step_up_required.", step_up=True),
     Endpoint("setup_status", "GET", "/api/v1/setup/status", "public", None, SetupStatusResponse, setup_status,
              "Whether the first owner is still to be set up."),
     Endpoint("setup_check", "POST", "/api/v1/setup/check", "public", SetupCheckRequest, SetupCheckResponse,
@@ -1183,6 +1205,13 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("account_overview", "GET", "/api/v1/account", "session", None, AccountResponse, account_overview,
              "Your own sign-in: name, authenticator, recovery codes left, sessions, remembered devices.",
              role="signed_in"),
+    Endpoint("account_provider_link", "POST", "/api/v1/account/provider/link", "session", None, OidcBeginResponse,
+             account_provider_link, "Link your account to your sign-in at the provider: open the returned URL, the "
+             "answer returns to /account (?error= when refused). 403 step_up_required, 409 off, linked already or "
+             "only single sign-on, 429, 503.", role="signed_in", step_up=True),
+    Endpoint("account_provider_unlink", "POST", "/api/v1/account/provider/unlink", "session", None, AccountResponse,
+             account_provider_unlink, "Remove the provider from your account. 403 step_up_required, 404 not linked, "
+             "409 last_way_in.", role="signed_in", step_up=True),
     Endpoint("auth_stepup_factor", "POST", "/api/v1/auth/stepup/factor", "session", StepUpRequest,
              RotatedResponse, auth_stepup_factor, "Two factors again (of password, code, passkey), for the changes "
              "that answer step_up_required. 409 the passkey challenge is gone, 422 wrong or not two, 429 too many "

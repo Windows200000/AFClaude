@@ -215,7 +215,7 @@ test("account: while busy no button acts", async () => {
     confirmApp: note("confirm"), cancelApp: note("cancel"), newCodes: note("codes"), codesSaved: note("saved"),
     cancelCodes: note("keep"), signOut: note("out"),
     endSession: note("session"), endOtherSessions: note("sessions"), forgetDevice: note("forget"),
-    forgetAllDevices: note("devices"), addPasskey: note("add"), reviewPasskey: note("review"),
+    forgetAllDevices: note("devices"), linkProvider: note("link"), unlinkProvider: note("unlink"), addPasskey: note("add"), reviewPasskey: note("review"),
     keepPasskey: note("keep-passkey"), dropPasskey: note("drop-passkey"), renamePasskey: note("rename"),
     removePasskey: note("remove-passkey"), timeZone: note("zone") };
   const page = mount(h(Account, { data: { ...sampleAccount("owner", NOW, "Europe/Berlin"), busy: true }, actions }));

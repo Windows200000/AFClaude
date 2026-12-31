@@ -47,7 +47,7 @@ export const ELSEWHERE: Readonly<Record<string, "hours" | "pause">> = {
 };
 
 /** Not in the dashboard at all (D-541): the server may still send them. */
-export const GONE: ReadonlySet<string> = new Set(["pacing_min_gap"]);
+export const GONE: ReadonlySet<string> = new Set(["pacing_min_gap", "auth_sign_in_ways"]);   // the Sign-in page has it
 
 export const valuesOf = (settings: readonly Setting[]): Readonly<Record<string, Value>> =>
   Object.fromEntries(settings.map((setting) => [setting.key, setting.value]));

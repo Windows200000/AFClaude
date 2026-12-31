@@ -32,7 +32,7 @@ import actions
 import masterkey
 import store
 from dashboard import credentials, login
-from dashboard.api_types import OidcGroupEntry, OidcSettingsResponse
+from dashboard.api_types import OidcGroupEntry, OidcSettingsResponse, OidcTestResponse
 from dashboard.auth import oidc, oidc_groups, ratelimit
 from dashboard.errors import ApiError
 from dashboard.security import PublicUrl, read_body
@@ -41,7 +41,9 @@ if TYPE_CHECKING:
     from dashboard.routes import Session, SessionBackend
     # a step-up's rotation (stepup.rotate, bound by the route): -> (the new session, its Set-Cookie value)
     # `sid`: the provider's session id of the ID token
-    Rotate = Callable[[Session, Callable[[sqlite3.Connection], None], str | None], Awaitable[tuple[Session, str]]]
+    # the last: whether this was a full authentication (restarts the re-auth window)
+    Rotate = Callable[[Session, Callable[[sqlite3.Connection], None], str | None, bool],
+                      Awaitable[tuple[Session, str]]]
 
 log = logging.getLogger("dashboard")
 
@@ -56,7 +58,9 @@ LOGOUT_PAUSE_S = 10.0               # after the provider failed, this long no to
 _TOKEN_CODES = frozenset({"logout_malformed", "logout_foreign", "logout_claims", "alg_not_allowed", "bad_signature",
                           "unknown_kid"})
 PROVIDER_SLOTS = 4
+TEST_SLOTS = 2                      # its own: a test of an address that hangs can't take the sign-ins' slots
 SLOT_WAIT_S = 5.0
+REQUESTS_PER_CALL = 4               # discovery, token, keys, userinfo: what one call waits for at most
 PROVIDER_CACHE_S = 3600.0
 SETTINGS_WAIT_S = 2.0               # the settings page waits this long for the provider, then says "not known"
 SETTINGS_PAUSE_S = 60.0             # and doesn't ask it again for this long after it failed
@@ -68,14 +72,21 @@ CLAIM_MAX = 200
 FIELDS = {"enabled": "auth_oidc_enabled", "issuer": "auth_oidc_issuer", "client_id": "auth_oidc_client_id",
           "label": "auth_oidc_label", "scopes": "auth_oidc_scopes", "groups_claim": "auth_oidc_groups_claim",
           "group_map": "auth_oidc_group_map", "backchannel_logout": "auth_oidc_backchannel_logout"}
-# what /login?error= and /auth/done?error= may say; the last two only a step-up
+WAYS_FIELD = "sign_in_ways"         # -> auth_sign_in_ways, saved along with the provider's (not a provider setting)
+# what /login?error=, /auth/done?error= and /account?error= may say; oidc_other_account only a step-up, the last two
+# only linking an account (a step-up and a link say oidc_not_fresh too)
 ERROR_CODES = ("oidc_expired", "oidc_provider", "oidc_rejected", "oidc_groups", "oidc_revoked", "oidc_setup",
-               "oidc_disabled", "oidc_rate_limited", "oidc_failed", "oidc_not_fresh", "oidc_other_account")
+               "oidc_disabled", "oidc_rate_limited", "oidc_failed", "oidc_not_fresh", "oidc_other_account",
+               "oidc_in_use", "oidc_linked")
 _PROVIDER_FAILURES = frozenset({"timeout", "http", "http_status", "too_large", "not_json"})
 _STALE = frozenset({"auth_time_missing", "auth_time_too_old"})
+_TEST_PROBLEMS = {"timeout": "it did not answer in time", "http": "it can't be reached",
+                  "http_status": "it answered with an error", "too_large": "its answer is too large",
+                  "not_json": "its answer is not a provider's document"}
 # refusals nobody at the browser caused: audited, but not counted against the address (a provider that is down, or
 # never asks again for a step-up, must not lock the password sign-in too)
-_UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled", "oidc_not_fresh"})
+_UNCOUNTED = frozenset({"oidc_provider", "oidc_expired", "oidc_disabled", "oidc_not_fresh", "oidc_in_use",
+                        "oidc_linked"})
 T = TypeVar("T")
 
 
@@ -134,16 +145,21 @@ class OidcService:
         self.transport, self.timeout = transport, timeout
         self.slots = threading.BoundedSemaphore(PROVIDER_SLOTS)
         self.logout_slots = threading.BoundedSemaphore(LOGOUT_SLOTS)
+        self.test_slots = threading.BoundedSemaphore(TEST_SLOTS)
         self.logout_paused_until = 0.0
         self.settings_paused_until = 0.0                # time.monotonic()
         self._lock = threading.Lock()
         self._providers: dict[str, tuple[float, oidc.ProviderMetadata, oidc.JwksCache]] = {}
         self._asking: set[asyncio.Task[bool | None]] = set()
+        self._working: set[asyncio.Future[Any]] = set()
         self._begins: dict[str, list[float]] = {}
         self._logouts: dict[str, list[float]] = {}
 
-    async def call(self, work: Callable[[], T], slots: threading.BoundedSemaphore | None = None) -> T:
-        """`work` (which talks to the provider) in a worker thread, once one of the slots is free."""
+    async def call(self, work: Callable[[], T], slots: threading.BoundedSemaphore | None = None,
+                   requests: int = REQUESTS_PER_CALL) -> T:
+        """`work` (which talks to the provider) in a worker thread, once one of the slots is free. It is waited for
+        as long as `requests` calls may take, headers included (oidc's own deadline starts only at the body); the
+        thread keeps its slot until it ends, so there are never more of them than slots."""
         slots = slots or self.slots
         deadline = time.monotonic() + SLOT_WAIT_S
         while not slots.acquire(blocking=False):       # polled: no thread is held while waiting
@@ -156,7 +172,19 @@ class OidcService:
                 return work()
             finally:
                 slots.release()
-        return await run_in_threadpool(run)
+        running = asyncio.ensure_future(run_in_threadpool(run))
+        self._working.add(running)
+        running.add_done_callback(self._ended)
+        limit = requests * self.timeout
+        done, _ = await asyncio.wait({running}, timeout=limit)
+        if not done:
+            raise oidc.OidcError("timeout", f"the provider's answers took more than {limit:g} s")
+        return running.result()
+
+    def _ended(self, running: asyncio.Future[Any]) -> None:
+        self._working.discard(running)
+        if not running.cancelled() and running.exception() is not None:    # read, also when nobody waited any more
+            log.debug("a call to the provider failed: %s", running.exception())
 
     def discover(self, issuer: str) -> oidc.ProviderMetadata:
         return oidc.discover(issuer, transport=self.transport, timeout=self.timeout)
@@ -222,17 +250,20 @@ class OidcService:
 
 # ---- the settings -----------------------------------------------------------------------------
 
-async def settings(service: OidcService, db_path: str | None, public: PublicUrl) -> OidcSettingsResponse:
+async def settings(service: OidcService, db_path: str | None, public: PublicUrl, user_id: int,
+                   session_sha256: str) -> OidcSettingsResponse:
     """The settings page's answer, with what the saved provider says about back-channel logout (§3.7)."""
     issuer = (await login._db(db_path, read_config)).issuer
     supported = await service.offers_logout(issuer) if issuer else None
-    return await login._db(db_path, lambda conn: settings_view(conn, public, supported))
+    return await login._db(db_path, lambda conn: settings_view(conn, public, supported, user_id, session_sha256))
 
 
-def settings_view(conn: sqlite3.Connection, public: PublicUrl,
-                  logout_supported: bool | None) -> OidcSettingsResponse:
+def settings_view(conn: sqlite3.Connection, public: PublicUrl, logout_supported: bool | None, user_id: int,
+                  session_sha256: str) -> OidcSettingsResponse:
     c = read_config(conn)
+    blocked, lost = actions.sso_only_status(conn, user_id, session_sha256)
     return OidcSettingsResponse(
+        sign_in_ways="sso" if actions.sso_only(conn) else "all", sso_only_blocked=blocked, accounts_without_sso=lost,
         enabled=c.enabled, issuer=c.issuer, client_id=c.client_id,
         client_secret_set=store.get_oidc_client_secret(conn) is not None, label=c.label, scopes=" ".join(c.scopes),
         groups_claim=c.groups_claim, group_map=[OidcGroupEntry(**e) for e in c.group_map],
@@ -242,13 +273,39 @@ def settings_view(conn: sqlite3.Connection, public: PublicUrl,
         | {"client_secret": actions.SETTINGS[actions.OIDC_SECRET_KEY].doc})
 
 
-async def save(service: OidcService, db_path: str | None, user_id: int, changes: dict[str, Any]) -> None:
+async def test_provider(service: OidcService, issuer: str) -> OidcTestResponse:
+    """Discovery and the signing keys of the provider at `issuer`, as a save and a sign-in would read them, with the
+    same rules for addresses, time and size. Stores nothing and sends no secret."""
+    try:
+        issuer = str(actions.SETTINGS["auth_oidc_issuer"].check(issuer, None))
+    except ValueError as e:
+        return OidcTestResponse(ok=False, problem=f"the address {e}")
+    if not issuer:
+        return OidcTestResponse(ok=False, problem="enter the provider's address first")
+
+    def ask() -> None:
+        meta = service.discover(issuer)
+        oidc.JwksCache(meta.jwks_uri, transport=service.transport, timeout=service.timeout).check()
+    try:
+        await service.call(ask, service.test_slots, requests=2)
+    except SlotsBusy:
+        return OidcTestResponse(ok=False, problem="busy: try again in a moment")
+    except oidc.OidcError as e:
+        log.warning("sign-in settings: the test of a provider failed: %s", e)
+        reason = _TEST_PROBLEMS.get(e.code, "its discovery document or keys are not usable")
+        return OidcTestResponse(ok=False, problem=f"{reason} ({e.code})")
+    return OidcTestResponse(ok=True, problem=None)
+
+
+async def save(service: OidcService, db_path: str | None, user_id: int, session_sha256: str,
+               changes: dict[str, Any]) -> None:
     """Save the settings the owner changed (request field -> value, None = the default; client_secret: None = remove
     it). With an issuer set, turning the sign-in on or changing the issuer first runs discovery against it: an
     unreachable or unusable provider is refused and nothing is saved. Any other change (above all taking a group's
     role away) works while the provider is down."""
     secret = changes.get("client_secret")
-    values = {FIELDS[f]: v for f, v in changes.items() if f != "client_secret"}
+    values = {actions.SIGN_IN_WAYS_KEY if f == WAYS_FIELD else FIELDS[f]: v
+              for f, v in changes.items() if f != "client_secret"}
     now = await login._db(db_path, read_config)
     issuer = values.get("auth_oidc_issuer", now.issuer) or ""
     if issuer and (values.get("auth_oidc_enabled") or issuer != now.issuer):
@@ -264,7 +321,8 @@ async def save(service: OidcService, db_path: str | None, user_id: int, changes:
 
     def write(conn: sqlite3.Connection) -> None:
         try:
-            done = actions.perform(conn, "auth.oidc_configure", {"values": values, "client_secret": sealed},
+            done = actions.perform(conn, "auth.oidc_configure",
+                                   {"values": values, "client_secret": sealed, "session_sha256": session_sha256},
                                    actor=f"user:{user_id}", via="dashboard")
         except actions.Forbidden:
             raise
@@ -301,16 +359,31 @@ async def begin_step_up(service: OidcService, db_path: str | None, public: Publi
                         session.principal.user_id)
 
 
+async def begin_link(service: OidcService, db_path: str | None, public: PublicUrl, request: Request,
+                     session: Session) -> str:
+    """Link this signed-in person's account to their own sign-in at the provider (the route asked for a fresh
+    confirmation by the account's own password or passkey). -> the provider's authorization URL."""
+    if session.principal is None:
+        raise ValueError("a pre-session has no account to link")
+    return await _begin(service, db_path, public, request, session, actions.OIDC_LINK_RETURN,
+                        session.principal.user_id, "link")
+
+
 async def _begin(service: OidcService, db_path: str | None, public: PublicUrl, request: Request, session: Session,
-                 return_to: str, user_id: int | None) -> str:
-    """`user_id`: whose step-up it is; None for a sign-in."""
+                 return_to: str, user_id: int | None, purpose: str = "stepup") -> str:
+    """`user_id`: whose step-up or link it is (`purpose`); None for a sign-in."""
     def read(conn: sqlite3.Connection) -> tuple[Config, bool, str]:
         config = read_config(conn)
-        usable = (store.has_person_owner(conn) if user_id is None
-                  else store.has_identity(conn, user_id, config.issuer))
+        if user_id is None:
+            usable = store.has_person_owner(conn)
+        elif purpose == "link":     # never a way around "single sign-on only": who isn't linked then stays so
+            usable = not actions.sso_only(conn) and not store.has_identity(conn, user_id, config.issuer)
+        else:
+            usable = store.has_identity(conn, user_id, config.issuer)
         return config, usable, login.client_key(conn, request)
     config, usable, address = await login._db(db_path, read)
     unavailable = ApiError(409, "conflict", "sign-in through a provider is not available" if user_id is None
+                           else "your account can't be linked to the provider now" if purpose == "link"
                            else "you can't confirm through a provider")
     if not config.enabled or not usable:
         raise unavailable
@@ -332,7 +405,7 @@ async def _begin(service: OidcService, db_path: str | None, public: PublicUrl, r
             actions.perform(conn, "auth.oidc_begin",
                             {"state_sha256": oidc.state_digest(auth.state), "session_sha256": session.id_sha256,
                              "issuer": config.issuer, "nonce": auth.nonce, "code_verifier": auth.code_verifier,
-                             "purpose": "login" if user_id is None else "stepup", "return_to": return_to,
+                             "purpose": "login" if user_id is None else purpose, "return_to": return_to,
                              "user_id": user_id}, actor="login", via="dashboard")
         except store.InvalidTransition:             # switched off meanwhile
             raise unavailable from None
@@ -354,8 +427,8 @@ def failed(code: str, page: str = "/login") -> Response:
 
 
 def failure_page(request: Request) -> str:
-    """Where this callback's unexpected failure sends the browser: a step-up's own page once `callback` knows it is
-    one (its dialog waits for that page's word), else /login."""
+    """Where this callback's unexpected failure sends the browser: a step-up's or a link's own page once `callback`
+    knows it is one (the dialog or the account page waits for that page's word), else /login."""
     page: str = getattr(request.state, "oidc_page", "/login")
     return page
 
@@ -383,7 +456,8 @@ async def callback(service: OidcService, db_path: str | None, public: PublicUrl,
         is_open = store.oidc_flow_open(conn, state, session.id_sha256, purpose)
         return purpose, "" if is_open else "oidc_expired"
     purpose, nothing = await login._db(db_path, look)
-    page = request.state.oidc_page = actions.OIDC_STEPUP_RETURN if purpose == "stepup" else "/login"
+    page = request.state.oidc_page = {"stepup": actions.OIDC_STEPUP_RETURN,
+                                      "link": actions.OIDC_LINK_RETURN}.get(purpose, "/login")
     if nothing:
         return failed(nothing, page)
     limits = await login.address_limits(db_path, request)
@@ -410,9 +484,12 @@ def _record(conn: sqlite3.Connection, guard: login.LoginGuard, limits: login.Lim
     now = login._now()
     if r.code in _UNCOUNTED:
         if r.code == "oidc_provider" and guard.alert_due("oidc provider", now):
+            back = ("Only single sign-on signs in here, so until it works again nobody new gets in; on the server, "
+                    "`afclaude admin sso-only off` allows passwords and passkeys again." if actions.sso_only(conn)
+                    else "Until it works again, only a password or passkey sign-in gets in.")
             login.send_alert("The dashboard's sign-in provider doesn't answer",
                              "A sign-in through your sign-in provider failed because the provider didn't answer or "
-                             "answered with an error. Until it works again, only a password sign-in gets in.")
+                             f"answered with an error. {back}")
         return
     address, rule = limits[0]
     keys = [address]
@@ -487,7 +564,7 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
                                     transport=service.transport, timeout=service.timeout)
         token = oidc.validate_id_token(tokens.id_token, keys=keys, meta=meta, client_id=config.client_id,
                                        nonce=flow["nonce"], access_token=tokens.access_token, now=now,
-                                       auth_time_after=_began(flow) if purpose == "stepup" else None)
+                                       auth_time_after=None if purpose == "login" else _began(flow))
         groups = oidc.groups_claim(token.claims, config.groups_claim)
         claims, info_groups = dict(token.claims), None
         if (config.group_map and groups is None) or "preferred_username" not in claims:
@@ -534,8 +611,40 @@ async def _complete(service: OidcService, db_path: str | None, public: PublicUrl
         alerts.extend(synced.get("alerts") or [])
         return uid, token.sid, _fresh(token, flow)
 
+    def link(conn: sqlite3.Connection) -> None:
+        """In the rotation's transaction: the identity is added to the signed-in account and its roles are read."""
+        alerts.clear()
+        if read_config(conn) != config:
+            raise Refusal("oidc_expired", "settings_changed", uid)
+        try:
+            done = actions.perform(conn, "auth.oidc_link",
+                                   {"user_id": uid, "issuer": token.issuer, "subject": token.sub,
+                                    "display_name": _claim(claims, "name"), "email": _claim(claims, "email"),
+                                    "sid": token.sid, "issued_at": token.iat,
+                                    "session_sha256": session.id_sha256}, actor=f"user:{uid}", via="dashboard")
+        except actions.IdentityTaken:
+            raise Refusal("oidc_in_use", "identity_has_an_account", uid) from None
+        except actions.AlreadyLinked:
+            raise Refusal("oidc_linked", "already_linked", uid) from None
+        except (actions.OidcSignedOut, actions.SsoOnly):
+            raise Refusal("oidc_expired", "signed_out_meanwhile", uid) from None
+        synced = actions.perform(conn, "grant.sync_groups",
+                                 {"user_id": uid, "groups": sorted(groups), "provider": config.label,
+                                  "group_map": config.group_map}, actor=f"user:{uid}", via="dashboard")
+        alerts.extend((done.get("alerts") or []) + (synced.get("alerts") or []))
+
     if purpose == "stepup":
         cookie = await _step_up(rotate, session, flow["user_id"], token, who)
+    elif purpose == "link":
+        uid = int(flow["user_id"])
+        if session.principal is None or session.principal.user_id != uid:
+            raise RuntimeError("a link flow of another session")
+        try:    # the session keeps its factors and its re-auth window: linking proves nothing about either
+            _new, cookie = await rotate(session, link, None, False)
+        except ApiError as e:
+            if e.code not in ("unauthenticated", "conflict"):
+                raise
+            raise Refusal("oidc_expired", "session_changed", uid) from None
     else:
         _new, cookie = await sessions.login_with(request, ("oidc",), who)
     _send(alerts)
@@ -558,7 +667,7 @@ async def _step_up(rotate: Rotate, session: Session, uid: int, token: oidc.IdTok
         except (store.NotFound, store.InvalidTransition) as e:    # not an ended session: the rotation reads them so
             raise RuntimeError("a step-up's writes were refused") from e
     try:
-        _new, cookie = await rotate(session, change, token.sid)
+        _new, cookie = await rotate(session, change, token.sid, True)
     except ApiError as e:
         if e.code not in ("unauthenticated", "conflict"):
             raise

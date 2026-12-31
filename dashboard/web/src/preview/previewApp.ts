@@ -42,6 +42,7 @@ import { CHATS_STATES, ChatsDemo, chatsRole, type ChatsState } from "./chatsDemo
 import { PROMPT_STATES, PromptsDemo, promptProjects, promptsRole, type PromptState } from "./promptsDemo.ts";
 import { PEOPLE_STATES, PeopleDemo, peopleRole, type PeopleDemoState } from "./peopleDemo.ts";
 import { HISTORY_STATES, HistoryDemo, historyRole, type HistoryDemoState } from "./historyDemo.ts";
+import { SIGNIN_STATES, SignInSettingsDemo, type SignInDemoState } from "./signinDemo.ts";
 import { SERVER_STATES, ServerDemo, type ServerDemoState } from "./serverDemo.ts";
 import { isScenario, sample, SCENARIOS, type Scenario } from "./samples.ts";
 import type { BoardData } from "../views/settingsBoard.ts";
@@ -59,6 +60,7 @@ const SCREENS = [
   { name: "login", label: "Sign in" },
   { name: "setup", label: "Set up" },
   { name: "account", label: "Account" },
+  { name: "signin", label: "Sign-in" },
 ] as const;
 
 /** Who the Personalisation page can be shown to. */
@@ -212,6 +214,7 @@ function boardData(data: HomeData, projects: number): BoardData {
       state: "8 today" },
     prompts: { changed: [false, true, false], state: "2 changed" },
     general: { changed: [false, true, false, false, true, false, false], state: "2 changed" },
+    signin: { open: [true, true, true], state: "Every way" },
   };
 }
 
@@ -259,6 +262,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const [viewAs, setViewAs] = useState<Role>("owner");
   const [generalState, setGeneralState] = useState<GeneralState>("normal");
+  const [signInState, setSignInState] = useState<SignInDemoState>("normal");
   /** A new project whose own colour is still to be chosen. */
   const [asked, setAsked] = useState<string | null>(null);
   // the projects this reader has been asked about, or that were there before (D-557)
@@ -367,6 +371,8 @@ export function PreviewApp(props: PreviewAppProps) {
       } }
     : view === "priority" ? { value: priorityState, options: PRIORITY_STATES,
       onChange: (next) => setPriorityState(PRIORITY_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "signin" ? { value: signInState, options: SIGNIN_STATES,
+      onChange: (next) => setSignInState(SIGNIN_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "general" ? { value: generalState, options: GENERAL_STATES,
       onChange: (next) => {
         const state = GENERAL_STATES.find((item) => item.id === next)?.id ?? "normal";
@@ -423,6 +429,8 @@ export function PreviewApp(props: PreviewAppProps) {
         projects: seen.projects }),
       people: h(PeopleDemo, { key: peopleState, state: peopleState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects }),
+      signin: h(SignInSettingsDemo, { key: signInState, state: signInState,
+        projects: seen.projects.map((project) => project.name) }),
       server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {

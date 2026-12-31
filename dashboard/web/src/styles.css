@@ -9603,3 +9603,18 @@ span.pr-chip[data-marked="true"] {
 .stopped-more {
   flex-basis: 100%;
 }
+
+/* -- sign-in settings (views/signin.ts, D-622): no cards, parts set apart by space and headings -- */
+.si { display: flex; flex-direction: column; gap: 28px; max-width: var(--column); }
+.si-part { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.si-part h2 { margin: 0; font-size: 16px; }
+.si-part .entry { align-self: stretch; }
+.si-why { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.si-warn { color: var(--fg); font-weight: 650; }
+.si-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.si-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-self: stretch; align-items: end; }
+.si-group + .si-group { margin-top: 10px; }
+.door-keys i.closed { background: transparent; box-shadow: inset 0 0 0 2px var(--edge); }
+@media (min-width: 640px) {
+  .si-group { grid-template-columns: 2fr 1fr 1.5fr auto; }
+}

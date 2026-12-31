@@ -101,6 +101,26 @@ def _now() -> float:
     return store._utcnow().timestamp()
 
 
+# every way of getting in; "oidc" is the sign-in provider, "reset_link" the one the server itself makes
+Way = Literal["password", "passkey", "second_factor", "first_owner_link", "reset_link", "oidc"]
+
+
+def way_allowed(conn: sqlite3.Connection, way: Way) -> bool:
+    """Whether this way in is open (setting auth_sign_in_ways, D-622). Every way asks here; the session itself is
+    refused once more in the transaction that writes it (auth.session_login)."""
+    return way in ("oidc", "reset_link") or not actions.sso_only(conn)
+
+
+def check_way(conn: sqlite3.Connection, way: Way) -> None:
+    """403 when `way` is closed."""
+    if not way_allowed(conn, way):
+        raise ApiError(403, "forbidden", "only single sign-on signs in here", forbidden_details("sso_only"))
+
+
+async def require_way(db_path: str | None, way: Way) -> None:
+    await _db(db_path, lambda conn: check_way(conn, way))
+
+
 def send_alert(subject: str, body: str) -> None:
     """notify.notify in a thread of its own: its push runs for up to minutes, and the answer to the failed
     sign-in must not wait for it (nor tell by its delay that an alert went out)."""
@@ -250,6 +270,7 @@ def _second_factors(conn: sqlite3.Connection, user_id: int) -> tuple[CodeKind, .
 async def password_step(sessions: SessionBackend, guard: LoginGuard, db_path: str | None, request: Request,
                         username: str, password: str, device: str | None) -> SignIn:
     """`username` as typed: the one string both looked up and counted. device: the remembered-device cookie."""
+    await require_way(db_path, "password")      # before the name is looked at: the same answer for every name
     try:
         return await _password_step(sessions, guard, db_path, request, username, password, device)
     except actions.Conflict:            # the password changed, or a parallel login rehashed it, since it was checked
@@ -307,6 +328,7 @@ async def half_state(db_path: str | None, request: Request, half: HalfLogin) -> 
     uid = half.user_id
 
     def look(conn: sqlite3.Connection) -> tuple[_Config, str, str, str]:
+        check_way(conn, "second_factor")        # a second step begun before the switch ends here
         login = store.get_person_login(conn, uid)
         if login is None or credentials.find_login(conn, login["username"]) is None:
             raise _stale()

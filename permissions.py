@@ -793,6 +793,8 @@ MATRIX: dict[str, Perm] = {
     # task-managers and runners never
     "user.create_person": Perm(kinds=("setup",), kinds_if="first_owner_link"),
     "user.set_display_tz": SELF,
+    "auth.oidc_link": SELF,               # the callback of a `link` flow the person began (dashboard/oidc_login.py)
+    "auth.oidc_unlink": SELF,
     "auth.set_password": LINK_FACTOR,
     "auth.rehash_password": SELF,
     "auth.set_totp": LINK_FACTOR,
@@ -803,6 +805,7 @@ MATRIX: dict[str, Perm] = {
     "auth.forget_devices": Perm(kinds=("user",), kinds_if="self_user", note="an owner, or one's own"),
     # phase 6b P5: the sign-in provider (narrowed in actions.py by OIDC_CONFIG_HUMAN_ONLY) and its sign-in's steps
     "auth.oidc_configure": OWNER,
+    "auth.sso_only_off": Perm(human=None, note="admin sso-only off, on the host"),
     "auth.oidc_begin": Perm(human=None, kinds=("login",)),
     "auth.oidc_claim_flow": Perm(human=None, kinds=("login",)),
     "auth.oidc_identity": Perm(human=None, kinds=("login",)),

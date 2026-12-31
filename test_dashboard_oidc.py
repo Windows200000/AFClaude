@@ -198,7 +198,9 @@ class SignIn(Base):
         editor = ("project", self.project, "editor", "oidc:team-x")
         for change, left in (({"group_map": [team]}, [editor]),
                              ({"group_map": [admins, team | {"grant": "project:demo:viewer"}]},
-                              [("owner", None, None, "oidc:afclaude-admins")]),
+                              # a lower level takes effect in the same row
+                              [("owner", None, None, "oidc:afclaude-admins"),
+                               ("project", self.project, "viewer", "oidc:team-x")]),
                              ({"group_map": [admins, team], "issuer": "https://other.example.test"}, []),
                              ({"group_map": [admins, team], "enabled": False}, [])):
             with self.subTest(change=change):
@@ -208,7 +210,9 @@ class SignIn(Base):
                 self.assertEqual(len(self.grants("alice")), 2)
                 self.configure(**change)
                 self.assertEqual(self.grants("alice"), left)
-                self.assertEqual(len(self.audit("auth.oidc_configure")[-1]["grants_removed"]), 2 - len(left))
+                last = self.audit("auth.oidc_configure")[-1]
+                self.assertEqual(len(last.get("grants_removed", [])), 2 - len(left))
+                self.assertEqual(len(last.get("grants_lowered", [])), int("viewer" in str(left)))
         self.assertEqual(self.grants("ann"), [("owner", None, None, "manual")])
 
 

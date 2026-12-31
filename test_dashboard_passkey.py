@@ -373,6 +373,22 @@ class SignIn(Case):
         r = self.finish(c, auth.get(options, PUBLIC), "factor", token)
         self.assertTrue(r.json()["signed_in"], r.text)
 
+    def test_a_challenge_begun_before_single_sign_on_only_is_refused_after(self):
+        auth = self.added()
+        c = self.browser()
+        options = self.begin(c)
+        half = self.browser()
+        token = self.sign_in(half).json()["csrf_token"]
+        second = self.begin(half, "factor", token)
+        sessions = self.conn.execute("SELECT COUNT(*) FROM auth_sessions WHERE kind='full'").fetchone()[0]
+        store.put_setting(self.conn, "auth_sign_in_ways", "sso", "cli")
+        self.conn.commit()
+        for r in (self.finish(c, auth.get(options, PUBLIC, counter=1)),
+                  self.finish(half, auth.get(second, PUBLIC, counter=2), "factor", token)):
+            self.assertEqual((r.status_code, r.json()["error"]["details"]), (403, {"reason": "sso_only"}), r.text)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM auth_sessions WHERE kind='full'").fetchone()[0],
+                         sessions)
+
     def test_the_second_step_refuses_another_users_passkey(self):
         mine = self.added()
         bob = self.person("bob")

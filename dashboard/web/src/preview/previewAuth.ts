@@ -238,6 +238,7 @@ export function sampleAccount(role: Role, now: string, timeZone: string): Accoun
       { id: 2, label: "Safari on iPhone", lastSeen: ago(3), current: false },
     ],
     devices: [{ id: 3, label: "Chrome on Windows", added: ago(50) }],
+    provider: { label: "Authelia", linked: false, only: false },
     passkeys: [
       { ...FIXTURES.auth_passkey_register_finish.passkey, id: 4, label: "Security key", kind: "hardware",
         message: "A security key: it signs you in by itself.", created_at: ago(24 * 20), last_used_at: ago(30),
@@ -384,6 +385,8 @@ export function AccountDemo(props: { readonly answer: Answer; readonly role: Rol
     endOtherSessions: () => press(() => change({ sessions: data.sessions.filter((item) => item.current) })),
     forgetDevice: (id) => press(() => change({ devices: data.devices.filter((item) => item.id !== id) })),
     forgetAllDevices: () => press(() => change({ devices: [] })),
+    linkProvider: () => guarded(() => change({ provider: { label: "Authelia", linked: true, only: false } })),
+    unlinkProvider: () => guarded(() => change({ provider: { label: "Authelia", linked: false, only: false } })),
     timeZone: (zone) => press(() => {
       change({ timeZone: zone });
       props.onTimeZone(zone);

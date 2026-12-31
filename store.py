@@ -4237,9 +4237,16 @@ def touch_identity(conn: sqlite3.Connection, identity_id: int, email: str | None
                  (email, name, now_iso(), identity_id))
 
 
-def delete_identities(conn: sqlite3.Connection, user_id: int) -> int:
+def delete_identities(conn: sqlite3.Connection, user_id: int, keep_issuer: str | None = None) -> int:
+    """`keep_issuer`: the link to this provider stays."""
     conn.execute("DELETE FROM oidc_flows WHERE user_id=?", (user_id,))
-    return conn.execute("DELETE FROM identities WHERE user_id=?", (user_id,)).rowcount
+    return conn.execute("DELETE FROM identities WHERE user_id=? AND issuer IS NOT ?", (user_id, keep_issuer)).rowcount
+
+
+def delete_identity(conn: sqlite3.Connection, user_id: int, issuer: str) -> None:
+    """The person's link to one provider (and their open flows, which may name it)."""
+    conn.execute("DELETE FROM oidc_flows WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM identities WHERE user_id=? AND issuer=?", (user_id, issuer))
 
 
 def add_oidc_flow(conn: sqlite3.Connection, *, state_sha256: str, session_sha256: str, issuer: str, nonce: str,
@@ -4328,6 +4335,11 @@ def put_oidc_client_secret(conn: sqlite3.Connection, sealed: str | None, actor: 
         return
     conn.execute("INSERT OR REPLACE INTO oidc_client_secret(id, secret, updated_at, updated_by) VALUES (1, ?, ?, ?)",
                  (sealed, now_iso(), actor))
+
+
+def oidc_client_secret_saved_at(conn: sqlite3.Connection) -> str | None:
+    r = conn.execute("SELECT updated_at FROM oidc_client_secret WHERE id=1").fetchone()
+    return None if r is None else str(r[0])
 
 
 def reseal_oidc_client_secret(conn: sqlite3.Connection, old: str, new: str) -> bool:
@@ -4822,6 +4834,11 @@ def get_grant(conn: sqlite3.Connection, user_id: int, scope: str, project_id: in
 def set_grant_level(conn: sqlite3.Connection, grant_id: int, level: str) -> Row:
     conn.execute("UPDATE grants SET level=? WHERE id=?", (level, grant_id))
     return dict(conn.execute("SELECT * FROM grants WHERE id=?", (grant_id,)).fetchone())
+
+
+def move_group_grant(conn: sqlite3.Connection, grant_id: int, level: str | None, source: str) -> None:
+    """A role from a provider group, now at another level or from another group: the same row, the same date."""
+    conn.execute("UPDATE grants SET level=?, source=? WHERE id=?", (level, source, grant_id))
 
 
 def delete_grant(conn: sqlite3.Connection, grant_id: int) -> None:

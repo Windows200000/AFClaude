@@ -5,7 +5,8 @@
 import type { ApiResult, Client } from "./api/client.ts";
 import type { AccountResponse, PasskeyView } from "./api/types.gen.ts";
 import { createPasskey, type CredentialSource } from "./auth/webauthn.ts";
-import { failureOf, forbiddenReason, passkeyRefusal, serverRefusal, staleSession } from "./session.ts";
+import { failureOf, forbiddenReason, passkeyRefusal, providerRefusal, serverRefusal,
+  staleSession } from "./session.ts";
 import type { AppSecret } from "./views/auth.ts";
 import type { Failure, Refused, Reply } from "./views/forms.ts";
 
@@ -59,6 +60,14 @@ function explained(error: Refusal): Failure | Refused {
   return SAID.includes(error.code) ? { kind: "refused", message: error.message } : failureOf(error);
 }
 
+/** What linking the sign-in provider needs of the browser. */
+export interface ProviderLink {
+  /** Leaves the page for the provider's. */
+  readonly go: (url: string) => void;
+  /** Why the provider sent the browser back to `/account?error=`, once; "" for none. */
+  readonly refusal: () => string;
+}
+
 /** One account page. Each change does nothing while another is under way. */
 export class AccountPage {
   private current: AccountState = EMPTY;
@@ -67,6 +76,7 @@ export class AccountPage {
   private readonly onLeave: (changeUnanswered: boolean) => void;
   private readonly confirm: ConfirmStepUp;
   private readonly credentials: CredentialSource | null;
+  private readonly link: ProviderLink | null;
   private readonly listeners = new Set<(state: AccountState) => void>();
   /** Aborted when the screen closes: a step-up it waits for ends with it. */
   private readonly gone = new AbortController();
@@ -79,12 +89,13 @@ export class AccountPage {
   /** `onLeave`: this person isn't signed in here any more; true: a change may have been saved all the same. */
   constructor(client: Client, user: { readonly id: number; readonly name: string },
               onLeave: (changeUnanswered: boolean) => void, confirm: ConfirmStepUp,
-              credentials: CredentialSource | null = null) {
+              credentials: CredentialSource | null = null, link: ProviderLink | null = null) {
     this.client = client;
     this.user = user;
     this.onLeave = onLeave;
     this.confirm = confirm;
     this.credentials = credentials;
+    this.link = link;
   }
 
   get canPasskey(): boolean {
@@ -116,6 +127,9 @@ export class AccountPage {
     if (this.current.busy) return;
     this.set({ busy: true, problem: null });
     await this.reload();
+    const code = this.link?.refusal() ?? "";
+    // never over the loading's own failure
+    if (code !== "" && this.current.problem === null) this.set({ problem: providerRefusal(code) });
     this.set({ busy: false });
   }
 
@@ -247,6 +261,16 @@ export class AccountPage {
 
   async forgetAllDevices(): Promise<void> {
     await this.remove(() => this.client.api.account_devices_forget_all(null));
+  }
+
+  /** Asks for the sign-in at the provider and leaves for it; the answer comes back to this page. */
+  async linkProvider(): Promise<void> {
+    await this.change(() => this.client.api.account_provider_link(null), (value) => this.link?.go(value.url),
+      (error) => this.set({ problem: serverRefusal(error) }));
+  }
+
+  async unlinkProvider(): Promise<void> {
+    await this.remove(() => this.client.api.account_provider_unlink(null));
   }
 
   /** `replaces`: the change gives the person a new session. */

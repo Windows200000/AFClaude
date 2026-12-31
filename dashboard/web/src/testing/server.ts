@@ -154,6 +154,9 @@ export class FakeServer {
       second_factor_passkey: this.otherPasskey, remember_days: this.remember_days });
   }
 
+  /** The account signs in through the provider (when there is one). */
+  linked = false;
+
   /** The account page's changes (dashboard/account.py). */
   private account(path: string, sent: Record<string, unknown>): Response {
     if (path === "/api/v1/auth/stepup/factor") {
@@ -181,9 +184,15 @@ export class FakeServer {
       return answer(200, { url: "https://provider.example/authorize?state=step-up" });
     }
     const name = path.slice("/api/v1/account/".length);
-    const guarded = ["password", "app/begin", "app/confirm", "recovery-codes/begin", "recovery-codes/confirm"];
+    const guarded = ["provider/link", "provider/unlink", "password", "app/begin", "app/confirm", "recovery-codes/begin", "recovery-codes/confirm"];
     if (guarded.includes(name) && !this.fresh) return this.stale();
     switch (name) {
+      case "provider/link":
+        if (this.linked) return refused(409, "conflict", "your account can't be linked to the provider now");
+        return answer(200, { url: "https://provider.example/authorize?state=link" });
+      case "provider/unlink":
+        this.linked = false;
+        return answer(200, this.overview());
       case "password": {
         if (sent["current_password"] !== PASSWORD) {
           return refused(422, "validation", "the password is wrong", { field: "current_password" });
@@ -249,6 +258,12 @@ export class FakeServer {
     }
   }
 
+  private overview(): Record<string, unknown> {
+    return { name: this.user.name, has_password: this.hasPassword, app_added_at: this.app_added_at,
+      codes_left: this.codesLeft, sessions: this.sessions, devices: this.devices,
+      provider: this.provider === null ? null : { label: "Authelia", linked: this.linked, only: false } };
+  }
+
   private forbidden(reason: string): Response {
     return refused(403, "forbidden", "reload the page", this.reasons ? { reason } : null);
   }
@@ -261,8 +276,7 @@ export class FakeServer {
     }
     if (path === "/api/v1/account" && method === "GET") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
-      return answer(200, { name: this.user.name, has_password: this.hasPassword,
-        app_added_at: this.app_added_at, codes_left: this.codesLeft, sessions: this.sessions, devices: this.devices });
+      return answer(200, this.overview());
     }
     if (path === "/api/v1/account/passkeys" && method === "GET") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");

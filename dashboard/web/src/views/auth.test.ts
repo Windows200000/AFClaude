@@ -35,6 +35,7 @@ const SETUP_STATES: readonly SetupState[] = [{ step: "checking" }, { step: "dead
 const ACTIONS: AccountActions = { changePassword: nothing, replaceApp: nothing, confirmApp: nothing, cancelApp: nothing,
   newCodes: nothing, codesSaved: nothing, cancelCodes: nothing,
   signOut: nothing, endSession: nothing, endOtherSessions: nothing, forgetDevice: nothing, forgetAllDevices: nothing,
+  linkProvider: nothing, unlinkProvider: nothing,
   addPasskey: nothing, reviewPasskey: nothing, keepPasskey: nothing, dropPasskey: nothing, renamePasskey: nothing,
   removePasskey: nothing, timeZone: nothing };
 /** The page with each of its tiles open in turn, joined. */
@@ -218,4 +219,12 @@ test("nothing typed or handed out is kept: no web storage, cookie, log or addres
     const source = readFileSync(join(root, name), "utf8");
     assert.ok(!/\b(localStorage|sessionStorage|indexedDB|document\.cookie|console\.)/.test(source), name);
   }
+});
+
+test("single sign-on only offers the provider's button alone (D-622)", () => {
+  const html = render(h(SignIn, { onSignIn: () => {}, onPasskey: () => {}, providerOnly: true,
+    provider: { label: "Acme", onClick: () => {} } }));
+  assert.ok(html.includes("Sign in with Acme"));
+  assert.ok(!html.includes("Password"));
+  assert.ok(!html.includes("with a passkey"));
 });
