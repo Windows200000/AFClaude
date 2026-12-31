@@ -1040,6 +1040,12 @@ class Monthly(Base):
         self.assertNotIn("{since}", brief)
         self.assertEqual(self.fires, [])
 
+    def test_the_review_brief_says_it_never_implements_architectural_changes(self):
+        p = ur.mark_due(ur.load(), self.t0)                    # RF-029 (D-139)
+        usage = nightly_tasks.brief(p["task"]).split("[AFClaude stage-ETA review")[0]
+        self.assertIn("You may SUGGEST architectural changes", usage)
+        self.assertIn("but you never implement them", usage)
+
     def test_done_once_the_report_exists(self):
         p = ur.mark_due(ur.load(), self.t0)
         self.carried(p, self.t0 + timedelta(hours=11))

@@ -264,7 +264,12 @@ protects = "The token folder is only tightened when it is a plain folder of the 
 places = [
   {file = "tasks.py", symbol = "secure_token_dir"},
 ]
-tests = []
+tests = [
+  "test_tasks.py::TokenDir.test_the_current_folder_is_not_changed",
+  "test_tasks.py::TokenDir.test_the_home_folder_is_not_changed",
+  "test_tasks.py::TokenDir.test_a_link_is_not_followed",
+  "test_tasks.py::TokenDir.test_a_plain_folder_loses_group_write",
+]
 commit = "3fcdd87"
 decisions = []
 
@@ -421,7 +426,9 @@ protects = "Every restored archive directory is private at every level."
 places = [
   {file = "backup.py", symbol = "_read"},
 ]
-tests = []
+tests = [
+  "test_backup.py::RestoredDirs.test_every_level_of_a_restored_archive_is_private",
+]
 commit = "1850d88"
 decisions = []
 
@@ -481,7 +488,9 @@ protects = "The review only suggests architectural changes and never implements 
 places = [
   {file = "prompts/usage_review.md", line = "but you never implement them"},
 ]
-tests = []
+tests = [
+  "test_usage_review.py::Monthly.test_the_review_brief_says_it_never_implements_architectural_changes",
+]
 commit = "818e1d3"
 decisions = ["D-139"]
 

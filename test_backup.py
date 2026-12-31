@@ -1217,6 +1217,26 @@ def row_counts_equal(a, b):
     return backup.row_counts(a) == backup.row_counts(b)
 
 
+class RestoredDirs(Base):
+    """A review fix (RF-025): the directories a restore makes for the archives are private at every level."""
+    def test_every_level_of_a_restored_archive_is_private(self):
+        bundle = backup.create(self.out, self.src)["path"]
+        name, data = "wal-archive/ltx/0/1.ltx", b"abc"
+
+        def add(m):
+            m["files"][name] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "mtime": 1}
+            m["wal_archive"] = {"files": 1, "bytes": len(data), "oldest_restorable": "a", "newest": "b", "kept": []}
+
+        forged = self.rebuild(bundle, mutate_manifest=add, extra=[(name, data)])
+        into, arch = os.path.join(self.tmp, "work"), os.path.join(self.tmp, "arch")
+        os.makedirs(into)
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        backup._read(forged, into, archives_into=arch)
+        for d in ("wal-archive", "wal-archive/ltx", "wal-archive/ltx/0"):
+            self.assertEqual(os.stat(os.path.join(arch, d)).st_mode & 0o777, 0o700, d)
+
+
 class KeptLineages(Base):
     """The manifest's rules for the archives a bundle carries (no binary: forged manifests)."""
     def setUp(self):
