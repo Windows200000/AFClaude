@@ -160,6 +160,7 @@ function Stop(props: StopProps) {
       : "It hit a limit and waits for your answer.";
   return h("div", { className: "ch-stop", "data-part": "", "data-chat": chat.id, "data-status": status }, h(Block, {
     project: null,
+    bare: true,
     name: chat.title,
     tip: `${state} Press for more.`,
     onOpen: props.onToggle,
@@ -215,6 +216,7 @@ function Chat(props: { readonly session: Session; readonly open: boolean; readon
       rel: "noopener noreferrer" }, "Open in Claude ↗") });
   return h("div", { className: "ch-chat", "data-session": session.id, "data-status": session.state }, h(Block, {
     project,
+    bare: true,
     ...(project === null ? {} : { marked: project.highlighted === true }),
     name,
     tip: join([KIND_TIPS[session.kind], STATE_TIPS[session.state],

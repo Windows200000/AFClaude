@@ -344,7 +344,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     return h(Tooltip, {
       text: "An older conversation, folded to keep the page short. Nothing in it is waiting. Press to open it.",
       control: true,
-      className: "block",
+      className: "wide-wrap",
       children: h("button", { type: "button", className: "item thread thread--folded", "data-spot": thread.id, onClick: () => setOpen(true) }, [
         h("span", { className: "folded-text" }, saying(thread.messages[0])),
         h("span", { className: "folded-meta" }, last === undefined ? "" : `replied ${formatShort(last.at, clock)}`),

@@ -34,8 +34,10 @@ const clamp = (value: number, least: number, most: number): number => Math.max(l
 
 // ---- on the page -------------------------------------------------------------
 
+/** A block's cover without paint of its own (shapes.ts, D-674): the block's colour is the one that moves. */
+const COVER = ".block-link--bare";
 /** What shows its state by being filled. */
-const FILLED = ".flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button, [aria-expanded], summary";
+const FILLED = `.flow, .option, .nav-link:not(.sw), .verbose-toggle, .filetest-button, [aria-expanded]:not(${COVER}), summary`;
 const PRESSED = "button, summary, a[href], [role='button'], .flow";
 const ON = ["aria-pressed", "aria-checked", "aria-current", "data-on", "aria-expanded"];
 const UNUSABLE = ["disabled", "aria-disabled"];
@@ -538,6 +540,7 @@ function expect(ms: number): void {
 
 /** Starts what a press on `element` will most likely do, and says what to expect of it. */
 function start(element: Element): Press | null {
+  if (element.matches(COVER)) return null;
   if (element.matches(".toned")) {
     const next = element.getAttribute("data-next");
     if (next === null) return null;
