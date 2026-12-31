@@ -47,8 +47,8 @@
 
 /* light only when the reader switched (D-443): the system's setting is not asked. .turn-page is the copy of the
    page that a change of look pours in (themeTurn.ts): every light rule holds in it too */
-:root[data-theme="light"],
-.turn-page[data-theme="light"] {
+.turn-page[data-theme="light"],
+:root[data-theme="light"] {
   --on-accent: #fff;
   --edge: var(--accent);
   --app: var(--accent);
@@ -9483,7 +9483,7 @@ span.pr-chip[data-marked="true"] {
   --paint: color-mix(in srgb, var(--paint-of) 55%, #000);
 }
 
-:root[data-theme="light"] .tiles > .tile {
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile {
   --paint: color-mix(in srgb, var(--paint-of) 55%, #fff);
 }
 
@@ -9496,9 +9496,9 @@ span.pr-chip[data-marked="true"] {
 .tiles > .tile--neutral { --paint-of: var(--neutral); }
 
 .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 70%, #000); }
-:root[data-theme="light"] .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 40%, #fff); }
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile--purple { --paint: color-mix(in srgb, var(--paint-of) 40%, #fff); }
 .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 22%, var(--surface)); }
-:root[data-theme="light"] .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 30%, var(--surface)); }
+:is(:root, .turn-page)[data-theme="light"] .tiles > .tile--neutral { --paint: color-mix(in srgb, var(--paint-of) 30%, var(--surface)); }
 
 .tile-paint {
   position: absolute;

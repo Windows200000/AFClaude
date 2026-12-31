@@ -61,6 +61,8 @@ test("every button of every page keeps its spot through what its page does", asy
           && element.getAttribute("disabled") === null);
         if (next === undefined) break;
         done.add(next);
+        // light and dark is a browser's business from end to end (themeTurn.test.ts); it keeps no spot
+        if (next.getAttribute("aria-label") === "Dark mode") continue;
         try {
           next.dispatch("click");
         } catch {
