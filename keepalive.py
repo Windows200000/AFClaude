@@ -2596,7 +2596,8 @@ GOAL_PACE = " The date set for a full week ({at}) counts here, not the weekly re
 
 def last_stretch_pace_text(now, u, detail=False):
     """D-389: the last stretch's pace in one sentence (fillup.last_stretch_pace): the weekly % still
-    to fill, by when (the reset, or a week goal before it (week_aim), - fillup.PACE_AIM_BEFORE), the resulting weekly %/h and what that
+    to fill, by when (the reset, or a week goal before it (week_aim), - fillup.PACE_AIM_BEFORE), the
+    resulting weekly %/h and what that
     means for the worker load, measured against a typical past run (the median session-%/h of the
     recent runs x the session-to-week ratio; a failure to read either raises, D-235). The continue
     message of a last-stretch start carries it, --decide with detail=True (how the typical run's

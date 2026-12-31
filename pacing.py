@@ -1082,8 +1082,8 @@ def _bs(t):
 
 
 def _last_stretch_start(w, aim, now, ratio, lm_setting, fc, quota=100.0):
-    """Start of the last stretch before `aim` (the weekly reset, or a goal before it), with its length from the weekly % at its start (w + fc(now, start):
-    the user's forecast use until then, or 0 = no more usage). None = off, or the week is used up."""
+    """Start of the last stretch before `aim` (the weekly reset, or a goal before it), with its length
+    from the weekly % at its start (w + fc(now, start): the user's forecast use until then, or 0 = no more usage). None = off, or the week is used up."""
     h, seen = last_mile_hours(min(w, 100.0), ratio, lm_setting, quota), []
     while h not in seen:
         seen.append(h)
@@ -1343,7 +1343,8 @@ def record_forecast(d, resets_at, path=None):
 
 def forecast_errors(rows, fires, now, path=None, runs=None):
     """Score the logged forecasts of closed weeks against the user's real use from the logged
-    time to the reset, or to the week goal the forecast ran to (`until`, D-681) (runs: run_metrics rows for the AFClaude/user split, as the fit; default
+    time to the reset, or to the week goal the forecast ran to (`until`, D-681)
+    (runs: run_metrics rows for the AFClaude/user split, as the fit; default
     run_rows()): forecast_other vs the other use (other_intervals, D-308); an older record
     without it: forecast_user vs all use outside the runs (user_intervals).
     -> list of {at, forecast, actual, error} (error = forecast - actual)."""
