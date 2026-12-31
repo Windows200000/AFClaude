@@ -50,6 +50,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py inbox list [--all]            the owner's messages from the dashboard (D-241): open ones
                                            (--all: the recent ones), newest first
     tasks.py inbox show ID                 one message in full, with its verdict, status and answer
+    (In a question, notice or reply, a part between lines of ``` shows with a Copy button: for a command.)
     tasks.py inbox reply ID "answer" [--needs-input]   answer it (the owner reads it on the dashboard);
                                            --needs-input: the reply asks the owner something or waits for
                                            their decision (it then shows under "Needs your input")
@@ -1979,7 +1980,7 @@ def parser():
     q.add_argument("id", type=int)
     q = ibs.add_parser("reply", parents=[js], help="answer a message (shown on the dashboard)")
     q.add_argument("id", type=int)
-    q.add_argument("answer")
+    q.add_argument("answer", help="a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--needs-input", action="store_true",
                    help="the reply asks the owner something or waits for their decision: it shows under "
                         "'Needs your input' until they answer or dismiss it (D-324)")
@@ -2230,7 +2231,7 @@ def parser():
     p = sub.add_parser("question", help="questions for the owner (phase 4b Q3): ask | list | answer | close")
     qs = p.add_subparsers(dest="question_cmd", required=True)
     q = qs.add_parser("ask", parents=[js], help="ask the owner: plain words, the whole question in the text")
-    q.add_argument("text")
+    q.add_argument("text", help="a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--title", help="a short heading (default: the first line of the text)")
     q.add_argument("--option", action="append", help="a short answer choice (repeat for more); the owner may "
                                                      "always type an answer of their own")
@@ -2265,7 +2266,7 @@ def parser():
     q = ns.add_parser("post", parents=[js], help="post a notice (shown until the owner dismisses it)")
     q.add_argument("--title", required=True, help=f"one line, at most {store.NOTICE_TITLE_MAX} characters")
     q.add_argument("--text", required=True, help=f"the full content, at most {store.NOTICE_TEXT_MAX} "
-                                                 "characters; - = stdin")
+                                                 "characters; - = stdin; a part between lines of ``` shows with a Copy button (a command to paste)")
     q.add_argument("--project", help="name or directory of the project it is about (default: none)")
     q.add_argument("--cutover", action="store_true",
                    help="only for tools/cutover_5e.py's steps for the owner: written as runner:cutover, once per --source")

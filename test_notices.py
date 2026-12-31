@@ -242,6 +242,18 @@ class Replies(Env):
         v = inbox.view(self.conn)
         return v, v["notices"][0]["thread"]
 
+    def test_a_block_to_copy_comes_through_unchanged(self):
+        """D-680: backticks and line breaks reach the store as written, for a notice, a question and a reply."""
+        text = "Sign in:\n\n```\nCLAUDE_CONFIG_DIR='/a b/.claude' claude auth login\n```\n\nDone."
+        n = self.do("notice.post", title="Sign in", text=text)
+        self.assertEqual(store.notice_row(self.conn, n["id"])["text"], text)
+        q = self.do("task.ask", question=text, title="Sign in", project="Proj")
+        self.assertIn(text, [v for v in dict(q).values() if isinstance(v, str)])
+        m = self.post("how?")
+        mid = m["id"]
+        self.answer(mid, text)
+        self.assertIn(text, [r["text"] for r in inbox.message_view(store.get_inbox(self.conn, mid))["replies"]])
+
     def test_the_reply_goes_to_the_notices_project_with_the_notice_quoted(self):
         m = self.post("How much space?")
         self.assertEqual((m["session_id"], m["notice_id"], m["parent_id"], m["status"]),

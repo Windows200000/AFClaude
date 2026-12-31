@@ -85,6 +85,13 @@ pre { background: #161616; border: 1px solid rgba(255,255,255,.08); border-radiu
 code { background: #2a2a2a; border-radius: 4px; padding: 0 4px; word-break: break-word; }
 pre code { background: none; padding: 0; }
 .md p, .md ul, .md ol, .md pre, .md table { margin: 6px 0; }
+/* D-680: a text to copy. It breaks inside the box, so the page never scrolls sideways */
+.cp { margin: 6px 0; min-width: 0; max-width: 100%; }
+.cp pre { margin: 0; white-space: pre-wrap; word-break: break-all; user-select: all; color: #e8eaed; font-weight: 400; }
+.cp-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.cp-state { font-size: 13px; font-weight: 400; }
+.tx { white-space: pre-wrap; margin: 6px 0; }
+.paused-project .tx:first-of-type { display: inline; }
 .md ul, .md ol { padding-left: 1.4em; }
 .md h1 { font-size: 22px; margin: 14px 0 8px; } .md h2 { font-size: 18px; margin: 14px 0 6px; } .md h3 { font-size: 16px; margin: 12px 0 6px; }
 .md table { border-collapse: collapse; display: block; overflow-x: auto; }
@@ -249,7 +256,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   <section id="paused" class="paused" hidden aria-live="polite">
     <h2 id="paused-title">Automation is PAUSED</h2>
     <div id="paused-install">
-      <p id="paused-reason"></p>
+      <div id="paused-reason"></div>
       <p class="mut" id="paused-meta"></p>
     </div>
     <div id="paused-projects"></div>
@@ -376,6 +383,66 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }
     return out + esc(s.slice(at));
   }
+  // D-680: a part between lines of three backticks is a box with a Copy button (the rule: docs/dashboard_design/15_ui_guidelines.md;
+  // the same pattern as owner_text.BLOCK). The rest goes to `rest`; the box's text is escaped, never markup.
+  var BLOCK = /^([ \t]{0,3})```[\w+-]*[ \t]*\r?\n((?:[^\n]*\n)*?)[ \t]{0,3}```[ \t]*\r?$/gm;
+  function copyBox(code) {
+    return '<div class="cp"><pre><code>' + esc(code) + '</code></pre><div class="cp-row"><button type="button" class="cp-btn">Copy</button>' +
+      '<span class="cp-state" role="status"></span></div></div>';
+  }
+  function rich(text, rest) {
+    var s = String(text == null ? "" : text), out = "", at = 0, m;
+    var add = function (part) { if (part.trim()) out += rest(part.replace(/^\s*\n|\s+$/g, "")); };
+    BLOCK.lastIndex = 0;
+    while ((m = BLOCK.exec(s))) {
+      add(s.slice(at, m.index));
+      var code = m[2].replace(/\r?\n$/, "").replace(/\r/g, "");
+      if (m[1]) code = code.replace(new RegExp("^" + m[1], "gm"), "");
+      out += copyBox(code);
+      at = m.index + m[0].length;
+    }
+    add(s.slice(at));
+    return out;
+  }
+  function plainRich(text) {     // plain text with links and boxes
+    return rich(text, function (part) { return '<div class="tx">' + linkify(part) + "</div>"; });
+  }
+  // copies exactly the box's text: the clipboard API where the page may use it, else a hidden text field and execCommand
+  function copyByField(text) {
+    var f = document.createElement("textarea"), done = false;
+    f.value = text;
+    f.setAttribute("readonly", "");
+    f.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px";   // 16px: no zoom on a phone
+    document.body.appendChild(f);
+    var had = document.activeElement;
+    f.focus({ preventScroll: true });
+    f.select();
+    f.setSelectionRange(0, text.length);
+    try { done = document.execCommand("copy"); } catch (e) { done = false; }
+    document.body.removeChild(f);
+    if (had && had.focus) had.focus({ preventScroll: true });
+    return done;
+  }
+  function copyText(text) {
+    var byField = function () { return copyByField(text) ? Promise.resolve() : Promise.reject(new Error("copy failed")); };
+    if (!(navigator.clipboard && window.isSecureContext)) return byField();
+    return navigator.clipboard.writeText(text).catch(byField);
+  }
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest && ev.target.closest("button.cp-btn");
+    if (!b) return;
+    var box = b.closest(".cp"), say = box.querySelector(".cp-state");
+    copyText(box.querySelector("code").textContent).then(function () {
+      say.textContent = "Copied";
+      say.className = "cp-state";
+      clearTimeout(b.cpTimer);
+      b.cpTimer = setTimeout(function () { say.textContent = ""; }, 2000);
+    }, function () {
+      clearTimeout(b.cpTimer);
+      say.textContent = "Copying failed. Press and hold the text to select it.";
+      say.className = "cp-state bad";
+    });
+  });
   // a question's, notice's or reply's markdown: raw HTML stays text, links and images only as web links (D-428)
   var safeMarked = null;
   function unentity(href) {     // marked hands some addresses over escaped (<https://…>): decoded once, escaped once
@@ -384,6 +451,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     });
   }
   function md(text) {
+    return rich(text, mdPart);
+  }
+  function mdPart(text) {
     if (!(window.marked && window.DOMPurify)) return "<pre>" + linkify(text) + "</pre>";   // CDN blocked: plain text
     safeMarked = safeMarked || new marked.Marked({ renderer: {
       html: function (html) { return esc(html); },
@@ -753,15 +823,15 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     // D-345/D-347: the reason in plain words (owner_text.for_pause); the technical reason, who set it and the
     // command stay with the task-manager
     var meta = function (x) { return x.since_berlin ? "since " + x.since_berlin : ""; };
-    var said = function (x) { return (x.owner && x.owner.length ? x.owner : ["(no reason given)"]).join(" "); };
+    var said = function (x) { return (x.owner && x.owner.length ? x.owner : ["(no reason given)"]).join("\n\n"); };
     $("paused-title").textContent = install ? "Automation is PAUSED" :
       "Automation PAUSED for " + projects.map(function (p) { return p.name; }).join(", ");
     $("paused-install").hidden = !install;
-    $("paused-reason").textContent = said(a);
+    $("paused-reason").innerHTML = plainRich(said(a));
     $("paused-meta").textContent = meta(a);
     $("paused-projects").innerHTML = projects.map(function (p) {
-      return '<p class="paused-project"><b>Project ' + esc(p.name) + ":</b> " + esc(said(p)) +
-        '</p><p class="mut">' + esc(meta(p)) + "</p>";
+      return '<div class="paused-project"><b>Project ' + esc(p.name) + ":</b> " + plainRich(said(p)) +
+        '</div><p class="mut">' + esc(meta(p)) + "</p>";
     }).join("");
     $("paused-what").textContent = install ? "No new work starts until this is cleared." :
       "No new work on " + (projects.length > 1 ? "these projects" : "this project") + " starts until this is cleared; other projects go on.";
@@ -820,10 +890,10 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   // D-320: an expired Claude login leads the needs-input items, with the fix, until a later call authenticates
   function authItem(a) {
     var o = a.owner || {};   // plain words from owner_text (D-345/D-347): no command, no raw message
-    if (a.error) return '<div class="item login"><div class="src">Claude login</div><strong>' + esc(o.title || "") + "</strong><br>" + esc(o.text || "") + "</div>";
+    if (a.error) return '<div class="item login"><div class="src">Claude login</div><strong>' + esc(o.title || "") + "</strong>" + plainRich(o.text) + "</div>";
     if (!a.expired) return "";
     return '<div class="item login"><div class="src">Claude login' + (a.since_berlin ? " · since " + esc(a.since_berlin) : "") +
-      '</div><strong>' + esc(o.title || "") + "</strong><br>" + esc(o.text || "") + "</div>";
+      '</div><strong>' + esc(o.title || "") + "</strong>" + plainRich(o.text) + "</div>";
   }
   function renderInput(s) {
     var n = s.needs_input || {}, out = [];
@@ -1355,7 +1425,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     return pastItems.slice(0, pastShown).map(function (i) {
       return "<details><summary><span class=\"mut\">" + esc(PAST_KIND[i.kind] || i.kind) + " · " + esc(i.ref) + " · " + esc(i.at_berlin) +
         "</span> " + esc(i.title) + "</summary>" + i.parts.map(function (p) {
-          return '<div class="pp"><span class="mut">' + esc(PAST_WHO[p.who] || p.who) + '</span><div class="pt">' + linkify(p.text) + "</div>" + picsHtml(p.pictures) + "</div>";
+          return '<div class="pp"><span class="mut">' + esc(PAST_WHO[p.who] || p.who) + '</span><div class="pt">' + rich(p.text, linkify) + "</div>" + picsHtml(p.pictures) + "</div>";
         }).join("") + "</details>";
     }).join("") + (pastItems.length > pastShown ? '<button type="button" id="past-more">Show more (' + (pastItems.length - pastShown) + ")</button>" : "");
   }

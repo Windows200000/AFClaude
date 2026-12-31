@@ -13,7 +13,7 @@ and GENERIC for every subject without a rule (never the raw subject). One table 
 (push_line, at alert time) and the banner (for_pause, from the stored reason at export time), so the
 two always say the same, and no schema holds a second text. Every text here passes
 actions.notice_unreadable (test_owner_text checks each one): no ids, commands, file names, hashes or
-code names, and no "Nothing to do" line (D-347). What stops, pauses and alerts does not change
+code names (but for the expired login's blocks to copy, D-676), and no "Nothing to do" line (D-347). What stops, pauses and alerts does not change
 (D-234/D-235/D-257/D-282): only the words the owner sees.
 """
 from __future__ import annotations
@@ -21,17 +21,32 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+import claude_auth
+
 PUSH_MAX = 180          # a push longer than this is cut (at a sentence, else a word)
 GENERIC = "Something inside AFClaude went wrong. The task-manager has the technical details."
 HAND = "AFClaude was paused by hand."
 
-LOGIN = ("Your Claude login on the server has expired, so AFClaude can't use Claude. Sign in to Claude again in a "
-         "terminal on the server (Remote Control can't do it).")
+# D-676: the expired login says what to paste. login_text adds one command block per place (claude_auth.login_commands),
+# the only commands in an owner text; notice_unreadable leaves blocks (outside_blocks) alone.
+LOGIN = "Your Claude login on the server has expired, so AFClaude can't use Claude."
+LOGIN_ONE = "Paste this into a terminal on the server (Remote Control can't do it):"
+LOGIN_MORE = "Paste each of these into a terminal on the server (Remote Control can't do it):"
+LOGIN_AFTER = ("The command prints a web link: open it, sign in, and if the page shows a code, paste it back into the "
+               "terminal. If AFClaude is paused, it stays paused until the task-manager lifts the pause: open a chat "
+               "with it and say that you signed in.")
+LOGIN_NO_COMMAND = ("AFClaude can't tell which sign-in on the server it is, so there is no command to copy here. Open a "
+                    "chat with the task-manager about it.")
+LOGIN_ELSEWHERE = "The commands to sign in are on the dashboard."
+# the pause reason outlives the expiry: with no expired sign-in left, it must not say that one has expired now
+LOGIN_WAS = "AFClaude stopped because your Claude login on the server had expired."
+LOGIN_NONE = ("No sign-in is recorded as expired now. The pause stays until the task-manager lifts it: open a chat "
+              "with it.")
+# A block to copy (D-680, docs/dashboard_design/15_ui_guidelines.md): lines of three backticks around it.
+BLOCK = re.compile(r"^[ \t]{0,3}```[\w+-]*[ \t]*\r?\n(?:.*?\r?\n)??[ \t]{0,3}```[ \t]*\r?$", re.M | re.S)
 # The quickview's login card (export_quickview.auth_block, D-320/D-347): same facts as LOGIN, more room.
 LOGIN_CARD_TITLE = "Your Claude login has expired"
-LOGIN_CARD = ("AFClaude can't use Claude until you sign in again, so no automatic runs can work meanwhile. To fix it, "
-              "open Claude Code in a terminal on the server and sign in to Claude again (this can't be done over "
-              "Remote Control). This notice goes away by itself once Claude works again.")
+LOGIN_CARD_END = "This notice goes away by itself once AFClaude has used Claude successfully again."
 LOGIN_UNKNOWN_TITLE = "AFClaude can't tell if your Claude login still works"
 LOGIN_UNKNOWN = ("Its saved login status could not be read. If automatic runs stop working, check that you are still "
                  "signed in to Claude on the server. The task-manager has the technical details.")
@@ -78,6 +93,37 @@ WAL_TEXTS = {
 BACKUP_UNKNOWN_TITLE = "AFClaude can't tell whether its last database backup worked"
 BACKUP_UNKNOWN = ("The saved state of the backups could not be read. If this stays, ask the task-manager to look at "
                   "the database. AFClaude keeps working meanwhile.")
+
+
+def outside_blocks(text: str) -> str:
+    """`text` without its blocks to copy: what must be plain words."""
+    return BLOCK.sub("", text)
+
+
+def plain(text: str) -> str:
+    """`text` without the fence lines, for places that show no boxes (the phone)."""
+    return re.sub(r"^[ \t]{0,3}```[\w+-]*[ \t]*\r?$\n?", "", text, flags=re.M)
+
+
+def login_text(commands: list[tuple[str, str]]) -> str:
+    """The expired login's words with one block per place (claude_auth.login_commands); no place at all: it is over."""
+    if not commands:
+        return f"{LOGIN_WAS} {LOGIN_NONE}"
+    ready = [(w, c) for w, c in commands if c]
+    if not ready:
+        return f"{LOGIN} {LOGIN_NO_COMMAND}"
+    blocks = "".join(f"\n\n{w}:\n```\n{c}\n```" for w, c in ready)
+    rest = f"\n\n{LOGIN_NO_COMMAND}" if len(ready) < len(commands) else ""
+    return f"{LOGIN} {LOGIN_ONE if len(ready) == 1 else LOGIN_MORE}{blocks}{rest}\n\n{LOGIN_AFTER}"
+
+
+def login_push(head: str) -> str:
+    """The phone push of an expired login: the commands when they fit whole, never a cut one."""
+    ready = [c for _, c in claude_auth.login_commands() if c]
+    text = f"{head}Claude login expired. In a terminal on the server run: " + " and also: ".join(ready)
+    if ready and len(text) <= PUSH_MAX:
+        return text
+    return f"{head}Claude login on the server expired. {LOGIN_ELSEWHERE}"
 
 
 def backup_banner(kind: str, cause: str) -> dict[str, str]:
@@ -265,7 +311,7 @@ def matched(subject: str) -> Optional[str]:
         return f"{job[0].upper()}{job[1:]} {JOB_WHAT[m['what']]}."
     for rx, text in RULES:
         if rx.search(s):
-            return text
+            return login_text(claude_auth.login_commands()) if text == LOGIN else text
     return None
 
 
@@ -291,8 +337,11 @@ def push_line(subject: str) -> str:
     m = STOPPED.match(subject.strip())
     if m:
         head = f"AFClaude paused work on {m['project']}: " if m["project"] else "AFClaude paused: "
-        return fit(head + for_subject(m["subject"]))
-    return fit("AFClaude: " + for_subject(subject))
+        subject = m["subject"]
+    else:
+        head = "AFClaude: "
+    text = for_subject(subject)
+    return login_push(head) if text.startswith((LOGIN, LOGIN_WAS)) else fit(head + text)
 
 
 def for_pause(reason: Optional[str], by: Optional[str] = None) -> list[str]:
