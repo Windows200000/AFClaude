@@ -1661,3 +1661,332 @@ tests = [
 ]
 commit = "b14d881"
 decisions = ["D-368", "D-204"]
+
+[[fix]]
+id = "RF-103"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "Cutting an oversized hand-off could loop forever between the save and the /clear."
+protects = "The cut loop cuts each part once and ends, raising when the hand-off cannot be made to fit."
+places = [
+  {file = "store.py", symbol = "render_handoff"},
+]
+tests = [
+  "test_pick.py::Prompts.test_the_cut_loop_always_ends",
+]
+commit = "0b5e6c8"
+decisions = ["D-328"]
+
+[[fix]]
+id = "RF-104"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "Notes filling the room exactly made the line after a /clear one byte too long, refused only after the session was cleared."
+protects = "The room for the notes counts the separator byte they bring."
+places = [
+  {file = "keepalive.py", symbol = "notes_room"},
+]
+tests = [
+  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer",
+]
+commit = "0b5e6c8"
+decisions = ["D-328"]
+
+[[fix]]
+id = "RF-105"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "The message with the hand-off could be too long for its tmux line, known only after the session was already cleared."
+protects = "The room is measured before anything is typed; a hand-off that cannot fit stops the flow with the session not cleared."
+places = [
+  {file = "keepalive.py", symbol = "compact_with_handoff"},
+  {file = "keepalive.py", symbol = "_compact_now"},
+]
+tests = [
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one",
+  "test_compaction.py::CompactAtRunEnd.test_no_room_for_the_hand_off_stops_before_anything_is_typed",
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear",
+]
+commit = "90d0083"
+decisions = ["D-328", "D-235"]
+
+[[fix]]
+id = "RF-106"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "A failing rules command in another project's session ran the keep-alive's crash handler, with alert and pause."
+protects = "The rules command only reads: it prints the error, exits 1 and alerts or pauses nothing."
+places = [
+  {file = "keepalive.py", symbol = "print_project_rules"},
+]
+tests = [
+  "test_pick.py::Prompts.test_a_failing_rules_command_prints_the_error_and_exits_without_an_alert",
+]
+commit = "90d0083"
+decisions = ["D-225"]
+
+[[fix]]
+id = "RF-107"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "The wait of a finishing stage counted as work and skewed the session estimates."
+protects = "A done stage's window ends at its last finishing event."
+places = [
+  {file = "stage_eta.py", symbol = "done_stages"},
+]
+tests = [
+  "test_stage_eta.py::FinishingDoneStages.test_the_wait_after_finishing_is_not_work",
+]
+commit = "0501a1e"
+decisions = ["D-395"]
+
+[[fix]]
+id = "RF-108"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "A finishing stage's session was not seen as an AFClaude task session, so it could be continued after a session limit."
+protects = "Finishing stages count as the session's task."
+places = [
+  {file = "dispatcher.py", symbol = "task_of"},
+]
+tests = [
+  "test_dispatcher.py::FinishingTaskOf.test_task_of_sees_a_finishing_stage",
+]
+commit = "0501a1e"
+decisions = ["D-204", "D-394"]
+
+[[fix]]
+id = "RF-109"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "A finishing stage could not be blocked for a question to the owner."
+protects = "finishing -> blocked is allowed."
+places = [
+  {file = "store.py", symbol = "block_task"},
+]
+tests = [
+  "test_tasks.py::Lifecycle.test_finishing_can_be_blocked_for_the_owner",
+]
+commit = "0501a1e"
+decisions = ["D-394"]
+
+[[fix]]
+id = "RF-110"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "An agent taking up a finishing stage could hand it to any other session."
+protects = "Taking up a finishing stage keeps its assignment for agents."
+places = [
+  {file = "actions.py", symbol = "task_update"},
+]
+tests = [
+  "test_tasks.py::Lifecycle.test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment",
+]
+commit = "0501a1e"
+decisions = ["D-394"]
+
+[[fix]]
+id = "RF-111"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A Ctrl-C or an unexpected exception during the cut-over left the drain set or the old container stopped, without alert."
+protects = "Any exception lifts the drain or rolls back and alerts; Ctrl-C is raised again."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.go"},
+  {file = "tools/cutover_5b.py", symbol = "Cutover.failed"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_an_exception_out_of_a_parser_still_rolls_back_and_alerts",
+  "test_cutover_5b.py::ApplyTest.test_a_ctrl_c_during_the_drain_lifts_it",
+  "test_cutover_5b.py::ApplyTest.test_a_ctrl_c_during_the_rollback_is_a_rollback_failed_alert_and_re_raised",
+]
+commit = "07f1497"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-112"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "The rollback image was tagged from the newest build, not from what the old container ran."
+protects = "The rollback tag points at the running container's image, moved when an older tag differs."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.check_images"},
+  {file = "tools/cutover_5b.py", symbol = "Cutover.tag_command"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_the_old_image_is_the_one_the_running_container_uses",
+  "test_cutover_5b.py::PreflightTest.test_an_existing_rollback_tag_on_another_image_is_retagged",
+  "test_cutover_5b.py::ApplyTest.test_a_rollback_tag_on_another_image_is_moved_to_the_running_one",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-113"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A rollback could start older code against a newer database schema or host kit."
+protects = "The cut-over refuses unless the old container runs the checkout's commit."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.check_code_version"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_the_old_code_version_must_be_heads",
+  "test_cutover_5b.py::PreflightTest.test_an_old_image_without_a_baked_version_refuses",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-114"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A session-window start could fall into the downtime of a cut-over and its rollback."
+protects = "The guard before a window start covers the worst case of the cut-over's time limits."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "GUARD"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_a_start_between_30_and_60_minutes_away_refuses",
+  "test_cutover_5b.py::ApplyTest.test_the_guard_covers_the_worst_case_of_the_limits",
+]
+commit = "07f1497"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-115"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A hang or failure of the report-only host check rolled a good cut-over back."
+protects = "Only the blocking host check can roll back; the full one is reported."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.report_host_check"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_a_failed_non_blocking_check_is_reported_not_rolled_back",
+  "test_cutover_5b.py::ApplyTest.test_a_hanging_non_blocking_check_is_reported_loudly_not_rolled_back",
+]
+commit = "dc4bbcc"
+decisions = []
+
+[[fix]]
+id = "RF-116"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A failed undrain was still printed as a lifted drain."
+protects = "An undrain that failed is said so, with the command to run by hand."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.failed"},
+  {file = "tools/deploy.py", symbol = "undrain"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_an_undrain_that_fails_is_not_reported_as_lifted",
+]
+commit = "dc4bbcc"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-117"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "The dry-run's read-only guard let through compose calls that change or write something."
+protects = "A dry-run runs only the listed reading commands."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "is_read_only"},
+]
+tests = [
+  "test_cutover_5b.py::ReadOnlyTest.test_what_a_dry_run_may_run",
+  "test_cutover_5b.py::ReadOnlyTest.test_read_refuses_a_changing_command",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-118"
+review = "usage review 2026-12-02"
+date = "2026-12-03"
+wrong = "A week without samples made an older cycle count as a week newer in the usage forecast."
+protects = "Closed weeks are weighed by their real age."
+places = [
+  {file = "pacing.py", symbol = "fit_profile"},
+]
+tests = [
+  "test_pacing.py::Predictor.test_recency_weighting",
+]
+commit = "1726541"
+decisions = ["D-141"]
+
+[[fix]]
+id = "RF-119"
+review = "usage review 2026-12-02"
+date = "2026-12-03"
+wrong = "A tiny half-life in the user model made all weights zero and the gate divide by zero."
+protects = "halflife_weeks has a lower bound."
+places = [
+  {file = "pacing.py", symbol = "PREDICTOR_RANGES"},
+]
+tests = [
+  "test_pacing.py::Predictor.test_predictor_params",
+]
+commit = "1726541"
+decisions = []
+
+[[fix]]
+id = "RF-120"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-10"
+wrong = "A pause that failed before the swap left the maintenance fence, stopping all writes."
+protects = "The fence ends whatever the pause did, as long as the swap has not begun."
+places = [
+  {file = "rollback.py", symbol = "_failed"},
+]
+tests = [
+  "test_rollback.py::WithArchive.test_a_pause_that_fails_before_the_swap_still_ends_the_fence",
+]
+commit = "1c51987"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-121"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-10"
+wrong = "A rollback did not report noted messages handled after the moment, so they would be delivered again unnoticed."
+protects = "Noted inbox messages count as open again too."
+places = [
+  {file = "rollback.py", symbol = "REPENDING"},
+]
+tests = [
+  "test_rollback.py::RePending.test_noted_messages_handled_since_count_too_delivered_and_answered_ones_do_not",
+]
+commit = "1c51987"
+decisions = []
+
+[[fix]]
+id = "RF-122"
+review = "review: 5e start insert"
+date = "2026-12-22"
+wrong = "A one-time start line with a line break, control character or bracket could submit unmarked text or end its not-from-the-owner marker."
+protects = "The record is one line without control characters or square brackets, capped in bytes."
+places = [
+  {file = "actions.py", symbol = "start_insert_set"},
+]
+tests = [
+  "test_start_insert.py::Writer.test_bad_input_is_refused",
+]
+commit = "a8495a6"
+decisions = []
+
+[[fix]]
+id = "RF-123"
+review = "review: 5e start insert"
+date = "2026-12-22"
+wrong = "A start message too long for the tmux line with the inserted text was sent anyway."
+protects = "A start over the tmux limit is refused before anything is sent."
+places = [
+  {file = "keepalive.py", line = "raise ValueError(f\"the continue of {sid[:8]} is {len(msg.encode())} bytes"},
+]
+tests = [
+  "test_start_insert.py::InStarts.test_an_oversized_start_is_aborted_before_it_goes_out",
+]
+commit = "a8495a6"
+decisions = ["D-235"]
