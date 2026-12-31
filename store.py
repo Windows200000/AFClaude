@@ -4096,6 +4096,20 @@ def audit_log(conn: sqlite3.Connection, limit: int = 50, target_type: str | None
             for r in conn.execute(sql, args)]
 
 
+def audit_before(conn: sqlite3.Connection, before_id: int | None, limit: int) -> list[Row]:
+    """The audit rows below `before_id` (None: from the newest), newest first; before/after decoded."""
+    where = "" if before_id is None else " WHERE id < ?"
+    args: tuple[object, ...] = () if before_id is None else (before_id,)
+    return [dict(r, before=_loads(r["before"]), after=_loads(r["after"]))
+            for r in conn.execute(f"SELECT * FROM audit_log{where} ORDER BY id DESC LIMIT {int(limit)}", args)]
+
+
+def row_user_id(conn: sqlite3.Connection, table: Literal["passkeys", "auth_sessions"], row_id: int) -> int | None:
+    """Whose passkey or sign-in session a row is; None if there is no such row."""
+    r = conn.execute(f"SELECT user_id FROM {table} WHERE id=?", (row_id,)).fetchone()
+    return None if r is None or r["user_id"] is None else int(r["user_id"])
+
+
 def get_idempotency(conn: sqlite3.Connection, key: str) -> Row | None:
     r = conn.execute("SELECT * FROM idempotency_keys WHERE key=?", (key,)).fetchone()
     return dict(r) if r else None

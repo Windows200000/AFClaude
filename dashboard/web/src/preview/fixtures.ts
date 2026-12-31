@@ -115,4 +115,6 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   auth_oidc_begin: { url: "https://idp.example.test/authorize" },
   auth_oidc_settings: OIDC_SETTINGS,
   auth_oidc_settings_save: OIDC_SETTINGS,
+  history: { items: [{ id: 2, at: "2026-10-01T10:00:00.000Z", actor: { kind: "person", name: "Sam" },
+    project: { id: 1, name: "Balcony" }, action: "task.finish", target_type: "task" }], next_before: null },
 };

@@ -138,6 +138,36 @@ export interface HealthResponse {
   readonly db: string;
 }
 
+export interface HistoryActor {
+  readonly kind: "person" | "chat" | "app";
+  readonly name: string;
+}
+
+export interface HistoryItem {
+  readonly id: number;
+  readonly at: string;
+  readonly actor: HistoryActor;
+  readonly project: HistoryProject | null;
+  readonly action: string;
+  readonly target_type: string | null;
+}
+
+export interface HistoryParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+  readonly q?: string | null;
+}
+
+export interface HistoryProject {
+  readonly id: number;
+  readonly name: string;
+}
+
+export interface HistoryResponse {
+  readonly items: readonly HistoryItem[];
+  readonly next_before: number | null;
+}
+
 /**
  * POST /api/v1/auth/login (public, with a pre-session's CSRF token).
  */
@@ -623,6 +653,7 @@ export const ENDPOINTS = {
   account_sessions_end_others: { method: "POST", path: "/api/v1/account/sessions/end-others", access: "session", role: "signed_in", idempotent: false },
   account_device_forget: { method: "POST", path: "/api/v1/account/devices/forget", access: "session", role: "signed_in", idempotent: false },
   account_devices_forget_all: { method: "POST", path: "/api/v1/account/devices/forget-all", access: "session", role: "signed_in", idempotent: false },
+  history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -671,5 +702,6 @@ export interface EndpointTypes {
   readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
   readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
   readonly account_devices_forget_all: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
+  readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }
