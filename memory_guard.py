@@ -43,7 +43,7 @@ import sys
 import time
 import traceback
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
@@ -60,7 +60,7 @@ BEAT = 5.0
 END_WAIT = 10.0            # a victim still there after this is reported
 STOP_WAIT = 2.0            # at most this long for stopping a command that keeps forking
 FAILING_EXIT = 60.0        # no look at the processes worked for this long: exit 1
-REPEAT = 600.0             # the same condition is an event again after this
+REPEAT = 600.0             # a condition that lasts is an event again after this
 EVENTS_MAX = 1 * MB
 FLOOR_VICTIM_MIN = 50 * MB  # at the floor, ending anything smaller helps nobody
 
@@ -196,6 +196,7 @@ class Guard:
         self._slowest = 0.0
         self._worked = time.monotonic()
         self._idle_floor = False
+        self.stopping = False
         self.view = View({}, {}, {}, {}, {}, [])
 
     # reading
@@ -410,8 +411,9 @@ class Guard:
 
         self._idle_floor = False
         self._skip = set()
+        floor_done = False      # one victim per pass at the floor: the next pass, 0.1 s later, sees what that has freed
         while True:
-            broken = self._broken(view, self._victims(view))
+            broken = [b for b in self._broken(view, self._victims(view)) if not (floor_done and b.limit == "floor")]
             for item in broken:
                 about: Dict[str, Any] = {"limit": item.limit}
                 about.update({"allowed": item.allowed, "measured": item.measured} if item.limit == "procs"
@@ -423,6 +425,7 @@ class Guard:
                                 **self._describe(view, item.victim))
                 else:
                     self._end(view, item.victim, about)
+                    floor_done = floor_done or item.limit == "floor"
                     break     # and measure again without it
                 self._idle_floor = self._idle_floor or item.limit == "floor"
             else:
@@ -571,9 +574,13 @@ class Guard:
             self.heartbeat()
             self._last_beat = now
 
-    def run(self) -> NoReturn:
+    def stop(self, _sig: int, _frame: object) -> None:
+        """The signal handler: the pass that is running is finished first, so nothing stays behind stopped."""
+        self.stopping = True
+
+    def run(self) -> None:
         self._event("started", dry_run=self.dry_run)
-        while True:
+        while not self.stopping:
             try:
                 self.tick()
             except Exception as err:
@@ -582,6 +589,9 @@ class Guard:
                 if time.monotonic() - self._worked > FAILING_EXIT:
                     raise
             time.sleep(TICK)
+        self._event("stopped")
+        self._write_events()
+        self.heartbeat(stopped=True)
 
 
 def _is_claude_program(comm: str, exe: str, args: List[str]) -> bool:
@@ -607,10 +617,6 @@ def keep_heap() -> None:
     del block
 
 
-def stop(_sig: int, _frame: object) -> NoReturn:
-    raise SystemExit(0)
-
-
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="memory_guard.py", description="End runaway commands of AFClaude's sessions.")
     parser.add_argument("--data", required=True, help="AFClaude's data folder: limits, heartbeat, events, lock")
@@ -631,22 +637,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except LimitsError as err:
         print(f"memory_guard: {err}", file=sys.stderr)
         return 2
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, guard.stop)
+    signal.signal(signal.SIGINT, guard.stop)
     # a tool shell's oom_score_adj (900 from stage 4 on) must not make the guard the kernel's first choice
     with open("/proc/self/oom_score_adj", "r+", encoding="ascii") as fh:
         if int(fh.read()) > 0:
             fh.seek(0)
             fh.write("0")
     keep_heap()
-    try:
-        guard.run()
-    except SystemExit:
-        guard._event("stopped")
-        guard._write_events()
-        guard.heartbeat(stopped=True)
-        raise
-    return 1
+    guard.run()
+    return 0
 
 
 if __name__ == "__main__":
