@@ -4010,7 +4010,10 @@ def plan_fillup_test(sid, remaining, args):
 #      end of its window, its pacing): the run goes on with the hand-off's next steps. A mid-run
 #      reset is no run end (run_active). The SessionStart hook (matcher `clear`) loads the standing
 #      rules into the new session (D-225).
-# Any failure or timeout on the way (a busy session, no new hand-off, a hand-off still out of date
+# A session that got busy before the save prompt went out (step 1) is no failure: nothing was sent, so the
+# attempt ends as a hold (_compaction_held), leaves no record, and the next check decides again; a cache that
+# expires meanwhile is recorded "missed" (compact_timing.decide).
+# Any failure or timeout on the way (a session busy after the save, no new hand-off, a hand-off still out of date
 # after HANDOFF_REFRESHES asks, a send failure, not exactly one live process holding the session, no
 # new session after /clear, the bookkeeping not moved, the saved hand-off not found, no reply, a DB
 # error) is an error (D-234/D-235): the flow stops right there (no /clear after a failed save), the
@@ -4025,7 +4028,7 @@ def plan_fillup_test(sid, remaining, args):
 
 CLEAR_TIMEOUT = timedelta(minutes=2)        # wait this long for the new session after /clear, then: error
 CLEAR_COMMAND = "/clear"
-COMPACT_IDLE_WAIT = timedelta(minutes=5)    # wait this long for a busy session to finish its turn, then: error
+COMPACT_IDLE_WAIT = timedelta(minutes=5)    # before the save: wait this long for a busy session to finish its turn, then: a hold
 COMPACT_TURN_WAIT = timedelta(minutes=10)   # after the save: wait this long for a turn (a task notification) to end before /clear, then: error
 HANDOFF_REFRESHES = 3                       # a hand-off made stale by new input is asked for again at most this often, then: error
 COMPACT_QUIET = timedelta(seconds=30)       # idle = transcript unchanged this long + the turn ended
@@ -4039,6 +4042,7 @@ OWNER_QUIET = timedelta(minutes=10)         # keystrokes in an attached terminal
 OWNER_TYPES = "the owner typed in a terminal"   # owner_typing's reason for those keystrokes (a sprint: no alert)
 SUBAGENT_QUIET = timedelta(minutes=5)       # a subagent transcript written this recently: still working
 COMPACTIONS_KEPT = 30                       # st["compactions"]: the last attempts (and missed ones)
+LONG_ABOVE = timedelta(hours=1)             # above the threshold this long and never idle: noted (note_long_above)
 COMPACT_STARTED = ("running", "compacted", "failed")   # an attempt that typed into the session
 SESSION_LOCK_DIR = os.environ.get("KEEPALIVE_LOCK_DIR", STATE_DIR)
 TRIGGER_TEXT = {   # trigger -> (the save prompt's why, the resume text's when)
@@ -4500,8 +4504,11 @@ def _queued_since(path, queue, since, delivered):
     Claude Code keeps one queue for the session and its subagents, so the notice of a background command a
     subagent started is in it too. Such a notice is left out, with its enqueue, only on proof that a subagent
     got it: the remove says so (delivered_to_agent), or a subagent's transcript holds the delivery and the
-    session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy). Who started
-    the command proves nothing, and all else counts, also a notice still waiting: a missed input is lost at
+    session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy); or it still
+    waits although the session is idle (session_idle: for COMPACT_QUIET at least). An idle session gets its own
+    notice within milliseconds, as a prompt that starts a turn (1.1.2027: 169 notices waited 30 s or more beside
+    an idle session; of the 156 looked up none was its own), a working subagent only at its next tool round. Who started
+    the command proves nothing, and all else counts: a missed input is lost at
     the /clear, one too many costs a hand-off."""
     def notice(e):
         return isinstance(e.get("content"), str) and e["content"].lstrip().startswith("<task-notification>")
@@ -4522,6 +4529,10 @@ def _queued_since(path, queue, since, delivered):
                 continue
         if new:
             times.append(ts)
+    left = [at for content, places in waiting.items() if notice({"content": content}) for at in places if at is not None]
+    if left and session_idle(path):
+        for at in left:
+            times[at] = None
     return [t for t in times if t]
 
 
@@ -4687,9 +4698,12 @@ def refresh_stale_handoff(sid, cwd, path, save):
                 f"{HANDOFF_REFRESHES} refreshes")
             return dict(save, status="stale")
         what = f"{' and '.join(sorted({w for _, w in new}))} (from {_hm(new[0][0])})"
-        log(f"compaction: {what} reached {sid[:8]} after its hand-off #{save['handoff_id']}; asking for it again")
-        res = _await_save(sid, cwd, path, save_refresh_text(sid, save["handoff_id"], what), save["handoff_id"],
-                          {"after": what, "stale_id": save["handoff_id"]}, "sent_at", "session_end_save_refresh")
+        # the newest one, also when the session wrote it on its own before the input: only a hand-off written after
+        # this prompt is the answer (an earlier one would be out of date at once, by this prompt itself)
+        stale = max(save["handoff_id"], h["id"] if h else 0)
+        log(f"compaction: {what} reached {sid[:8]} after its hand-off #{stale}; asking for it again")
+        res = _await_save(sid, cwd, path, save_refresh_text(sid, stale, what), stale,
+                          {"after": what, "stale_id": stale}, "sent_at", "session_end_save_refresh")
         save["refreshes"].append(_jsonable(res))
         if res["status"] != "saved":
             return dict(save, status=res["status"], error=res.get("error"), still_busy=res.get("still_busy"))
@@ -5364,6 +5378,16 @@ def record_compaction(sid, key, rec):
     return ok
 
 
+def forget_compaction(key):
+    """Drop the record of the attempt `key`, which sent nothing: it is not the one attempt of its activity. -> stored."""
+    disk = load_state()
+    (disk.get("compactions") or {}).pop(key, None)
+    ok = save_state(disk)
+    if not ok:
+        log(f"compaction record {key} not dropped in the DB (kept in data/ALERTS.fallback.md)")
+    return ok
+
+
 _COMPACT_LINE = None
 _COMPACT_TRIED = set()   # keys attempted by this process (a second guard next to the state)
 
@@ -5380,7 +5404,8 @@ def compaction_pass(sid, now, args):
     at an idle point, while the cache is warm, if its context is at or above the threshold
     (its clearing point; see the section comment). -> the compact_timing.Decision, or
     None (compaction_enabled off, automation paused, no transcript). A hold is logged once per
-    reason; an attempt is recorded (record_compaction) and never retried for the same activity; a
+    reason; an attempt is recorded (record_compaction) and never retried for the same activity (one that
+    sent nothing because the session got busy is a hold: _compaction_held); a
     context above the threshold whose cache expired without a compaction is recorded "missed" (the
     quickview shows both). A failure of the compaction itself is recorded and reported here
     (fail_stop); a failure before it (the transcript, the cost model, a host call) raises (run()
@@ -5410,6 +5435,22 @@ def note_auto_compactions(sid, sc, now):
             progress_note(f"{sid[:8]}: {line}", repo=session_progress(sid)["repo"])
 
 
+def note_long_above(sid, sc, now, threshold, why):
+    """The session has been above the threshold for LONG_ABOVE and can't be cleared because it is never idle
+    (`why`: what runs now): one run_log row (HELD) and one progress line per stretch above it, told apart by the
+    row's `once` prefix; no alert, no pause. The stretch starts with the first request above it since the last reset."""
+    reset = sc.compactions[-1] if sc.compactions else None
+    since = next((r.ts for r in sc.requests if r.context >= threshold and (reset is None or r.ts > reset)), None)
+    if since is None or now - since < LONG_ABOVE:
+        return
+    once = f"above the threshold after {(reset or sc.requests[0].ts).isoformat()}, {sid[:8]}:"    # the point itself may move
+    line = (f"the context passed {threshold / 1000:.0f}k at {berlin(since)} and is at {sc.requests[-1].context / 1000:.0f}k, "
+            f"but the session is never idle for the hand-off + /clear ({why}); tried again every minute")
+    if _run_log("HELD", f"{once} {line}"[:900], sid, once, component="compaction"):
+        log(f"compaction of {sid[:8]}: {line}")
+        progress_note(f"{sid[:8]}: {line}", repo=session_progress(sid)["repo"])
+
+
 def compaction_plan(sid, now, args):
     """The check: is a compaction due now? -> (the Decision or None, None or (transcript path,
     the attempt's record, the log head) when it is due and armed: compaction_act then compacts).
@@ -5436,9 +5477,11 @@ def compaction_plan(sid, now, args):
     st = load_state()
     using = run_active(sid, now, st) is not None or (state["above"] and run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
+    busy, never = compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), ct.never_below(sc, threshold)
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
-                  busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid,
-                  never_below=ct.never_below(sc, threshold))
+                  busy=busy, mid_run_hold=mid, never_below=never)
+    if busy and state["above"] and not never and not (using and mid) and getattr(args, "arm", False):
+        note_long_above(sid, sc, now, threshold, busy)
     if d.key and (d.key in (st.get("compactions") or {}) or d.key in _COMPACT_TRIED):
         return d, None
     if d.due:
@@ -5604,13 +5647,22 @@ def handoff_give_back(sid, rec, steps=None):
             f"python3 tasks.py handoff show --session {sid}\" (it is still unconsumed)")
 
 
+def _compaction_held(d, head):
+    """The session got busy between the check and the save prompt and stayed so for COMPACT_IDLE_WAIT: nothing was
+    sent, nothing is lost. A hold, logged as the check logs the same reason; its record (the inbox would wait for a
+    "running" one) is dropped, so the next check decides anew, for the same activity too."""
+    forget_compaction(d.key)
+    _COMPACT_TRIED.discard(d.key)
+    _compact_log(head + f"a turn is running: no save prompt was sent ({d.trigger}), again at the next idle point")
+
+
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
     session (compact_after.md, with something set for later open compact_after_waiting.md; after a mid-run reset compact_after_run.md or, for a run without a budget
     (mid_run_text), compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
-    "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
-    _compaction_failed."""
+    "session", the new one as "new_session"; post_tokens: the new session's first turn). Busy before the
+    save prompt: _compaction_held. A failure: _compaction_failed."""
     import failstop
     log(head + f"COMPACTING ({d.trigger}: {d.reason}): hand-off + /clear")
     record_compaction(sid, d.key, dict(rec, status="running"))
@@ -5652,6 +5704,8 @@ def _compact_now(sid, path, d, rec, head):
             record_compaction(sid, d.key, dict(rec, status="running"))
             insert, h, steps = compact_with_handoff(sid, cwd, path, d.trigger, proj["progress"], before_follow, room)
         except failstop.Failed as e:
+            if ((e.record or {}).get("save") or {}).get("status") == "busy":    # save_before_compaction's only: nothing sent
+                return _compaction_held(d, head)
             return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=(proj or {}).get("repo"))
         rec["steps"] = _jsonable(steps)
         new, npath = steps["new_session"], steps["new_path"]
