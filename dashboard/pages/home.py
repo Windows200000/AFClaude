@@ -7,12 +7,13 @@ proposals, the notices and the past items. Conversations are the projects' own (
 
 Who sees what is decided here (§3.6): a project without a grant is in no list and no count; a proposal and what
 belongs to no project are the owners'; nothing of a notice from before the reader's first sign-in is shown
-(D-637: when their user row was made, which registering does)."""
+(D-637: read_views.first_login). A notice the reader put away is left out for them alone (D-635)."""
 from __future__ import annotations
 
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
 from zoneinfo import ZoneInfo
@@ -107,8 +108,7 @@ class NoticeOut(Model):
 
 
 class NoticesResponse(Model):
-    """GET /api/v1/home/notices: the notices that are up, newest first. Putting one away for oneself (D-635) has no
-    storage yet, so none is left out for that."""
+    """GET /api/v1/home/notices: the notices up for this reader, newest first."""
     items: tuple[NoticeOut, ...]
     next_before: int | None
 
@@ -147,11 +147,6 @@ def sized(rows: Sequence[T], limit: int, key: Callable[[T], int], out: Callable[
             break
         shown.append(made)
     return tuple(shown), key(left[len(shown) - 1]) if shown and len(shown) < len(left) else None
-
-
-def first_login(conn: sqlite3.Connection, user_id: int) -> str:
-    row = conn.execute("SELECT created_at FROM users WHERE id=?", (user_id,)).fetchone()
-    return str(row["created_at"])
 
 
 # ---- the top of the page ------------------------------------------------------------------------
@@ -228,7 +223,7 @@ def build_questions(conn: sqlite3.Connection, reader: read_views.Reader, params:
     return QuestionsResponse(items=items, next_before=next_before)
 
 
-def notice_replies(conn: sqlite3.Connection, reader: read_views.Reader, notice_id: int,
+def notice_replies(conn: sqlite3.Connection, reader: read_views.Reader, notice_id: int, user_id: int,
                    now: datetime) -> tuple[MessageOut, ...]:
     """The messages under a notice that the reader may see (D-409, D-636); without suggestions, which go with a
     card that can be answered."""
@@ -240,25 +235,64 @@ def notice_replies(conn: sqlite3.Connection, reader: read_views.Reader, notice_i
     thread = read_views.Thread(int(root["id"]), read_views.notice_project(conn, notice_id), rows,
                                bool(rows) and read_views.needs_answer(rows), False)
     extra = read_views.extras(conn, reader, now, [thread])
+    extra = replace(extra, others=read_views.other_writers(conn, rows, user_id))
     return tuple(message_out(m) for m in read_views.messages(conn, thread, extra))
 
 
 def notice_rows(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int,
                 dismissed: bool) -> list[sqlite3.Row]:
-    """The notices up (or put away) that the reader may see and that are not from before their first sign-in."""
-    sql = f"SELECT * FROM notices WHERE dismissed_at IS {'NOT ' if dismissed else ''}NULL AND created_at >= ? " \
-          "ORDER BY id DESC"
-    return [n for n in conn.execute(sql, (first_login(conn, user_id),)) if read_views.sees(reader, n["project_id"])]
+    """The notices up (or removed for everyone) that the reader may see and that are not from before their first
+    sign-in."""
+    since = read_views.first_login(conn, user_id)
+    if since is None:
+        return []
+    sql = f"SELECT * FROM notices WHERE dismissed_at IS {'NOT ' if dismissed else ''}NULL ORDER BY id DESC"
+    return [n for n in conn.execute(sql) if read_views.sees(reader, n["project_id"])
+            and (made := store.parse_iso(n["created_at"])) is not None and made >= since]
+
+
+def brought_back(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, notice_id: int,
+                 seen_at: str) -> bool:
+    """D-636: something under the notice is newer than what the user had seen when they put it away: a reply of
+    the task-manager, or a message of anyone but them."""
+    root = store.inbox_notice_root(conn, notice_id)
+    seen = store.parse_iso(seen_at)
+    if root is None or seen is None:
+        return False
+    for m in store.inbox_thread_rows(conn, root["id"]):
+        if not read_views.sees(reader, read_views.message_project(conn, m["id"])):
+            continue
+        stamps = [r["at"] for r in store.inbox_replies(m)]
+        if m["created_by"] != f"user:{user_id}":
+            stamps.append(m["created_at"])
+        if any((at := store.parse_iso(str(s))) is not None and at > seen for s in stamps):
+            return True
+    return False
+
+
+def split_notices(conn: sqlite3.Connection, reader: read_views.Reader,
+                  user_id: int) -> tuple[list[sqlite3.Row], list[tuple[sqlite3.Row, str]]]:
+    """The notices up for this reader, and those they put away with when (D-635); newest first."""
+    marks = store.notice_put_away(conn, user_id)
+    up: list[sqlite3.Row] = []
+    away: list[tuple[sqlite3.Row, str]] = []
+    for n in notice_rows(conn, reader, user_id, dismissed=False):
+        mark = marks.get(int(n["id"]))
+        if mark is None or brought_back(conn, reader, user_id, int(n["id"]), mark["seen_at"]):
+            up.append(n)
+        else:
+            away.append((n, str(mark["at"])))
+    return up, away
 
 
 def build_notices(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: HomeListParams,
                   now: datetime) -> NoticesResponse:
     items, next_before = sized(
-        notice_rows(conn, reader, user_id, dismissed=False), params.limit, lambda n: int(n["id"]),
+        split_notices(conn, reader, user_id)[0], params.limit, lambda n: int(n["id"]),
         lambda n: NoticeOut(id=int(n["id"]), project=n["project_id"], title=str(n["title"]), text=str(n["text"]),
                             at=str(n["created_at"]),
                             pictures=pictures_out(read_views.pictures_of(conn, "notice", int(n["id"]))),
-                            replies=notice_replies(conn, reader, int(n["id"]), now)),
+                            replies=notice_replies(conn, reader, int(n["id"]), user_id, now)),
         params.before)
     return NoticesResponse(items=items, next_before=next_before)
 
@@ -295,13 +329,14 @@ def past_item(ident: str, project: int | None, text: str, outcome: str, at: str,
 def past_notices(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, now: datetime) -> list[Past]:
     why = {int(r["id"]): str(r["note"]) for r in store.notice_removals(conn, 1_000_000)}      # D-564
 
-    def item(n: sqlite3.Row) -> Past:
-        at = str(n["dismissed_at"])
+    def item(n: sqlite3.Row, at: str, outcome: str) -> Past:
         return Past(at, NOTICE, int(n["id"]), lambda: past_item(
-            f"n{n['id']}", n["project_id"], str(n["title"]), why.get(int(n["id"]), "Put away"), at, str(n["text"]),
-            notice_replies(conn, reader, int(n["id"]), now)))
+            f"n{n['id']}", n["project_id"], str(n["title"]), outcome, at, str(n["text"]),
+            notice_replies(conn, reader, int(n["id"]), user_id, now)))
 
-    return [item(n) for n in notice_rows(conn, reader, user_id, dismissed=True)]
+    return [*(item(n, str(n["dismissed_at"]), why.get(int(n["id"]), "Put away"))
+              for n in notice_rows(conn, reader, user_id, dismissed=True)),
+            *(item(n, at, "Put away") for n, at in split_notices(conn, reader, user_id)[1])]
 
 
 def past_questions(conn: sqlite3.Connection, reader: read_views.Reader) -> list[Past]:

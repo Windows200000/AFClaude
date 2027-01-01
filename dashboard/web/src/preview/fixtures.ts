@@ -59,6 +59,9 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   home_questions: { items: [], next_before: null },
   home_notices: { items: [], next_before: null },
   past: { items: [], next_before: null },
+  postbox: { items: [], next_before: null, projects: [] },
+  postbox_put_away: { id: 1 },
+  notice_put_away: { id: 1 },
   topbar: { paused: false, runner: "idle", why: null, for_you: 0, can_pause: true, login_expired_since: null,
     backup_failing_since: null, state_at: null },
   decisions: {

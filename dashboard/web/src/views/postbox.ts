@@ -27,6 +27,8 @@ export interface PostboxProps {
   readonly link: (path: string) => LinkProps;
   /** Swiped away, for this reader alone. */
   readonly onDismiss: (id: string) => void;
+  /** Said where "Nothing new" would stand: still reading, or something failed (D-235). */
+  readonly line?: string;
 }
 
 /** A pointer that moved less than this is still a press. */
@@ -245,7 +247,7 @@ export function Postbox(props: { readonly postbox: PostboxProps | undefined }) {
   } }, [
     h(Tooltip, {
       text: say`So you see what others did: ${kw("decision", "decisions")} they added or changed and questions they answered. ${
-        postbox === undefined ? "Not built yet." : count === 0 ? "Nothing new." : `${count} new.`}`,
+        postbox === undefined ? "Not built yet." : postbox.line ?? (count === 0 ? "Nothing new." : `${count} new.`)}`,
       control: true,
       className: "inbox-link",
       children: h("button", { type: "button", className: "icon-button flow postbox-button",
@@ -258,10 +260,13 @@ export function Postbox(props: { readonly postbox: PostboxProps | undefined }) {
     !open ? null : note("div", "What others decided or answered since you last put things away here.",
       { id, className: "postbox-panel", role: "region", "aria-label": "New from others" },
       postbox === undefined ? h("p", { className: "empty" }, "This isn't built yet.")
-        : count === 0 ? h("p", { className: "empty" }, "Nothing new from others.")
-          : h("ul", { className: "postbox-list" }, entries.map((entry, at) => h(Entry, {
-            key: entry.id, entry, postbox, onOpen: () => setOpen(false),
-            onKeyDismiss: () => { next.current = at; },
-          })))),
+        : [postbox.line === undefined ? null : h("p", { key: "line", className: "empty", role: "status" },
+          postbox.line),
+          count === 0 ? (postbox.line === undefined ? h("p", { key: "none", className: "empty" },
+            "Nothing new from others.") : null)
+            : h("ul", { key: "list", className: "postbox-list" }, entries.map((entry, at) => h(Entry, {
+              key: entry.id, entry, postbox, onOpen: () => setOpen(false),
+              onKeyDismiss: () => { next.current = at; },
+            })))]),
   ]);
 }

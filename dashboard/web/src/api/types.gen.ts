@@ -117,6 +117,11 @@ export interface CacheOut {
   readonly fresh_estimated: boolean;
 }
 
+export interface ChangeOut {
+  readonly before: string;
+  readonly after: string;
+}
+
 export interface ContextOut {
   readonly tokens: number;
   readonly estimated: boolean;
@@ -483,9 +488,13 @@ export interface NoticeOut {
   readonly replies: readonly MessageOut[];
 }
 
+export interface NoticePutAwayRequest {
+  readonly id: number;
+  readonly seen_at: string | null;
+}
+
 /**
- * GET /api/v1/home/notices: the notices that are up, newest first. Putting one away for oneself (D-635) has no
- * storage yet, so none is left out for that.
+ * GET /api/v1/home/notices: the notices up for this reader, newest first.
  */
 export interface NoticesResponse {
   readonly items: readonly NoticeOut[];
@@ -762,6 +771,42 @@ export interface PlanOut {
   readonly steps: readonly PhaseOut[];
 }
 
+export interface PostEntryOut {
+  readonly id: number;
+  readonly who: string;
+  readonly what: "decided" | "changed" | "answered";
+  readonly project: number | null;
+  readonly at: string;
+  readonly title: string;
+  readonly change: ChangeOut | null;
+  readonly answer: string | null;
+}
+
+export interface PostProject {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+}
+
+export interface PostboxParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
+export interface PostboxPutAwayRequest {
+  readonly id: number;
+}
+
+/**
+ * GET /api/v1/postbox: what other users decided or answered and the reader hasn't put away, newest first.
+ */
+export interface PostboxResponse {
+  readonly items: readonly PostEntryOut[];
+  readonly next_before: number | null;
+  readonly projects: readonly PostProject[];
+}
+
 export interface ProblemOut {
   readonly kind: "login" | "backup";
   readonly since: string;
@@ -809,6 +854,10 @@ export interface ProjectResponse {
 export interface ProjectsResponse {
   readonly projects: readonly ProjectCard[];
   readonly unread: readonly ("running" | "eta" | "holds")[];
+}
+
+export interface PutAwayResponse {
+  readonly id: number;
 }
 
 /**
@@ -1146,6 +1195,9 @@ export const ENDPOINTS = {
   home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
   home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
   past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
+  postbox: { method: "GET", path: "/api/v1/postbox", access: "session", role: "viewer", idempotent: false },
+  postbox_put_away: { method: "POST", path: "/api/v1/postbox/put-away", access: "session", role: "viewer", idempotent: false },
+  notice_put_away: { method: "POST", path: "/api/v1/home/notices/put-away", access: "session", role: "viewer", idempotent: false },
   projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
@@ -1208,6 +1260,9 @@ export interface EndpointTypes {
   readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
   readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
   readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
+  readonly postbox: { readonly params: PostboxParams; readonly request: null; readonly response: PostboxResponse };
+  readonly postbox_put_away: { readonly params: null; readonly request: PostboxPutAwayRequest; readonly response: PutAwayResponse };
+  readonly notice_put_away: { readonly params: null; readonly request: NoticePutAwayRequest; readonly response: PutAwayResponse };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };

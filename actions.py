@@ -4454,6 +4454,43 @@ def notice_dismiss(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen: Any
     return Result({k: v for k, v in after.items() if k in before}, before["id"], before, after)
 
 
+def _self(ctx: Ctx) -> int:
+    """The user a put-away is for: always the one acting, never a parameter (D-635)."""
+    kind, _, rest = ctx.actor.partition(":")
+    if kind != "user":
+        raise Forbidden("only a signed-in user puts something away, and only for themselves")
+    return int(rest)
+
+
+@action("notice.put_away", "notice")
+def notice_put_away(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen_at: Any = None) -> Result:
+    """One user puts a notice away for themselves (D-635); anyone who may see it, viewers too. seen_at: the time
+    of the newest message their card showed (default now): a later one of someone else brings it back (D-636)."""
+    uid, n = _self(ctx), store.notice_row(conn, notice_id)
+    now = store._utcnow()
+    seen = now
+    if seen_at is not None:
+        if not isinstance(seen_at, str) or (given := store.parse_iso(seen_at)) is None or given.tzinfo is None:
+            raise ValueError("seen_at is a time with its zone (ISO 8601)")
+        seen = min(given, now)
+    stamp = store.iso(seen) or ""
+    old = store.notice_put_away(conn, uid).get(n["id"])
+    if old is not None and old["seen_at"] == stamp:
+        return Result({"notice_id": n["id"]}, n["id"], None, None, changed=False)
+    store.set_notice_put_away(conn, uid, n["id"], stamp)
+    return Result({"notice_id": n["id"]}, n["id"], None, {"user_id": uid, "seen_at": stamp})
+
+
+@action("postbox.put_away", "postbox")
+def postbox_put_away(conn: sqlite3.Connection, ctx: Ctx, entry_id: Any) -> Result:
+    """One user swipes a postbox entry away, for themselves (D-634). Whether they may see it is the endpoint's
+    check; a mark on an entry they can't see shows and hides nothing."""
+    uid = _self(ctx)
+    entry = store._position(entry_id, "entry id")
+    added = store.set_postbox_put_away(conn, uid, entry)
+    return Result({"entry_id": entry}, entry, None, {"user_id": uid}, changed=added)
+
+
 def _dismiss_notice_thread(conn: sqlite3.Connection, ctx: Ctx, notice_id: int, seen: int | None) -> None:
     """D-409: the thread on a notice just dismissed leaves with it (audited as inbox.dismiss), unless it has no
     reply yet, a message of it still waits for one (inbox.waiting, as the card showed it in yellow) or failed

@@ -1,6 +1,7 @@
 // Home (docs/phase6c_plan.md §4.1, §5 S4): views/home.ts over `home`, `home_questions`, `home_notices` and each
-// project's `project_threads`, read every REFRESH_MS, and `past`, read when the page opens. Reading only:
-// every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b).
+// project's `project_threads`, read every REFRESH_MS, and `past`, read when the page opens. Else reading only:
+// every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b). Putting a
+// notice away writes (D-635): it is the reader's own mark.
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
@@ -13,6 +14,7 @@ import { message, Notes, pictures, readAll, thread, unbuilt } from "./projects.t
 import type { Screen, ScreenContext } from "./screen.ts";
 
 export const NO_PAST = "The past items could not be read.";
+export const NOT_PUT_AWAY = "The notice could not be put away. Nothing was changed.";
 export const UNREAD: Readonly<Record<HomeResponse["unread"][number] | ThreadsResponse["unread"][number], string>> = {
   login: "The sign-in instructions could not be read.",
   holds: "Until when a held message waits could not be read.",
@@ -152,11 +154,18 @@ export function homeData(loaded: Loaded<Current>, past: readonly PastOut[], role
   };
 }
 
-export function actionsFor(say: (words: string) => void, reload: () => void): HomeActions {
+/** The newest thing a notice's card shows: what is newer than this brings a put-away notice back (D-636). */
+export function noticeSeen(notice: NoticeOut): string {
+  return notice.replies.reduce((latest, reply) => Date.parse(reply.at) > Date.parse(latest) ? reply.at : latest,
+    notice.at);
+}
+
+export function actionsFor(say: (words: string) => void, reload: () => void,
+    dismissNotice: (id: string) => void = () => say(unbuilt())): HomeActions {
   const no = (): void => say(unbuilt());
   const typed = (text: string): void => say(unbuilt(text));
   return {
-    answer: (_question, text) => typed(text), decide: no, dismissNotice: no,
+    answer: (_question, text) => typed(text), decide: no, dismissNotice,
     replyNotice: (_notice, text) => typed(text), send: (_project, text) => typed(text),
     followUp: (_project, _thread, text) => typed(text), dismissThread: no, retry: no, reload,
   };
@@ -169,8 +178,31 @@ function HomeScreen(props: { readonly ctx: ScreenContext }): VNode | null {
   const [past, reloadPast] = useLoaded(() => readPast(ctx.client.api),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });
   const [said, setSaid] = useState<string | null>(null);
-  const data = homeData(loaded, past.load === "ok" ? past.value : [], ctx.role, ctx.timeZone,
+  // notices put away here, by id, with what their card showed: one with something newer is the server's news
+  const [away, setAway] = useState<ReadonlyMap<number, string>>(new Map());
+  const shown: Loaded<Current> = loaded.load !== "ok" ? loaded : { load: "ok", value: { ...loaded.value,
+    notices: loaded.value.notices.filter((notice) => {
+      const seen = away.get(notice.id);
+      return seen === undefined || Date.parse(noticeSeen(notice)) > Date.parse(seen);
+    }) } };
+  const data = homeData(shown, past.load === "ok" ? past.value : [], ctx.role, ctx.timeZone,
     new Date(ctx.live.now()).toISOString());
+  const dismissNotice = (id: string): void => {
+    const notice = loaded.load === "ok" ? loaded.value.notices.find((item) => item.id === Number(id)) : undefined;
+    if (notice === undefined) return;
+    const seen = noticeSeen(notice);
+    setAway((old) => new Map([...old, [notice.id, seen]]));
+    void ctx.client.api.notice_put_away({ id: notice.id, seen_at: seen }).then((result) => {
+      if (result.ok) {
+        reload();
+        reloadPast();
+        return;
+      }
+      if (result.code === "unauthenticated") ctx.onSignedOut();
+      setAway((old) => new Map([...old].filter(([other]) => other !== notice.id)));
+      setSaid(NOT_PUT_AWAY);
+    });
+  };
   const lines = loaded.load !== "ok" ? []
     : [...loaded.value.unread.map((part) => UNREAD[part]), ...(past.load === "failed" ? [NO_PAST] : [])];
   return h(Fragment, null, [
@@ -178,7 +210,7 @@ function HomeScreen(props: { readonly ctx: ScreenContext }): VNode | null {
     h(Home, { key: "home", data, actions: actionsFor(setSaid, () => {
       reload();
       reloadPast();
-    }) }),
+    }, dismissNotice) }),
   ]);
 }
 

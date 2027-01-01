@@ -368,6 +368,25 @@
     "title": "CacheOut",
     "type": "object"
    },
+   "ChangeOut": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "title": "After",
+      "type": "string"
+     },
+     "before": {
+      "title": "Before",
+      "type": "string"
+     }
+    },
+    "required": [
+     "before",
+     "after"
+    ],
+    "title": "ChangeOut",
+    "type": "object"
+   },
    "ContextOut": {
     "additionalProperties": false,
     "properties": {
@@ -2176,9 +2195,35 @@
     "title": "NoticeOut",
     "type": "object"
    },
+   "NoticePutAwayRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "seen_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Seen At"
+     }
+    },
+    "required": [
+     "id",
+     "seen_at"
+    ],
+    "title": "NoticePutAwayRequest",
+    "type": "object"
+   },
    "NoticesResponse": {
     "additionalProperties": false,
-    "description": "GET /api/v1/home/notices: the notices that are up, newest first. Putting one away for oneself (D-635) has no\nstorage yet, so none is left out for that.",
+    "description": "GET /api/v1/home/notices: the notices up for this reader, newest first.",
     "properties": {
      "items": {
       "items": {
@@ -3490,6 +3535,186 @@
     "title": "PlanOut",
     "type": "object"
    },
+   "PostEntryOut": {
+    "additionalProperties": false,
+    "properties": {
+     "answer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Answer"
+     },
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "change": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ChangeOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "what": {
+      "enum": [
+       "decided",
+       "changed",
+       "answered"
+      ],
+      "title": "What",
+      "type": "string"
+     },
+     "who": {
+      "title": "Who",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "who",
+     "what",
+     "project",
+     "at",
+     "title",
+     "change",
+     "answer"
+    ],
+    "title": "PostEntryOut",
+    "type": "object"
+   },
+   "PostProject": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "highlighted"
+    ],
+    "title": "PostProject",
+    "type": "object"
+   },
+   "PostboxParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 50,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "PostboxParams",
+    "type": "object"
+   },
+   "PostboxPutAwayRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "PostboxPutAwayRequest",
+    "type": "object"
+   },
+   "PostboxResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/postbox: what other users decided or answered and the reader hasn't put away, newest first.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/PostEntryOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/PostProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     }
+    },
+    "required": [
+     "items",
+     "next_before",
+     "projects"
+    ],
+    "title": "PostboxResponse",
+    "type": "object"
+   },
    "ProblemOut": {
     "additionalProperties": false,
     "properties": {
@@ -3723,6 +3948,20 @@
      "unread"
     ],
     "title": "ProjectsResponse",
+    "type": "object"
+   },
+   "PutAwayResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "PutAwayResponse",
     "type": "object"
    },
    "QuestionOut": {
@@ -6448,6 +6687,46 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/home/notices/put-away": {
+   "post": {
+    "operationId": "notice_put_away",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NoticePutAwayRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PutAwayResponse"
+        }
+       }
+      },
+      "description": "Put one notice away for yourself (D-635). 404: not one up for you."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Put one notice away for yourself (D-635). 404: not one up for you.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/home/questions": {
    "get": {
     "operationId": "home_questions",
@@ -6698,6 +6977,109 @@
     "x-params": {
      "$ref": "#/components/schemas/PictureParams"
     },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/postbox": {
+   "get": {
+    "operationId": "postbox",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PostboxResponse"
+        }
+       }
+      },
+      "description": "What other users decided or answered, until the reader puts it away (D-634), paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What other users decided or answered, until the reader puts it away (D-634), paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/PostboxParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/postbox/put-away": {
+   "post": {
+    "operationId": "postbox_put_away",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PostboxPutAwayRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PutAwayResponse"
+        }
+       }
+      },
+      "description": "Put one postbox entry away, for yourself. 404: not yours to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Put one postbox entry away, for yourself. 404: not yours to see.",
+    "x-access": "session",
     "x-role": "viewer"
    }
   },
