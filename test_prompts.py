@@ -5,7 +5,10 @@ audited actions, the migrate step, and the before/after proof: every prompt kind
 sender path renders byte for byte what the old loaders gave."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import argparse
+import contextlib
 import glob
+import io
 import os
 import re
 import unittest
@@ -20,6 +23,7 @@ import nightly_tasks
 import permission_log
 import prompts
 import store
+import tasks
 import usage_review as ur
 
 UTC = timezone.utc
@@ -179,7 +183,7 @@ class BundleTest(unittest.TestCase):
                                  "sprint_week_full", "sprint_end"}
         compaction_kinds = {"session_end_save", "session_end_save_retry", "session_end_save_refresh", "compact"}
         other = (set(ka.STANDING_RULES_BUNDLES.values()) | set(ur.ONLY_BUNDLES.values())
-                | {"nightly_task", "usage_haiku", "inbox_triage", "project_rules"})
+                | {"nightly_task", "usage_haiku", "inbox_triage", "project_rules", "decision_compaction"})
         self.assertEqual(set(prompts.BUNDLES), session_message_kinds | compaction_kinds | other)
 
     def test_cli_bundles_and_bundle(self):
@@ -467,6 +471,9 @@ class SameTextTest(unittest.TestCase):
                    ["compaction_handoff_review"]):
             with mock.patch.object(nightly_tasks, "get", return_value=dict(task, prompts=ps)):
                 out[f"nightly brief {ps}"] = nightly_tasks.brief("t1")
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            tasks.decision_compact(None, argparse.Namespace(compact_cmd="brief"))       # D-706
+        out["decision compact brief"] = printed.getvalue()
         with mock.patch.object(nightly_tasks, "due", return_value=[dict(task, prompts=[])]):
             out["nightly due"] = nightly_tasks.start_insert(end)[0]
         sent = []
