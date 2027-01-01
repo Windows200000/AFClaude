@@ -9841,22 +9841,27 @@ span.pr-chip[data-marked="true"] {
   flex: none;
 }
 
-/* alone, it is one screen: the text scrolls, Approve and Reject stay where they are */
-.tidy-one {
+/* D-716: nothing here scrolls by itself. The next one starts below the top bar */
+.tidy-one,
+.tidy-group > .tidy-item {
   scroll-margin-top: 4.5rem;
 }
 
-.tidy-item--alone {
-  height: calc(100vh - 13rem);
-  height: calc(100dvh - 13rem);
-  min-height: 22rem;
+/* Approve and Reject stay at the screen's bottom edge while their suggestion is read, and end where it ends */
+.tidy-item > .tidy-acts {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 0.5rem 0;
+  background: var(--bg);
 }
 
-.tidy-item--alone .tidy-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* on a phone the menu covers the screen's bottom edge: they stand on it */
+@media (max-width: 760px) {
+  .tidy-item > .tidy-acts {
+    bottom: calc(61px + env(safe-area-inset-bottom));
+  }
 }
 
 .tidy-acts .tooltip {

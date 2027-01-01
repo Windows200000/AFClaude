@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { h, type VNode } from "preact";
 import render from "preact-render-to-string";
@@ -41,7 +42,7 @@ test("who may not write sees the state only", () => {
   const data = decisionSample("guest");
   const html = drawn(data, "garden");
   assert.ok(html.includes("wait for someone who may write here."));
-  for (const word of [">Tidy up<", "Check suggestions", "with Undo", "Approve for all"]) {
+  for (const word of [">Tidy up<", "tidy-acts", "with Undo", "Approve for all"]) {
     assert.ok(!html.includes(word), word);
   }
   assert.equal(after({ data, before: null }, { kind: "tidyStart", project: "garden" }).data, data);
@@ -75,7 +76,6 @@ test("approved ones are offered with Undo for a week only", () => {
 test("checking goes one at a time at the next open one, or all by kind", async () => {
   const data = held("tidy-waiting").data;
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
-  await view.press(view.button("Check suggestions"));
   assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry"));
   assert.ok(!view.text().includes("Search words: +2"), "one at a time");
   await view.press(view.button("All by kind"));
@@ -194,7 +194,6 @@ const every = (): Suggestion[] => [...GARDEN_CARDS, ...COMMON_CARDS].map((spec, 
 async function review(one: Suggestion) {
   const data = { ...held("tidy-waiting").data, tidy: { garden: { run: null, suggestions: [one] } } };
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
-  await view.press(view.button("Check suggestions"));
   const all = () => view.root.all();
   const tags = (name: string) => all().filter((node) => node.localName === name).map((node) => node.textContent);
   return { view, all, tags };
@@ -208,12 +207,11 @@ test("every case says first what happens to the owner's words", () => {
   assert.deepEqual([...types].sort(), ["diff", "entry", "from", "gone", "list", "lost", "note"]);
 });
 
-test("a summary that goes is one line, shown by a press", async () => {
+test("a summary that goes stands there, open (D-716)", async () => {
   const { view, tags } = await review(titled("Nothing loud before nine"));
   assert.deepEqual(tags("li").slice(0, 2), ["Your words stay exactly as they are",
     "Claude's summary goes, it repeats your words"]);
-  assert.ok(!view.text().includes("night events wait"));
-  await view.press(view.button("Claude's summary goes (48 characters)"));
+  assert.ok(view.text().includes("Claude's summary goes (48 characters)"));
   assert.ok(tags("del").some((text) => text.includes("night events wait")));
 });
 
@@ -242,10 +240,29 @@ test("markup in a text is shown as text", async () => {
   assert.ok(!all().some((node) => node.localName === "img"));
 });
 
-test("alone it is one screen with both buttons outside the text that scrolls", async () => {
+test("no suggestion is a box that scrolls by itself, and both buttons stay at its foot (D-716)", async () => {
   const { all } = await review(titled("Nothing that costs money"));
   const item = all().find((node) => node.localName === "article")!;
-  assert.match(item.className, /tidy-item--alone/);
+  assert.doesNotMatch(item.className, /alone/);
   const acts = all().find((node) => node.className.includes("tidy-acts"))!;
   assert.equal(acts.parentNode === item, true);
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  const own = css.split("}").filter((rule) => /\.tidy-/.test(rule.split("{")[0]!));
+  assert.ok(own.length > 10);
+  for (const rule of own) {
+    if (/tidy-bar/.test(rule)) continue;   // the progress bar's rounded fill
+    assert.doesNotMatch(rule, /overflow(-[xy])?: *(auto|scroll|hidden)|max-height|[^-]height: *calc|touch-action/);
+  }
+});
+
+test("suggestions that wait stand open without a press, also after a decision; the decisions stay listed", () => {
+  const start = held("tidy-waiting");
+  const first = openOnes(garden(start.data))[0]!;
+  for (const data of [start.data, after(start, { kind: "tidyDecide", project: "garden", suggestion: first.id,
+    accept: false }).data]) {
+    const page = drawn(data, "garden");
+    assert.ok(page.includes("tidy-item") && page.includes("tidy-acts"));
+    assert.ok(!page.includes("Check suggestions"));
+    assert.ok(page.includes("dec-how") || page.includes("Water in the morning"));
+  }
 });

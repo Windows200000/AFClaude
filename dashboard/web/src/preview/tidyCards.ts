@@ -65,7 +65,7 @@ export const GARDEN_CARDS: readonly Spec[] = [
       lines: ["Your words: all 12 go with the entry", "A one-off that is over"],
       reason: "A single request that was carried out: the plan was printed. It sets no rule.",
       rows: [
-        {"type": "entry", "label": "D-027 goes", "title": "Bed plan for Saturday", "what": "Your words", "text": "Print me the bed plan for this Saturday's planting, just this once.", "more": ""},
+        {"type": "entry", "label": "D-027 goes", "title": "Bed plan for Saturday", "what": "Your words", "text": "Print me the bed plan for this Saturday's planting, just this once.", "also": []},
       ],
       full: [
         {"title": "D-027 now", "text": "### D-027 Bed plan for Saturday\n- **Type:** owner\n- **Date:** 2026-12-12\n- **Owner's words:** \"Print me the bed plan for this Saturday's planting, just this once.\"\n- **Source:** Said in Garden planner\n- **Status:** active"},
@@ -163,8 +163,8 @@ export const COMMON_CARDS: readonly Spec[] = [
       lines: ["Your words: all 9 go with the entry"],
       reason: "The later wish replaced the fixed dark start.",
       rows: [
-        {"type": "entry", "label": "D-010 goes", "title": "Dark by default", "what": "Your words", "text": "Start everything dark. Light only if I switch it.", "more": ""},
-        {"type": "entry", "label": "D-029 holds now", "title": "Light and dark as the phone is set", "what": "Your words", "text": "Actually take light or dark from how my phone is set, and remember it if I switch.", "more": ""},
+        {"type": "entry", "label": "D-010 goes", "title": "Dark by default", "what": "Your words", "text": "Start everything dark. Light only if I switch it.", "also": []},
+        {"type": "entry", "label": "D-029 holds now", "title": "Light and dark as the phone is set", "what": "Your words", "text": "Actually take light or dark from how my phone is set, and remember it if I switch.", "also": []},
       ],
       full: [
         {"title": "D-010 now", "text": "### D-010 Dark by default\n- **Type:** owner\n- **Date:** 2026-12-12\n- **Owner's words:** \"Start everything dark. Light only if I switch it.\"\n- **Source:** Said in Garden planner\n- **Status:** active"},

@@ -58,7 +58,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py inbox retry ID                send a failed message again (triage / delivery)
     tasks.py handoff write --session S --json BODY [--project P]   a compaction hand-off (D-144):
                                            BODY = JSON {summary, done, in_progress, next_steps,
-                                           owner_messages, in_flight, held_workers, lessons,
+                                           categories, owner_messages, in_flight, held_workers, lessons,
                                            working_notes, drop_working_notes, open_question_ids, notes}
                                            ("-" = read it from stdin)
     tasks.py handoff show [--session S] [--all] [--json]   the latest hand-off (--all: recent ones)
@@ -149,7 +149,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py decision judge NEW OLD VERDICT           the judging of add, for two saved entries
     tasks.py decision resolve ID ID2 --keep ID|both [--words W]   settle an open conflict (D-588)
     tasks.py decision ask ID ID2 [--note T]   ask again about one the answer didn't settle
-    tasks.py decision area TOPIC...        their current decisions in full (words, keywords)
+    tasks.py decision area TOPIC...        their current decisions, short, in pages (number, title, words)
     tasks.py decision long-titles          entries whose title is over the limit (reads only)
     tasks.py decision uncovered --since "YYYY-MM-DD [HH:MM]"   owner messages with parts no entry quotes
     tasks.py decision covered REF --in D-n | --nothing WHY [--part ID]   mark such a part (D-588)
@@ -979,7 +979,7 @@ def run_handoff(conn, args):
         sid = resolve_session(conn, args.session)
         h = act(conn, "handoff.write", session_id=sid, body=body, project=project_ref(args.project))
         return print(f"hand-off #{h['id']} saved for {h['session_id'][:8]} "
-                     f"({len(h['body']['working_notes'])} working notes): HANDOFF SAVED")
+                     f"({len(h['body']['working_notes'])} working notes; {store.handoff_size(conn, h)}): HANDOFF SAVED")
     sid = resolve_session(conn, args.session) if args.session else None
     rows = store.list_handoffs(conn, sid, limit=20 if args.all else 1)
     if args.json:
@@ -1013,6 +1013,21 @@ def decision_out(d):
         print(f"- (links: {', '.join(store.link_text(x) + ' ' + x['title'] for x in d['links'])})")
     if d["keywords_added"] or d["keywords_removed"]:
         print(f"- (keywords in the DB: {', '.join(d['effective_keywords'])})")
+
+
+def category_line(conn, entries=(), topics=()):
+    """Print the categories this session touches and has not loaded (D-705; start_list.category_note), if any."""
+    import start_list
+    w = who(conn)
+    note = start_list.category_note(conn, w.session, w.agent_id, entries, topics)
+    if note:
+        print("\n" + note)
+
+
+def changed_line(conn, *ids):
+    """category_line for the decisions a command changed (one it removed is gone: none)."""
+    found = [store.get_decision_entry(conn, i) for i in ids]
+    return category_line(conn, [d for d in found if d is not None])
 
 
 def decision_move_ids(args, target):
@@ -1131,13 +1146,15 @@ def decision_write(conn, args):
                 ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"))
         if args.json:
             return dump(r)
-        return print(f"{r['newer']} / {r['older']} settled: {r['resolution']}")
+        print(f"{r['newer']} / {r['older']} settled: {r['resolution']}")
+        return changed_line(conn, r["newer"], r["older"])
     elif dc == "judge":
         r = act(conn, "decision.judge", decision=args.id, other=args.other, verdict=args.verdict)
         if args.json:
             return dump(r)
         asked = r.get("conflict_questions", {}).get(r["other"])
-        return print(f"{r['id']} against {r['other']}: {r['verdict']}" + (f", question #{asked}" if asked else ""))
+        print(f"{r['id']} against {r['other']}: {r['verdict']}" + (f", question #{asked}" if asked else ""))
+        return changed_line(conn, r["id"])
     elif dc == "ask":
         r = act(conn, "decision.ask", decision=args.id, other=args.other, note=args.note)
         if args.json:
@@ -1188,7 +1205,9 @@ def decision_write(conn, args):
         if r.get(k):
             print(f"{k.replace('_', ' ')}: {r[k] if isinstance(r[k], str) else ', '.join(r[k])}"
                   + (f". {actions.DECISION_TOPIC_NUDGE}" if k == "new_topics" else ""))
-    return None
+    if dc == "add":
+        return category_line(conn, topics=r["topics"])
+    return changed_line(conn, r["id"])
 
 
 def gone_line(gone):
@@ -1294,8 +1313,13 @@ def run_decision(conn, args):
         if unknown:
             raise ValueError(f"no decision has the topic {', '.join(unknown)} (tasks.py decision topics lists them)")
         entries = visible(conn, "decisions", entries, lambda d: d["project_id"], public_global=True)
-        text = decisions.area_text(entries, args.topics)
-        return dump({"text": text}) if args.json else print(text)
+        import start_list
+        w = who(conn)
+        seen, problem = start_list.seen_by(conn, w.session, w.agent_id)
+        text = decisions.area_text(entries, args.topics, args.page, args.after, seen)
+        if args.json:
+            return dump({"text": text, "problem": problem})
+        return print(text + (f"\n{problem}" if problem else ""))
     if dc == "long-titles":
         rows = [d for d in store.list_decision_entries(conn, ("active", "partial", "proposed"))
                 if len(d["title"]) > decisions.TITLE_MAX]
@@ -1331,8 +1355,7 @@ def run_decision(conn, args):
     if len(hits) > len(shown):
         print(f"\n({len(hits) - len(shown)} more matches not shown: "
               + ", ".join(d["id"] for d in hits[len(shown):]) + "; --limit 0 shows all)")
-    print("\n" + EXPAND_NOTICE)
-    return None
+    return print("\n" + EXPAND_NOTICE)
 
 
 def doc_project(conn, p):
@@ -1784,16 +1807,17 @@ def sprint_status_lines(conn):
         lines.append("(no open sprint)")
     else:
         now = datetime.now(timezone.utc)
-        s_pct = w_pct = s_reset = None
+        s_pct = w_pct = s_reset = r = None
         try:
             r = sprint.reading_from_usage(ka.usage_cache_checked() or {}, now)
             s_pct, s_reset, w_pct = r.session_pct, r.session_reset, r.week_pct
         except Exception as e:  # noqa: BLE001 - shown as what it is: a display, not a decision
             lines.append(f"usage NOT READ ({type(e).__name__}: {str(e)[:200]})")
         stop = cur["stop_pct"] if cur["stop_pct"] is not None else actions.get_setting(conn, "sprint_session_stop_pct")
+        aim = ka.sprint_aim(cur, r, now)        # D-683: a kept reserve stops the sprint too
         lines.append(sprint.status_line(
             now=now, session_pct=s_pct, session_reset=s_reset, week_pct=w_pct,
-            target_pct=actions.get_setting(conn, "last_stretch_target_pct"), stop_pct=stop,
+            target_pct=aim.top, reserve_pct=aim.held, stop_pct=stop,
             final_pct=actions.get_setting(conn, "sprint_final_hour_pct"), mode=cur["mode"], sprint_id=cur["id"]))
         lines.append(f"  {cur['status']}, since {berlin(cur['started_at'])} by {cur['started_by']}")
     for r in store.list_sprints(conn, 5):
@@ -2200,7 +2224,8 @@ def parser():
     q = hs.add_parser("write", help="save a hand-off for your compacted self (prints HANDOFF SAVED)")
     q.add_argument("--session", required=True, help="the writing session (full id or unique prefix)")
     q.add_argument("--json", dest="body", required=True, metavar="BODY",
-                   help="JSON {summary, done, in_progress, next_steps, owner_messages, in_flight, held_workers "
+                   help="JSON {summary, done, in_progress, next_steps, categories (the decision topics in work, at least "
+                        "one: loaded after the /clear), owner_messages, in_flight, held_workers "
                         "(D-340: '<agent id>: <task>, branch <b>' per worker held for the /clear), lessons, "
                         "working_notes, drop_working_notes (numbers of earlier notes that no longer hold; the last "
                         "hand-off's working notes are carried over), open_question_ids, notes}; - = stdin")
@@ -2412,9 +2437,11 @@ def parser():
     q.add_argument("id", metavar="ID")
     q.add_argument("other", metavar="ID2")
     q.add_argument("--note", help="what is still unclear, shown in the question")
-    q = dcs.add_parser("area", parents=[js], help="all current decisions of the topics, in full with words and "
-                       "keywords (load once at a session's start)")
+    q = dcs.add_parser("area", parents=[js], help="all current decisions of the topics, short: number, title, "
+                       "the exact words; in pages (load once at a session's start)")
     q.add_argument("topics", nargs="+", metavar="TOPIC")
+    q.add_argument("--page", type=int, default=1, help="the next page, with --after, as the page before says")
+    q.add_argument("--after", metavar="D-NNN", help="the last entry of the page before")
     dcs.add_parser("long-titles", parents=[js], help="current entries whose title is too long (reads only)")
     q = dcs.add_parser("uncovered", parents=[js], help="owner messages with parts no entry quotes (Berlin time)")
     q.add_argument("--since", required=True, metavar="YYYY-MM-DD[ HH:MM]")

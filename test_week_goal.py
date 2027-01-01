@@ -15,12 +15,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import afclaude_config  # noqa: E402
+import export_quickview as qv  # noqa: E402
 import fillup  # noqa: E402
 import keepalive as ka  # noqa: E402
 import pacing  # noqa: E402
+import prompts  # noqa: E402
+import run_now  # noqa: E402
+import schedule  # noqa: E402
+import sprint  # noqa: E402
+import stage_eta as se  # noqa: E402
 import store  # noqa: E402
 import tasks  # noqa: E402
+import usage_review  # noqa: E402
 import week_goal as wg  # noqa: E402
+from test_sprint_job import MIN, T0, WEEK, EndModesWorld, at  # noqa: E402
 
 UTC = timezone.utc
 TZ = ZoneInfo("Europe/Berlin")
@@ -336,7 +344,7 @@ class InKeepalive(unittest.TestCase):
                 mock.patch.object(ka, "handle_fire", side_effect=lambda sid, stall, *a: fired.append(stall)):
             ka.last_stretch_act(SID, GOAL - 5 * H, self.st, mock.Mock(arm=True), p)
         self.assertEqual((fired[0]["start_at"], fired[0]["run_end"]), (GOAL - 5 * H, GOAL))
-        self.assertEqual(fired[0]["fields"], {"last_stretch_target_pct": "90"})
+        self.assertEqual(fired[0]["fields"], {"last_stretch_target_pct": "90", **wg.finish_words(GOAL, TZ)})
         self.assertIn("up to 90%", fired[0]["budget"])
 
     def test_the_pace_aims_at_the_goal(self):
@@ -402,6 +410,312 @@ class InKeepalive(unittest.TestCase):
             d = ka.fillup_decision(SID, at, self.usage)
         self.assertEqual(d["status"], "skip")
         self.assertIn("left to the week goal's 90%", d["reason"])
+
+
+class InSprint(EndModesWorld):
+    """Case 11: a kept reserve also stops a sprint (D-683), in both end modes (D-404); the reset stays the real one."""
+    def keep(self, reserve=10.0, unit="pct", goal_at=T0 + 2 * D, cycle_reset=WEEK):
+        g = wg.Goal(goal_at, "promo_ends", reserve, unit, cycle_reset, T0 - H)
+        conn = store.connect()
+        try:
+            store.put_setting(conn, actions.WEEK_GOAL_KEY, wg.to_row(g), "test")
+            conn.commit()
+        finally:
+            conn.close()
+
+    def full(self, mode, week, t=at(30), **kw):
+        self.fill(mode, t, **kw)
+        self.week = week
+
+    def test_case_11_it_ends_at_the_reserve(self):
+        self.keep()
+        self.full("week-full", 89.0)
+        self.run_until(at(90))
+        self.assertEqual(self.row()["status"], "open")
+        self.assertIn("week 89% of 90% (10% stays free for the owner)", self.typed[-1][2])      # its ping
+        self.typed.clear()
+        self.week = 90.0
+        self.run_until(at(140))
+        self.assertEqual([k for k, _ in self.kinds()], ["sprint_end"])
+        self.assertIn("the sprint is over (week full up to the 10% that stays free for the owner)", self.typed[0][2])
+        self.assertEqual((self.row()["status"], self.alerts, self.notices()), ("ended", [], []))
+
+    def test_after_the_goal_the_reserve_still_stops_it(self):
+        self.keep(goal_at=T0 - 30 * MIN)
+        self.full("week-full", 90.0)
+        self.run_until(at(60))
+        self.assertEqual(self.row()["end_reason"], "week full up to the 10% that stays free for the owner")
+
+    def test_a_goal_without_a_reserve_changes_nothing(self):
+        self.keep(0.0)
+        self.full("week-full", 98.0)
+        self.run_until(at(60))
+        self.assertEqual(self.row()["status"], "open")
+        self.week = 99.0
+        self.run_until(at(100))
+        self.assertEqual(self.row()["end_reason"], "week full")
+
+    def test_a_reserve_in_sessions_follows_the_ratio(self):
+        self.keep(1, "sessions")
+        with mock.patch.object(ka, "_fillup_ratio", return_value=0.1234):
+            self.full("week-full", 87.7)
+            self.run_until(at(60))
+        self.assertEqual(self.row()["end_reason"], "week full up to the 12.3% that stays free for the owner")
+
+    def again(self, week_reset, tick=False):
+        """An extra-reset sprint that waited at 90%; the owner's extra reset then makes the week's reset `week_reset`."""
+        self.full("extra-reset", 90.0)
+        self.run_until(at(60))
+        self.assertEqual((self.row()["status"], self.notices()), ("waiting_extra_reset", self.FULL))
+        self.assertIn("the week is full up to the 10% that stays free for the owner, waiting for the owner's extra reset",
+                      self.typed[0][2])
+        self.week, self.week_reset = 0.0, week_reset
+        self.run_until(at(80))
+        self.assertEqual((self.row()["status"], bool(self.row()["extra_reset_at"])), ("open", True))
+        self.write(self.sid, "assistant", self.now)
+        self.week = 90.0
+        self.run_until(at(120))
+
+    def test_extra_reset_before_the_goal_the_new_week_keeps_the_reserve_too(self):
+        self.keep()
+        self.again(T0 + 7 * D)
+        self.assertEqual(self.row()["end_reason"],
+                         "week full after the extra reset, up to the 10% that stays free for the owner")
+
+    def test_extra_reset_after_the_goal_ends_the_reserve_with_its_week(self):
+        self.keep(goal_at=T0 - H)
+        self.again(at(61) + 7 * D)
+        self.assertEqual(self.row()["status"], "open")
+        self.write(self.sid, "assistant", self.now)
+        self.week = 99.0
+        self.run_until(at(160))
+        self.assertEqual(self.row()["end_reason"], "week full after the extra reset")
+
+    def test_extra_reset_after_the_goal_that_leaves_the_reset_time_keeps_the_reserve(self):
+        self.keep(goal_at=T0 - H)
+        self.again(WEEK)
+        self.assertIn("up to the 10%", self.row()["end_reason"])
+
+    def test_the_notice_says_what_happens_to_the_reserve(self):
+        plain, kept = ka.sprint_full_notice(99.0, WEEK)[1], ka.sprint_full_notice(90.0, WEEK, 10.0)[1]
+        self.assertNotIn("keep", plain)
+        self.assertIn("because you keep 10% free for yourself; what you haven't used of that is gone once you use the "
+                      "extra reset", kept)
+
+    def test_without_any_reset_time_the_reserve_still_holds(self):
+        self.keep()
+        row = {"weekly_reset_at": None}
+        self.assertEqual(ka.sprint_aim(row, None, T0).top, 90.0)
+        self.assertEqual(ka.sprint_aim(row, sprint.Reading(T0, 1.0, None, 5.0, None), T0).top, 90.0)
+
+    def test_the_page(self):
+        self.open("week-full")
+        self.assertIn("ends when your week is 99% full, or at", qv.sprint_view(T0)["end"])
+        self.keep()
+        self.assertIn("ends when your week is 90% full (10% stays free for you), or at", qv.sprint_view(T0)["end"])
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        conn.execute("UPDATE sprints SET mode='extra_reset'")
+        conn.commit()
+        self.assertTrue(qv.sprint_view(T0)["end"].startswith(
+            "waits for your extra reset when your week is 90% full (10% stays free for you); ends after your extra reset"))
+
+    def test_the_cli_s_status_line(self):
+        self.open("week-full")
+        now = datetime.now(UTC)                     # the CLI's own clock
+        self.now, self.week_reset = now, wg.reset_time(now + 5 * D)
+        self.keep(goal_at=now + 2 * D, cycle_reset=self.week_reset)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        with mock.patch.object(ka, "usage_cache_checked", self.usage):
+            self.assertIn("of 90% (10% stays free for the owner)", "\n".join(tasks.sprint_status_lines(conn)))
+
+    def start(self):
+        conn = store.connect()
+        try:
+            r = actions.perform(conn, "request.add", {"kind": "sprint_start", "target": "alpha"}, actor="owner", via="cli")
+            run_now.run(str(r["id"]), now=T0)
+            row = store.get_request(conn, r["id"])
+            return row["status"], json.loads(row["result"])["reason"]
+        finally:
+            conn.close()
+
+    def test_a_start_at_the_reserve_is_refused_with_the_reason(self):
+        self.keep()
+        self.week = 91.0
+        self.assertEqual(self.start(), ("refused", "the week is already at 91% (the target is 90%, because 10% stays free "
+                                                   "for you until the weekly reset): there is nothing to fill"))
+        self.week = 80.0
+        self.assertIn("until the week is 90% full (10% stays free for you)", self.start()[1])
+
+
+class InStageDates(unittest.TestCase):
+    """stage_eta: the running week's capacity goes to the goal and its top, then on to the reset; later weeks as ever."""
+    COST = 12.0
+
+    def gate(self, w=60.0, reserve=0.0, goal_at=GOAL, aim=True, user=0.0, **kw):
+        g = goal(at=goal_at, reserve=reserve)
+        fc = (lambda a, b: max((b - a) / (7 * D), 0.0) * user) if user is not None else None
+        return se.Gate(w, RESET, 0.12, 88.0, fc, schedule.Config.every_day(),
+                       aim=wg.resolve(g, RESET, NOW, 0.12, 99.0) if aim else None, **kw)
+
+    def week(self, g, now=NOW):
+        """-> (the weekly % AFClaude adds up to the goal, after it)."""
+        slots = [s for s in se.capacity_slots(g, now, RESET)]
+        return tuple(round(sum(s.sessions for s in slots if lo <= s.at < hi) * self.COST, 1)
+                     for lo, hi in ((now, GOAL), (GOAL, RESET)))
+
+    def test_the_week_is_full_by_the_goal(self):
+        self.assertEqual(self.week(self.gate()), (39.0, 0.0))            # 60 -> 99 by Sun 24:00
+        before, after = self.week(self.gate(aim=False))
+        self.assertGreater(after, 0.0)                                   # without it the last stretch is on Thursday
+        slots = se.capacity_slots(self.gate(), NOW, RESET)
+        self.assertTrue(all(GOAL - 10 * H <= s.at < GOAL for s in slots if s.kind == "last_stretch"))
+
+    def test_the_reserve_stays_free_before_and_after_the_goal(self):
+        self.assertEqual(self.week(self.gate(reserve=10.0)), (30.0, 0.0))
+        self.assertEqual(self.week(self.gate(w=92.0, reserve=10.0)), (0.0, 0.0))          # case 4
+        late = self.gate(w=70.0, reserve=10.0, goal_at=NOW - H)                           # the goal was missed
+        self.assertEqual(late.aim.phase, "after")
+        self.assertEqual(sum(self.week(late)), 20.0)
+
+    def test_a_goal_that_is_missed_goes_on_to_the_reset(self):
+        g = self.gate(w=10.0)
+        before, after = self.week(g)
+        self.assertLess(10.0 + before, 99.0)
+        self.assertGreater(after, 0.0)
+        self.assertLessEqual(round(before + after, 1), 89.0)
+        starts = [s.at for s in se.capacity_slots(g, NOW, RESET)]
+        self.assertEqual(starts, sorted(set(starts)))                    # no start counted on both ways
+
+    def test_own_use_before_the_goal_counts_against_the_week(self):
+        before, _ = self.week(self.gate(user=35.0))                      # about 10% of it by the goal
+        self.assertLess(before, 30.0)
+
+    def test_the_straight_line(self):
+        self.assertEqual(sum(self.week(self.gate(reserve=10.0, user=None))), 30.0)
+
+    def test_later_weeks_as_ever(self):
+        def later(g):
+            return [s for s in se.capacity_slots(g, NOW, RESET + 14 * D) if s.at >= RESET]
+        self.assertEqual(later(self.gate(reserve=30.0, user=20.0)), later(self.gate(aim=False, user=20.0)))
+
+    def test_the_live_inputs(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        usage = {"weekly": {"percent": 60.0, "resets_at": RESET}}
+        with mock.patch.object(pacing, "ratio_info", lambda rows=None: (0.12, "test")):
+            g = se.gate_inputs(usage, NOW)
+            self.assertFalse(g.aim.active)
+            self.assertNotIn("goal", g.sources)
+            store.put_setting(conn, actions.WEEK_GOAL_KEY, wg.to_row(goal(reserve=10.0)), "test")
+            conn.commit()
+            g = se.gate_inputs(usage, NOW)
+            self.assertEqual((g.aim.aim, g.aim.top), (GOAL, 90.0))
+            self.assertEqual(g.sources["goal"], "this week is filled up to 90% by Sun 3.1. 24:00, 10% stays free until "
+                                                "the weekly reset")
+            self.assertEqual(se.gate_inputs(usage, GOAL + H).sources["goal"],
+                             "this week is filled up to 90%, 10% stays free until the weekly reset")
+            store.add_project(conn, "alpha", "x", "/x/alpha")
+            store.add_sprint(conn, 1, "week_full", "owner", None, None, RESET.isoformat())
+            conn.commit()
+            a = se.gather(conn, usage, NOW)["assumptions"]
+            self.assertIn("until the week is at 90%", a["sources"]["sprint"])
+
+
+class InPrompts(unittest.TestCase):
+    """The last-stretch prompts name the goal instead of the weekly reset (D-681); an older edit goes on (D-227)."""
+    USAGE = {"weekly": {"percent": 80.0, "resets_at": RESET}, "session": {}}
+
+    def setUp(self):
+        testenv.fresh_db(self)
+        self.conn = store.connect()
+        self.addCleanup(self.conn.close)
+        for name, v in (("_fillup_ratio", lambda: 0.12), ("_fillup_rows", lambda: []), ("next_start_after", lambda *a: None)):
+            p = mock.patch.object(ka, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def store(self, reserve=10.0):
+        store.put_setting(self.conn, actions.WEEK_GOAL_KEY, wg.to_row(goal(reserve=reserve)), "test")
+        self.conn.commit()
+
+    def old_edit(self, name):
+        """An owner's edit of `name` from before the finish variables."""
+        body = prompts.default(name)
+        for k, v in wg.finish_words(None, TZ).items():
+            body = body.replace("{" + k + "}", v)
+        actions.perform(self.conn, "prompt.set", {"name": name + ".md", "body": body + " MINE"}, actor="owner", via="cli")
+
+    def test_the_time_in_words(self):
+        self.assertEqual(wg.time_words(GOAL, TZ), "Sun 3.1. 24:00")
+        self.assertEqual(wg.time_words(GOAL - 3 * H - 30 * MIN, TZ), "Sun 3.1. 20:30")
+        self.assertEqual(wg.time_words(datetime(2026, 12, 31, 23, 0, tzinfo=UTC), TZ), "Thu 31.12. 24:00")
+
+    def test_every_finish_variable_has_help_with_both_examples(self):
+        plain, dated = wg.finish_words(None, TZ), wg.finish_words(GOAL, TZ)
+        self.assertEqual(set(prompts.SYSTEM_HELP), set(plain))
+        for k, text in prompts.SYSTEM_HELP.items():
+            self.assertIn(f'"{plain[k]}"', text)
+            self.assertIn(f'"{dated[k]}"', text)
+
+    def test_case_18_without_a_goal_the_texts_are_the_ones_from_before(self):
+        self.assertTrue(ka.run_pace_text(SID, {}, RESET - 3 * H, self.USAGE).startswith(
+            "Last stretch (D-368, D-389): fill the week to 99% just before the weekly reset; the night session stop"))
+        self.assertIn("Not at 99% over ~15 min before the reset; stop only", ka.run_pace_text(SID, {}, RESET - 3 * H, self.USAGE))
+        m = ka.session_message("last_mile", reason="r", progress="P")
+        self.assertTrue(m.startswith("[keep-alive] Last mile: r. The weekly usage limit resets soon and the remaining quota "
+                                     "would expire unused, so the keep-alive watcher sent this continue: fill the week to 99% "
+                                     "weekly usage, paced to reach it just before the reset (D-389)"))
+
+    def test_before_the_goal_they_name_it_and_after_it_the_reset(self):
+        self.store()
+        t = ka.run_pace_text(SID, {}, GOAL - 3 * H, self.USAGE)
+        self.assertIn("fill the week to 90% just before the date set for a full week (Sun 3.1. 24:00);", t)
+        self.assertIn("min before that date;", t)
+        self.assertNotIn("weekly reset", t)                 # said once: not in the pace too
+        self.assertIn("just before the weekly reset;", ka.run_pace_text(SID, {}, RESET - 3 * H, self.USAGE))
+        m = ka.session_message("last_mile", reason="r", progress="P", last_stretch_target_pct="90", **wg.finish_words(GOAL, TZ))
+        self.assertIn("The owner wants this week's usage full by Sun 3.1. 24:00, before the weekly reset, and that is soon, so "
+                      "the keep-alive", m)
+        self.assertIn("just before that date (D-389)", m)
+
+    def test_an_older_edit_goes_on_and_the_pace_names_the_date(self):
+        for name in ("last_mile", "run_last_stretch"):
+            self.old_edit(name)
+        self.assertEqual({r["name"]: r["fits"] for r in prompts.override_status(self.conn)},
+                         {"last_mile": True, "run_last_stretch": True})
+        r = actions.perform(self.conn, "prompt.defaults_sync", {}, actor="runner:deploy", via="runner")
+        self.assertEqual(r["unfit_overrides"], [])
+        self.assertIn("MINE", ka.session_message("last_mile", reason="r", progress="P"))
+        self.store()
+        t = ka.run_pace_text(SID, {}, GOAL - 3 * H, self.USAGE)
+        self.assertIn("MINE", t)
+        self.assertIn("The date set for a full week (00:00 CET) counts here, not the weekly reset.", t)
+        with self.assertRaisesRegex(ValueError, r"missing \['reason'\]"):        # the others stay required
+            actions.perform(self.conn, "prompt.set", {"name": "last_mile.md", "body": "[keep-alive] {progress} {last_stretch_target_pct}"},
+                            actor="owner", via="cli")
+
+    def test_the_preview_fills_them(self):
+        v = prompts.preview_system(None, {"reason": "r", "progress": "P"}, set(prompts.PROMPTS["last_mile"].system))
+        self.assertIn("before the reset (D-389)", prompts.render("last_mile", **v))
+
+    def test_no_usage_review_starts_on_the_reserve(self):
+        now = NOW
+        usage = {"fetched_at": now, "weekly": {"percent": 85.0, "resets_at": RESET}, "session": {"percent": 0.0, "resets_at": None}}
+        with mock.patch.object(ka, "fresh_usage", return_value=usage):
+            self.assertIsNone(usage_review.quota_check(now, "one-off"))
+            self.store()
+            q = usage_review.quota_check(now, "one-off")
+        self.assertGreaterEqual(q["until"], RESET)
+        self.assertIn("beside the 10% kept for the owner", q["why"])
+        testenv.set_setting("last_stretch_target_pct", 90)      # a target below what the reserve leaves: it is kept all the same
+        self.addCleanup(testenv.clear_settings)
+        usage["weekly"]["percent"] = 87.0
+        self.store(5.0)
+        with mock.patch.object(ka, "fresh_usage", return_value=usage):
+            self.assertIn("beside the 5% kept", usage_review.quota_check(now, "one-off")["why"])
 
 
 if __name__ == "__main__":

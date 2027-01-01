@@ -1795,12 +1795,12 @@ id = "RF-103"
 review = "review: tmux budget"
 date = "2026-12-22"
 wrong = "Cutting an oversized hand-off could loop forever between the save and the /clear."
-protects = "The cut loop cuts each part once and ends, raising when the hand-off cannot be made to fit."
+protects = "Nothing is cut any more (the owner, 1.1.2027: no shortened copies): a hand-off goes in whole or as the order to read it, so there is no loop."
 places = [
-  {file = "store.py", symbol = "render_handoff"},
+  {file = "store.py", symbol = "handoff_order"},
 ]
 tests = [
-  "test_pick.py::Prompts.test_the_cut_loop_always_ends",
+  "test_pick.py::Prompts.test_the_order_to_read_a_hand_off_holds_nothing_of_it",
 ]
 commit = "0b5e6c8"
 decisions = ["D-328"]
@@ -1815,7 +1815,7 @@ places = [
   {file = "keepalive.py", symbol = "notes_room"},
 ]
 tests = [
-  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer",
+  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_or_the_order_to_read_it_fits",
 ]
 commit = "0b5e6c8"
 decisions = ["D-328"]
@@ -1831,9 +1831,9 @@ places = [
   {file = "keepalive.py", symbol = "_compact_now"},
 ]
 tests = [
-  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one",
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_not_in_it_only_the_order_to_read_it",
   "test_compaction.py::CompactAtRunEnd.test_no_room_for_the_hand_off_stops_before_anything_is_typed",
-  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear",
+  "test_compaction.py::CompactAtRunEnd.test_a_message_that_cannot_take_even_the_order_stops_before_the_clear",
 ]
 commit = "90d0083"
 decisions = ["D-328", "D-235"]
@@ -2824,3 +2824,61 @@ tests = [
 ]
 commit = "8e91b56"
 decisions = ["D-659", "D-667", "D-345"]
+
+[[fix]]
+id = "RF-175"
+review = "review: start context"
+date = "2027-01-01"
+wrong = "The clearing point could lie above the size at which Claude Code compacts by itself (about 167k on some versions), so neither the hand-off nor the /clear ever came."
+protects = "The point stays 15,000 below the lowest automatic compaction seen for the model and Claude Code version, subagents included, and at 150,000 until the two were seen above 200,000."
+places = [
+  {file = "compact_timing.py", symbol = "point_cap"},
+  {file = "compact_timing.py", symbol = "SizeTally"},
+  {file = "actions.py", symbol = "context_sizes_note"},
+  {file = "usage_sampler.py", line = "compact_timing.note_sizes(sizes.pairs, SAMPLER_ACTOR, \"runner\")"},
+]
+tests = [
+  "test_compact_timing.py::Cap.test_below_the_lowest_automatic_compaction_of_this_model_and_version",
+  "test_compact_timing.py::Cap.test_a_pair_not_seen_above_200k_is_held_at_150k",
+  "test_usage_sampler.py::Main.test_the_context_sizes_are_remembered_across_partial_reads",
+  "test_compaction.py::CompactWhenIdle.test_a_model_new_to_this_claude_code_is_cleared_below_200k_and_the_log_says_why",
+]
+commit = "daa36f1"
+decisions = ["D-608", "D-701", "D-307"]
+
+[[fix]]
+id = "RF-176"
+review = "review: start context"
+date = "2027-01-01"
+wrong = "A decision category counted as loaded although the model saw only a 2 KB preview of it, and a quoted line of it counted too."
+protects = "An area comes in pages under Claude Code's output limit and counts as loaded only once every page was seen whole."
+places = [
+  {file = "start_list.py", symbol = "area_page"},
+  {file = "start_list.py", symbol = "area_pages"},
+  {file = "start_list.py", symbol = "seen_texts"},
+  {file = "start_list.py", symbol = "loaded"},
+]
+tests = [
+  "test_start_list.py::AreaPages.test_each_page_fits_and_names_the_next",
+  "test_start_list.py::AreaPages.test_loaded_only_once_every_page_was_seen_whole",
+  "test_start_list.py::Db.test_a_preview_or_a_quoted_line_is_not_loaded",
+]
+commit = "2c5fd29"
+decisions = ["D-705", "D-619"]
+
+[[fix]]
+id = "RF-177"
+review = "review: start context"
+date = "2027-01-01"
+wrong = "The guard against repeating a /clear held only during a run: an idle session that starts above its point would be cleared again and again."
+protects = "A session whose context was never below its point since its last reset is not cleared when idle or at a run's end either."
+places = [
+  {file = "compact_timing.py", symbol = "never_below"},
+  {file = "compact_timing.py", symbol = "decide"},
+]
+tests = [
+  "test_compact_timing.py::Decide.test_matrix",
+  "test_compaction.py::CompactWhenIdle.test_a_session_never_below_its_point_since_the_clear_is_not_cleared_again",
+]
+commit = "daa36f1"
+decisions = ["D-418"]

@@ -16,6 +16,8 @@ and can lose a rule for good, so **when in doubt, don't propose**.
    owner has to settle it (D-588). A later message that only narrows or replaces an earlier one is no contradiction.
 
 ## The rules
+- **Exact duplicates are not your work** (every word stands in another entry from the same message, nothing of its
+  own): the code removes them first, without asking. Don't propose them.
 - **Nothing that still holds may get lost.** Check every sentence of the old text against the new one.
 - The purpose ("so that ...", "because ...") and every limit, number, exception, condition and D-number stay
   (a text that loses a D-number the old one named is refused).
@@ -26,8 +28,8 @@ and can lose a rule for good, so **when in doubt, don't propose**.
 - **remove**: only an entry that is fully overtaken. A later entry overtakes an older one only where it really says
   something else about the same point; adding to it, narrowing it or repeating part of it is not enough (then
   consider merge, or leave both). A one-off that is over (a single run, a single request that was carried out and
-  sets no rule) counts as overtaken: `"over": true`. The same words stored twice: remove the one that says less or
-  covers fewer projects, `by` the other.
+  sets no rule) counts as overtaken: `"over": true`. The same words from different messages stored twice: remove the one
+  that says less or covers fewer projects, `by` the other.
 - **merge**: only entries about the same thing, of the same project. `into` is the id that stays (an owner's entry
   if one of them is). Its words carry everything from all of them; where they differ, the newer one holds.
   Several messages in one text: a line break between them. Topics, search words and links of all are kept by themselves.

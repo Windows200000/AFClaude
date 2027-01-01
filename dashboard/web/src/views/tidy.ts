@@ -60,24 +60,25 @@ const parts = (list: readonly Part[]) => list.map((part, at) => part[0] === "sam
   : part[0] === "fold" ? h(Unchanged, { key: at, label: `… ${part[2]} words unchanged …`, text: part[1] })
     : h(part[0], { key: at }, part[1]));
 
-const ROW_TIPS: Readonly<Record<"diff" | "from" | "lost" | "entry" | "list", string>> = {
+const ROW_TIPS: Readonly<Record<"diff" | "gone" | "from" | "lost" | "entry" | "list", string>> = {
+  gone: "This text goes completely.",
   diff: "What goes is crossed out, what is new is underlined; the rest stays.",
   from: "The text as it would read. The number before each piece says which decision it comes from.",
   lost: "These words would stand nowhere in the merged decision.",
-  entry: "A whole decision, short: the one that goes, or the one that says what holds now.",
+  entry: "A whole decision: the one that goes, or the one that says what holds now.",
   list: "These only help to find the decision; what was decided stays.",
 };
 
 function Change(props: { readonly row: Row }) {
   const row = props.row;
-  const name = (label: string) => row.type === "gone" || row.type === "note" ? null
+  const name = (label: string) => row.type === "note" ? null
     : note("h4", ROW_TIPS[row.type], { key: "name", className: "tidy-field-name" }, label);
   const text = (children: unknown) => h("p", { key: "text", className: "tidy-text" }, children as never);
   switch (row.type) {
     case "diff":
       return h("div", { className: "tidy-field" }, [name(row.label), text(parts(row.parts))]);
     case "gone":
-      return h(Fold, { label: row.label, tip: "Shows what goes.", children: () => text(h("del", null, row.text)) });
+      return h("div", { className: "tidy-field" }, [name(row.label), text(h("del", null, row.text))]);
     case "from":
       return h("div", { className: "tidy-field" }, [name(row.label), text(row.pieces.map(([from, piece], at) =>
         h("span", { key: at }, [at === 0 ? null : " ", h("b", { className: "tidy-from" }, `[${from}]`), " ",
@@ -94,8 +95,8 @@ function Change(props: { readonly row: Row }) {
       ].flatMap((one, at) => at === 0 ? [one] : [", ", one]))]);
     case "entry":
       return h("div", { className: "tidy-field" }, [name(row.label), h("p", { key: "title" }, row.title),
-        text([h("b", { className: "tidy-from" }, `${row.what}: `), row.text,
-          row.more === "" ? null : h(Unchanged, { label: "… more …", text: row.more })])]);
+        ...[[row.what, row.text] as const, ...row.also].map(([what, words]) =>
+          h("p", { key: what, className: "tidy-text" }, [h("b", { className: "tidy-from" }, `${what}: `), words]))]);
   }
 }
 
@@ -103,16 +104,18 @@ function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActi
   readonly may: boolean; readonly done?: boolean;
   /** Under a heading that says the kind already. */
   readonly grouped?: boolean;
-  /** Alone on the screen: its text scrolls, Approve and Reject stay at its foot. */
-  readonly alone?: boolean;
-  readonly onDecided?: () => void }) {
+  /** With the suggestion that follows this one on the page, if one does. */
+  readonly onDecided?: (next: Element | null) => void }) {
   const { one, actions, project } = props;
   const stale = one.status === "stale";
+  const self = useRef<HTMLElement>(null);
   const decide = (accept: boolean) => {
+    const cards = [...self.current?.closest?.(".tidy-review")?.querySelectorAll(".tidy-item") ?? []];
+    const next = cards[cards.indexOf(self.current!) + 1] ?? null;
     actions.tidyDecide(project, one.id, accept);
-    props.onDecided?.();
+    props.onDecided?.(next);
   };
-  return h("article", { className: `tidy-item tidy-item--${one.kind}${props.alone === true ? " tidy-item--alone" : ""}`,
+  return h("article", { ref: self, className: `tidy-item tidy-item--${one.kind}`,
     "data-part": "", "data-suggestion": one.id }, [
     h("div", { key: "body", className: "tidy-body" }, [
       props.grouped === true ? null : h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
@@ -152,10 +155,11 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   const index = Math.max(0, Math.min(at, open.length - 1));
   const decided = tidy.suggestions.length - open.length;
   const top = useRef<HTMLDivElement>(null);
-  // the next one starts at its top (its own text is drawn anew, so it is not scrolled)
-  const toTop = () => setTimeout(() => top.current?.scrollIntoView?.({ block: "start" }), 0);
+  // the next one starts at its top, once it is drawn
+  const toStart = (to: () => Element | null) => setTimeout(() => to()?.scrollIntoView?.({ block: "start" }), 0);
+  const toTop = () => toStart(() => top.current);
   const card = (one: Suggestion, grouped = false) =>
-    h(Card, { key: one.id, one, actions, project, may, grouped });
+    h(Card, { key: one.id, one, actions, project, may, grouped, onDecided: (next) => toStart(() => next) });
   const choice = (label: string, on: boolean, tip: string, press: () => void) => h(Tooltip, { text: tip,
     control: true, children: h("button", { type: "button", className: "chip flow", "aria-pressed": on ? "true" : "false",
       onClick: press }, label) });
@@ -185,7 +189,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
           onClick: () => { setAt(Math.min(open.length - 1, index + 1)); toTop(); } }),
       ]),
       open.length === 0 ? null
-        : h(Card, { key: open[index]!.id, one: open[index]!, actions, project, may, alone: true, onDecided: toTop }),
+        : h(Card, { key: open[index]!.id, one: open[index]!, actions, project, may, onDecided: toTop }),
     ]),
   ]);
 }
@@ -201,10 +205,9 @@ function Approved(props: { readonly data: DecisionsData; readonly actions: Decis
       may: props.may, done: true })) });
 }
 
-/** The state of tidying one project, above its decisions; `reviewing` puts the suggestions there instead. */
+/** The state of tidying one project, above its decisions. Suggestions that wait stand open there (D-716). */
 export function TidyPanel(props: { readonly data: DecisionsData; readonly actions: DecisionsActions;
-  readonly project: string; readonly may: boolean; readonly reviewing: boolean;
-  readonly onReview: (on: boolean) => void }) {
+  readonly project: string; readonly may: boolean }) {
   const { data, actions, project, may } = props;
   const tidy = data.tidy?.[project] ?? NO_TIDY;
   const state = tidyState(tidy);
@@ -226,12 +229,9 @@ export function TidyPanel(props: { readonly data: DecisionsData; readonly action
   return h("div", { className: "tidy-panel" }, [
     h("div", { key: "state", className: `tidy-state tidy-state--${state}`, role: "status" }, [
       line,
-      state === "idle" ? start("Tidy up") : state === "done" ? start("Tidy up again")
-        : state === "waiting" && may ? h(Button, { key: "check", label: "Check suggestions",
-          tip: "Opens them at the next open one. Nothing changes until you approve it.",
-          expanded: props.reviewing, onClick: () => props.onReview(!props.reviewing) }) : null,
+      state === "idle" ? start("Tidy up") : state === "done" ? start("Tidy up again") : null,
     ]),
-    props.reviewing && may && state === "waiting"
+    may && state === "waiting"
       ? h(Review, { key: "review", data, actions, project, may }) : null,
     h(Approved, { key: "approved", data, actions, project, may }),
   ]);

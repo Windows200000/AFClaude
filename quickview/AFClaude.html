@@ -224,7 +224,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
 /* D-706: "Tidy up decisions" */
 .tidy-views { display: flex; gap: 8px; margin: 10px 0; }
 .tidy-views button[aria-pressed="true"] { border-color: #7e22ce; background: #3b0764; }
-.tidy { border-left: 3px solid #7e22ce; padding: 4px 0 8px 12px; margin: 14px 0; overflow-wrap: anywhere; }
+.tidy { border-left: 3px solid #7e22ce; padding: 4px 0 8px 12px; margin: 14px 0; overflow-wrap: anywhere; scroll-margin-top: 8px; }
 .tidy.stale { border-left-color: #f59e0b; }
 .tidy .what { font-size: 14px; line-height: 1.35; }
 .tidy .what div:first-child { font-weight: 600; font-size: 16px; }
@@ -237,13 +237,11 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
 .tidy .src { color: #c084fc; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .tidy details { margin-top: 6px; }
 .tidy summary { cursor: pointer; font-size: 13px; color: #a855f7; padding: 4px 0; }
-.tidy pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: #161616; border-radius: 8px; padding: 8px 10px; margin-top: 4px; }
-.tidy-acts { display: flex; gap: 10px; padding: 8px 0; position: sticky; bottom: 0; background: #1e1e1e; }
+/* D-716: everything open, nothing here scrolls by itself */
+.tidy pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; font-size: 12px; background: #161616; border-radius: 8px; padding: 8px 10px; margin-top: 4px; }
+/* Approve / Reject stay at the screen's bottom edge while their card is read, and end where the card ends */
+.tidy-acts { display: flex; gap: 10px; padding: 8px 0; position: sticky; bottom: 0; background: #1e1e1e; border-top: 1px solid rgba(255,255,255,.1); }
 .tidy-acts button { min-height: 44px; padding: 6px 20px; flex: 1; }
-/* one at a time: the card is one screen, its text scrolls and Approve / Reject stand at its foot */
-.tidy.one { display: flex; flex-direction: column; height: calc(100vh - 110px); height: calc(100dvh - 110px); min-height: 360px; }
-.tidy.one .tidy-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
-.tidy.one .tidy-acts { position: static; }
 .tidy-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; scroll-margin-top: 8px; }
 .tidy-kind { font-size: 15px; margin-top: 16px; }
 [data-tip] { position: relative; }
@@ -295,7 +293,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
 
   <section id="s-tidy" hidden>
     <h2>Tidy up decisions <span id="c-tidy" class="count zero">0</span></h2>
-    <p class="mut">Claude proposes; nothing changes until you approve it. An approval counts at once and can be undone.</p>
+    <p class="mut">Claude proposes; nothing changes until you approve it. Only exact duplicates go without asking. Both can be undone.</p>
     <div id="tidy-progress" class="mut"></div>
     <div class="tidy-views">
       <button type="button" id="tidy-one" aria-pressed="true">One at a time</button>
@@ -1568,11 +1566,10 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return "<" + p[0] + ">" + esc(p[1]) + "</" + p[0] + ">";
     }).join("");
   }
-  function tidyRow(r, id) {
+  function tidyRow(r) {
     var lbl = '<div class="lbl">' + esc(r.label) + "</div>";
     if (r.type === "diff") return lbl + '<div class="txt">' + tidyParts(r.parts) + "</div>";
-    if (r.type === "gone") return '<details data-k="' + id + esc(r.label) + '"><summary>' + esc(r.label) + '</summary><div class="txt"><del>' +
-      esc(r.text) + "</del></div></details>";
+    if (r.type === "gone") return lbl + '<div class="txt"><del>' + esc(r.text) + "</del></div>";
     if (r.type === "from") return lbl + '<div class="txt">' + r.pieces.map(function (p) {
       return '<span class="src">[' + esc(p[0]) + "]</span> " + (p[0] === "new" ? "<ins>" + esc(p[1].trim()) + "</ins>" : esc(p[1].trim()));
     }).join(" ") + "</div>";
@@ -1580,15 +1577,16 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (r.type === "note") return "<div>" + esc(r.text) + "</div>";
     if (r.type === "list") return lbl + '<div class="txt">' + r.removed.map(function (t) { return "<del>" + esc(t) + "</del>"; })
       .concat(r.added.map(function (t) { return "<ins>" + esc(t) + "</ins>"; })).join(", ") + "</div>";
-    return lbl + "<div>" + esc(r.title) + '</div><div class="txt"><span class="src">' + esc(r.what) + ":</span> " + esc(r.text) +
-      (r.more ? '<button type="button" class="fold" aria-expanded="false">… more …</button><span hidden>' + esc(r.more) + "</span>" : "") + "</div>";
+    return lbl + "<div>" + esc(r.title) + "</div>" + [[r.what, r.text]].concat(r.also || []).map(function (t) {
+      return '<div class="txt"><span class="src">' + esc(t[0]) + ":</span> " + esc(t[1]) + "</div>";
+    }).join("");
   }
-  function tidyCard(c, done, one) {
-    var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + (one ? " one" : "") + '" data-n="' + c.id +
+  function tidyCard(c, done) {
+    var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + '" data-n="' + c.id +
       '"><div class="tidy-body"><div class="lbl">' + esc(c.heading) + '</div><div class="what">' +
       c.lines.map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("") + '</div><div class="mut">' + esc(c.what) + "</div>";
     if (c.status === "stale") h += '<div class="warn">Out of date: ' + esc(c.stale_why) + ". It can only be rejected.</div>";
-    if (!done) h += c.rows.map(function (r) { return tidyRow(r, c.id); }).join("");
+    if (!done) h += c.rows.map(tidyRow).join("");
     h += '<div class="lbl">Why</div><div class="mut">' + esc(c.reason) + "</div>";
     if (c.global_note) h += '<div class="warn">' + esc(c.global_note) + "</div>";
     h += '<details data-k="' + c.id + 'full"><summary>Show both in full</summary>' + c.full.map(function (f) {
@@ -1624,7 +1622,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       tidyAt = Math.max(0, Math.min(tidyAt, n - 1));
       h = '<div class="tidy-nav"><button type="button" data-step="-1"' + (tidyAt ? "" : " disabled") + '>Previous</button><span class="mut">' +
         (tidyAt + 1) + " of " + n + '</span><button type="button" data-step="1"' + (tidyAt < n - 1 ? "" : " disabled") + ">Next</button></div>" +
-        tidyCard(tidy.open[tidyAt], false, true);
+        tidyCard(tidy.open[tidyAt]);
     }
     $("tidy").innerHTML = h;
     [].forEach.call($("tidy").querySelectorAll("details"), function (d) { d.open = !!open[d.getAttribute("data-k")]; });
@@ -1648,11 +1646,14 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     if (!verb || tidyBusy) return;
     tidyBusy = true;
     b.disabled = true;
-    tidyApi("/" + b.closest(".tidy").getAttribute("data-n") + "/" + verb, {}).then(function (j) {
+    var card = b.closest(".tidy"), at = [].indexOf.call($("tidy").querySelectorAll(".tidy"), card);
+    tidyApi("/" + card.getAttribute("data-n") + "/" + verb, {}).then(function (j) {
       tidy = j.page;
       tidyFail("");
       paintTidy();
-      if (!tidyList) tidyTop();                                 // the next card starts at its top
+      var next = $("tidy").querySelectorAll(".tidy")[at];       // the next card starts at its top
+      if (!tidyList) tidyTop();
+      else if (next && at >= 0) next.scrollIntoView();
     }).catch(function (e) {
       return loadTidy().then(function () { tidyFail(e.message); });
     }).then(function () { tidyBusy = false; });

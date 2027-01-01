@@ -10,11 +10,11 @@ share one reading of the rules and test them on synthetic readings:
                                                    minutes before the session reset (D-399, D-412)
     status_line(...)                               the one line the start / resume message, every ping and
                                                    `keepalive.py --decide` carry (§3.3)
-    end_decision(row, cur, prev, target)           what the end rules of §3.6 say on a usage reading, for
+    end_decision(row, cur, prev, target, reserve)  what the end rules of §3.6 say on a usage reading, for
                                                    both modes (D-404): continue | end | week_full (extra-reset:
                                                    the week is full, wait for the owner's extra reset) |
                                                    extra_reset_seen (back to open for phase 2)
-    look_due(row, last, cached, target, now)       whether these rules may have something to say already (the cached
+    look_due(row, last, cached, target, now, ...)  whether these rules may have something to say already (the cached
                                                    reading, or the week's reset time has come): read the usage now
     observe(rec, seen, ...) / next_act(...)        the sprint job's plan (§3.2, §3.6): what is remembered of the
                                                    session window, and the next act: start | resume | ping | check
@@ -22,6 +22,10 @@ share one reading of the rules and test them on synthetic readings:
     learn(rec, cur)                                the record after a usage reading: a limit that was reset early
     next_end(...)                                  a sprint that ended: its last message, or why there is none
     next_try(...)                                  the bounded retry of an act that failed or got no reply (§3.9)
+
+`target` is the weekly % the week is filled to: the week target, or less when the owner keeps a reserve free until the
+reset (a stored week goal's top, D-683; keepalive.sprint_aim). `reserve` is that reserve when it is the reason (else 0):
+only the texts use it.
 
 Nothing here reads a clock, the database or the usage meters: the caller passes the readings (`Reading`, from
 `fresh_usage`'s shape via `reading_from_usage`) and the row. A reading with no weekly % is an error, never a
@@ -133,11 +137,12 @@ def _num(x: float) -> str:
 def status_line(*, now: datetime, session_pct: Optional[float], session_reset: Optional[datetime],
                 week_pct: Optional[float], target_pct: float, stop_pct: float, final_pct: float,
                 mode: str, sprint_id: Optional[int] = None, pace: Optional[str] = None,
-                waiting: bool = False, tz: tzinfo = BERLIN) -> str:
+                waiting: bool = False, tz: tzinfo = BERLIN, reserve_pct: float = 0.0) -> str:
     """The sprint's status line (§3.3), one line:
     `Sprint #3 (extra-reset): session 87% (stop 93% until 12:00, then 99%), resets 13:00; week 61% of 99% (pace)`.
     "at the sprint stop: start no new load" leads it once the session % is at or above the stop that applies now;
-    `waiting` (for the owner's extra reset): that the week is full does.
+    `waiting` (for the owner's extra reset): that the week is full does. `reserve_pct`: what of the week is kept free for
+    the owner, when that is why the target is lower (D-683).
     Times are in `tz` (Berlin)."""
     applies = stop_pct_at(now, session_reset, stop_pct, final_pct)
     head = "Sprint" if sprint_id is None else f"Sprint #{sprint_id}"
@@ -154,21 +159,29 @@ def status_line(*, now: datetime, session_pct: Optional[float], session_reset: O
         sess += (f" (stop {_num(stop_pct)}% until {_hm(final_fill_from(session_reset), tz)}, then {_num(final_pct)}%),"
                  f" resets {_hm(session_reset, tz)}")
     week = "week unknown" if week_pct is None else f"week {_num(week_pct)}% of {_num(target_pct)}%"
+    if reserve_pct:
+        week += f" ({_num(reserve_pct)}% stays free for the owner)"
     if pace:
         week += f" ({pace})"
     line = f"{head}{sess}; {week}"
     if waiting:
-        line = "the week is full, waiting for the owner's extra reset: start no new load. " + line
+        line = f"the week is full{_kept(reserve_pct)}, waiting for the owner's extra reset: start no new load. " + line
     elif session_pct is not None and session_pct >= applies:
         line = "at the sprint stop: start no new load. " + line
     return line
+
+
+def _kept(reserve_pct: float) -> str:
+    """Added to "the week is full" when the owner's reserve ended the filling (D-683)."""
+    return f" up to the {_num(reserve_pct)}% that stays free for the owner" if reserve_pct else ""
 
 
 def _fell(prev: Optional[float], cur: Optional[float]) -> bool:
     return prev is not None and cur is not None and one_off_drop(prev, cur)
 
 
-def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], target_pct: float) -> Decision:
+def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], target_pct: float,
+                 reserve_pct: float = 0.0) -> Decision:
     """The end rules of §3.6 (D-404) for the sprint `row` (mode, status, weekly_reset_at, extra_reset_at) on the
     reading `cur` (`prev`: the one before it, for the extra-reset drop; None for the first). The owner's stop and
     the failure paths are not here: they end the row directly.
@@ -184,6 +197,8 @@ def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], 
         time); the normal reset arriving with no drop -> end "weekly reset, no extra reset used".
         Phase 2 (open, extra_reset_at set): the target -> end "week full after the extra reset" (it never asks for
         a second extra reset); the normal reset -> end "weekly reset".
+    With a reserve (D-682, D-683) "full" is its top in each phase, as the caller works it out for that reading: in phase 2
+    the reserve still holds before the goal's time, and after it unless the extra reset began a new week (week_goal.fate).
     """
     status = str(row.get("status"))
     mode = str(row.get("mode"))
@@ -206,11 +221,13 @@ def end_decision(row: Mapping[str, Any], cur: Reading, prev: Optional[Reading], 
         return Decision("continue", "waiting_extra_reset")
     if cur.week_pct >= target_pct:
         if mode == "week_full":
-            return Decision("end", "ended", "week full")
+            return Decision("end", "ended", "week full" + _kept(reserve_pct))
         if row.get("extra_reset_at"):
-            return Decision("end", "ended", "week full after the extra reset")
+            return Decision("end", "ended", "week full after the extra reset" + (f",{_kept(reserve_pct)}" if reserve_pct else ""))
         return Decision("week_full", "waiting_extra_reset",
-                        f"the week is at {_num(cur.week_pct)}%: waiting for the owner's extra reset")
+                        f"the week is at {_num(cur.week_pct)}%"
+                        + (f" ({_num(reserve_pct)}% stays free for the owner)" if reserve_pct else "")
+                        + ": waiting for the owner's extra reset")
     return Decision("continue", "open")
 
 

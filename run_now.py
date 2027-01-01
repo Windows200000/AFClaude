@@ -29,7 +29,7 @@ requester sees, D-154/D-256):
                 sprint job (keepalive.plan_sprint_act) sends the start message once the task-manager is idle, then keeps
                 it warm. A start is refused while a sprint is open, automation is paused (install-wide or the project's:
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
-                the week is at its target already, or sprint mode is off (actions.SPRINT_READY). It reads the usage
+                the week is at its target already (a week goal's reserve lowers it, D-683), or sprint mode is off (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
 Refused (it can't run now) is not a failure. What a request says to its requester is in plain words, without ids or
 internals (D-263: the owner reads it on the dashboard); the technical side goes to the log. A failure alerts AND pauses automation (D-282, for now:
@@ -49,7 +49,6 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
-import afclaude_config  # noqa: E402
 import failstop  # noqa: E402
 import keepalive as ka  # noqa: E402
 import schedule  # noqa: E402
@@ -213,15 +212,18 @@ def sprint_start(conn, req, now):
     if r.week_pct is None or r.week_reset is None or r.week_reset <= now:
         ka.log(f"request #{req['id']}: the usage reading has no weekly % or no reset time ahead: {r}")
         return "refused", "the usage doesn't show how full the week is or when it resets, and a sprint needs both", tm["session"]
-    target = afclaude_config.last_stretch_target()
-    if r.week_pct >= target:
-        return "refused", f"the week is already at {r.week_pct:g}% (the target is {target:g}%): there is nothing to fill", tm["session"]
+    aim = ka.week_aim(r.week_reset, now)
+    if r.week_pct >= aim.top:
+        kept = f", because {aim.held:g}% stays free for you until the weekly reset" if aim.held else ""     # D-683
+        return "refused", (f"the week is already at {r.week_pct:g}% (the target is {aim.top:g}%{kept}): there is nothing "
+                           "to fill"), tm["session"]
     params = json.loads(req["params"]) if req.get("params") else {}
     row = actions.perform(conn, "sprint.start", {"project": pid, "mode": params.get("mode"),
                                                  "stop_pct": params.get("stop_pct"), "session_id": tm["session"],
                                                  "weekly_reset_at": ka._round_reset(r.week_reset).isoformat()},
                           actor=ACTOR, via=VIA)
-    until = "until the week is full" + (", then once more after your extra reset" if row["mode"] == "extra_reset" else "")
+    full = f"{aim.top:g}% full ({aim.held:g}% stays free for you)" if aim.held else "full"
+    until = f"until the week is {full}" + (", then once more after your extra reset" if row["mode"] == "extra_reset" else "")
     return "recorded", f"sprint opened, {until}", tm["session"]
 
 

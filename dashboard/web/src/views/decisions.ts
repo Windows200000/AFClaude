@@ -67,8 +67,6 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const [trail, setTrail] = useState<readonly number[]>([]);
   /** The box for a new decision is open. */
   const [adding, setAdding] = useState(false);
-  /** The project whose tidy-up suggestions are being checked. */
-  const [reviewing, setReviewing] = useState<string | null>(null);
   const [sought, setSought] = useState<number | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   // one opened by the address (a link, Back, a reload) may stand below the fold: it is brought up
@@ -89,7 +87,6 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     put(null);
     setTrail([]);
     setAdding(false);
-    setReviewing(null);
     pressed.current = key;
     setProject(key);
     props.onShow?.(key);
@@ -185,19 +182,16 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const taken = what === "taken" || what === "written" || what === "dismissed" ? data.done?.decision?.id : undefined;
     const withFix = busy ? [] : all.filter((decision) => data.fixes[decision.id] !== undefined || decision.id === taken);
     const may = mayAdd(data, item === null ? null : item.id);
-    const checking = reviewing === key && may && openOnes(data.tidy?.[key] ?? NO_TIDY).length > 0;
     const global = item === null ? waitingGlobal(data) : [];
     return h("div", { key: "panel", ref: found === null ? opened : undefined, ...themed("dec-panel", item) }, [
       adding && may ? box(item) : null,
       ...global.map((decision) => h(GlobalCard, { key: `global ${decision.id}`, decision,
         from: projectName(projectOf(data, decision.project)), owner: data.role === "owner",
         onSettle: (accept: boolean) => actions.global(decision.id, accept) })),
-      h(TidyPanel, { key: `tidy ${key}`, data, actions, project: key, may, reviewing: checking,
-        onReview: (on: boolean) => setReviewing(on ? key : null) }),
-      // while suggestions are checked, the list steps aside
-      checking ? null : all.length === 0 && global.length === 0
+      h(TidyPanel, { key: `tidy ${key}`, data, actions, project: key, may }),
+      all.length === 0 && global.length === 0
         ? h("p", { key: "empty", className: "empty" }, "Nothing decided yet.") : null,
-      checking ? null : item === null && withFix.length === 0
+      item === null && withFix.length === 0
         ? h(Categories, { ...listing, key: "cats", decisions: all })
         : h(Entries, { ...listing, key: `list ${key}`, decisions: withFix.length > 0 ? withFix : all }),
     ]);

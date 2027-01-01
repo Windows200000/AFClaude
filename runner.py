@@ -238,13 +238,14 @@ SEC, MIN = timedelta(seconds=1), timedelta(minutes=1)
 # call is ~5 s of that); dispatcher pass p99 2 s, max 2 s (3440 armed passes, 29.09.-21.10.,
 # dispatcher.log; no pass continued a session in that time). Every timeout is far above them.
 JOBS: dict[str, Job] = {j.name: j for j in (
-    # 90 s off the minute: never at the same second as the quickview's and the dispatcher's scans
-    # (cron starts every line on a whole minute), so the three don't contend for the DB at once
-    Job("stall_scan", 2, every=3 * MIN, offset=90 * SEC, what="stall scan (stalled.scan)"),
+    # The stall scan, the dispatcher and the docs import write to the DB and pause automation when they fail: each has
+    # a second of the minute of its own, so they never start together, nor with the quickview's scan or the daily
+    # backup (both on the whole minute; on 1.1.2027 at 04:40:00 three of them did)
+    Job("stall_scan", 2, every=3 * MIN, offset=95 * SEC, what="stall scan (stalled.scan)"),
     Job("sampler", 20, every=15 * MIN, what="usage sampler"),
-    Job("dispatcher", 25, every=10 * MIN, paused="handler", what="dispatcher"),
+    Job("dispatcher", 25, every=10 * MIN, offset=10 * SEC, paused="handler", what="dispatcher"),
     Job("quickview", 2, every=3 * MIN, pause_on_failure=False, what="quickview export"),
-    Job("docs_import", 5, every=10 * MIN, what="docs import"),
+    Job("docs_import", 5, every=10 * MIN, offset=55 * SEC, what="docs import"),
     # D-425: only a log; a failure alerts, the lines stay in their file for the next round
     Job("refusals_import", 2, every=10 * MIN, offset=50 * SEC, pause_on_failure=False,
         what="import of the refused permission prompts (permission_log.import_queue)"),
@@ -292,7 +293,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     Job("at", 30, at_jobs=True, paused="handler", on_interrupt="fail",
         what="at-jobs (scheduled_jobs: the weekly-reset samples, one-off reviews, the review chain's steps)"),
     # S6: the keep-alive watcher's passes (keepalive.runner_pass). The ticks only read and plan (a rerun
-    # is safe); off the minute, never at the second of the other ticks (cron's grid, stall_scan's +90 s).
+    # is safe); off the minute, never at the second of the other ticks (cron's grid, stall_scan's +95 s).
     # The watch runs while paused (detection only); the compaction check and the acts check the pause.
     Job("watch", 12, every=MIN, offset=15 * SEC,
         what="keep-alive watch: limit detection; the plans of the last stretch, the postponed / planned starts, "
