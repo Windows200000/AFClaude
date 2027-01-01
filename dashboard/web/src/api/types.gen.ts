@@ -151,6 +151,11 @@ export interface CreationOptions {
   readonly extensions: PasskeyExtensionsAsked;
 }
 
+export interface DayOut {
+  readonly start: number;
+  readonly n: number;
+}
+
 export interface DecisionItem {
   readonly id: string;
   readonly title: string;
@@ -228,6 +233,15 @@ export interface ErrorBody {
 }
 
 /**
+ * The forecast's back-calculated error (D-141), in % of a week.
+ */
+export interface ErrorOut {
+  readonly status: string;
+  readonly rmse: number | null;
+  readonly n: number | null;
+}
+
+/**
  * Every error response (any 4xx/5xx) of every endpoint.
  */
 export interface ErrorResponse {
@@ -241,6 +255,13 @@ export interface FactorRequest {
   readonly kind: "totp" | "recovery_code";
   readonly code: string;
   readonly remember_device?: boolean;
+}
+
+export interface FiguresOut {
+  readonly kept: number | null;
+  readonly last_hours: number | null;
+  readonly full_session_pct: number | null;
+  readonly error: ErrorOut | null;
 }
 
 export interface FillOut {
@@ -384,6 +405,26 @@ export interface HostOut {
   readonly issues: readonly HostIssueOut[];
 }
 
+/**
+ * GET /api/v1/hours.
+ */
+export interface HoursResponse {
+  readonly zone: string;
+  readonly week: WeekOut;
+  readonly off_page: readonly OffPageOut[];
+  readonly session_hours: number;
+  readonly usage_model: string;
+  readonly paused: boolean;
+  readonly kept: number | "auto";
+  readonly last_hours: number | "auto";
+  readonly figures: FiguresOut;
+  readonly usual: UsualOut | null;
+  readonly week_resets_at: string | null;
+  readonly nights: readonly NightOut[];
+  readonly past: readonly NightDidOut[];
+  readonly unread: readonly ("usage" | "threshold" | "usual")[];
+}
+
 export interface LastFillOut {
   readonly at: string;
   readonly start_pct: number;
@@ -524,6 +565,25 @@ export interface MeterOut {
   readonly resets_at: string | null;
 }
 
+/**
+ * What a weekday's last night did.
+ */
+export interface NightDidOut {
+  readonly day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  readonly started: boolean;
+  readonly why: "week_room" | "week_full" | "session" | "you" | "usage" | "paused" | null;
+  readonly steps: number | null;
+  readonly projects: readonly string[];
+}
+
+export interface NightOut {
+  readonly day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  readonly sessions: number;
+  readonly start: string;
+  readonly end: string;
+  readonly session_starts: readonly string[];
+}
+
 export interface NoticeOut {
   readonly id: number;
   readonly project: number | null;
@@ -545,6 +605,15 @@ export interface NoticePutAwayRequest {
 export interface NoticesResponse {
   readonly items: readonly NoticeOut[];
   readonly next_before: number | null;
+}
+
+/**
+ * A stored window the page's rows can't show.
+ */
+export interface OffPageOut {
+  readonly day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  readonly start: string;
+  readonly n: number;
 }
 
 export interface OidcBeginRequest {
@@ -1185,6 +1254,14 @@ export interface SetupStatusResponse {
   readonly status: "open" | "done";
 }
 
+/**
+ * A stretch of one weekday, in minutes after its midnight.
+ */
+export interface SpanOut {
+  readonly begin: number;
+  readonly end: number;
+}
+
 export interface SplitOut {
   readonly afclaude_points: number;
   readonly own_points: number;
@@ -1283,6 +1360,26 @@ export interface UsageOut {
   readonly read_at: string | null;
 }
 
+export interface UsualOut {
+  readonly mon: readonly SpanOut[];
+  readonly tue: readonly SpanOut[];
+  readonly wed: readonly SpanOut[];
+  readonly thu: readonly SpanOut[];
+  readonly fri: readonly SpanOut[];
+  readonly sat: readonly SpanOut[];
+  readonly sun: readonly SpanOut[];
+}
+
+export interface WeekOut {
+  readonly mon: DayOut | null;
+  readonly tue: DayOut | null;
+  readonly wed: DayOut | null;
+  readonly thu: DayOut | null;
+  readonly fri: DayOut | null;
+  readonly sat: DayOut | null;
+  readonly sun: DayOut | null;
+}
+
 export interface dashboard__pages__chats__OwnerOut {
   readonly stopped: readonly StoppedOut[];
   readonly more_stopped: number;
@@ -1376,6 +1473,7 @@ export const ENDPOINTS = {
   home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
   home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
   past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
+  hours: { method: "GET", path: "/api/v1/hours", access: "session", role: "owner", idempotent: false },
   people: { method: "GET", path: "/api/v1/people", access: "session", role: "manager", idempotent: false },
   postbox: { method: "GET", path: "/api/v1/postbox", access: "session", role: "viewer", idempotent: false },
   postbox_put_away: { method: "POST", path: "/api/v1/postbox/put-away", access: "session", role: "viewer", idempotent: false },
@@ -1447,6 +1545,7 @@ export interface EndpointTypes {
   readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
   readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
   readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
+  readonly hours: { readonly params: null; readonly request: null; readonly response: HoursResponse };
   readonly people: { readonly params: PeopleParams; readonly request: null; readonly response: PeopleResponse };
   readonly postbox: { readonly params: PostboxParams; readonly request: null; readonly response: PostboxResponse };
   readonly postbox_put_away: { readonly params: null; readonly request: PostboxPutAwayRequest; readonly response: PutAwayResponse };
