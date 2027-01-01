@@ -279,7 +279,8 @@ def quota_check(now, what):
     REVIEW_NEEDS. -> None: enough quota; {"until", "why"}: postpone to `until`, the latest reset
     of the short meters + RESET_GRACE, on the minute. Raises failstop.Failed when the reading
     failed (fresh_usage has alerted and paused already) or a short meter has no reset ahead to
-    postpone to: then the review can't be scheduled at all (D-235)."""
+    postpone to: then the review can't be scheduled at all (D-235). A reserve the owner keeps free until the reset
+    (a week goal, D-682) is no free quota for a review."""
     u = ka.fresh_usage(now, force=True)
     if u is None:
         raise failstop.Failed("a review was not started: the usage reading failed",
@@ -290,15 +291,17 @@ def quota_check(now, what):
         if not m:
             raise failstop.Failed("a review was not started: the usage reading has no meter",
                                   f"{what} review: no {meter} meter in the reading ({sorted(u)})")
-        pct = float(m.get("percent") or 0)
-        if 100 - pct >= need:
+        pct, reset = float(m.get("percent") or 0), m.get("resets_at")
+        aim = ka.week_aim(reset, now) if meter == "weekly" and reset is not None else None
+        held = aim.reserve_pct if aim else 0.0
+        if 100 - held - pct >= need:
             continue
-        reset = m.get("resets_at")
         if reset is None or reset <= now:
             raise failstop.Failed("a review can't be scheduled: no reset ahead with quota",
                                   f"{what} review: {meter} {pct:g}% used (it needs {need:g}% free), "
                                   f"resets_at {reset}")
-        short.append((reset, f"{meter} {pct:g}% used (a review needs {need:g}% free), resets {ka.berlin(reset)}"))
+        kept = f" beside the {held:g}% kept for the owner" if held else ""
+        short.append((reset, f"{meter} {pct:g}% used (a review needs {need:g}% free{kept}), resets {ka.berlin(reset)}"))
     if not short:
         return None
     return {"until": ceil_minute(max(r for r, _ in short) + ka.RESET_GRACE), "why": "; ".join(w for _, w in short)}

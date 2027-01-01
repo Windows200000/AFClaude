@@ -1,6 +1,6 @@
 # The week full by a set date, with a reserve (task #156; D-681, D-682)
 
-Steps 1 to 3 of §7 are built (31.12.2026; what differs from the text below: "As built" at the end); 4 to 6 are open. All
+Steps 1 to 3 and 5 of §7 are built (31.12.2026, 1.1.2027; what differs from the text below: "As built" at the end); 4 and 6 are open. All
 numbers are made up.
 
 **Words.** *reset* = the real weekly reset of the counter. *goal* = the set time by which the week should be full.
@@ -196,3 +196,47 @@ Step 4 waits for the answer; steps 1-3 don't.
   must hold at night too. It is strict (no 1% slack).
 - Before a goal the pace line says that the set date counts, not the weekly reset; the prompt files are unchanged.
 - `--decide` names the goal, its top and the reserve (planned for step 5).
+
+## As built (step 5)
+
+- **Sprint.** `keepalive.sprint_aim` gives the top for the week of the usage reading at hand; `sprint.end_decision`, the
+  early look, the status line (all messages, `--decide`, `tasks.py sprint`), the notice and the page text use it and name
+  the reserve when it is the reason. The sprint's rules for the real reset are untouched.
+- **"Until full and an extra reset used" (D-404) with a reserve.** Before the extra reset "full" is the top: the sprint
+  stops there and waits. The extra reset starts the week over, so what the owner has not used of the reserve goes with it;
+  the notice says so. After it: still before the set time, the goal and its reserve go on in the new week, and the second
+  fill ends at the top too; after the set time the reserve ends with the week it was for (`week_goal.fate`), and the second
+  fill goes to the usual target, unless the reset time did not move: then the reserve is kept until that reset.
+- **A sprint's start** (`run_now.sprint_start`) is refused at the top, with the reserve as the reason. Run-now itself has no
+  budget check (D-153) and got none.
+- **Stage dates.** The running week is laid out in two ways (`stage_eta._way`): to the goal, then on to the reset, both up
+  to the top and with the lowered threshold; later weeks as before.
+- **Prompts.** One variable was not enough to keep today's text to the letter: `{finish}` ("the weekly reset"),
+  `{finish_short}` ("the reset") and `{finish_why}` (the sentence about quota that would expire), filled by
+  `week_goal.finish_words`, with help and examples in `prompts.SYSTEM_HELP`. They are `optional`: an owner's edit without
+  them goes on, and the pace line then names the date.
+- A reserve in sessions is rounded to a tenth of a weekly %, so that the texts show a plain number.
+
+**Every other reader of the week's end or its fill level** (searched: `last_stretch_target`, 99, 100 minus the week,
+"weekly reset"):
+
+| place | now | why |
+|---|---|---|
+| `keepalive._sprint_rules`, `sprint_next`, `_sprint_line`, `tasks.sprint_status_lines`, `export_quickview.sprint_view` | fixed | the top |
+| `run_now.sprint_start` | fixed | the top, with the reason |
+| `stage_eta.gate_inputs`, `_week`, `gather` (the sprint's target) | fixed | aim, top, threshold |
+| `prompts/run_last_stretch.md`, `prompts/last_mile.md` | fixed | the finish variables |
+| `usage_review.quota_check` | fixed | a review needs 10% free: the reserve is not free for it |
+| `keepalive` and `pacing` budget, last stretch, pace, fill-up, next run | fixed in steps 1 to 3 | |
+| `keepalive.week_top`, `session_message`, `last_stretch_pace_text`, `fillup_decision`: `last_stretch_target()` | stays | only without a reset time, or the value a goal's start replaces |
+| `prompts.preview_system` | stays | an example text, shown without a goal |
+| `week >= 100` in `keepalive` (limit waits, `_full_until`, `_sprint_usage`, the hand-off check), `sprint.observe`, `sprint._next_waiting`, `pacing`, `run_metrics` | stays | Claude's own limit: nothing answers there |
+| `dispatcher` / stall continue | stays | the owner approved that one continue (D-206) |
+| run-now, an owner's message, a proposal wake | stays | no budget check by decision (D-153, D-186) |
+| `limit_ratio.windows_left_this_week` and its tile | stays | what the meter has left; the page shows the reserve with step 6 |
+| `limit_ratio`, `usage_sampler`, `usage_split`, `run_metrics`, `pacing` scoring and cycles | stays | measure real weeks |
+| `sprint.end_decision` "weekly reset", `_sprint_rules` moved reset, `sprint_unused_notice` | stays | the real reset |
+| `prompts/run_sprint.md`, `sprint_*.md`, `manager_project.md` | stays | they say "its target" or "the week target"; the numbers come with each message |
+| `prompts/usage_review.md` ("~100% at each weekly reset") | stays | the aim of the model, not of one week |
+| setting descriptions in `actions.py` | stays | they describe the setting |
+| `usage_model.py`, `tools/budget_backtest.py` | stays | retired model, replay of old weeks |

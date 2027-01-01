@@ -463,7 +463,7 @@ class Tldr(Env):
         with self.assertRaisesRegex(dec.SourceError, "D-005: Status .*needs a valid date"):
             self.imp()
 
-    def test_lines_and_parts(self):
+    def test_lines(self):
         self.imp()
         c = self.conn()
         try:
@@ -473,36 +473,9 @@ class Tldr(Env):
         self.assertEqual(lines, ["D-001 Night runs fill the week",
                                  "D-003 Session cap 95% at night [partly superseded]",
                                  "M-001 The exception is retired"])
-        parts = dec.split_parts(lines, 3)
-        self.assertEqual(parts, [lines, [], []])
-        text = dec.tldr_text(parts[0], 1, 3)
-        self.assertIn("part 1 of 3", text)
+        text = dec.tldr_text(lines)
+        self.assertEqual(text.split("\n")[1:], lines)
         self.assertIn("decision show D-NNN", text)
-
-    def test_split_under_the_cap_in_order(self):
-        lines = [f"D-{n:03d} " + "x" * 90 for n in range(1, 230)]
-        parts = dec.split_parts(lines, 3)
-        self.assertEqual(sum(parts, []), lines)                                     # all, in order
-        self.assertTrue(all(parts))
-        for i, p in enumerate(parts, 1):
-            self.assertLess(len(dec.tldr_text(p, i, 3)), dec.HOOK_CONTEXT_CAP)
-
-    def test_the_last_spare_part_says_so_before_anything_is_cut(self):
-        lines = [f"D-{n:03d} " + "x" * 90 for n in range(1, 130)]                  # two parts' worth
-        with mock.patch.object(dec, "tldr_lines", return_value=lines):
-            out = dec.hook_output(3, 3, {"source": "clear", "cwd": dec.HERE}, self.db)
-            self.assertIn("NEARLY FULL", out["hookSpecificOutput"]["additionalContext"])
-            self.assertIsNone(dec.hook_output(4, 4, {"source": "clear", "cwd": dec.HERE}, self.db))
-
-    def test_overflow_is_named(self):
-        lines = [f"D-{n:03d} " + "x" * 90 for n in range(1, 400)]
-        parts = dec.split_parts(lines, 2)
-        last = parts[-1][-1]
-        self.assertRegex(last, r"^TLDR CUT: \d+ more decisions \(D-\d{3} \.\. D-399\)")
-        shown = sum(len(p) for p in parts) - 1
-        self.assertIn(f"TLDR CUT: {399 - shown} more", last)
-        for i, p in enumerate(parts, 1):
-            self.assertLess(len(dec.tldr_text(p, i, 2)), dec.HOOK_CONTEXT_CAP)
 
 
 class Hook(Env):
@@ -540,7 +513,7 @@ class Hook(Env):
             c.close()
 
     def test_failure_is_said_in_part_one(self):
-        with mock.patch.object(dec, "tldr_lines", side_effect=sqlite3.OperationalError("disk I/O error")), \
+        with mock.patch.object(dec.start_list, "build", side_effect=sqlite3.OperationalError("disk I/O error")), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             text = self.hook(source="compact")["hookSpecificOutput"]["additionalContext"]
             self.assertIsNone(self.hook(part=2, source="compact"))
@@ -570,11 +543,14 @@ class Hook(Env):
         self.assertEqual(set(mine[0]["matcher"].split("|")), set(dec.HOOK_SOURCES))
         cmds = [h["command"] for h in mine[0]["hooks"]]
         of = len(cmds)
-        # room for 1.6 times what the store held when the parts were counted (~520 current entries, ~100 characters a
-        # line): this fails when the parts are cut down or the header grows too much
-        lines = [f"D-{n:04d} " + "x" * 100 for n in range(850)]
-        split = dec.split_parts(lines, of)
-        self.assertEqual((sum(split, []), split[-1]), (lines, []))
+        # room for what the store held on 1.1.2027 (609 current entries, ~110 characters of title and keywords) and all
+        # the exact words the list may bring: this fails when the parts are cut down or the headers grow too much
+        es = [{"id": f"D-{n:04d}", "topics": ["t"], "words": "w" * 150, "effective_keywords": ["k" * 50]}
+              for n in range(609)]
+        got = dec.start_list.build(es, {d["id"]: d["id"] + " " + "x" * 53 for d in es}, ["t"], of)
+        self.assertNotIn("START LIST", "\n".join(got.parts[0]))
+        got = dec.start_list.build(es, {d["id"]: d["id"] + " " + "x" * 53 for d in es}, [], of)
+        self.assertGreater(got.words, 39_000)
         self.assertEqual(cmds, [f'python3 "$CLAUDE_PROJECT_DIR/decisions.py" hook --part {i} --of {of}'
                                 for i in range(1, of + 1)])
 

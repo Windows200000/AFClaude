@@ -373,7 +373,7 @@ def rebase_offsets(offsets):
         offsets.setdefault(os.path.join(PROJECTS, path.partition(mark)[2]), off)
 
 
-def scan(st, baseline, problems=None, tally=None, only=None):
+def scan(st, baseline, problems=None, tally=None, only=None, context=None):
     """Read only bytes appended since the last run. Main transcripts first, so a session's driver
     (track_driver) is current before its subagents' requests are read. `problems`: where the driver
     tracking's errors go (the caller reports them after the row; None = a throwaway list). `tally`
@@ -383,7 +383,8 @@ def scan(st, baseline, problems=None, tally=None, only=None):
     output: only the growth is added (st["recent_msgs"]: id -> the output already counted, the last
     RECENT_MSGS, also across runs), like compact_timing.scan keeps the largest. `only` (since, until; ISO
     text, a recount with a state of its own, recount()): only what was written in that time is counted, from
-    the transcripts touched since, each entry once (a transcript a restore copied is there twice)."""
+    the transcripts touched since, each entry once (a transcript a restore copied is there twice). `context`
+    (compact_timing.SizeTally): gets every entry, for the clearing point's cap."""
     problems = [] if problems is None else problems
     offsets = st.setdefault("offsets", {})
     sessions = st.setdefault("sessions", {})   # uuid -> {title, cwd, last_activity, own, driver...}
@@ -391,7 +392,7 @@ def scan(st, baseline, problems=None, tally=None, only=None):
     seen_ids = set()
     typed = _Typed()
     try:
-        out = _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally, only)
+        out = _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally, only, context)
         msgs = st.get("recent_msgs")
         while msgs and len(msgs) > RECENT_MSGS:
             del msgs[next(iter(msgs))]
@@ -400,7 +401,7 @@ def scan(st, baseline, problems=None, tally=None, only=None):
         typed.close()
 
 
-def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None, only=None):
+def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally=None, only=None, context=None):
     now = now_utc()
     rebase_offsets(offsets)
     sizes = txsource.scan_listing(PROJECTS, False) if txsource.bridge_on() else None
@@ -444,6 +445,8 @@ def _scan(st, baseline, problems, offsets, sessions, agg, seen_ids, typed, tally
                 continue
             if isinstance(e, dict) and not (is_sub and worker_carry.carried_line(path, e)):     # counted where written
                 entries.append(e)
+                if context is not None:
+                    context.add(path, e)
         typed_auto = set() if is_sub else track_driver(sid, meta, entries, typed, now, problems,
                                                               (lambda line: None) if only else None)
         for e in entries:
@@ -1030,7 +1033,9 @@ def sample(args, t):
     split_problems = []
     cost_model = None if baseline else compact_timing.load()     # the DB's model (a failure raises: D-235)
     tally = None if baseline else usage_split.SplitTally()
-    agg = scan(st, baseline, split_problems, tally)
+    sizes = compact_timing.SizeTally(st.setdefault("sizes_open", {}))
+    agg = scan(st, baseline, split_problems, tally, context=sizes)
+    compact_timing.note_sizes(sizes.pairs, SAMPLER_ACTOR, "runner")    # may be repeated: a failure re-reads the same bytes
     split, seen_calls = split_field(st, tally, cost_model) if tally is not None else (None, None)
     if baseline:                                  # the history before the first sample is not counted
         got, why = pending_calls(st)

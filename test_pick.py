@@ -23,6 +23,7 @@ import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import keepalive as ka  # noqa: E402
 import store  # noqa: E402
+import week_goal  # noqa: E402
 
 UTC = timezone.utc
 SID_A = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -40,6 +41,9 @@ def _worst_last_stretch_pace():
     rows = [{"start": f"2026-10-{d:02d}", "rate_pct_per_h": 55.5} for d in range(1, 11)]
     with mock.patch.object(ka, "_fillup_ratio", return_value=0.123), mock.patch.object(ka, "_fillup_rows", return_value=rows):
         return ka.last_stretch_pace_text(NOW, u) + ka.GOAL_PACE.format(at="00:00 CET")      # + before a week goal (D-681)
+
+
+WORST_FINISH = week_goal.finish_words(datetime(2026, 12, 30, 23, 0, tzinfo=UTC), ka.BERLIN)      # before a week goal
 
 
 WORST_LAST_STRETCH_PACE = _worst_last_stretch_pace()
@@ -514,7 +518,7 @@ class Prompts(unittest.TestCase):
             return {
                 "continue": sm("continue", reason="window start, " + "r" * 300, insert=self.PACE, **tv),
                 "fillup": sm("fillup", reason="x" * 300, remaining="12.5", reset="00:00 CEST", insert=self.PACE, **tv),
-                "last_mile": sm("last_mile", reason="x" * 300, insert=WORST_LAST_STRETCH_PACE + self.PACE, **tv),
+                "last_mile": sm("last_mile", reason="x" * 300, **WORST_FINISH, insert=WORST_LAST_STRETCH_PACE + self.PACE, **tv),
                 "manager_first_start": sm("manager_first_start", project="x" * 64, path=self.OTHER, desc="d" * 600,
                                           insert=self.PACE, **tv),
                 "compact_after": sm("compact_after", resume="H" * 6000, hooked=False, repo=self.OTHER),
@@ -533,7 +537,7 @@ class Prompts(unittest.TestCase):
                 with self.subTest(kind=kind, path=len(repo_dir)):
                     self.assertLessEqual(len(msg.encode()) + self.MARGIN, TMUX_LINE_MAX)
 
-    def test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer(self):
+    def test_after_a_clear_a_live_size_hand_off_or_the_order_to_read_it_fits(self):
         # compact_after / compact_after_run carry the hand-off (store.HANDOFF_MAX: 12,000 characters of JSON) and
         # up to 3,000 characters of notes: the hand-off gets the room the message leaves, the notes what is left
         body = {"summary": "s " * 900, "next_steps": [f"step {i} " + "word " * 94 for i in range(14)],
@@ -554,7 +558,9 @@ class Prompts(unittest.TestCase):
                             mock.patch.object(ka.host, "repo_dir", lambda: repo_dir):
                         room = ka.after_clear_room(build, "/p/PROGRESS.md", "mid-run")
                         self.assertGreaterEqual(room, 10000)
-                        hand = store.render_handoff(h, room, "python3 /x/tasks.py handoff show --session S")
+                        hand = store.render_handoff(h)
+                        if len(hand.encode()) > room:
+                            hand = store.handoff_order(h, "python3 /x/tasks.py handoff show --session S")
                         self.assertLessEqual(len(hand.encode()), room)
                         resume = ka.load_prompt("compact_resume").format(
                             handoff=hand, progress="/p/PROGRESS.md", tasks=ka.TASKS_PY, when="x", compaction="x" * 100)
@@ -562,55 +568,14 @@ class Prompts(unittest.TestCase):
                         notes = "n" * ka.notes_room(build, resume)             # the notes fill the room exactly
                         self.assertEqual(len(build(resume, notes).encode()), TMUX_LINE_MAX)
                         self.assertLessEqual(len(msg.encode()) + ka.AFTER_CLEAR_RESERVE - 100, TMUX_LINE_MAX)
-                        if len(store.render_handoff(h).encode()) > room:
-                            self.assertIn("Part of this hand-off was cut to fit: run `python3 /x/tasks.py", hand)
-                        else:
-                            self.assertNotIn("was cut to fit", hand)
 
-    def test_the_cut_loop_always_ends(self):
-        # parts of 61-66 characters (just over the floor) used to come back at 66 and be cut again for ever
-        import random
-        rng = random.Random(7)
-        for size in range(55, 75):
-            for room in (150, 400, 2000):
-                h = {"id": 1, "created_at": "t", "body": {"summary": "s" * size, "next_steps": ["n" * size] * 30}}
-                with self.subTest(size=size, room=room):
-                    try:
-                        out = store.render_handoff(h, room, "python3 tasks.py handoff show")
-                    except ValueError:
-                        continue                                      # nothing left to cut: the designed error
-                    self.assertLessEqual(len(out.encode()), room)
-        def words(n):       # whitespace runs, tabs, newlines and two-byte characters: bytes are not characters
-            return "".join(rng.choice("ab é\n\t  ") for _ in range(n))
-        for _ in range(300):
-            body = {"summary": words(rng.randint(0, 300)),
-                    **{k: [words(rng.randint(1, 700)) for _ in range(rng.randint(0, 12))]
-                       for k, _ in store.HANDOFF_LABELS}, "notes": words(rng.randint(0, 400))}
-            h = {"id": 1, "created_at": "t", "body": body}
-            room = rng.randint(100, 6000)
-            try:
-                out = store.render_handoff(h, room, "python3 tasks.py handoff show")
-            except ValueError:
-                continue
-            self.assertLessEqual(len(out.encode()), room)
-
-    def test_the_owners_words_and_the_lessons_are_cut_last(self):
-        h = {"id": 1, "created_at": "t", "body": {"summary": "s", "owner_messages": ["O" * 400], "lessons": ["L" * 400],
-                                                  "next_steps": ["N" * 300], "done": ["D" * 200]}}
-        full = len(store.render_handoff(h).encode())
-        out = store.render_handoff(h, full - 100 + 80, "python3 tasks.py handoff show")      # ~100 bytes to cut
-        self.assertIn("O" * 400, out)
-        self.assertIn("L" * 400, out)
-        self.assertIn("[cut]", out)
-        self.assertIn("run `python3 tasks.py handoff show` before going on", out)
-
-    def test_a_hand_off_that_cannot_be_cut_to_fit_is_an_error(self):
-        h = {"id": 1, "created_at": "t", "body": {"summary": "s", "next_steps": ["a step"] * 30}}
-        with self.assertRaisesRegex(ValueError, "does not fit 100 bytes"):
-            store.render_handoff(h, 100, "python3 tasks.py handoff show")
-        with self.assertRaisesRegex(ValueError, "needs full_cmd"):
-            store.render_handoff(h, 100)
-        self.assertEqual(store.render_handoff(h), store.render_handoff(h, 10**6, "x"))      # fits: nothing cut
+    def test_the_order_to_read_a_hand_off_holds_nothing_of_it(self):
+        h = {"id": 7, "created_at": "t", "body": {"summary": "the summary", "next_steps": ["a step"] * 30}}
+        out = store.handoff_order(h, "python3 tasks.py handoff show --session S")
+        self.assertIn("Hand-off #7", out)
+        self.assertIn("run `python3 tasks.py handoff show --session S` now, before anything else", out)
+        self.assertNotIn("the summary", out)
+        self.assertNotIn("a step", out)
 
     def test_the_install_path_is_named_once_for_the_rules(self):
         # the longer the path, the more a repeated mention would cost: the rules' command is the one place
@@ -672,7 +637,7 @@ class Prompts(unittest.TestCase):
     def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
         # D-368/D-389: the run-pace part of a first start is at its longest with the last-stretch text (in
         # place of run_pace.md) and the chain (keepalive.run_pace_text); a long description still fits
-        pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+        pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE, **WORST_FINISH),
                          ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET")])
         first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 4000,
                                    progress="/p/PROGRESS.md", insert=pace, hooked=False, repo=self.OTHER)
@@ -688,7 +653,7 @@ class FirstStartDescription(Base):
         return ka.first_start_message(name, path, desc, ka.run_pace_text("", {}, NOW, None) if insert is None else insert)
 
     def worst_pace(self):
-        return " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+        return " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE, **WORST_FINISH),
                          ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST")])
 
     def test_a_long_description_is_saved(self):

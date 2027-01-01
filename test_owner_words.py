@@ -519,7 +519,10 @@ class Cli(Env):
         code, _, err = self.cli(*add, "--words", "alphabetical", env=self.UNATTENDED)
         self.assertEqual(code, 1)
         self.assertIn("--from", err)
-        code, _, _ = self.cli(*add, "--words", "alphabetical", "--from", f"inbox:{n}", env=self.UNATTENDED)
+        code, _, err = self.cli(*add, "--words", "alphabetical", "--from", f"inbox:{n}", env=self.UNATTENDED)
+        self.assertIn("NOT SAVED: D-001", err)                     # D-713: recorded from that message already
+        code, _, _ = self.cli(*add, "--words", "alphabetical", "--from", f"inbox:{n}", "--summary", "another point",
+                              env=self.UNATTENDED)
         self.assertEqual(code, 0)
 
     def test_the_owners_own_cli_needs_no_message(self):

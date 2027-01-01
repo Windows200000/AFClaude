@@ -12,9 +12,10 @@ the time to compact it is while the cache is still warm (D-238):
       covers the owner's daytime chats),
   (c) during a run (D-307), at an idle point once the context passed the threshold (mid_run_hold:
       its loop and owner guards),
-each only if the context is at or above the threshold: the setting compaction_threshold_tokens
-(D-307, default 150k), which replaced D-238's computed break-even below as the trigger; the
-break-even stays as information (the quickview, the records). Below it, no compaction ("maybe
+each only if the context is at or above the threshold: the session's own clearing point
+(clearing_point, D-608/D-701, below), or a fixed size the owner set (compaction_threshold_tokens,
+"auto" by default); it replaced the fixed 150k of D-307 and D-238's computed break-even, which stays
+as information (the quickview, the records). Below it, no compaction ("maybe
 compacting isn't necessary at all after just questions"). keepalive.compaction_pass() runs the
 triggers in the watcher; this module holds the pure parts: the cost model, the transcript
 reading, the break-even and the decision, and the quickview's context block (D-237).
@@ -40,8 +41,27 @@ Break-even (tokens). Resetting a context of C tokens now (the whole flow, D-328:
 r, w, o: the model's cache-read / cache-write / output weights; B: the context the new session
 starts with (system prompt, tools, rules and the hand-off message; built-in 45k, `fit` measures
 it), H: the hand-off turn's output (~2k). Under /compact the flow also wrote a summary (~12k
-output) and counted one read only; the threshold that triggers it is the setting
-compaction_threshold_tokens (D-307), the break-even is information.
+output) and counted one read only. The break-even is information: it weighs one later re-read after a
+break, not the work in between.
+
+The clearing point (tokens; D-701: a simple calculation until each project's own inputs are measured,
+D-608). Between two clears the context grows from S (the session's start: its first request) by g per
+request. One cycle of N requests costs the clear itself, F (S written and read at the start, the save
+turn's writes and its hand-off), n reads of the full context in the save turn, and the reads of the
+grown context in between. Per request that is smallest when the context has grown by
+    room = sqrt(2·g·H / r),   H = F + n·r·S        ->  point = S + room
+S and how much of it was written come from the transcript, r, w and o from the stored cost model; g, n
+and the save turn's sizes are constants measured on 1.1.2027 (GROWTH_PER_REQUEST, CLEAR_SAVE_*). The
+curve is flat around it. Not counted: what has to be read again after a clear, and worse work in a long
+context.
+
+The cap (point_cap): Claude Code compacts a session by itself at a size that depends on its version and the model
+(Opus 5.6: about 167k under 2.1.312, about 365k under 2.1.358). Above it there would be neither a hand-off nor a
+/clear, so the point is at most AUTO_MARGIN below the lowest automatic compaction seen for the session's model and
+Claude Code version, and at most UNSEEN_CAP while no context above SEEN_ENOUGH was seen for the two. What was seen,
+subagents included, is remembered in the DB (context_sizes): the usage sampler, which reads every new transcript line
+anyway, notes it (SizeTally); `python3 compact_timing.py sizes --read` reads all transcripts once, for what was
+written before the sampler noted it.
 
 Transcript conventions (keepalive.iter_entries reads the file): a request is an assistant entry
 with `message.usage` (deduplicated by requestId: a request's content blocks are separate entries);
@@ -78,6 +98,7 @@ UTC = timezone.utc
 BERLIN = ZoneInfo("Europe/Berlin")
 KIND = "usage.cost_model"
 SCHEMA = "afclaude.cost_model/1"
+SIZES = "context_sizes"             # the runner_state component of context_sizes()
 REFERENCE_MODEL = "claude-opus-5-5"
 REREAD_MIN_TOKENS = 40_000          # a smaller context is never counted as a re-read
 REREAD_FRACTION = 0.8               # cache_creation >= this x the context = a re-read (D-237)
@@ -85,6 +106,18 @@ IDLE_AFTER = timedelta(minutes=50)  # D-238 (b): compact after this long without
 SEND_MARGIN = timedelta(minutes=3)  # the save prompt must go out at least this long before the cache expires
 RUN_END_SLACK = timedelta(seconds=5)
 CLEAR_MARK = "<command-name>/clear</command-name>"   # the first user entry of a transcript after /clear
+# The clearing point's constants, measured on 1.1.2027 in 14 transcripts of the AFClaude task-manager
+GROWTH_PER_REQUEST = 3_000          # tokens the context grows per request (2.5k to 4.6k)
+CLEAR_SAVE_REQUESTS = 5             # requests from the save prompt to the /clear (4 to 8), each reads the context
+CLEAR_SAVE_WRITE = 8_000            # tokens they write into the cache
+CLEAR_SAVE_OUTPUT = 5_000           # tokens they answer (the hand-off and the work around it)
+# The bounds: below 125k a clear comes every few requests; 225k is the top of the range found best on 1.1.2027, above it
+# the curve is flat (at most 1% cheaper per request) while a longer context works worse
+POINT_MIN, POINT_MAX = 125_000, 225_000
+# The cap under Claude Code's own compaction (point_cap)
+AUTO_MARGIN = 15_000                # the save turn and the /clear must fit below it (CLEAR_SAVE_REQUESTS x GROWTH_PER_REQUEST)
+SEEN_ENOUGH = 200_000               # a model and version seen above this are not held by a 200k window
+UNSEEN_CAP = 150_000                # until then: below the lowest compaction of a 200k window (164k, 22.-24.12.2026)
 SAVE_READS = 3                      # the save turn reads the whole context about this often (02.11.: ~3 of ~228k)
 MID_RUN_GAP = timedelta(minutes=20)          # D-418: no mid-run clear this soon after the last /clear
 MID_RUN_OWNER_QUIET = timedelta(minutes=10)  # ... nor this soon after the owner's last message
@@ -241,6 +274,104 @@ def break_even(m: Mapping[str, Any]) -> int:
                      / (k["write_1h"] - SAVE_READS * k["read"])))
 
 
+def clearing_point(m: Mapping[str, Any], start: int, written: int) -> int:
+    """The context size from which the session is cleared (the module doc's formula), within POINT_MIN..POINT_MAX:
+    `start`: the context of its first request, `written`: how much of that went into the cache (the rest was
+    read from it). ValueError for a start that can't be one (D-235)."""
+    if start <= 0 or not 0 <= written <= start:
+        raise ValueError(f"no clearing point from a start of {start} tokens, {written} of them written")
+    k = per_token(m)
+    clear = (written * k["write_1h"] + (start - written) * k["read"]
+             + CLEAR_SAVE_WRITE * k["write_1h"] + CLEAR_SAVE_OUTPUT * k["output"]
+             + CLEAR_SAVE_REQUESTS * start * k["read"])
+    room = math.sqrt(2 * GROWTH_PER_REQUEST * clear / k["read"])
+    return max(POINT_MIN, min(POINT_MAX, int(round(start + room))))
+
+
+def size_key(model: str, version: str) -> str:
+    """The context_sizes entry of a model under a Claude Code version."""
+    return f"{model} {version}"
+
+
+def point_cap(seen: Mapping[str, Mapping[str, int]], model: str, version: str) -> Optional[tuple[int, str]]:
+    """(the highest clearing point that stays below Claude Code's own compaction, why), None when nothing caps it
+    (the module doc). `seen`: context_sizes()."""
+    who = f"{model} under Claude Code {version or '(unknown version)'}"
+    got = seen.get(size_key(model, version), {})
+    caps = []
+    if got.get("auto"):
+        caps.append((max(0, got["auto"] - AUTO_MARGIN), f"Claude Code compacted {who} by itself at {got['auto'] / 1000:.0f}k"))
+    if got.get("high", 0) <= SEEN_ENOUGH:
+        caps.append((UNSEEN_CAP, f"{who} was not seen above {SEEN_ENOUGH / 1000:.0f}k yet"))
+    return min(caps) if caps else None
+
+
+def context_sizes(conn: Optional[sqlite3.Connection] = None) -> dict[str, dict[str, int]]:
+    """What was seen per model and Claude Code version (size_key): {"high": the largest context of a request, "auto":
+    the lowest automatic compaction, missing when there was none}. A DB that can't be read raises."""
+    import actions
+    own = conn is None
+    c = store.connect() if conn is None else conn
+    try:
+        rows = store.retrying(lambda: store.state_rows(c, SIZES), c)
+    finally:
+        if own:
+            c.close()
+    out: dict[str, dict[str, int]] = actions.state_unflatten(SIZES, rows)["pairs"]
+    return out
+
+
+def note_sizes(pairs: Mapping[str, Mapping[str, int]], actor: str, via: str) -> dict[str, dict[str, int]]:
+    """Remember what was seen (actions.context_sizes_note) -> the entries that changed."""
+    import actions
+    conn = store.connect()
+    try:
+        return store.retrying(lambda: actions.context_sizes_note(conn, pairs, actor=actor, via=via), conn)
+    finally:
+        conn.close()
+
+
+class SizeTally:
+    """Collects `pairs` (context_sizes' shape) from transcript entries, file by file in order. A compaction's entry
+    names no model: it takes that of the request before it, else of the next one (`open`: path -> [version, tokens]
+    of the compactions whose file had no request yet; the caller keeps it between its partial reads)."""
+    def __init__(self, open_: Optional[dict[str, list[Any]]] = None) -> None:
+        self.pairs: dict[str, dict[str, int]] = {}
+        self.open: dict[str, list[Any]] = {} if open_ is None else open_
+        self._path = self._model = ""
+
+    def _auto(self, model: str, version: str, tokens: int) -> None:
+        d = self.pairs.setdefault(size_key(model, version), {"high": 0})
+        d["auto"] = min(tokens, d.get("auto", tokens))
+
+    def add(self, path: str, e: Mapping[str, Any]) -> None:
+        if path != self._path:
+            self._path, self._model = path, ""
+        got = request_of(e)
+        if got:
+            r = got[1]
+            self._model = r.model
+            d = self.pairs.setdefault(size_key(r.model, r.version), {"high": 0})
+            d["high"] = max(d["high"], r.context)
+            if path in self.open:
+                version, tokens = self.open.pop(path)
+                self._auto(r.model, version, tokens)
+        auto = auto_compaction(e)
+        if auto and self._model:
+            self._auto(self._model, _version(e), auto)
+        elif auto:
+            self.open[path] = [_version(e), auto]
+
+
+def read_sizes(projects_dir: str) -> dict[str, dict[str, int]]:
+    """SizeTally over every transcript under `projects_dir` in full (the one-off of `sizes --read`)."""
+    t = SizeTally()
+    for path, _ in _transcripts(projects_dir):
+        for e in _iter_entries(path):
+            t.add(path, e)
+    return t.pairs
+
+
 def compaction_cost(m: Mapping[str, Any], context: float) -> float:
     """Session-% the whole warm flow of a `context`-token session costs (the module doc's cost(C)):
     the save turn (n reads of the context, the hand-off written), the /clear (local, free) and the
@@ -313,6 +444,7 @@ class Request:
     write_5m: int = 0       # ... of it with the 5-minute lifetime
     read: int = 0           # cache_read_input_tokens
     output: int = 0
+    version: str = ""       # Claude Code's
 
     @property
     def context(self) -> int:
@@ -351,6 +483,20 @@ class Scan:
     autos: list[tuple[datetime, int]] = field(default_factory=list)   # ... Claude Code's own: (time, tokens before)
 
 
+def _version(e: Mapping[str, Any]) -> str:
+    v = e.get("version")
+    return v if isinstance(v, str) else ""
+
+
+def auto_compaction(e: Mapping[str, Any]) -> Optional[int]:
+    """The context's tokens before it when the entry is a compaction Claude Code did by itself, else None."""
+    meta = e.get("compactMetadata")
+    if e.get("type") != "system" or e.get("subtype") != "compact_boundary" or not isinstance(meta, dict) \
+            or meta.get("trigger") != "auto":
+        return None
+    return _int(meta.get("preTokens"))
+
+
 def request_of(e: Mapping[str, Any]) -> Optional[tuple[str, Request]]:
     """(dedup key, Request) for an assistant entry carrying usage, else None."""
     if e.get("type") != "assistant":
@@ -368,7 +514,8 @@ def request_of(e: Mapping[str, Any]) -> Optional[tuple[str, Request]]:
     write = _int(u.get("cache_creation_input_tokens"))
     r = Request(ts=ts, model=model, input=_int(u.get("input_tokens")), write=write,
                 write_5m=min(write, _int(cc.get("ephemeral_5m_input_tokens"))),
-                read=_int(u.get("cache_read_input_tokens")), output=_int(u.get("output_tokens")))
+                read=_int(u.get("cache_read_input_tokens")), output=_int(u.get("output_tokens")),
+                version=_version(e))
     key = e.get("requestId") or msg.get("id") or e.get("uuid") or ts.isoformat()
     return str(key), r
 
@@ -409,9 +556,9 @@ def scan(path: str) -> Scan:
             ts = _ts(e.get("timestamp"))
             if ts:
                 out.compactions.append(ts)
-                meta = e.get("compactMetadata")
-                if isinstance(meta, dict) and meta.get("trigger") == "auto":
-                    out.autos.append((ts, _int(meta.get("preTokens"))))
+                auto = auto_compaction(e)
+                if auto is not None:
+                    out.autos.append((ts, auto))
     out.requests = sorted(reqs.values(), key=lambda r: r.ts)
     out.prompts.sort(key=lambda p: p.ts)
     out.compactions.sort()
@@ -458,31 +605,63 @@ def context_level(tokens: float, limits: Mapping[str, Any]) -> str:
     return "red" if tokens >= limits["red_tokens"] else "amber" if tokens >= limits["amber_tokens"] else "ok"
 
 
-def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None) -> dict[str, Any]:
+def start_request(s: Scan) -> Optional[Request]:
+    """The session's first request since its last reset (a /clear, a compaction): what it started with. None
+    before there is one."""
+    since = s.compactions[-1] if s.compactions else None
+    return next((r for r in s.requests if since is None or r.ts > since), None)
+
+
+def fresh_start_cost(s: Scan, m: Mapping[str, Any]) -> tuple[float, bool]:
+    """(session-%, estimated): what starting fresh after a /clear costs (D-700, D-603): the session's own first
+    request after its last clear that has one, its tokens written to the cache, read from it and new ones (no
+    output, as in reread_cost). Without one the model's base_tokens as a cache write by the last request's model
+    (the reference one before any request), estimated."""
+    for since in reversed(s.clears):
+        first = next((r for r in s.requests if r.ts > since), None)
+        if first:
+            c = first.cost(m)
+            return c["write"] + c["read"] + c["input"], False
+    k = per_token(m, s.requests[-1].model if s.requests else None)
+    return int(m["compaction"]["base_tokens"]) * k["write_1h"], True
+
+
+def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None, *,
+                  seen: Mapping[str, Mapping[str, int]]) -> dict[str, Any]:
     """The context the next message re-sends and how long the cache holds it:
     context (tokens: the last request's context + its reply; after a compaction with no request
     since, the model's base_tokens, `estimated`), last_request_at, cache_expires_at, minutes_left,
     warm, reread_cost / weekly (session-% / weekly-% a re-read of it costs), break_even,
-    threshold (the compaction trigger: `threshold`, the setting compaction_threshold_tokens, D-307;
-    None: the break-even, D-238) and above (at or above the threshold); level and the colour limits
-    (context_level, context_limits)."""
+    start (the context of the first request since the last reset; without one yet the model's base_tokens:
+    nothing is due then), threshold (the compaction trigger: the clearing_point of that start, or `threshold`, a
+    fixed size the owner set; either at most point_cap of the last request's model and version, from `seen`:
+    context_sizes()), uncapped and capped (what it would be, and why it is lower; capped None: it isn't) and above (at
+    or above it); level and the colour limits (context_level,
+    context_limits), fresh_cost / fresh_weekly / fresh_estimated (fresh_start_cost)."""
     be = break_even(m)
-    thr = be if threshold is None else int(threshold)
-    limits = context_limits(m, thr)
+    fresh_cost, fresh_estimated = fresh_start_cost(s, m)
+    fresh = {"fresh_cost": fresh_cost, "fresh_weekly": weekly(m, fresh_cost), "fresh_estimated": fresh_estimated}
+    first = start_request(s)
+    base = int(m["compaction"]["base_tokens"])
+    start, written = (first.context, first.write) if first else (base, base)
+    uncapped = clearing_point(m, start, written) if threshold is None else int(threshold)
+    cap = point_cap(seen, s.requests[-1].model, s.requests[-1].version) if s.requests else None
+    thr, why = cap if cap is not None and cap[0] < uncapped else (uncapped, None)
+    limits = dict(context_limits(m, thr), uncapped=uncapped, capped=why)
     if not s.requests:
-        return {"context": None, "last_request_at": None, "break_even": be, "threshold": thr, "above": False,
-                "level": None, **limits}
+        return {"context": None, "last_request_at": None, "break_even": be, "start": start, "threshold": thr,
+                "above": False, "level": None, **limits, **fresh}
     last = s.requests[-1]
     ctx, estimated = last.context + last.output, False
     if s.compactions and s.compactions[-1] > last.ts:
-        ctx, estimated = int(m["compaction"]["base_tokens"]), True
+        ctx, estimated = base, True
     expires = last.ts + timedelta(minutes=float(m["cache_ttl_min"]))
     cost = reread_cost(m, ctx)
     return {"context": ctx, "estimated": estimated, "last_request_at": last.ts, "cache_expires_at": expires,
             "minutes_left": max(0.0, (expires - now).total_seconds() / 60), "warm": now < expires,
-            "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "threshold": thr,
+            "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "start": start, "threshold": thr,
             "above": ctx >= thr, "level": context_level(ctx, limits), **limits,
-            "compaction_cost": compaction_cost(m, ctx)}
+            "compaction_cost": compaction_cost(m, ctx), **fresh}
 
 
 @dataclass
@@ -495,7 +674,8 @@ class Decision:
 
 
 def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ended: bool,
-           busy: Optional[str], mid_run_hold: Optional[str] = MID_RUN_UNCHECKED) -> Decision:
+           busy: Optional[str], mid_run_hold: Optional[str] = MID_RUN_UNCHECKED,
+           never_below: Optional[str] = None) -> Decision:
     """The triggers (D-238, D-307) on the context state (context_state). run_using: a keep-alive
     run still uses the session (keepalive.run_active); run_ended: the latest run is over and the
     session's last prompt was the run's, not the owner's (keepalive.run_ended); busy: why the
@@ -503,10 +683,13 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
     session only a running turn: a mid-run compaction goes on while background subagents work,
     D-307), else None;
     mid_run_hold: while a run uses the session, why it may not be compacted mid-run
-    (mid_run_hold()), None = it may. Order: no requests, below the threshold, a run using it (a
-    mid-run compaction if neither mid_run_hold, busy nor the cache stop it, else held), busy, the
+    (mid_run_hold()), None = it may; never_below: never_below()'s reason, which holds the other triggers too
+    (D-418: a clear that leaves the context above the point would only repeat). Order: no requests, below the
+    threshold, a run using it (a
+    mid-run compaction if neither mid_run_hold, busy nor the cache stop it, else held), never_below, busy, the
     cache (about to be) expired, then run-end (at once) or idle (IDLE_AFTER since the last
-    request)."""
+    request). missed: the cache expired before a compaction, also while the session was busy or a run that
+    could have been compacted mid-run used it."""
     last = state.get("last_request_at")
     if state.get("context") is None or not isinstance(last, datetime):
         return Decision(False, None, "no request in the transcript yet")
@@ -523,9 +706,10 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
             return Decision(True, "mid-run", f"the context passed the threshold {thr / 1000:.0f}k during the run "
                                              "(D-307)", key)
         return Decision(False, None, "a keep-alive run is using the session"
-                        + ("" if why == MID_RUN_UNCHECKED else f" (no mid-run compaction: {why})"), key)
-    if busy:
-        return Decision(False, None, busy, key)
+                        + ("" if why == MID_RUN_UNCHECKED else f" (no mid-run compaction: {why})"), key,
+                        missed=not mid_run_hold and now >= expires)
+    if never_below or busy:
+        return Decision(False, None, never_below or str(busy), key, missed=not never_below and now >= expires)
     if now >= expires - SEND_MARGIN:
         return Decision(False, None, f"the prompt cache expired{'' if now >= expires else ' too soon'} "
                                      f"({expires.astimezone(BERLIN):%H:%M}): a compaction now would re-read the "
@@ -540,21 +724,29 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
                                  f"{(last + IDLE_AFTER).astimezone(BERLIN):%H:%M} if still idle", key)
 
 
+def never_below(s: Scan, threshold: int) -> Optional[str]:
+    """D-418: why clearing the session again would only repeat (no request since its last reset of any kind was
+    below the threshold), else None."""
+    if not s.compactions:
+        return None
+    last = s.compactions[-1]
+    if any(r.ts > last and r.context < threshold for r in s.requests):
+        return None
+    return f"the context has not been below the threshold since the compaction at {last.astimezone(BERLIN):%H:%M}"
+
+
 def mid_run_hold(s: Scan, now: datetime, threshold: int) -> Optional[str]:
     """D-307: why the session may not be cleared mid-run now, else None. The loop guards: not within
     MID_RUN_GAP of the /clear its transcript starts with (D-328, D-418: a compaction by Claude Code
     itself doesn't count, the next one would only come before our clear again), and only once the
-    context has grown past the threshold anew since its last reset of any kind (a request after it
-    was below; a reset that left it above would otherwise repeat); and not while the owner chats
+    context has grown past the threshold anew since its last reset of any kind (never_below); and not while the owner chats
     (their typed or dashboard message within MID_RUN_OWNER_QUIET: the owner holds the conversation)."""
     if s.clears and now - s.clears[-1] < MID_RUN_GAP:
         return (f"cleared at {s.clears[-1].astimezone(BERLIN):%H:%M}, not again before "
                 f"{(s.clears[-1] + MID_RUN_GAP).astimezone(BERLIN):%H:%M}")
-    if s.compactions:
-        last = s.compactions[-1]
-        if not any(r.ts > last and r.context < threshold for r in s.requests):
-            return (f"the context has not been below the threshold since the compaction at "
-                    f"{last.astimezone(BERLIN):%H:%M}")
+    repeat = never_below(s, threshold)
+    if repeat:
+        return repeat
     chat = [p.ts for p in s.prompts if p.kind in ("owner", "inbox")]
     if chat and now - chat[-1] < MID_RUN_OWNER_QUIET:
         return f"the owner wrote {max(0.0, (now - chat[-1]).total_seconds()) / 60:.0f} min ago"
@@ -641,14 +833,14 @@ def daily_split(s: Scan, m: Mapping[str, Any], since: datetime) -> list[dict[str
 
 def context_block(path: Optional[str], now: datetime, m: Optional[Mapping[str, Any]] = None, days: int = 7,
                   messages: int = 20, threshold: Optional[int] = None) -> dict[str, Any]:
-    """The quickview's task-manager context block (D-237); threshold: the compaction trigger
-    (context_state). Raises on a read failure (the caller shows the error; a display path never
+    """The quickview's task-manager context block (D-237); threshold: a fixed clearing point
+    the owner set (None: the session's own, context_state). Raises on a read failure (the caller shows the error; a display path never
     pauses, D-239)."""
     m = m if m is not None else load()
     if not path:
         return {"error": "no transcript of the task-manager session"}
     s = scan_cached(path)
-    st = context_state(s, m, now, threshold)
+    st = context_state(s, m, now, threshold, seen=context_sizes())
     since = now - timedelta(days=days)
 
     def iso(x: object) -> object:
@@ -890,8 +1082,8 @@ def summary(m: Mapping[str, Any]) -> str:
     return (f"cost model ({m.get('source')}, fitted {m.get('fitted_at')}): per 1M {m['reference_model']} tokens "
             f"cache read {w['cache_read']} / cache write {w['cache_write']} / input {w['input']} / output "
             f"{w['output']} session-%, weekly = session x {m['weekly_per_session']}; break-even {be / 1000:.0f}k tokens "
-            f"(a compaction there ~{compaction_cost(m, be):.1f} session-%; information only: the trigger is the "
-            "setting compaction_threshold_tokens, D-307)")
+            f"(a compaction there ~{compaction_cost(m, be):.1f} session-%; information only); clearing point "
+            f"{clearing_point(m, 75_000, 53_000) / 1000:.0f}k for a start at 75k (53k of it written)")
 
 
 # ---------------------------------------------------------------- CLI
@@ -907,6 +1099,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                                                             os.path.expanduser("~/.claude/projects")))
     f.add_argument("--store", action="store_true", help="store it (the audited action cost_model.set)")
     f.add_argument("--session", default=None, help="session id (default: the first project's task-manager)")
+    z = sub.add_parser("sizes", help="the largest context and the lowest automatic compaction seen per model and "
+                                     "Claude Code version (the clearing point's cap)")
+    z.add_argument("--read", action="store_true", help="first read every transcript once and remember what it shows")
+    z.add_argument("--projects-dir", default=txsource.host_projects_dir())
     c = sub.add_parser("context", help="the task-manager's context, cache and per-message costs (JSON)")
     c.add_argument("--session", default=None, help="session id (default: the first project's task-manager)")
     c.add_argument("--days", type=int, default=7)
@@ -926,6 +1122,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"stored ({r.get('status')})")
             else:
                 print("not stored (pass --store)")
+        elif args.cmd == "sizes":
+            if args.read:
+                changed = note_sizes(read_sizes(args.projects_dir), "runner:sampler", "cli")
+                print(f"read: {len(changed)} changed")
+            for k, v in context_sizes().items():
+                print(f"{k}: seen up to {v['high']:,}, " + (f"compacted by itself from {v['auto']:,}" if "auto" in v
+                                                            else "never compacted by itself"))
         else:
             import keepalive
             sid = registry_session(args.session)

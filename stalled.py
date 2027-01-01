@@ -32,7 +32,9 @@ results are written in batches, each in one short transaction that commits at
 least every FLUSH_SECONDS of scanning (a long host-wide scan used to hold the lock
 for its whole pass, and every other writer timed out behind it). A file's limit
 hits and its session row, byte offset included, are always written in the same
-transaction, so a saved offset never runs ahead of the rows it covers.
+transaction, so a saved offset never runs ahead of the rows it covers. A batch whose
+write lock another writer holds waits for it as every audited write does (store.retrying:
+about 30 s in all, then an error); a wait over LOCK_WAIT_LOGGED is a line in the job's log.
 
     stalled.py scan                       one-line summary
     stalled.py list [--all] [--json]      currently stalled (or: ever hit a limit)
@@ -74,6 +76,7 @@ RESET_ON_RESCAN = dict(title=None, title_rank=None, first_seen=None, last_activi
                        stall_text=None, stall_uuid=None)
 CLEAR_STALL = dict(stalled=0, stalled_since=None, stall_kind=None, stall_reset_at=None,
                    stall_text=None, stall_uuid=None)
+LOCK_WAIT_LOGGED = 3.0  # seconds: a batch that took longer to be written is logged (as store.SLOW_TX_SECONDS)
 FLUSH_SECONDS = 1.0     # parsed results are written (one short transaction) at least this often
 
 
@@ -222,15 +225,25 @@ def _write(conn, pending):
 
 
 def _committed(conn, write):
-    """write() and commit; on any failure roll back (the write lock is never left held)
-    and raise. -> write()'s result."""
+    """write() and commit; on any failure roll back (the write lock is never left held) and
+    raise, a locked database only after store.retrying's tries (each writes the whole batch
+    anew). -> write()'s result."""
+    def run():
+        try:
+            out = write()
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        return out
+    t0 = time.monotonic()
     try:
-        out = write()
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    return out
+        return store.retrying(run, conn)
+    finally:
+        waited = time.monotonic() - t0
+        if waited > LOCK_WAIT_LOGGED:
+            print(f"{store.now_iso()} WARN: a batch of the stall scan took {waited:.1f} s to be written: the database "
+                  "was locked or the disk slow", file=sys.stderr, flush=True)
 
 
 def scan(conn: sqlite3.Connection | None = None, projects_dir: str | None = None,

@@ -657,7 +657,7 @@ COMPACTIONS_SHOWN = 5
 def context_block(now):
     """D-237: the task-manager's context (compact_timing.context_block): its size, when its prompt
     cache expires and what the next message would re-read, a daily split (re-reads / warm reads /
-    writes / output), the compaction threshold (D-307) and the cost model's break-even, and the
+    writes / output), the clearing point (D-608) and the cost model's break-even, and the
     latest compaction attempts of every task-manager with its project (D-238, 3c S1; the keepalive
     state's "compactions"). The per-message list
     is dropped: the owner keeps only the daily split (owner, 25.10.). A display path: an error is
@@ -666,7 +666,7 @@ def context_block(now):
     try:
         import compact_timing
         out = compact_timing.context_block(ka.transcript_path(own), now,
-                                           threshold=int(ka._compaction_settings()["compaction_threshold_tokens"]))
+                                           threshold=ka._compaction_settings()["compaction_threshold_tokens"])
         out.pop("messages", None)
     except Exception as e:   # noqa: BLE001 - the page shows the error instead
         return {"error": f"{type(e).__name__}: {e}"[:300]}
@@ -683,7 +683,7 @@ def context_block(now):
                                # D-328: the reset's end and the context before -> after it (the new session's first turn)
                                "done_at_berlin": bstr(ka.parse_ts(c["done_at"])) if c.get("done_at") else None,
                                "project": names.get(c.get("new_session")) or names.get(c.get("session") or own),
-                               **{k: c.get(k) for k in ("status", "trigger", "reason", "context", "threshold",
+                               **{k: c.get(k) for k in ("status", "trigger", "reason", "context", "threshold", "capped",
                                                         "break_even", "est_cost_pct", "saves_per_reread_pct", "error",
                                                         "last_hold", "pre_tokens", "post_tokens", "new_session")}}
                               for c in comps[:COMPACTIONS_SHOWN]]
@@ -931,6 +931,11 @@ def _sprint_next(row, act, paused, now):
     return (f"waiting for your extra reset, {text}" if waiting else text), at
 
 
+def _free(aim):
+    """Why a sprint ends below the usual week target (D-683), "" when it doesn't."""
+    return f" ({aim.held:g}% stays free for you)" if aim.held else ""
+
+
 def sprint_view(now):
     """The open sprint as the pages show it (sprint plan §3.7), or None: {status, project, mode, end, next, at}, the
     words plain. Read-only: the act is the one the runner's plan stored (keepalive.plan_sprint_act), never planned
@@ -944,9 +949,9 @@ def sprint_view(now):
             return None
         name = next(p["name"] for p in store.list_projects(conn) if p["id"] == row["project_id"])
         sid = next((t["session"] for t in store.task_managers(conn) if t["project_id"] == row["project_id"]), None)
-        target = actions.get_setting(conn, "last_stretch_target_pct")
     finally:
         conn.close()
+    aim = ka.sprint_aim(row, None, now)
     act = sid and (ka.load_watch().get("acts") or {}).get(ka.act_name("sprint", sid))
     if act and act["key"].split(":")[:2] != ["sprint", str(row["id"])]:      # left over from an earlier sprint
         act = None
@@ -958,12 +963,14 @@ def sprint_view(now):
         reset = f"the weekly reset{'' if reset > now else ', which was due'} {_sprint_time(reset, now)}"
     else:
         reset = "the weekly reset"
-    mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {target:g}% full, or at {reset}"
+    mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {aim.top:g}% full{_free(aim)}, or at {reset}"
     if row["mode"] == "extra_reset":
         if row["extra_reset_at"]:
             mode = "filling your week again after the extra reset"
         else:
             end = f"ends after your extra reset and a second full week, or at {reset}"
+            if aim.held:
+                end = f"waits for your extra reset when your week is {aim.top:g}% full{_free(aim)}; {end}"
     return {"status": row["status"], "project": name, "mode": mode, "end": end, "next": text, "at": at}
 
 

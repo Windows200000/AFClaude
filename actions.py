@@ -1260,6 +1260,22 @@ def _reason(v: Any, conn: sqlite3.Connection | None = None) -> str:
     return s
 
 
+def _periods(v: Any, conn: sqlite3.Connection | None = None) -> list[dict[str, str]]:
+    """[{start, end, reason}]: ISO times with a time zone, start < end, a reason."""
+    if not isinstance(v, list):
+        raise ValueError("must be a list of {start, end, reason}")
+    for p in v:
+        try:
+            if set(p) != {"start", "end", "reason"} or not p["reason"].strip():
+                raise ValueError
+            a, b = (datetime.fromisoformat(p[k].replace("Z", "+00:00")) for k in ("start", "end"))
+            if a.tzinfo is None or b.tzinfo is None or not a < b:
+                raise ValueError
+        except (TypeError, KeyError, AttributeError, ValueError):
+            raise ValueError(f"a period needs start < end (ISO times with a time zone) and a reason, got {p!r}") from None
+    return [dict(p) for p in v]
+
+
 def _window_days(v: Any, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Validate + normalize {mon..sun: {start, n, group} | null}: start on the 30-min
     grid, 1 <= n whole session windows (D-148) with n x session_hours <= 24 h, identical
@@ -1561,6 +1577,9 @@ SETTINGS: dict[str, Setting] = {
                         "actually goes into roadmap stages rather than live fixes/overhead; a review-tuned "
                         "figure (stage_eta.py --share measures a trailing-window estimate for the review)",
                         "budget"),
+    "usage_abnormal_periods": Setting([], _periods, "Periods that are no measure of a normal week (D-693, e.g. a "
+                                      "usage promotion), as [{start, end, reason}]: the stage ETAs leave the "
+                                      "weeks they touch out of the measured weeks", section="budget", kind="periods"),
     "pacing_idle_min": _num(60, 0, 1440, "Yield to the user: after their last activity AFClaude waits this "
                             "many minutes before it starts (a hold postpones to then)", "budget"),
     "pacing_min_gap": _num(1, 0, 50, "Night gate: no run if the budget for it is at most this many weekly %",
@@ -1609,11 +1628,13 @@ SETTINGS: dict[str, Setting] = {
     "compaction_enabled": _flag(True, "Compaction (D-144/D-233/D-238/D-307): the watcher compacts the "
                                 "task-manager (save a hand-off, /compact, inject the hand-off) when a run ends, "
                                 "after 50 min idle before its prompt cache expires, and during a run at an idle "
-                                "point, if its context is at or above compaction_threshold_tokens", "automation"),
-    "compaction_threshold_tokens": _int(150_000, 50_000, 1_000_000, "Compaction threshold (D-307): the watcher "
-                                        "compacts the task-manager only once its context is at or above this many "
-                                        "tokens, and during a run as soon as it passes it (replaced the computed "
-                                        "break-even of D-238, which the quickview still shows)", "automation"),
+                                "point, if its context is at or above its clearing point (compaction_threshold_tokens)", "automation"),
+    "compaction_threshold_tokens": _auto_or_num(50_000, 1_000_000, "The context size from which a task-manager is "
+                                                "cleared after a hand-off. auto (default): each session's own point, "
+                                                "calculated from what it started with (D-608/D-701, "
+                                                "compact_timing.clearing_point). A number: that many tokens for every "
+                                                "project. Either stays below the size at which Claude Code "
+                                                "compacts by itself (compact_timing.point_cap)", "automation"),
     "automation_paused": _flag(False, "Every runner holds new starts and continues (running sessions go "
                                "on). A runner sets it itself on any failure or timeout (D-234/D-235, "
                                "failstop.py); the owner clears it: `tasks.py automation resume`",
@@ -3066,8 +3087,8 @@ placeholders = prompts.placeholders     # the {placeholder} names of a template 
 
 
 def check_prompt(name: object, body: object) -> str:
-    """An override must keep the default's placeholder set (literal braces doubled) and
-    render with dummy values. -> the default text."""
+    """An override must keep the default's placeholder set (literal braces doubled; the prompt's
+    optional variables may be left out) and render with dummy values. -> the default text."""
     default = prompt_default(name)
     assert isinstance(name, str)
     try:
@@ -3081,9 +3102,9 @@ def check_prompt(name: object, body: object) -> str:
     want, have = prompts.variables(reg), placeholders(body)     # the registry's: system + project variables
     if have is None:
         raise ValueError("unbalanced braces: write literal braces as {{ and }}")
-    if have != want:
+    if not prompts.fits(reg, have):
         raise ValueError(f"placeholders must be exactly those of the default {sorted(want)}; "
-                         f"missing {sorted(want - have)}, unknown {sorted(have - want)}")
+                         f"missing {sorted(want - have - set(prompts.PROMPTS[reg].optional))}, unknown {sorted(have - want)}")
     try:
         body.format(**{p: "x" for p in have})
     except (KeyError, IndexError, ValueError, AttributeError) as e:
@@ -3223,7 +3244,7 @@ def prompt_defaults_sync(conn: sqlite3.Connection, ctx: Ctx) -> Result:
         outdated = None if default_sha is None or o["base_sha256"] is None else o["base_sha256"] != default_sha
         store.mark_override_base_outdated(conn, o["name"], outdated)
         reg = o["name"][:-3]
-        if reg in prompts.PROMPTS and placeholders(o["body"]) != prompts.variables(reg):
+        if reg in prompts.PROMPTS and not prompts.fits(reg, placeholders(o["body"])):
             unfit.append(reg)       # every send of it fails (prompts.StaleOverride): the CLI alerts now
     after = {"changed": changed, "total_files": len(files), "code_version": code_version}
     return Result({**after, "unfit_overrides": unfit}, "prompt_defaults", None, after, changed=bool(changed))
@@ -5379,8 +5400,9 @@ def _proposal(conn: sqlite3.Connection, number: Any) -> store.Row:
 def _recheck_proposals(conn: sqlite3.Connection, ctx: Ctx) -> list[int]:
     """Every open proposal an earlier write made wrong is marked stale. -> their numbers."""
     out = []
+    named = decision_compaction.referenced(conn)
     for p in store.decision_proposals(conn, ("open",)):
-        why = decision_compaction.stale_why(conn, p)
+        why = decision_compaction.stale_why(conn, p, named)
         if why:
             store.set_decision_proposal(conn, p["id"], "stale", ctx.actor, why)
             out.append(p["id"])
@@ -5554,13 +5576,16 @@ def _remove_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> list[dict[str, Any
     by = decision_compaction.DUPLICATE_BY
     ours = conn.execute("SELECT 1 FROM decision_compactions WHERE closed_at IS NULL").fetchone() is None
     run = store.open_compaction(conn, by)
-    wrong = {p["id"] for p in store.decision_proposals(conn, ("open",)) if decision_compaction.stale_why(conn, p)}
+    held = decision_compaction.referenced(conn)       # waiting changes: a removal here adds or ends none
+    wrong = {p["id"] for p in store.decision_proposals(conn, ("open",))
+             if decision_compaction.stale_why(conn, p, held)}
     out = [{"id": gone["id"], "by": kept["id"], "proposal": _remove_duplicate(conn, ctx, run, gone["id"], kept["id"])}
            for gone, kept in found]
     went = {x["id"] for x in out}
     for p in store.decision_proposals(conn, ("open", "stale")):
         named = sorted(went & set(p["before"]))
-        why = f"{', '.join(named)} went as an exact duplicate" if named else decision_compaction.stale_why(conn, p)
+        why = (f"{', '.join(named)} went as an exact duplicate" if named
+               else decision_compaction.stale_why(conn, p, held))
         if why and (named or p["status"] == "open" and p["id"] not in wrong):
             store.set_decision_proposal(conn, p["id"], "rejected", by, f"withdrawn: {why}")
     if ours:
@@ -5687,6 +5712,40 @@ def _older(a: Any, b: Any) -> bool:
     return x[1] < y[1]
 
 
+def _refuse_duplicate(conn: sqlite3.Connection, ctx: Ctx, words: str | None, source: str | None, summary: str | None,
+                      going: set[str]) -> None:
+    """D-713: the same words of the same message are not recorded twice. A summary of its own says that it is
+    another point of the same answer."""
+    said = decision_compaction.message_of(source)
+    if said is None:
+        return
+    found: list[tuple[store.Row, str]] = []
+    for d in store.decision_said(conn, decisions.CURRENT):
+        theirs = decision_compaction.message_of(d["source"])
+        # either source may go on after the message ("chat S 25.12. 04:04; the second line")
+        if d["id"] in going or theirs is None or not (
+                theirs == said or theirs.startswith(said + "; ") or said.startswith(theirs + "; ")):
+            continue
+        if summary and summary.strip() != str(d["summary"] or "").strip():
+            continue
+        if decision_compaction.words_within(words, d["words"]):
+            found.append((d, "these words stand completely in it"))
+        elif decision_compaction.words_within(d["words"], words):
+            found.append((d, "the new words hold all of its words: extend that one instead of adding a second "
+                             "(an owner's quote itself is not edited)"))
+    if not found:
+        return
+    seen = read_filter(conn, ctx.actor, ctx.actor_session, "decisions", [d for d, _ in found],
+                       lambda d: d["project_id"], public_global=True)
+    for d, why in found:
+        if d in seen:
+            raise ValueError(
+                f"NOT SAVED: {d['id']} \"{d['title']}\" is from the same message: {why}. Add what is missing to "
+                f"{d['id']} (search words: tasks.py decision keywords {d['id']} add ...; an interpretation: "
+                f"decision edit {d['id']} --interpretation ..., which on an owner's entry only the owner may). If this "
+                "really is another point of the same answer, repeat with a summary that says which.")
+
+
 @action("decision.add", "decision")
 def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, author: Any,
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,
@@ -5741,6 +5800,9 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
     pid = permissions.decision_home(conn, project, sup)
+    if author == "owner":
+        _refuse_duplicate(conn, ctx, f["words"], ev.label if ev is not None else f["source"], f["summary"],
+                          set(sup) | {i for i, (v, _) in verdicts.items() if v == "replaces"})
     near = _judge_gate(conn, ctx, {"title": t, "words": f["words"], "summary": f["summary"], "keywords": kws,
                                    "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup)
     replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup)
@@ -8858,6 +8920,8 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive.usage_refresh", "runner:keepalive", ("window_start",)),
     StateComponent("dispatcher", "runner:dispatcher", ("sessions", "handled", "starts", "alerted", "rc_held")),
     StateComponent("sampler", "runner:sampler", ("offsets", "sessions")),
+    # the largest context and the lowest automatic compaction seen per model and Claude Code version, one entry each
+    StateComponent("context_sizes", "runner:sampler", ("pairs",), deletes=False),   # compact_timing.context_sizes
     StateComponent("usage_review", "runner:usage_review", deletes=False),
     StateComponent("nightly_tasks", "runner:nightly_tasks", ("tasks",), deletes=False),   # D-254/D-261: one row per task
     StateComponent("runner", "runner"),       # the resident runner: boot, exit, drain (runner.py)
@@ -9050,9 +9114,10 @@ def run_log_add(conn: sqlite3.Connection, component: str, decision: str, reason:
 # COMPACT / FAILED / MISSED: a compaction attempt's outcome (component compaction, 3c S1; armed only,
 # so a dry run's attempt has no row); ELIGIBLE: a review / request session passed D-218's age test
 # (component compaction, 3c S2's detector: one row per session, the record of its one alert);
-# AUTO: Claude Code compacted the task-manager by itself before our /clear (component compaction, D-417).
+# AUTO: Claude Code compacted the task-manager by itself before our /clear (component compaction, D-417);
+# HELD: a session above its clearing point for an hour that is never idle (component compaction).
 RUN_LOG_DECISIONS = ("PICK", "HOLD", "GO", "POSTPONE", "DEFER", "FIRE", "FILLUP", "START", "COMPACT", "FAILED",
-                     "MISSED", "ELIGIBLE", "AUTO")
+                     "MISSED", "ELIGIBLE", "AUTO", "HELD")
 
 
 def app_log_sync(conn: sqlite3.Connection, component: str, entries: Iterable[tuple[object, object, object]], *,
@@ -9263,6 +9328,30 @@ def runner_state_put(conn: sqlite3.Connection, entries: Mapping[str, Any], *, ac
         else:
             doc[k] = v
     state_save(conn, "runner", doc, base=base, actor=actor, via=via)
+
+
+def context_sizes_note(conn: sqlite3.Connection, pairs: Mapping[str, Mapping[str, int]], *, actor: str,
+                       via: str) -> dict[str, dict[str, int]]:
+    """Merge what was seen per model and Claude Code version (compact_timing.SizeTally) into what is remembered:
+    "high" only grows, "auto" only falls, so the same transcript may be read twice. -> the entries that changed
+    (audited; none: nothing is written)."""
+    _check_writer(actor, via, store.DEFAULT_ACCOUNT)
+    changed: dict[str, dict[str, int]] = {}
+    with store.transaction(conn):
+        old = state_unflatten("context_sizes", store.state_rows(conn, "context_sizes"))["pairs"]
+        for key, new in pairs.items():
+            was = old.get(key, {})
+            now = {"high": max(new["high"], was.get("high", 0))}
+            autos = [d["auto"] for d in (new, was) if "auto" in d]
+            if autos:
+                now["auto"] = min(autos)
+            if now != was:
+                changed[key] = now
+                store.state_set(conn, "context_sizes", _state_json(["pairs", key]), _state_json(now), actor, via)
+        if changed:
+            store.add_audit(conn, actor, via, "runner_state.save", "runner_state", "context_sizes",
+                            {k: old.get(k) for k in changed}, changed)
+    return changed
 
 
 def runner_state_get(conn: sqlite3.Connection) -> dict[str, Any]:

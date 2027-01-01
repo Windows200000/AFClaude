@@ -439,6 +439,7 @@ class SameTextTest(unittest.TestCase):
             out[f"save_text {trigger}"] = ka.save_text(SID, trigger)
             out[f"compact_resume {trigger}"] = ka.compact_resume_text(
                 SID, {"status": "saved", "handoff_id": self.handoff}, trigger, ka.PROGRESS_FILE)[0]   # 3c S1: as before
+        out["save_text listed"] = ka.save_text(SID, "idle", ka.HERE)        # its start gets the list of decisions (D-705)
         out["save_retry_text"] = ka.save_retry_text(SID, 8)
         out["save_refresh_text"] = ka.save_refresh_text(SID, 9, "a task notification (from 01:10 CET)")
         for chained in (end, end + timedelta(hours=5)):
@@ -817,7 +818,7 @@ class OverrideTest(unittest.TestCase):
             "text": lambda: prompts.text("compact"),
             "render": lambda: prompts.render("compact"),
             "bundle": lambda: prompts.bundle("compact"),
-            "save_text": lambda: ka.save_text(SID, "manual"),
+            "save_text": lambda: ka.save_text(SID, "manual", ka.HERE),
             "nightly": lambda: nightly_tasks._prompt("nightly_tasks_due"),
             "inbox": lambda: inbox.triage_prompt("t"),
             "haiku": lambda: __import__("usage_sampler").haiku_prompt(),

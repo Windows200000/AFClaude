@@ -637,7 +637,7 @@ class SettingActions(Base):
         self.assertEqual({k: v["value"] for k, v in s.items() if k != "window_days"},
                          {"window_tz": "Europe/Berlin", "session_hours": 5.0, "usage_model": "pacing",
                           "reserve_threshold": "auto", "last_mile_hours": "auto", "last_stretch_target_pct": 99.0,
-                          "stage_share": 45.0,
+                          "stage_share": 45.0, "usage_abnormal_periods": [],
                           "pacing_idle_min": 60.0,
                           "pacing_min_gap": 1.0, "pacing_session_cap": 85.0, "pacing_last_mile_yield": False,
                           "projection_threshold": 90.0, "cutoff_after_window_hours": 2.0,
@@ -645,8 +645,8 @@ class SettingActions(Base):
                           "run_start_factor": 1.5, "window_ping": True,
                           "sprint_end_mode": "week-full", "sprint_session_stop_pct": 93.0,      # D-403, D-405
                           "sprint_final_hour_pct": 99.0, "sprint_keepwarm_min": 45.0, "sprint_resume_wait_min": 10.0,
-                          "compaction_enabled": True, "compaction_threshold_tokens": 150_000,
-                          "ui_chat_reset_hours": 5.0,
+                          "compaction_enabled": True, "compaction_threshold_tokens": "auto",
+                          "ui_chat_reset_hours": 5.0, "preview_publish_enabled": False,
                           "automation_paused": False, "automation_paused_reason": "",
                           "stall_take_over_idle": True, "stall_verify_minutes": 15.0,
                           "cleanup_finished_grace_minutes": 10.0, "cleanup_idle_hours": 2.0,
@@ -1547,7 +1547,7 @@ class Handoffs(Base):
         self.assertEqual(self.audit()[-1]["action"], "handoff.write")
         h2 = self.do("handoff.write", session_id=SID, body=json.dumps({"summary": "later"}))   # JSON text too
         self.assertEqual(h2["body"], {"summary": "later", "done": [], "in_progress": [], "next_steps": [],
-                                      "owner_messages": [], "in_flight": [], "held_workers": [], "lessons": [],
+                                      "categories": [], "owner_messages": [], "in_flight": [], "held_workers": [], "lessons": [],
                                       "working_notes": [],
                                       "open_question_ids": [], "notes": None})
         for bad, msg in (({"done": ["x"]}, "summary is required"), ({"summary": "s", "colour": 1}, "unknown"),

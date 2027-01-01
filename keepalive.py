@@ -38,7 +38,7 @@ ours: the watch pass notices it and records it, and it is a run like any other (
 Compaction (D-238, D-328): the watcher resets the task-manager (save a hand-off, /clear, give the
 hand-off back into the new session; D-233) when a run has ended, after 50 min without a request,
 and during a run (D-307), while its prompt cache is still warm, if its context is at or above the
-threshold (compaction_threshold_tokens); never at a start (compaction_pass).
+threshold, its session's clearing point (D-608/D-701); never at a start (compaction_pass).
 
 Budget rule: by default pacing.py (the original linear rule evolved into a night gate: a
 night runs a FULL session window only if the week is then predicted to end at or below the
@@ -102,6 +102,7 @@ import txsource  # the reader switch (K4): transcripts and the session registry 
 import manager_launch  # D-260: a project's task-manager model / effort
 import remote_control  # D-269: Remote Control per session category
 import prompts  # phase 4a: the prompt registry (prompts/*.md)
+import week_goal  # D-681: the week full by a set date (pure)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 UTC = timezone.utc
@@ -212,6 +213,8 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, **
         fields.setdefault("rules_command", rules_command(repo))
     if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
         fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
+        # by when: the weekly reset; before a week goal the slot passes its own words (last_stretch_act, D-681)
+        fields = {**week_goal.finish_words(None, BERLIN), **fields}
     return prompts.bundle(name, None, insert=insert, hooked=hooked, manager=manager,
                           session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
 
@@ -891,6 +894,17 @@ def week_top(u, now):
     """The weekly % the week of the usage `u` is filled to: week_aim's top, without a reset time the week target."""
     reset = ((u or {}).get("weekly") or {}).get("resets_at")
     return week_aim(reset, now).top if reset else afclaude_config.last_stretch_target()
+
+
+def sprint_aim(row, r, now):
+    """What the sprint `row` fills the week to (week_goal.Aim: top, held): the week target, or the top of a stored week
+    goal, whose reserve stops a sprint too (D-683). The week is the one of the reading `r` (sprint.Reading, None: not
+    read), else the row's; with neither known a stored goal's own, so that the reserve holds."""
+    reset = (r.week_reset if r is not None else None) or parse_ts(row["weekly_reset_at"])
+    if reset is None:
+        g = afclaude_config.week_goal()
+        reset = g.cycle_reset if g is not None else now
+    return week_aim(reset, now)
 
 
 def last_mile_hours(weekly_pct, resets_at=None, now=None):
@@ -2184,11 +2198,12 @@ def last_stretch_act(sid, now, st, args, p):
     if not d["go"]:
         return max(d.get("recheck_at") or now + LAST_MILE_RECHECK, now + timedelta(seconds=POLL_SECONDS)) \
             if d.get("postpone") else now + LAST_MILE_RECHECK
+    words = week_goal.finish_words(d["goal"] if d.get("phase") == "before" else None, BERLIN)
     fired = handle_fire(sid, {"uuid": key, "timestamp": now, "prompt": "last_mile", "budget": d["text"],
                               "headroom": d.get("headroom"), "owner_check": True,
                               "refire": p.get("refire"),   # D-368: a top-up (its own cap, not the night's)
                               "pick": True,       # the project: pick_start (3b S4)
-                              **({"fields": {"last_stretch_target_pct": f"{d['top']:g}"}} if d.get("top") else {}),  # D-681
+                              **({"fields": {"last_stretch_target_pct": f"{d['top']:g}", **words}} if d.get("top") else {}),  # D-681
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
                         d["reason"], st, args)
@@ -2571,10 +2586,13 @@ def run_pace_text(sid, stall, now, u):
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
     end = stall.get("run_end") or claude_reset
     if in_last_mile(now, u or {"weekly": {}}):     # D-389: the week pace, instead of filling the window
-        t = week_top(u, now)
-        text = load_prompt("run_last_stretch").format(
-            target=f"{t:g}", pace=last_stretch_pace_text(now, u),
-            aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
+        t, week_reset = week_top(u, now), ((u or {}).get("weekly") or {}).get("resets_at")
+        A = week_aim(week_reset, now) if week_reset else None
+        body = load_prompt("run_last_stretch")
+        text = body.format(
+            target=f"{t:g}", pace=last_stretch_pace_text(now, u, named="finish" in (prompts.placeholders(body) or ())),
+            aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}",
+            **week_goal.finish_words(A.goal if A and A.phase == "before" else None, BERLIN))
     else:
         text = load_prompt("run_pace").format(end=_hm(end), last_hour=_hm(end - fillup.CACHE_HOUR))
         need = needed_pace_text(now, end, u)
@@ -2596,18 +2614,20 @@ def _load_advice(load):
     return "more parallel workers than a normal run"
 
 
-# after the pace before a week goal (D-681): the standing text around it (prompts/run_last_stretch.md) names the reset
+# after the pace before a week goal (D-681), when the text around it doesn't name the goal: an owner's edit of
+# prompts/run_last_stretch.md from before its {finish}, and --decide
 GOAL_PACE = " The date set for a full week ({at}) counts here, not the weekly reset."
 
 
-def last_stretch_pace_text(now, u, detail=False):
+def last_stretch_pace_text(now, u, detail=False, named=False):
     """D-389: the last stretch's pace in one sentence (fillup.last_stretch_pace): the weekly % still
     to fill, by when (the reset, or a week goal before it (week_aim), - fillup.PACE_AIM_BEFORE), the
     resulting weekly %/h and what that
     means for the worker load, measured against a typical past run (the median session-%/h of the
     recent runs x the session-to-week ratio; a failure to read either raises, D-235). The continue
     message of a last-stretch start carries it, --decide with detail=True (how the typical run's
-    rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX)."""
+    rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX).
+    named: the text around it says what the week is filled for (GOAL_PACE is then left out)."""
     import fillup
     w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
     A = week_aim(w["resets_at"], now) if w.get("resets_at") else None
@@ -2631,7 +2651,7 @@ def last_stretch_pace_text(now, u, detail=False):
              f"its limit." if p["session_short"] else "")
     return (f"Pace: +{p['fill']:.0f}% ({p['weekly_pct']:.0f}% to {t:g}%) by {_hm(p['aim'])} "
             f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}"
-            + (GOAL_PACE.format(at=_hm(A.aim)) if goal else ""))
+            + (GOAL_PACE.format(at=_hm(A.aim)) if goal and not named else ""))
 
 
 # ---------------------------------------------------------------- window-start ping (D-277)
@@ -3945,8 +3965,8 @@ def plan_fillup_test(sid, remaining, args):
 # the task-manager while its prompt cache is still warm, (a) right when a keep-alive run has ended
 # (D-224) and (b) after compact_timing.IDLE_AFTER (50 min) without a request, shortly before the
 # 1-hour cache expires (this also covers the owner's daytime chats), each only if its context is at
-# or above the setting compaction_threshold_tokens (D-307, default 150k; it replaced the break-even
-# computed from the stored cost model, which the records and the quickview still show), and (c)
+# or above its own clearing point (compact_timing.clearing_point, D-608/D-701: what the session started
+# with plus a calculated room; or the fixed size the owner set in compaction_threshold_tokens), and (c)
 # during a run (D-307: "mid-run", D-328: also with /clear), at the first idle point once the context
 # passed that threshold, unless compact_timing.mid_run_hold says no (the owner's message within 10
 # min); (c) needs only the session itself idle at its prompt: background subagents may still be
@@ -3990,7 +4010,10 @@ def plan_fillup_test(sid, remaining, args):
 #      end of its window, its pacing): the run goes on with the hand-off's next steps. A mid-run
 #      reset is no run end (run_active). The SessionStart hook (matcher `clear`) loads the standing
 #      rules into the new session (D-225).
-# Any failure or timeout on the way (a busy session, no new hand-off, a hand-off still out of date
+# A session that got busy before the save prompt went out (step 1) is no failure: nothing was sent, so the
+# attempt ends as a hold (_compaction_held), leaves no record, and the next check decides again; a cache that
+# expires meanwhile is recorded "missed" (compact_timing.decide).
+# Any failure or timeout on the way (a session busy after the save, no new hand-off, a hand-off still out of date
 # after HANDOFF_REFRESHES asks, a send failure, not exactly one live process holding the session, no
 # new session after /clear, the bookkeeping not moved, the saved hand-off not found, no reply, a DB
 # error) is an error (D-234/D-235): the flow stops right there (no /clear after a failed save), the
@@ -4005,7 +4028,7 @@ def plan_fillup_test(sid, remaining, args):
 
 CLEAR_TIMEOUT = timedelta(minutes=2)        # wait this long for the new session after /clear, then: error
 CLEAR_COMMAND = "/clear"
-COMPACT_IDLE_WAIT = timedelta(minutes=5)    # wait this long for a busy session to finish its turn, then: error
+COMPACT_IDLE_WAIT = timedelta(minutes=5)    # before the save: wait this long for a busy session to finish its turn, then: a hold
 COMPACT_TURN_WAIT = timedelta(minutes=10)   # after the save: wait this long for a turn (a task notification) to end before /clear, then: error
 HANDOFF_REFRESHES = 3                       # a hand-off made stale by new input is asked for again at most this often, then: error
 COMPACT_QUIET = timedelta(seconds=30)       # idle = transcript unchanged this long + the turn ended
@@ -4019,6 +4042,7 @@ OWNER_QUIET = timedelta(minutes=10)         # keystrokes in an attached terminal
 OWNER_TYPES = "the owner typed in a terminal"   # owner_typing's reason for those keystrokes (a sprint: no alert)
 SUBAGENT_QUIET = timedelta(minutes=5)       # a subagent transcript written this recently: still working
 COMPACTIONS_KEPT = 30                       # st["compactions"]: the last attempts (and missed ones)
+LONG_ABOVE = timedelta(hours=1)             # above the threshold this long and never idle: noted (note_long_above)
 COMPACT_STARTED = ("running", "compacted", "failed")   # an attempt that typed into the session
 SESSION_LOCK_DIR = os.environ.get("KEEPALIVE_LOCK_DIR", STATE_DIR)
 TRIGGER_TEXT = {   # trigger -> (the save prompt's why, the resume text's when)
@@ -4030,7 +4054,11 @@ TRIGGER_TEXT = {   # trigger -> (the save prompt's why, the resume text's when)
 
 
 def _compaction_settings():
-    return afclaude_config.settings("compaction_enabled", "compaction_threshold_tokens")
+    """-> {compaction_enabled, compaction_threshold_tokens: the owner's fixed clearing point, None for "auto" (each
+    session's own, compact_timing.clearing_point)}."""
+    cfg = afclaude_config.settings("compaction_enabled", "compaction_threshold_tokens")
+    fixed = cfg["compaction_threshold_tokens"]
+    return dict(cfg, compaction_threshold_tokens=None if fixed == "auto" else int(fixed))
 
 
 def session_lock(sid, wait=timedelta(0)):
@@ -4476,8 +4504,11 @@ def _queued_since(path, queue, since, delivered):
     Claude Code keeps one queue for the session and its subagents, so the notice of a background command a
     subagent started is in it too. Such a notice is left out, with its enqueue, only on proof that a subagent
     got it: the remove says so (delivered_to_agent), or a subagent's transcript holds the delivery and the
-    session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy). Who started
-    the command proves nothing, and all else counts, also a notice still waiting: a missed input is lost at
+    session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy); or it still
+    waits although the session is idle (session_idle: for COMPACT_QUIET at least). An idle session gets its own
+    notice within milliseconds, as a prompt that starts a turn (1.1.2027: 169 notices waited 30 s or more beside
+    an idle session; of the 156 looked up none was its own), a working subagent only at its next tool round. Who started
+    the command proves nothing, and all else counts: a missed input is lost at
     the /clear, one too many costs a hand-off."""
     def notice(e):
         return isinstance(e.get("content"), str) and e["content"].lstrip().startswith("<task-notification>")
@@ -4498,6 +4529,10 @@ def _queued_since(path, queue, since, delivered):
                 continue
         if new:
             times.append(ts)
+    left = [at for content, places in waiting.items() if notice({"content": content}) for at in places if at is not None]
+    if left and session_idle(path):
+        for at in left:
+            times[at] = None
     return [t for t in times if t]
 
 
@@ -4534,8 +4569,12 @@ def inputs_since(path, since):
     return sorted(out, key=lambda x: x[0])
 
 
-def save_text(sid, trigger="run-end"):
+def save_text(sid, trigger="run-end", cwd=None):
+    """The save prompt. It asks for the decision categories only where the next start loads them: in a session whose
+    `cwd` gets the start list (rules_hooked, as decisions.hook_output)."""
     return " ".join(load_prompt("session_end_save").format(session=sid, tasks=TASKS_PY,
+                                                           categories=load_prompt("session_end_save_categories")
+                                                           if rules_hooked(cwd) else "",
                                                            why=TRIGGER_TEXT[trigger][0]).split())
 
 
@@ -4592,7 +4631,7 @@ def save_before_compaction(sid, cwd, path, trigger="run-end"):
     except Exception as e:   # noqa: BLE001 - an error (D-234): no save prompt, the start is aborted
         log(f"compaction: {sid[:8]}'s hand-offs unreadable ({type(e).__name__}: {e}); no save prompt")
         return dict(out, status="db-error", error=f"{type(e).__name__}: {e}"[:200])
-    res = _await_save(sid, cwd, path, save_text(sid, trigger), before, dict(out), "sent_at", "session_end_save")
+    res = _await_save(sid, cwd, path, save_text(sid, trigger, cwd), before, dict(out), "sent_at", "session_end_save")
     if res["status"] != "no-handoff":
         return res
     log(f"compaction: {sid[:8]} answered the save prompt without a new hand-off (newest #{before}, "
@@ -4659,9 +4698,12 @@ def refresh_stale_handoff(sid, cwd, path, save):
                 f"{HANDOFF_REFRESHES} refreshes")
             return dict(save, status="stale")
         what = f"{' and '.join(sorted({w for _, w in new}))} (from {_hm(new[0][0])})"
-        log(f"compaction: {what} reached {sid[:8]} after its hand-off #{save['handoff_id']}; asking for it again")
-        res = _await_save(sid, cwd, path, save_refresh_text(sid, save["handoff_id"], what), save["handoff_id"],
-                          {"after": what, "stale_id": save["handoff_id"]}, "sent_at", "session_end_save_refresh")
+        # the newest one, also when the session wrote it on its own before the input: only a hand-off written after
+        # this prompt is the answer (an earlier one would be out of date at once, by this prompt itself)
+        stale = max(save["handoff_id"], h["id"] if h else 0)
+        log(f"compaction: {what} reached {sid[:8]} after its hand-off #{stale}; asking for it again")
+        res = _await_save(sid, cwd, path, save_refresh_text(sid, stale, what), stale,
+                          {"after": what, "stale_id": stale}, "sent_at", "session_end_save_refresh")
         save["refreshes"].append(_jsonable(res))
         if res["status"] != "saved":
             return dict(save, status=res["status"], error=res.get("error"), still_busy=res.get("still_busy"))
@@ -4688,9 +4730,9 @@ def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None, 
     PROGRESS.md, session_progress), and naming the reset `comp` (clear_session's result: reset_text).
     Anything else raises failstop.Failed (D-234): no save, the saved hand-off not found (e.g.
     consumed or gone meanwhile), no project, or the DB could not be read. max_handoff (bytes): the room
-    the tmux line leaves for the hand-off itself: a longer one is cut in its longest free-text parts and
-    ends with the command that prints it in full (store.render_handoff); one that can't be made to fit
-    is a failstop.Failed too."""
+    the tmux line leaves for the hand-off: one that fits goes in whole, a longer one not at all, the line
+    then orders the session to read it with the command that prints it (store.handoff_order); one whose order
+    does not fit either is a failstop.Failed too."""
     import failstop
     import store
     progress = progress or session_progress(sid)["progress"]
@@ -4709,10 +4751,12 @@ def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None, 
         raise failstop.Failed("the saved hand-off was not found",
                               f"hand-off #{want} was saved, but the latest unconsumed one of {sid[:8]} is "
                               + (f"#{h['id']}" if h else "none"))
-    try:
-        handoff = store.render_handoff(h, max_handoff, f"python3 {TASKS_PY} handoff show --session {sid}")
-    except ValueError as e:
-        raise failstop.Failed("the hand-off does not fit the line", str(e)) from None
+    handoff = store.render_handoff(h)
+    if max_handoff is not None and len(handoff.encode()) > max_handoff:
+        handoff = store.handoff_order(h, f"python3 {TASKS_PY} handoff show --session {sid}")
+        if len(handoff.encode()) > max_handoff:
+            raise failstop.Failed("the order to read the hand-off does not fit the line",
+                                  f"{len(handoff.encode())} bytes, {max_handoff} are left")
     return load_prompt("compact_resume").format(handoff=handoff, progress=progress, tasks=TASKS_PY,
                                                 when=TRIGGER_TEXT[trigger][1], compaction=reset_text(comp)), h
 
@@ -4749,7 +4793,7 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
     move_cleared moves the bookkeeping (the
     caller takes the new id's send lock there, D-262; its failstop.Failed stops the flow).
     max_handoff (bytes, compact_resume_text): the hand-off's room in the message after the /clear; checked
-    right before the /clear, so a hand-off that can't be made to fit stops the flow with the session
+    right before the /clear, so a message that can't be made to fit stops the flow with the session
     uncleared.
     Also the live test (tools/test_compact_live.sh) runs exactly this."""
     import failstop
@@ -5334,6 +5378,16 @@ def record_compaction(sid, key, rec):
     return ok
 
 
+def forget_compaction(key):
+    """Drop the record of the attempt `key`, which sent nothing: it is not the one attempt of its activity. -> stored."""
+    disk = load_state()
+    (disk.get("compactions") or {}).pop(key, None)
+    ok = save_state(disk)
+    if not ok:
+        log(f"compaction record {key} not dropped in the DB (kept in data/ALERTS.fallback.md)")
+    return ok
+
+
 _COMPACT_LINE = None
 _COMPACT_TRIED = set()   # keys attempted by this process (a second guard next to the state)
 
@@ -5348,9 +5402,10 @@ def _compact_log(line):
 def compaction_pass(sid, now, args):
     """D-238/D-307: compact the task-manager when its run ended, after 50 min idle, or during a run
     at an idle point, while the cache is warm, if its context is at or above the threshold
-    (compaction_threshold_tokens; see the section comment). -> the compact_timing.Decision, or
+    (its clearing point; see the section comment). -> the compact_timing.Decision, or
     None (compaction_enabled off, automation paused, no transcript). A hold is logged once per
-    reason; an attempt is recorded (record_compaction) and never retried for the same activity; a
+    reason; an attempt is recorded (record_compaction) and never retried for the same activity (one that
+    sent nothing because the session got busy is a hold: _compaction_held); a
     context above the threshold whose cache expired without a compaction is recorded "missed" (the
     quickview shows both). A failure of the compaction itself is recorded and reported here
     (fail_stop); a failure before it (the transcript, the cost model, a host call) raises (run()
@@ -5380,6 +5435,22 @@ def note_auto_compactions(sid, sc, now):
             progress_note(f"{sid[:8]}: {line}", repo=session_progress(sid)["repo"])
 
 
+def note_long_above(sid, sc, now, threshold, why):
+    """The session has been above the threshold for LONG_ABOVE and can't be cleared because it is never idle
+    (`why`: what runs now): one run_log row (HELD) and one progress line per stretch above it, told apart by the
+    row's `once` prefix; no alert, no pause. The stretch starts with the first request above it since the last reset."""
+    reset = sc.compactions[-1] if sc.compactions else None
+    since = next((r.ts for r in sc.requests if r.context >= threshold and (reset is None or r.ts > reset)), None)
+    if since is None or now - since < LONG_ABOVE:
+        return
+    once = f"above the threshold after {(reset or sc.requests[0].ts).isoformat()}, {sid[:8]}:"    # the point itself may move
+    line = (f"the context passed {threshold / 1000:.0f}k at {berlin(since)} and is at {sc.requests[-1].context / 1000:.0f}k, "
+            f"but the session is never idle for the hand-off + /clear ({why}); tried again every minute")
+    if _run_log("HELD", f"{once} {line}"[:900], sid, once, component="compaction"):
+        log(f"compaction of {sid[:8]}: {line}")
+        progress_note(f"{sid[:8]}: {line}", repo=session_progress(sid)["repo"])
+
+
 def compaction_plan(sid, now, args):
     """The check: is a compaction due now? -> (the Decision or None, None or (transcript path,
     the attempt's record, the log head) when it is due and armed: compaction_act then compacts).
@@ -5391,7 +5462,6 @@ def compaction_plan(sid, now, args):
     if not cfg["compaction_enabled"]:
         _compact_log("compaction: compaction_enabled is off")
         return None, None
-    threshold = int(cfg["compaction_threshold_tokens"])
     if automation_paused(f"the compaction of {sid[:8]}", sid):
         return None, None
     path = transcript_path(sid)
@@ -5402,12 +5472,16 @@ def compaction_plan(sid, now, args):
     sc = ct.scan_cached(path)
     if getattr(args, "arm", False):
         note_auto_compactions(sid, sc, now)
-    state = ct.context_state(sc, model, now, threshold)
+    state = ct.context_state(sc, model, now, cfg["compaction_threshold_tokens"], seen=ct.context_sizes())
+    threshold = state["threshold"]
     st = load_state()
     using = run_active(sid, now, st) is not None or (state["above"] and run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
+    busy, never = compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), ct.never_below(sc, threshold)
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
-                  busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)
+                  busy=busy, mid_run_hold=mid, never_below=never)
+    if busy and state["above"] and not never and not (using and mid) and getattr(args, "arm", False):
+        note_long_above(sid, sc, now, threshold, busy)
     if d.key and (d.key in (st.get("compactions") or {}) or d.key in _COMPACT_TRIED):
         return d, None
     if d.due:
@@ -5415,10 +5489,11 @@ def compaction_plan(sid, now, args):
         if why:
             d = ct.Decision(False, None, why, d.key)
     ctx = state.get("context")
-    head = (f"compaction of {sid[:8]}: context {ctx / 1000:.0f}k, threshold {threshold / 1000:.0f}k: "
+    head = (f"compaction of {sid[:8]}: context {ctx / 1000:.0f}k, threshold {threshold / 1000:.0f}k"
+            + (f" (instead of {state['uncapped'] / 1000:.0f}k: {state['capped']})" if state["capped"] else "") + ": "
             if ctx is not None else f"compaction of {sid[:8]}: ")
     rec = {"at": now, "trigger": d.trigger, "reason": d.reason, "context": ctx, "threshold": threshold,
-           "break_even": state["break_even"],
+           "capped": state["capped"], "start": state["start"], "break_even": state["break_even"],
            "est_cost_pct": round(state["compaction_cost"], 2) if ctx is not None else None,
            "saves_per_reread_pct": (round(ct.reread_cost(model, ctx - model["compaction"]["base_tokens"]), 2)
                                     if ctx is not None else None)}
@@ -5572,13 +5647,22 @@ def handoff_give_back(sid, rec, steps=None):
             f"python3 tasks.py handoff show --session {sid}\" (it is still unconsumed)")
 
 
+def _compaction_held(d, head):
+    """The session got busy between the check and the save prompt and stayed so for COMPACT_IDLE_WAIT: nothing was
+    sent, nothing is lost. A hold, logged as the check logs the same reason; its record (the inbox would wait for a
+    "running" one) is dropped, so the next check decides anew, for the same activity too."""
+    forget_compaction(d.key)
+    _COMPACT_TRIED.discard(d.key)
+    _compact_log(head + f"a turn is running: no save prompt was sent ({d.trigger}), again at the next idle point")
+
+
 def _compact_now(sid, path, d, rec, head):
     """The flow (compact_with_handoff: save, /clear, follow), then the hand-off back into the new
     session (compact_after.md, with something set for later open compact_after_waiting.md; after a mid-run reset compact_after_run.md or, for a run without a budget
     (mid_run_text), compact_after_chat_run.md: the run goes on) and its
     reply, under the new id's send lock too; recorded either way (the record keeps the old id as
-    "session", the new one as "new_session"; post_tokens: the new session's first turn). A failure:
-    _compaction_failed."""
+    "session", the new one as "new_session"; post_tokens: the new session's first turn). Busy before the
+    save prompt: _compaction_held. A failure: _compaction_failed."""
     import failstop
     log(head + f"COMPACTING ({d.trigger}: {d.reason}): hand-off + /clear")
     record_compaction(sid, d.key, dict(rec, status="running"))
@@ -5616,8 +5700,12 @@ def _compact_now(sid, path, d, rec, head):
                 raise failstop.Failed("the message after the /clear leaves no room for the hand-off",
                                       f"{room} bytes of the {TMUX_LINE_MAX} are left, at least {HANDOFF_ROOM_MIN} are "
                                       "needed: the prompts or the project's values are too long; nothing was cleared")
+            rec["room"] = room                 # `handoff write` compares the hand-off with it (store.handoff_size)
+            record_compaction(sid, d.key, dict(rec, status="running"))
             insert, h, steps = compact_with_handoff(sid, cwd, path, d.trigger, proj["progress"], before_follow, room)
         except failstop.Failed as e:
+            if ((e.record or {}).get("save") or {}).get("status") == "busy":    # save_before_compaction's only: nothing sent
+                return _compaction_held(d, head)
             return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=(proj or {}).get("repo"))
         rec["steps"] = _jsonable(steps)
         new, npath = steps["new_session"], steps["new_path"]
@@ -5969,7 +6057,7 @@ def sprint_next(row, sid, now):
     used = parse_ts(row["extra_reset_at"])
     if used and (rec.lifted is None or rec.lifted < used):
         rec = sprint.lift(rec, used)
-    look = sprint.look_due(row, rec.last, seen.cached, afclaude_config.last_stretch_target(), now)
+    look = sprint.look_due(row, rec.last, seen.cached, sprint_aim(row, seen.cached, now).top, now)
     if not look:            # else the live reading decides, on the reading before it
         rec = sprint.observe(rec, seen, now)
     _sprint_keep(row["id"], old, rec)
@@ -6131,7 +6219,8 @@ def _sprint_rules(row, sid, r):
         _sprint_perform("sprint.update", row, weekly_reset_at=moved.isoformat())
         log(f"sprint #{row['id']}: the week's reset is at {berlin(moved)} now (was {berlin(parse_ts(row['weekly_reset_at']))})")
         row = dict(row, weekly_reset_at=moved.isoformat())
-    d = sprint.end_decision(row, r, rec.last, afclaude_config.last_stretch_target())
+    A = sprint_aim(row, r, r.at)
+    d = sprint.end_decision(row, r, rec.last, A.top, A.held)
     if d.action == "continue":
         new = sprint.learn(rec, r)
         _sprint_keep(row["id"], rec, new)
@@ -6140,7 +6229,7 @@ def _sprint_rules(row, sid, r):
         return
     repo = session_progress(sid)["repo"]
     if d.action == "week_full":
-        title, text = sprint_full_notice(r.week_pct, parse_ts(row["weekly_reset_at"]))
+        title, text = sprint_full_notice(r.week_pct, parse_ts(row["weekly_reset_at"]), A.held)
         _sprint_perform("notice.post_once", row, title=title, text=text, source=f"sprint:{row['id']}:week-full")
         _sprint_perform("sprint.update", row, status=d.status)
     elif d.action == "extra_reset_seen":
@@ -6162,12 +6251,16 @@ def _day(t):
     return f"{t.day}.{t.month}. at {t:%H:%M}"
 
 
-def sprint_full_notice(week_pct, week_reset):
-    """The owner's notice when an extra-reset sprint has filled the week (D-404, D-345): (title, text)."""
+def sprint_full_notice(week_pct, week_reset, reserve_pct=0.0):
+    """The owner's notice when an extra-reset sprint has filled the week (D-404, D-345): (title, text). reserve_pct: what
+    the owner keeps free, when that is why it stopped there (D-683); the extra reset starts the week over, so what is
+    left of it goes with it."""
+    kept = (f" It stops there because you keep {reserve_pct:g}% free for yourself; what you haven't used of that is gone "
+            "once you use the extra reset." if reserve_pct else "")
     ends = (f"If it isn't used before the week's normal reset on the {_day(week_reset)}, the sprint ends there." if week_reset
             else "If it isn't used before the week's normal reset, the sprint ends there.")
     return ("Week full: use your extra reset to continue the sprint",
-            f"The sprint has filled this week's usage to {week_pct:.0f}% and now waits for your extra reset.\n"
+            f"The sprint has filled this week's usage to {week_pct:.0f}% and now waits for your extra reset.{kept}\n"
             f"What it means: no new work starts until then. {ends}\n"
             "What you can do: use the extra reset in your Claude account. The sprint notices it within about five minutes "
             "and goes on by itself until the week is full again.")
@@ -6228,9 +6321,10 @@ def _sprint_stop(row):
 def _sprint_line(row, r, now):
     """sprint.status_line for the row on the reading `r` (§3.3): what every message of the job carries."""
     import sprint
+    A = sprint_aim(row, r, now)
     return sprint.status_line(now=now, session_pct=r.session_pct,
                               session_reset=r.session_reset if r.session_reset and r.session_reset > now else None,
-                              week_pct=r.week_pct, target_pct=afclaude_config.last_stretch_target(), stop_pct=_sprint_stop(row),
+                              week_pct=r.week_pct, target_pct=A.top, reserve_pct=A.held, stop_pct=_sprint_stop(row),
                               final_pct=float(afclaude_config.setting("sprint_final_hour_pct")), mode=row["mode"],
                               sprint_id=row["id"], waiting=row["status"] == "waiting_extra_reset")
 
@@ -6898,7 +6992,6 @@ def week_goal_tick(now, args):
     usage cache only while a goal is stored, and only a reading taken since it was set counts."""
     import actions
     import store
-    import week_goal
     try:
         g = afclaude_config.week_goal()
         if g is None:

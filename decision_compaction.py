@@ -18,6 +18,7 @@ Exact duplicates (exact_duplicate, D-713) are no proposal the owner decides: the
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -114,7 +115,7 @@ def _entry(conn: sqlite3.Connection, did: str) -> store.Row:
     return d
 
 
-def _referenced(conn: sqlite3.Connection) -> set[str]:
+def referenced(conn: sqlite3.Connection) -> set[str]:
     """Ids a waiting proposal (D-322) replaces: removing one would break its confirmation."""
     return {i for d in store.list_decision_entries(conn, ("proposed",))
             for i in decisions.supersedes_ids(d["supersedes"])}
@@ -142,7 +143,7 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
         if i in taken:
             raise ValueError(f"{i} is already in open proposal #{taken[i]}: one entry, one open proposal")
     if kind in ("remove", "merge"):
-        held = _referenced(conn) & set(ids)
+        held = referenced(conn) & set(ids)
         if held:
             raise ValueError(f"{', '.join(sorted(held))}: named by a change that waits for the owner, leave it")
     after_raw = raw.get("after") or {}
@@ -217,8 +218,9 @@ def _no_lost_ids(p: Mapping[str, Any]) -> None:
         raise ValueError(f"the new text loses the reference(s) to {', '.join(sorted(lost))}")
 
 
-def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
-    """Why a proposal can't be approved any more: an entry is gone or says something else than it did."""
+def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any], named: set[str] | None = None) -> str | None:
+    """Why a proposal can't be approved any more: an entry is gone or says something else than it did.
+    `named`: referenced(conn), from a caller that checks many (it reads every decision)."""
     for i, old in p["before"].items():
         d = store.get_decision_entry(conn, i)
         if d is None:
@@ -227,13 +229,14 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
         fields = MEANING + tuple(f for f in CATEGORY_FIELDS if f in p["after"])   # other search words make no text wrong
         if any(now.get(f) != old.get(f) for f in fields):
             return f"{i} has changed since this was proposed"
-    if p["kind"] in ("remove", "merge") and _referenced(conn) & set(changed_ids(p)):
+    if p["kind"] in ("remove", "merge") and (referenced(conn) if named is None else named) & set(changed_ids(p)):
         return "a change that waits for the owner now names one of these entries"
     return None
 
 
 # ---------------------------------------------------------------- exact duplicates (D-713)
 
+@functools.lru_cache(maxsize=4096)
 def message_of(source: object) -> str | None:
     """Which message of the owner a source names (without what a tidy-up appended); None: none."""
     return re.sub(r"; (merged from |words shortened with ).*$", "", str(source or "")).strip() or None
@@ -286,7 +289,7 @@ def _says_more(d: Mapping[str, Any]) -> tuple[bool, bool, bool, int]:
 def _left_alone(conn: sqlite3.Connection) -> set[str]:
     """Entries the code never removes: the owner said no (rejected, or undone), a waiting change names them, or a
     conflict is open."""
-    out = _referenced(conn)
+    out = referenced(conn)
     for p in store.decision_proposals(conn, ("rejected",)):
         if p["kind"] in ("remove", "merge") and p["decided_by"] != DUPLICATE_BY:
             out |= set(changed_ids(p))
@@ -302,10 +305,13 @@ def duplicates(conn: sqlite3.Connection) -> list[tuple[store.Row, store.Row]]:
     rows = store.list_decision_entries(conn, decisions.CURRENT)
     skip = _left_alone(conn)
     better: dict[str, list[store.Row]] = {}
+    said: dict[str | None, list[store.Row]] = {}
+    for d in rows:
+        said.setdefault(message_of(d["source"]), []).append(d)
     for d in rows:
         if d["id"] in skip:
             continue
-        found = [o for o in rows if exact_duplicate(d, o)
+        found = [o for o in said[message_of(d["source"])] if exact_duplicate(d, o)
                  and not (exact_duplicate(o, d) and _says_more(o) < _says_more(d))
                  and (d["project_id"] is None or o["project_id"] in (None, d["project_id"]))]
         if found:
@@ -365,7 +371,6 @@ def summary(conn: sqlite3.Connection, run: int | None = None) -> dict[str, Any]:
 # ignores quote marks and list dashes; "Show both in full" has the exact texts.
 
 FOLD_OVER, FOLD_KEEP = 24, 6            # an unchanged stretch of more words is folded, these stay around a change
-SHORT_CHARS = 200                       # a removed entry and the one that holds now: what shows before the tap
 _TOKEN = re.compile(r"(?:\s+|(?<!\S)[-•/](?=\s))*\S+")      # a "-" or "/" that stands alone only separates
 _SENTENCE_END = re.compile(r'(?<=[.!?])(?=\s)|(?<=[.!?]["”’)])(?=\s)|(?=\n)|(?= / )')
 _QUOTES = '"“”„«»'
@@ -667,16 +672,26 @@ def _changes_of(p: Mapping[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
                 rows.append({"type": "note", "text": "Nothing of your words is lost."})
         else:
             rows.append({"type": "diff", "label": label, "parts": diff("\n".join(olds.values()), new)})
+    for f in ("title", "words", "summary", "interpretation") if merge else ():
+        for i, v in before.items():             # D-716: all that is lost of an entry merged away stands open
+            text = str(v[f] or "")
+            lost_title = f == "title" and i != kept_id and text != str(after.get(f) or kept[f])
+            unset = f != "title" and f not in after and i != kept_id and text not in ("", str(kept[f] or ""))
+            if lost_title or unset and text.strip().rstrip(".").lower() != "none":
+                rows.append({"type": "lost", "label": f"{LABELS[f] if f != 'words' else 'Your words'}: goes from {i}",
+                             "texts": [text]})
     return lines, rows
 
 
-def _entry_row(label: str, v: Mapping[str, Any]) -> dict[str, Any]:
-    """A removed entry, or the one that holds now: the owner's words (else what Claude wrote), short."""
+def _entry_row(label: str, v: Mapping[str, Any], goes: bool = False) -> dict[str, Any]:
+    """A removed entry, or the one that holds now: the owner's words (else what Claude wrote), whole; of an
+    entry that goes, Claude's other texts too (D-716)."""
     field = next((f for f in ("words", "summary", "interpretation", "title") if v[f]), "title")
-    text = str(v[field])
-    cut = text if len(text) <= SHORT_CHARS else text[:SHORT_CHARS].rsplit(" ", 1)[0]
+    names = {**LABELS, "summary": "Claude's summary"}
+    also = [[names[f], str(v[f])] for f in ("summary", "interpretation")
+            if goes and f != field and v[f] and str(v[f]).strip().rstrip(".").lower() != "none"]
     return {"type": "entry", "label": label, "title": v["title"],
-            "what": "Your words" if field == "words" else LABELS[field], "text": cut, "more": text[len(cut):]}
+            "what": names[field], "text": str(v[field]), "also": also}
 
 
 def _new_body(p: Mapping[str, Any]) -> str:
@@ -712,7 +727,7 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
             lines = [f"Your words: all {count} go with {'the entry' if len(ids) == 1 else 'the entries'}"]
         if not by:
             lines.append("A one-off that is over")
-        rows = [_entry_row(f"{i} goes", before[i]) for i in ids]
+        rows = [_entry_row(f"{i} goes", before[i], goes=True) for i in ids]
         if by:
             rows.append(_entry_row(f"{by} holds now", before[by]))
     else:
@@ -740,10 +755,11 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
             if not (p["status"] == "rejected" and p["decided_by"] == DUPLICATE_BY)]
     waiting, done, recent = [], [], []
     by_code = 0
+    named = referenced(conn)
     week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
     for p in rows:
         if p["status"] == "open":
-            why = stale_why(conn, p)                      # a read: the write paths record it (recheck)
+            why = stale_why(conn, p, named)               # a read: the write paths record it (recheck)
             waiting.append(card({**p, "status": "stale" if why else "open", "stale_why": why}))
         elif p["status"] == "stale":
             waiting.append(card(p))

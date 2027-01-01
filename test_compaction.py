@@ -24,6 +24,7 @@ import actions  # noqa: E402
 import afclaude_config  # noqa: E402
 import compact_timing as ct  # noqa: E402
 import fillup  # noqa: E402
+import inbox_worker  # noqa: E402
 import keepalive as ka  # noqa: E402
 import store  # noqa: E402
 
@@ -41,6 +42,7 @@ NEW = "fedcba98-7654-4321-8abc-def012345678"             # the id the fake sessi
 PID = 4242                                              # the fake session's process
 CLEAR = "<command-name>/clear</command-name>"
 _N = [0]
+RUN_ACTIVE = ka.run_active
 
 
 def entry(kind, ts, **kw):
@@ -92,6 +94,7 @@ class Env(unittest.TestCase):
 
     def setUp(self):
         testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)      # fixed; OwnPoint tests the calculated one
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.old = {n: getattr(ka, n) for n in self.NAMES}
@@ -140,6 +143,7 @@ class Env(unittest.TestCase):
         ka._COMPACT_TRIED.clear()
         ka._COMPACT_LINE = None
         ct._CACHE.clear()
+        testenv.seen_sizes(**{"claude-opus-5-5 ": {"high": 500_000}})      # no version in these transcripts: no cap
         self.idle_transcript()
         self.addCleanup(testenv.unpause)
 
@@ -247,8 +251,10 @@ class Env(unittest.TestCase):
         elif kind == "handback":
             e = entry("user", t, isMeta=True, origin={"kind": "peer", "from": "a1", "handback": True},
                       message={"role": "user", "content": "Another Claude session sent a message: report"})
+        elif kind == "agents-notice":     # the notice of a worker's own background command, which waits for the worker
+            e = entry("queue-operation", t, operation="enqueue", content="<task-notification><task-id>b5</task-id>")
         else:
-            e = entry("queue-operation", t, operation="enqueue", content="<task-notification>")
+            e = entry("queue-operation", t, operation="enqueue", content="<agent-message from=\"a1\">report</agent-message>")
         self.write([e], "a")
         self.turn = polls
         real = self.old["session_idle"]
@@ -393,6 +399,30 @@ class CompactWhenIdle(Env):
         self.assertIn("below the threshold 150k", d.reason)
         self.assertEqual((self.sent, rec), ([], None))
 
+    def test_a_model_new_to_this_claude_code_is_cleared_below_200k_and_the_log_says_why(self):
+        """Claude Code may compact it by itself at about 167k: a higher point would never be reached."""
+        testenv.set_setting("compaction_threshold_tokens", 190_000)
+        testenv.seen_sizes()
+        self.idle_transcript(ctx=160_000)
+        lines = []
+        with mock.patch.object(ka, "_compact_log", lines.append), mock.patch.object(ka, "log", lines.append):
+            d, rec = self.compact()
+        self.assertEqual((d.due, rec["status"], rec["threshold"]), (True, "compacted", 150_000))
+        self.assertIn("was not seen above 200k yet", rec["capped"])
+        self.assertIn("threshold 150k (instead of 190k: claude-opus-5-5 under Claude Code", "\n".join(lines))
+
+    def test_a_session_never_below_its_point_since_the_clear_is_not_cleared_again(self):
+        """D-418's loop guard holds the idle trigger too: the clear would leave it above the point again."""
+        last = self.now - timedelta(minutes=55)
+        clear = {"type": "user", "timestamp": (last - timedelta(minutes=9)).isoformat(),
+                 "message": {"role": "user", "content": ct.CLEAR_MARK}}
+        self.write([clear, assistant(last - timedelta(minutes=5), ctx=155_000, write=5000),
+                    assistant(last, ctx=170_000, write=5000)])
+        self.make_old()
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.missed, self.sent, rec), (False, False, [], None))
+        self.assertIn("has not been below the threshold since", d.reason)
+
     def test_not_before_50_min_idle(self):
         self.idle_transcript(idle=timedelta(minutes=30))
         d, rec = self.compact()
@@ -520,6 +550,22 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()                                                # the lock is free: now
         self.assertEqual(rec["status"], "compacted")
 
+    def test_without_a_fixed_size_the_sessions_own_point_decides(self):
+        """D-608/D-701: what the session started with plus the calculated room; the record names both."""
+        testenv.clear_settings()
+        point = ct.clearing_point(ct.load(), 75_000, 52_000)
+        for ctx, due in ((point - 5_000, False), (point + 5_000, True)):
+            self.write([owner(self.now - timedelta(hours=3)),
+                        assistant(self.now - timedelta(hours=3), ctx=75_000, write=52_000),
+                        owner(self.now - timedelta(minutes=56)),
+                        assistant(self.now - timedelta(minutes=55), ctx=ctx, write=3_000)])
+            self.make_old()
+            d, rec = self.compact()
+            self.assertEqual(d.due, due, d.reason)
+            if not due:
+                self.assertIn(f"below the threshold {point / 1000:.0f}k", d.reason)
+        self.assertEqual((rec["threshold"], rec["start"]), (point, 75_000))
+
     def test_the_threshold_setting_decides_not_the_break_even(self):
         """D-307: the setting compaction_threshold_tokens is the trigger; a stored cost model whose
         break-even (cheaper cache writes: ~550k) lies above the context no longer holds it."""
@@ -527,7 +573,7 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()
         self.assertFalse(d.due)
         self.assertIn("below the threshold 400k", d.reason)
-        testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)
         m = ct.builtin()
         m["weights"]["cache_write"] = 5.0
         ct.store_model(m)
@@ -576,7 +622,7 @@ class CompactAtRunEnd(Env):
         # the compaction's own writes never revive the run (run_active)
         self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
 
-    def test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one(self):
+    def test_a_hand_off_too_long_for_the_line_is_not_in_it_only_the_order_to_read_it(self):
         # the message after the /clear is typed in one tmux line (TMUX_LINE_MAX): measured before the /clear
         self.run_state()
         self.save_summary = "word " * 380
@@ -587,9 +633,17 @@ class CompactAtRunEnd(Env):
         self.assertEqual(rec["status"], "compacted")
         msg = self.sent[2][1]
         self.assertLessEqual(len(msg.encode()), 6000)
-        self.assertIn("Part of this hand-off was cut to fit: run `python3 ", msg)
-        self.assertIn(f"handoff show --session {SID}`", msg)
-        self.assertIn("[cut]", msg)
+        self.assertIn("is too long for this line, so NOTHING of it is here: run `python3 ", msg)
+        self.assertIn(f"handoff show --session {SID}` now", msg)
+        self.assertNotIn("word word", msg)                       # no shortened copy: the session reads it once
+        self.assertNotIn("[cut]", msg)
+
+    def test_a_hand_off_that_fits_goes_in_whole(self):
+        self.run_state()
+        self.save_summary = "word " * 380
+        d, rec = self.compact()
+        self.assertIn(("word " * 380).strip(), self.sent[2][1])
+        self.assertNotIn("handoff show", self.sent[2][1])
 
     def test_no_room_for_the_hand_off_stops_before_anything_is_typed(self):
         self.run_state()
@@ -600,9 +654,10 @@ class CompactAtRunEnd(Env):
         self.assertTrue(self.alerts)
         self.assertEqual(self.latest(), None)
 
-    def test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear(self):
+    def test_a_message_that_cannot_take_even_the_order_stops_before_the_clear(self):
         self.run_state()
-        with mock.patch.object(store, "render_handoff", side_effect=ValueError("does not fit")):
+        with mock.patch.object(store, "render_handoff", return_value="h" * 20000), \
+                mock.patch.object(store, "handoff_order", return_value="o" * 20000):
             d, rec = self.compact()
         self.assertNotIn("/clear", [m for _, m in self.sent])   # the save prompt went out, the session is not cleared
         self.assertEqual(rec["status"], "failed")
@@ -688,6 +743,84 @@ class CompactMidRun(Env):
         self.assertFalse(d2.due)
         self.assertIn("no mid-run compaction: cleared at", d2.reason)
         self.assertEqual((self.sent, rec2), ([], None))
+
+    def notice(self, at):
+        """A background command's notice, which starts a turn at `at`."""
+        self.write([entry("user", at, origin={"kind": "task-notification"},
+                          message={"role": "user", "content": "<task-notification><task-id>b1</task-id></task-notification>"})], "a")
+
+    def busy_after_the_check(self, checks=1):
+        """1.1.2027 04:32: the check found the session idle, then a background notice started a turn that outlasted
+        COMPACT_IDLE_WAIT. -> compact()'s result."""
+        real, calls = ka.session_idle, []
+
+        def idle(path, now=None):
+            calls.append(1)
+            if len(calls) == checks + 1:
+                self.notice(datetime.now(UTC))       # from here on the real check sees the running turn
+            return real(path, now)
+        ka.session_idle, ka.COMPACT_IDLE_WAIT = idle, timedelta(0)
+        try:
+            return self.compact()
+        finally:
+            ka.session_idle = real
+
+    def test_a_turn_that_starts_before_the_save_prompt_is_a_hold(self):
+        self.run_state()
+        d, rec = self.busy_after_the_check()
+        self.assertEqual((d.due, d.trigger, rec), (True, "mid-run", None))
+        self.assertEqual((self.sent, self.alerts), ([], []))
+        self.assertFalse(self.paused()["paused"])
+        st = ka.load_state()
+        self.assertEqual(st.get("compactions") or {}, {})                     # no attempt of this activity ...
+        self.assertIsNone(inbox_worker.compaction_flow(SID, st, datetime.now(UTC)))    # ... the inbox waits for none
+        # the turn is still running: the check holds
+        d, rec = self.compact()
+        self.assertEqual((d.due, rec, self.sent), (False, None, []))
+        self.assertIn("a turn is running", d.reason)
+        # it ends: the next check compacts
+        self.write([assistant(datetime.now(UTC), ctx=210_000)], "a")
+        self.make_old()
+        d, rec = self.compact()
+        self.assertEqual((d.trigger, rec["status"]), ("mid-run", "compacted"))
+
+    def test_the_same_activity_is_tried_again_after_a_hold(self):
+        """The turn ended without a request of its own (broken off): the same last request, so the same key."""
+        self.run_state()
+        d, _ = self.busy_after_the_check()
+        self.run_state()                                                      # the transcript as before the notice
+        d2, rec = self.compact()
+        self.assertEqual((d2.key, rec["status"]), (d.key, "compacted"))
+
+    def test_a_cache_that_expires_while_the_session_is_busy_is_missed(self):
+        self.run_state()
+        self.busy_after_the_check()
+        ka.run_active = lambda *a, **k: self.fire                             # the turn hangs in one tool call
+        self.addCleanup(setattr, ka, "run_active", RUN_ACTIVE)
+        d, rec = self.compact(now=self.now + timedelta(minutes=56))
+        self.assertEqual((d.due, d.missed, rec["status"]), (False, True, "missed"))
+        self.assertEqual(self.sent, [])
+        self.assertFalse(self.paused()["paused"])
+
+    def test_a_session_above_its_point_that_is_never_idle_is_noted_once(self):
+        def held():
+            conn = store.connect()
+            try:
+                return [r["reason"] for r in store.run_log(conn, "compaction", 100) if r["decision"] == "HELD"]
+            finally:
+                conn.close()
+        before = len(held())                                                  # the suite's tests share the DB
+        for minutes, n in ((50, 0), (70, 1), (70, 1)):
+            self.run_state(extra=[assistant(self.now - timedelta(minutes=80), ctx=140_000, write=4000),
+                                  assistant(self.now - timedelta(minutes=minutes), ctx=160_000, write=4000)])
+            self.notice(self.now)
+            d, rec = self.compact()
+            self.assertEqual((d.due, rec), (False, None))
+            self.assertEqual(len(held()) - before, n)
+        self.assertIn("never idle for the hand-off + /clear (a turn is running)", self.progress())
+        self.assertEqual(self.progress().count("passed 150k"), 1)
+        self.assertEqual(self.alerts, [])
+        self.assertFalse(self.paused()["paused"])
 
     def test_a_fill_up_run_keeps_its_rule(self):
         self.run_state(prompt="fillup")
@@ -1296,10 +1429,11 @@ class SaveResend(Env):
     def test_the_save_prompts_ask_for_the_d305_fields(self):
         """D-305: both the save prompt and its re-send name every hand-off field (the new ones are
         what only the compaction summary used to carry), and each is one the store accepts."""
-        for text in (ka.save_text(SID), ka.save_retry_text(SID, 3)):
+        for text in (ka.save_text(SID, cwd=ka.HERE), ka.save_retry_text(SID, 3)):
             for k in store.HANDOFF_KEYS:
                 self.assertIn(k, text)
             self.assertNotIn("\n", text)
+        self.assertNotIn("categories", ka.save_text(SID, cwd="/srv/elsewhere"))    # its start loads no decisions: not asked
         self.assertIn("VERBATIM", ka.save_text(SID))
 
 
@@ -1551,7 +1685,8 @@ class CompactionFailures(Env):
             conn.close()
 
     def test_a_busy_session_after_the_check(self):
-        """Mid-turn when the save prompt is due (a race with the pass's own check): no save prompt."""
+        """Mid-turn when the save prompt is due (a race with the pass's own check): no save prompt, and no
+        failure either (1.1.2027): a hold, and the next idle point compacts."""
         old = ka.session_idle
         calls = []
 
@@ -1564,7 +1699,9 @@ class CompactionFailures(Env):
             d, rec = self.compact()
         finally:
             ka.session_idle = old
-        self.assert_failed(rec, "the session was still mid-turn", [])
+        self.assertEqual((d.due, rec, self.sent, self.alerts), (True, None, [], []))
+        self.assertFalse(self.paused()["paused"])
+        self.assertEqual(self.compact()[1]["status"], "compacted")
 
     def test_saved_but_not_found(self):
         orig = self.fake_fire
@@ -1793,6 +1930,50 @@ class MidRunWithSubagents(Env):
         self.assertFalse(self.paused()["paused"])
         self.assertEqual(self.alerts, [])
 
+    def test_a_workers_notice_that_waits_beside_the_idle_session_is_no_input(self):
+        """1.1.2027 05:52: the workers' own test runs ended while the session was being saved; their notices wait in
+        the one queue until the worker's next tool round, and each cost a new hand-off (the fourth: a pause)."""
+        self.after_save = [("agents-notice", 0)] * (ka.HANDOFF_REFRESHES + 1)
+        d, rec = self.compact()
+        self.assertEqual(rec["status"], "compacted", rec.get("error"))
+        self.assertEqual([m[:9] for _, m in self.sent], [SAVE[:9], "/clear", AFTER[:9]])
+        self.assertEqual(rec["steps"]["save"]["refreshes"], [])
+        self.assertNotIn("lost_before_clear", rec["steps"])
+
+    def test_our_own_request_for_a_new_handoff_is_no_input(self):
+        """1.1.2027 05:53: the session had written a second hand-off on its own (the first was too long) before the
+        input came. That one was taken for the answer, and our own typed request then counted as new input."""
+        refresh, newest, fire = ka.refresh_stale_handoff, ka.newest_handoff, self.fake_fire
+        second, asked = [], []
+
+        def before_the_check(*a):
+            second.append(self.handoff("The shortened one.")["id"])
+            self.arrive("queued", 0)
+            self.make_old()
+            return refresh(*a)
+
+        def typed(sid, cwd, message, plan, new=False, **kw):
+            if not message.startswith(REFRESH):
+                return fire(sid, cwd, message, plan, new, **kw)
+            asked.append(message)
+            self.write([keepalive_msg(datetime.now(UTC), message)], "a")      # the answer takes the session a while
+            return 0, "sent-keys afc-abcdef01", ""
+
+        def look(sid):
+            h = newest(sid)
+            if asked and h["id"] == second[0]:                                # written by the time of the next look
+                self.handoff("The answer.")
+                self.write([assistant(datetime.now(UTC), text="HANDOFF SAVED")], "a")
+                self.make_old()
+            return h
+        ka.fire = typed
+        with mock.patch.object(ka, "refresh_stale_handoff", before_the_check), mock.patch.object(ka, "newest_handoff", look):
+            d, rec = self.compact()
+        self.assertEqual(rec["status"], "compacted", rec.get("error"))
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(asked[0].startswith(f"{REFRESH}{second[0]} is out of date"), asked[0][:60])
+        self.assertGreater(rec["handoff_id"], second[0])
+
     def test_session_idle_looks_past_a_transcript_only_entry(self):
         t = datetime.now(UTC)
         note = {"origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>"}}
@@ -1895,7 +2076,16 @@ class MidRunWithSubagents(Env):
         self.assertEqual(seen([enqueue(-9, n), remove(5, n, "u1")], got), [])
         self.assertEqual(seen([enqueue(3, n), remove(5, n, "u1")], got), [])
         self.assertEqual(seen([enqueue(3, n), remove(5, n, reason="delivered_to_agent")]), [])
-        # no proof: still waiting, no trace of the delivery, no id, another delivery's id
+        # still waiting although the session stood idle: an idle session gets its own at once
+        done = assistant(at(-10), text="HANDOFF SAVED")
+        self.write([done, enqueue(3, n)])
+        self.make_old()
+        self.assertEqual(ka.inputs_since(self.path, t0), [])
+        self.write([done, enqueue(3, report)])                    # a report is never left out
+        self.make_old()
+        self.assertEqual(len(ka.inputs_since(self.path, t0)), 1)
+        # no proof: still waiting beside a turn or for a moment only, no trace of the delivery, no id, another delivery's id
+        self.assertEqual(seen([done, enqueue(3, n)], got), [3])
         self.assertEqual(seen([enqueue(3, n)], got), [3])
         self.assertEqual(seen([enqueue(3, n), remove(5, n, "u1")]), [3, 5])
         self.assertEqual(seen([enqueue(3, n), remove(5, n)], got), [3, 5])
@@ -2059,9 +2249,14 @@ class RunStartedInChatRunner(ThroughTheRunner, RunStartedInChat):
         return {k: v for k, v in ka.load_state().get("handled", {}).items() if v.get("kind") == "chat"}
 
 
+class CompactMidRunRunner(ThroughTheRunner, CompactMidRun):
+    def busy_after_the_check(self, checks=2):            # the check tick's and the act's own
+        return super().busy_after_the_check(checks)
+
+
 class CompactionFailuresRunner(ThroughTheRunner, CompactionFailures):
     def test_a_busy_session_after_the_check(self):
-        """Mid-turn when the save prompt is due (after the check tick and the act's own check)."""
+        """Mid-turn when the save prompt is due (after the check tick and the act's own check): a hold."""
         old = ka.session_idle
         calls = []
 
@@ -2074,7 +2269,9 @@ class CompactionFailuresRunner(ThroughTheRunner, CompactionFailures):
             d, rec = self.compact()
         finally:
             ka.session_idle = old
-        self.assert_failed(rec, "the session was still mid-turn", [])
+        self.assertEqual((d.due, rec, self.sent, self.alerts), (True, None, [], []))
+        self.assertFalse(self.paused()["paused"])
+        self.assertEqual(self.compact()[1]["status"], "compacted")
 
 
 class RunnerActs(ThroughTheRunner, Env):
