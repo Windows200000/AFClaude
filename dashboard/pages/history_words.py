@@ -23,7 +23,7 @@ HIDDEN: Final[frozenset[str]] = frozenset({
     "auth.oidc_begin", "auth.oidc_claim_flow", "auth.oidc_identity", "auth.record_failure", "auth.rehash_password",
     "auth.session_rotate", "auth.use_totp_step", "backup.prune", "backup.record", "cost_model.set",
     "decision.archive", "decision.compact_add", "decision.compact_close", "decision.covered", "decision.import",
-    "decision.judge", "decision.seed", "doc.sync", "driven.launched", "driven.set", "driven_session.add",
+    "decision.judge", "decision.seed", "doc.sync", "docs.mirror", "driven.launched", "driven.set", "driven_session.add",
     "goal.moved", "handoff.consume", "inbox.deliver", "inbox.hold", "inbox.include", "inbox.triage",
     "inbox.triage_hold", "install.claude_config", "install.legacy_root", "install.path_map", "install.setup_step",
     "install.stamp", "install.validation", "job.put", "job.started", "log.prune", "machine.seen",

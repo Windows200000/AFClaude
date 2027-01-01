@@ -761,6 +761,7 @@ MATRIX: dict[str, Perm] = {
     "doc.append": _proj("doc", agent="direct_if", agent_if="alerts_doc", runner=True),
     "doc.set": _proj("doc", agent="direct_if", agent_if="review_report"),   # D-291: the usage review's own report
     "doc.sync": Perm(scope="doc", human="editor", task_manager="own_project", runner=True),
+    "docs.mirror": INTERNAL,    # the copy of a project's Markdown files: only the scheduled import writes it
     # --- decisions (editors and managers make project decisions, D-192; the owner confirms changes to its own)
     "decision.add": _proj("decision"),
     "decision.edit": _proj("decision"),

@@ -152,7 +152,7 @@ SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-ove
 _snapshot = {"at": 0.0, "data": None}
 
 
-def in_container():
+def in_container() -> bool:
     return os.environ.get("AFCLAUDE_IN_CONTAINER", "").strip() not in ("", "0")
 
 

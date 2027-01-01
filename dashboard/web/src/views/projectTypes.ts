@@ -1,6 +1,7 @@
 // What the Projects pages show, as plain data: the list and each project's own page are functions of it. The
 // preview fills it with made-up data (preview/projectSamples.ts); 6c swaps that for the API's types. A project
 // is Home's `Project` (name, colour, conversations) with what only these pages need.
+import type { ComponentChildren } from "preact";
 import { DAY_NAMES, DAYS, type Day } from "./hoursModel.ts";
 import type { Phase, Project, Role } from "./types.ts";
 
@@ -37,6 +38,8 @@ export interface Report {
   readonly title: string;
   readonly at: string;
   readonly blocks: readonly Passage[];
+  /** What the opened document shows instead of `blocks`: the real app's adapter reads it then. */
+  readonly body?: () => ComponentChildren;
 }
 
 export interface Suggestion {

@@ -70,7 +70,7 @@ CLASSES = [
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
       "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end goal.moved "
-      "auth.mds_store auth.mds_retry").split(), INTERNAL),
+      "auth.mds_store auth.mds_retry docs.mirror").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "

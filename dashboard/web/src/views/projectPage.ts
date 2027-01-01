@@ -3,12 +3,13 @@
 // tiles that open in place (lately, goals, reports, proposals) or lead on (decisions), and last its settings.
 // A repeating project shows its steps, when it runs next and how the last run went instead of a plan.
 import { join, kw, say } from "../glossary.ts";
-import { h, type ComponentChildren } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatFull } from "../format.ts";
 import { motionLevel, MS } from "../motion.ts";
 import { colorName } from "../projectColor.ts";
+import { DOC_LINK } from "./document.ts";
 import { note } from "./explain.ts";
 import { isQueued, Queued, SendState, settled, ThreadCard } from "./messages.ts";
 import { PhaseTile, Subtasks } from "./overview.ts";
@@ -212,6 +213,7 @@ function Goals(props: PageProps) {
 }
 
 function ReportBody(props: { readonly report: Report }) {
+  if (props.report.body !== undefined) return h(Fragment, null, props.report.body());
   return h("div", { className: "pp-article" }, props.report.blocks.map((block, index) =>
     "heading" in block ? h("h3", { key: index }, block.heading)
       : "text" in block ? h("p", { key: index }, block.text)
@@ -221,7 +223,16 @@ function ReportBody(props: { readonly report: Report }) {
 function Reports(props: PageProps) {
   const { project, data } = props;
   const [open, setOpen] = useState<string | null>(null);
-  return h("ul", { className: "pp-reports" }, project.reports.map((report) => h("li", { key: report.id }, [
+  // a link in one document to another opens that one here and brings its name into view
+  const follow = (event: Event): void => {
+    const link = (event.target as Element).closest?.(`a[href^="${DOC_LINK}"]`);
+    if (!link) return;
+    event.preventDefault();
+    const id = link.getAttribute("href")!.slice(DOC_LINK.length);
+    setOpen(id);
+    (event.currentTarget as Element).querySelector(`[data-spot="${CSS.escape(id)}"]`)?.scrollIntoView?.();
+  };
+  return h("ul", { className: "pp-reports", onClick: follow }, project.reports.map((report) => h("li", { key: report.id }, [
     h(Tooltip, {
       text: `Written ${formatFull(report.at, data.timeZone)}. ${open === report.id ? "Press to close it."
         : "Press to read it here."}`,

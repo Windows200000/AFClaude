@@ -5484,6 +5484,43 @@ a.pp-tile {
   list-style: disc;
 }
 
+/* a document read from the server: long words break, and what is wider than the page scrolls by itself */
+.pp-article {
+  overflow-wrap: anywhere;
+}
+
+.pp-article h1,
+.pp-article h2 {
+  font-size: 1.1rem;
+}
+
+.pp-article ol {
+  padding-left: 1.6rem;
+  list-style: decimal;
+}
+
+.pp-article blockquote {
+  margin: 0.5rem 0;
+  padding-left: 10px;
+  border-left: 3px solid currentColor;
+}
+
+.pp-wide {
+  overflow-x: auto;
+}
+
+.pp-wide pre {
+  margin: 0.5rem 0;
+}
+
+.pp-wide th,
+.pp-wide td {
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
 .pp-suggestions li {
   display: flex;
   flex-direction: column;
