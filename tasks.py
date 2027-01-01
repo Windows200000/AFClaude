@@ -1186,6 +1186,10 @@ def decision_compact(conn, args):
             print(f"{', '.join('#' + str(n) for n in proofs)}: a contained proof, not shown to the owner; the "
                   "project's task-manager reads it: decision compact contained")
         return None
+    if args.compact_cmd == "sentences":
+        with open(args.file, encoding="utf-8") as fh:
+            r = act(conn, "decision.compact_sentences", sentences=json.load(fh))
+        return print(f"replaced the sentence of {len(r['changed'])} open proposal(s)")
     if args.compact_cmd == "duplicates":
         if args.dry_run:
             found = decision_compaction.duplicates(conn)
@@ -2341,6 +2345,8 @@ def parser():
     c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
     c = cps.add_parser("add", help="add proposals from a JSON file (- = stdin): one object or a list")
     c.add_argument("file")
+    c = cps.add_parser("sentences", help="replace the sentences of open proposals (D-722): the task-manager")
+    c.add_argument("file", help='JSON {"proposal number": "sentence"}')
     c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, without asking "
                                           "(D-713, D-715)")
     c.add_argument("--dry-run", action="store_true", help="only list them")
