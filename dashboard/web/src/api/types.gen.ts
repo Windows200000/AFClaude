@@ -106,14 +106,32 @@ export interface AssertionCredential {
   readonly authenticatorAttachment?: string | null;
 }
 
+export interface CacheOut {
+  readonly expires_at: string;
+  readonly reread_session: number;
+  readonly reread_week: number;
+  readonly reread_amber: number | null;
+  readonly reread_red: number | null;
+  readonly fresh_session: number;
+  readonly fresh_week: number;
+  readonly fresh_estimated: boolean;
+}
+
 /**
  * GET /api/v1/chats: what still runs, and for an owner what stopped.
  */
 export interface ChatsResponse {
-  readonly owner: OwnerOut | null;
+  readonly owner: dashboard__pages__chats__OwnerOut | null;
   readonly sessions: readonly SessionOut[];
   readonly paused: boolean;
   readonly unread: readonly "running"[];
+}
+
+export interface ContextOut {
+  readonly tokens: number;
+  readonly estimated: boolean;
+  readonly threshold: number;
+  readonly break_even: number;
 }
 
 export interface CreationOptions {
@@ -198,12 +216,6 @@ export interface DecisionsResponse {
   readonly next_before: string | null;
 }
 
-export interface DoneOut {
-  readonly id: number;
-  readonly at: string;
-  readonly text: string;
-}
-
 export interface ErrorBody {
   readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "last_way_in" | "passkey_limit" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
@@ -226,6 +238,12 @@ export interface FactorRequest {
   readonly remember_device?: boolean;
 }
 
+export interface FillOut {
+  readonly to_full_ms: number | null;
+  readonly last_run: LastFillOut | null;
+  readonly top_up_at: string | null;
+}
+
 /**
  * GET /api/v1/chats/finished: the chats whose work is over, latest begun first, paged.
  */
@@ -239,6 +257,11 @@ export interface FinishedResponse {
  */
 export interface ForbiddenDetails {
   readonly reason: "no_session" | "csrf_token" | "no_second_factor" | "sso_only";
+}
+
+export interface ForecastOut {
+  readonly week_end: number;
+  readonly threshold: number;
 }
 
 export interface GoalOut {
@@ -302,6 +325,11 @@ export interface Hit {
   readonly text: string;
 }
 
+export interface HoldingOut {
+  readonly kind: "now" | "until" | "paused" | "unknown";
+  readonly at: string | null;
+}
+
 export interface HomeListParams {
   readonly limit?: number;
   readonly before?: number | null;
@@ -324,14 +352,45 @@ export interface HomeResponse {
   readonly runner: "working" | "idle" | "problem";
   readonly problems: readonly ProblemOut[];
   readonly projects: readonly HomeProject[];
-  readonly unread: readonly ("login" | "holds" | "paused_reason")[];
+  readonly usage: UsageOut;
+  readonly holding: HoldingOut;
+  readonly owner: dashboard__pages__home_status__OwnerOut | null;
+  readonly plan: PlanOut | null;
+  readonly lineup: readonly LineupOut[];
+  readonly last_run: LastRunOut | null;
+  readonly unread: readonly ("login" | "holds" | "paused_reason" | "usage" | "next_run" | "eta" | "last_run" | "fill" | "threshold" | "context" | "split" | "review")[];
+}
+
+export interface HostIssueOut {
+  readonly level: "warn" | "fail";
+  readonly name: string;
+  readonly detail: string;
+  readonly fix: string | null;
+}
+
+export interface HostOut {
+  readonly ran_at: string;
+  readonly total: number;
+  readonly issues: readonly HostIssueOut[];
+}
+
+export interface LastFillOut {
+  readonly at: string;
+  readonly start_pct: number;
+  readonly end_pct: number;
+}
+
+export interface LastRunOut {
+  readonly started_at: string;
+  readonly ended_at: string;
+  readonly projects: readonly dashboard__pages__home_status__DoneOut[];
 }
 
 /**
  * GET /api/v1/projects/{project}/lately: what was done, newest first.
  */
 export interface LatelyResponse {
-  readonly items: readonly DoneOut[];
+  readonly items: readonly dashboard__pages__projects__DoneOut[];
   readonly next_before: number | null;
 }
 
@@ -346,6 +405,12 @@ export interface Line {
   readonly title: string | null;
   readonly text: string | null;
   readonly project: number | null;
+}
+
+export interface LineupOut {
+  readonly project: number | null;
+  readonly stage: string;
+  readonly eta_ms: number | null;
 }
 
 /**
@@ -427,6 +492,11 @@ export interface MessageOut {
   readonly held_until: string | null;
   readonly by: string | null;
   readonly pictures: readonly PictureOut[];
+}
+
+export interface MeterOut {
+  readonly percent: number;
+  readonly resets_at: string | null;
 }
 
 export interface NoticeOut {
@@ -530,12 +600,6 @@ export interface OidcTestResponse {
 export interface OptionOut {
   readonly key: string;
   readonly text: string;
-}
-
-export interface OwnerOut {
-  readonly stopped: readonly StoppedOut[];
-  readonly more_stopped: number;
-  readonly rules: readonly RuleOut[];
 }
 
 /**
@@ -724,6 +788,11 @@ export interface PieceOut {
   readonly task: string | null;
 }
 
+export interface PlanOut {
+  readonly project: number;
+  readonly steps: readonly PhaseOut[];
+}
+
 /**
  * GET /api/v1/priority.
  */
@@ -876,6 +945,11 @@ export interface RequestResponse {
   readonly reason: string | null;
 }
 
+export interface ReviewOut {
+  readonly at: string;
+  readonly label: string;
+}
+
 /**
  * The session has a new id: `csrf_token` replaces the one before.
  */
@@ -998,6 +1072,11 @@ export interface SetupStatusResponse {
   readonly status: "open" | "done";
 }
 
+export interface SplitOut {
+  readonly afclaude_points: number;
+  readonly own_points: number;
+}
+
 export interface Stamp {
   readonly at: string;
   readonly by: string;
@@ -1083,6 +1162,44 @@ export interface TopBarResponse {
   readonly login_expired_since: string | null;
   readonly backup_failing_since: string | null;
   readonly state_at: string | null;
+}
+
+export interface UsageOut {
+  readonly session: MeterOut | null;
+  readonly week: MeterOut | null;
+  readonly read_at: string | null;
+}
+
+export interface dashboard__pages__chats__OwnerOut {
+  readonly stopped: readonly StoppedOut[];
+  readonly more_stopped: number;
+  readonly rules: readonly RuleOut[];
+}
+
+export interface dashboard__pages__home_status__DoneOut {
+  readonly project: number;
+  readonly done: readonly string[];
+  readonly stuck: string | null;
+}
+
+/**
+ * What only owners get (D-298); a part is null when there is nothing to show.
+ */
+export interface dashboard__pages__home_status__OwnerOut {
+  readonly fill: FillOut | null;
+  readonly forecast: ForecastOut | null;
+  readonly expected_start: string | null;
+  readonly context: ContextOut | null;
+  readonly cache: CacheOut | null;
+  readonly host: HostOut | null;
+  readonly split: SplitOut | null;
+  readonly review: ReviewOut | null;
+}
+
+export interface dashboard__pages__projects__DoneOut {
+  readonly id: number;
+  readonly at: string;
+  readonly text: string;
 }
 
 export const FILES = {

@@ -305,6 +305,69 @@
     "title": "AssertionCredential",
     "type": "object"
    },
+   "CacheOut": {
+    "additionalProperties": false,
+    "properties": {
+     "expires_at": {
+      "title": "Expires At",
+      "type": "string"
+     },
+     "fresh_estimated": {
+      "title": "Fresh Estimated",
+      "type": "boolean"
+     },
+     "fresh_session": {
+      "title": "Fresh Session",
+      "type": "number"
+     },
+     "fresh_week": {
+      "title": "Fresh Week",
+      "type": "number"
+     },
+     "reread_amber": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reread Amber"
+     },
+     "reread_red": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reread Red"
+     },
+     "reread_session": {
+      "title": "Reread Session",
+      "type": "number"
+     },
+     "reread_week": {
+      "title": "Reread Week",
+      "type": "number"
+     }
+    },
+    "required": [
+     "expires_at",
+     "reread_session",
+     "reread_week",
+     "reread_amber",
+     "reread_red",
+     "fresh_session",
+     "fresh_week",
+     "fresh_estimated"
+    ],
+    "title": "CacheOut",
+    "type": "object"
+   },
    "ChatsResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/chats: what still runs, and for an owner what stopped.",
@@ -312,7 +375,7 @@
      "owner": {
       "anyOf": [
        {
-        "$ref": "#/components/schemas/OwnerOut"
+        "$ref": "#/components/schemas/dashboard__pages__chats__OwnerOut"
        },
        {
         "type": "null"
@@ -346,6 +409,35 @@
      "unread"
     ],
     "title": "ChatsResponse",
+    "type": "object"
+   },
+   "ContextOut": {
+    "additionalProperties": false,
+    "properties": {
+     "break_even": {
+      "title": "Break Even",
+      "type": "integer"
+     },
+     "estimated": {
+      "title": "Estimated",
+      "type": "boolean"
+     },
+     "threshold": {
+      "title": "Threshold",
+      "type": "integer"
+     },
+     "tokens": {
+      "title": "Tokens",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "tokens",
+     "estimated",
+     "threshold",
+     "break_even"
+    ],
+    "title": "ContextOut",
     "type": "object"
    },
    "CreationOptions": {
@@ -850,30 +942,6 @@
     "title": "DecisionsResponse",
     "type": "object"
    },
-   "DoneOut": {
-    "additionalProperties": false,
-    "properties": {
-     "at": {
-      "title": "At",
-      "type": "string"
-     },
-     "id": {
-      "title": "Id",
-      "type": "integer"
-     },
-     "text": {
-      "title": "Text",
-      "type": "string"
-     }
-    },
-    "required": [
-     "id",
-     "at",
-     "text"
-    ],
-    "title": "DoneOut",
-    "type": "object"
-   },
    "ErrorBody": {
     "additionalProperties": false,
     "properties": {
@@ -970,6 +1038,50 @@
     "title": "FactorRequest",
     "type": "object"
    },
+   "FillOut": {
+    "additionalProperties": false,
+    "properties": {
+     "last_run": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/LastFillOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "to_full_ms": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "To Full Ms"
+     },
+     "top_up_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Top Up At"
+     }
+    },
+    "required": [
+     "to_full_ms",
+     "last_run",
+     "top_up_at"
+    ],
+    "title": "FillOut",
+    "type": "object"
+   },
    "FinishedResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/chats/finished: the chats whose work is over, latest begun first, paged.",
@@ -1019,6 +1131,25 @@
      "reason"
     ],
     "title": "ForbiddenDetails",
+    "type": "object"
+   },
+   "ForecastOut": {
+    "additionalProperties": false,
+    "properties": {
+     "threshold": {
+      "title": "Threshold",
+      "type": "number"
+     },
+     "week_end": {
+      "title": "Week End",
+      "type": "number"
+     }
+    },
+    "required": [
+     "week_end",
+     "threshold"
+    ],
+    "title": "ForecastOut",
     "type": "object"
    },
    "GoalOut": {
@@ -1300,6 +1431,38 @@
     "title": "Hit",
     "type": "object"
    },
+   "HoldingOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
+     "kind": {
+      "enum": [
+       "now",
+       "until",
+       "paused",
+       "unknown"
+      ],
+      "title": "Kind",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "at"
+    ],
+    "title": "HoldingOut",
+    "type": "object"
+   },
    "HomeListParams": {
     "additionalProperties": false,
     "properties": {
@@ -1368,10 +1531,50 @@
     "additionalProperties": false,
     "description": "GET /api/v1/home.",
     "properties": {
+     "holding": {
+      "$ref": "#/components/schemas/HoldingOut"
+     },
+     "last_run": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/LastRunOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "lineup": {
+      "items": {
+       "$ref": "#/components/schemas/LineupOut"
+      },
+      "title": "Lineup",
+      "type": "array"
+     },
+     "owner": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/dashboard__pages__home_status__OwnerOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "paused": {
       "anyOf": [
        {
         "$ref": "#/components/schemas/PausedOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "plan": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PlanOut"
        },
        {
         "type": "null"
@@ -1406,12 +1609,24 @@
        "enum": [
         "login",
         "holds",
-        "paused_reason"
+        "paused_reason",
+        "usage",
+        "next_run",
+        "eta",
+        "last_run",
+        "fill",
+        "threshold",
+        "context",
+        "split",
+        "review"
        ],
        "type": "string"
       },
       "title": "Unread",
       "type": "array"
+     },
+     "usage": {
+      "$ref": "#/components/schemas/UsageOut"
      }
     },
     "required": [
@@ -1419,19 +1634,143 @@
      "runner",
      "problems",
      "projects",
+     "usage",
+     "holding",
+     "owner",
+     "plan",
+     "lineup",
+     "last_run",
      "unread"
     ],
     "title": "HomeResponse",
     "type": "object"
    },
+   "HostIssueOut": {
+    "additionalProperties": false,
+    "properties": {
+     "detail": {
+      "title": "Detail",
+      "type": "string"
+     },
+     "fix": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fix"
+     },
+     "level": {
+      "enum": [
+       "warn",
+       "fail"
+      ],
+      "title": "Level",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "level",
+     "name",
+     "detail",
+     "fix"
+    ],
+    "title": "HostIssueOut",
+    "type": "object"
+   },
+   "HostOut": {
+    "additionalProperties": false,
+    "properties": {
+     "issues": {
+      "items": {
+       "$ref": "#/components/schemas/HostIssueOut"
+      },
+      "title": "Issues",
+      "type": "array"
+     },
+     "ran_at": {
+      "title": "Ran At",
+      "type": "string"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "ran_at",
+     "total",
+     "issues"
+    ],
+    "title": "HostOut",
+    "type": "object"
+   },
    "JsonValue": {},
+   "LastFillOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "end_pct": {
+      "title": "End Pct",
+      "type": "number"
+     },
+     "start_pct": {
+      "title": "Start Pct",
+      "type": "number"
+     }
+    },
+    "required": [
+     "at",
+     "start_pct",
+     "end_pct"
+    ],
+    "title": "LastFillOut",
+    "type": "object"
+   },
+   "LastRunOut": {
+    "additionalProperties": false,
+    "properties": {
+     "ended_at": {
+      "title": "Ended At",
+      "type": "string"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/dashboard__pages__home_status__DoneOut"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "started_at": {
+      "title": "Started At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "started_at",
+     "ended_at",
+     "projects"
+    ],
+    "title": "LastRunOut",
+    "type": "object"
+   },
    "LatelyResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/projects/{project}/lately: what was done, newest first.",
     "properties": {
      "items": {
       "items": {
-       "$ref": "#/components/schemas/DoneOut"
+       "$ref": "#/components/schemas/dashboard__pages__projects__DoneOut"
       },
       "title": "Items",
       "type": "array"
@@ -1533,6 +1872,44 @@
      "project"
     ],
     "title": "Line",
+    "type": "object"
+   },
+   "LineupOut": {
+    "additionalProperties": false,
+    "properties": {
+     "eta_ms": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Eta Ms"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "stage": {
+      "title": "Stage",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "stage",
+     "eta_ms"
+    ],
+    "title": "LineupOut",
     "type": "object"
    },
    "LoginRequest": {
@@ -1830,6 +2207,32 @@
      "pictures"
     ],
     "title": "MessageOut",
+    "type": "object"
+   },
+   "MeterOut": {
+    "additionalProperties": false,
+    "properties": {
+     "percent": {
+      "title": "Percent",
+      "type": "number"
+     },
+     "resets_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Resets At"
+     }
+    },
+    "required": [
+     "percent",
+     "resets_at"
+    ],
+    "title": "MeterOut",
     "type": "object"
    },
    "NoticeOut": {
@@ -2298,36 +2701,6 @@
      "text"
     ],
     "title": "OptionOut",
-    "type": "object"
-   },
-   "OwnerOut": {
-    "additionalProperties": false,
-    "properties": {
-     "more_stopped": {
-      "title": "More Stopped",
-      "type": "integer"
-     },
-     "rules": {
-      "items": {
-       "$ref": "#/components/schemas/RuleOut"
-      },
-      "title": "Rules",
-      "type": "array"
-     },
-     "stopped": {
-      "items": {
-       "$ref": "#/components/schemas/StoppedOut"
-      },
-      "title": "Stopped",
-      "type": "array"
-     }
-    },
-    "required": [
-     "stopped",
-     "more_stopped",
-     "rules"
-    ],
-    "title": "OwnerOut",
     "type": "object"
    },
    "PageParams": {
@@ -3195,6 +3568,28 @@
     "title": "PieceOut",
     "type": "object"
    },
+   "PlanOut": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "title": "Project",
+      "type": "integer"
+     },
+     "steps": {
+      "items": {
+       "$ref": "#/components/schemas/PhaseOut"
+      },
+      "title": "Steps",
+      "type": "array"
+     }
+    },
+    "required": [
+     "project",
+     "steps"
+    ],
+    "title": "PlanOut",
+    "type": "object"
+   },
    "PriorityResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/priority.",
@@ -3846,6 +4241,25 @@
     "title": "RequestResponse",
     "type": "object"
    },
+   "ReviewOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     }
+    },
+    "required": [
+     "at",
+     "label"
+    ],
+    "title": "ReviewOut",
+    "type": "object"
+   },
    "RotatedResponse": {
     "additionalProperties": false,
     "description": "The session has a new id: `csrf_token` replaces the one before.",
@@ -4317,6 +4731,25 @@
     "title": "SetupStatusResponse",
     "type": "object"
    },
+   "SplitOut": {
+    "additionalProperties": false,
+    "properties": {
+     "afclaude_points": {
+      "title": "Afclaude Points",
+      "type": "number"
+     },
+     "own_points": {
+      "title": "Own Points",
+      "type": "number"
+     }
+    },
+    "required": [
+     "afclaude_points",
+     "own_points"
+    ],
+    "title": "SplitOut",
+    "type": "object"
+   },
    "Stamp": {
     "additionalProperties": false,
     "properties": {
@@ -4744,6 +5177,236 @@
      "state_at"
     ],
     "title": "TopBarResponse",
+    "type": "object"
+   },
+   "UsageOut": {
+    "additionalProperties": false,
+    "properties": {
+     "read_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Read At"
+     },
+     "session": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/MeterOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "week": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/MeterOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "session",
+     "week",
+     "read_at"
+    ],
+    "title": "UsageOut",
+    "type": "object"
+   },
+   "dashboard__pages__chats__OwnerOut": {
+    "additionalProperties": false,
+    "properties": {
+     "more_stopped": {
+      "title": "More Stopped",
+      "type": "integer"
+     },
+     "rules": {
+      "items": {
+       "$ref": "#/components/schemas/RuleOut"
+      },
+      "title": "Rules",
+      "type": "array"
+     },
+     "stopped": {
+      "items": {
+       "$ref": "#/components/schemas/StoppedOut"
+      },
+      "title": "Stopped",
+      "type": "array"
+     }
+    },
+    "required": [
+     "stopped",
+     "more_stopped",
+     "rules"
+    ],
+    "title": "OwnerOut",
+    "type": "object"
+   },
+   "dashboard__pages__home_status__DoneOut": {
+    "additionalProperties": false,
+    "properties": {
+     "done": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Done",
+      "type": "array"
+     },
+     "project": {
+      "title": "Project",
+      "type": "integer"
+     },
+     "stuck": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Stuck"
+     }
+    },
+    "required": [
+     "project",
+     "done",
+     "stuck"
+    ],
+    "title": "DoneOut",
+    "type": "object"
+   },
+   "dashboard__pages__home_status__OwnerOut": {
+    "additionalProperties": false,
+    "description": "What only owners get (D-298); a part is null when there is nothing to show.",
+    "properties": {
+     "cache": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CacheOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "context": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ContextOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "expected_start": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Start"
+     },
+     "fill": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FillOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "forecast": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ForecastOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "host": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HostOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "review": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ReviewOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "split": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SplitOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "fill",
+     "forecast",
+     "expected_start",
+     "context",
+     "cache",
+     "host",
+     "split",
+     "review"
+    ],
+    "title": "OwnerOut",
+    "type": "object"
+   },
+   "dashboard__pages__projects__DoneOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "text"
+    ],
+    "title": "DoneOut",
     "type": "object"
    }
   }

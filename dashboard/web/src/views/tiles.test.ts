@@ -168,7 +168,20 @@ test("minutes left and the price colour", () => {
     freshSession: 0.7, freshWeek: 0.11, freshEstimated: false };
   assert.equal(cacheMinutes(cache, "2027-03-17T15:59:10+01:00"), 1);
   assert.equal(cacheMinutes(cache, "2027-03-17T16:05:00+01:00"), 0);
-  assert.deepEqual([2.1, 2.4, 2.5, 3.9, 4].map(rereadLevel), ["ok", "ok", "warn", "warn", "error"]);
+  assert.deepEqual([2.1, 2.4, 2.5, 3.9, 4].map((percent) => rereadLevel(percent)),
+    ["ok", "ok", "warn", "warn", "error"]);
+  // the chat's own limits, where the server sends them (D-684)
+  assert.deepEqual([1.9, 2, 2.4].map((percent) => rereadLevel(percent, 2, 2.4)), ["ok", "warn", "error"]);
+});
+
+test("a share or review that could not be read says so on its tile (D-235)", () => {
+  const data = sample("typical");
+  assert.ok(data.owner !== null);
+  const html = tiles({ ...data, owner: { ...data.owner, split: null, review: null, unread: ["split", "review"] } });
+  for (const name of ["AFClaude / you", "Usage review"]) {
+    assert.match(tile(html, name), /Could not be read\./);
+    assert.match(tile(html, name), /tile-value">\?/);
+  }
 });
 
 test("a warm chat shows the cost after a clear, marked when it is a guess and said in words when high (D-700)", () => {
@@ -185,11 +198,11 @@ test("a warm chat shows the cost after a clear, marked when it is a guess and sa
   assert.deepEqual([1.4, 1.5, 2.4, 2.5].map(freshLevel), ["ok", "warn", "warn", "error"]);
 });
 
-test("the context is amber from 5/6 of the threshold and red from it, whatever the threshold", () => {
+test("the context is red from the chat's own clearing point and amber 25,000 before it (D-618)", () => {
   const level = (tokens: number, threshold: number) => contextLevel({ tokens, estimated: false, threshold, breakEven: 0 });
   assert.deepEqual([124_999, 125_000, 149_999, 150_000].map((tokens) => level(tokens, 150_000)),
     ["ok", "warn", "warn", "error"]);
-  assert.deepEqual([99_999, 100_000, 120_000].map((tokens) => level(tokens, 120_000)), ["ok", "warn", "error"]);
+  assert.deepEqual([94_999, 95_000, 120_000].map((tokens) => level(tokens, 120_000)), ["ok", "warn", "error"]);
 });
 
 test("a usage bar turns amber at 80% and red at the limit (D-436)", () => {

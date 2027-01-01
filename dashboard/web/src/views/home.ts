@@ -193,8 +193,7 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
       h(Inbox, { data, actions }),
       h(Notices, { data, actions }),
     ]),
-    data.overviewUnbuilt === undefined ? h(Overview, { data })
-      : h("p", { className: "unbuilt", role: "status" }, data.overviewUnbuilt),
+    h(Overview, { data }),
     h("div", { className: "home-rest" }, [h(Projects, { data, actions }), h(Past, { data })]),
   ]);
 }

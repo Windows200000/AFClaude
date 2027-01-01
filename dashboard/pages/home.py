@@ -1,6 +1,6 @@
-"""Home and its past items (docs/phase6c_plan.md §4.1, §5 S4), over read_views. Reading only: every writing button
-stays for phases 7a and 7b. Usage, "Holding until", the owner tiles, the plan and the last run are S5 and are not in
-any response yet.
+"""Home and its past items (docs/phase6c_plan.md §4.1, §5 S4, S5), over read_views. Reading only: every writing
+button stays for phases 7a and 7b. Usage, "Holding until", the owner tiles, the plan and the last run are made in
+home_status.py and are part of `home`.
 
 `home` holds the top of the page; what can grow without end pages on its own endpoints: the questions with the
 proposals, the notices and the past items. Conversations are the projects' own (`project_threads`).
@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import store
 from dashboard import login, read_views
+from dashboard.pages import home_status
 from dashboard.api_types import Model, PageParams
 from dashboard.pages.projects import MessageOut, PictureOut, message_out, pictures_out
 from dashboard.routes import Call, Endpoint, Reply
@@ -27,7 +28,9 @@ PAGE_BYTES = 200 * 1024         # a page of a list stays below routes.RESPONSE_M
 ITEMS_LIMIT_DEFAULT = 50
 DECISION_ZONE = ZoneInfo("Europe/Berlin")       # a decision's `date` is written in it
 DECISION_DATE_RE = re.compile(r"^(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
-Unread = Literal["login", "holds", "paused_reason"]    # a part of the status snapshot that can't be used now (D-235)
+# a part of the status snapshot that can't be used now (D-235)
+Unread = Literal["login", "holds", "paused_reason", "usage", "next_run", "eta", "last_run", "fill", "threshold",
+                 "context", "split", "review"]
 
 
 class HomeListParams(PageParams):
@@ -61,6 +64,12 @@ class HomeResponse(Model):
     runner: Literal["working", "idle", "problem"]
     problems: tuple[ProblemOut, ...]
     projects: tuple[HomeProject, ...]
+    usage: home_status.UsageOut
+    holding: home_status.HoldingOut
+    owner: home_status.OwnerOut | None      # null for anyone but an owner (D-298)
+    plan: home_status.PlanOut | None        # the current project's phases
+    lineup: tuple[home_status.LineupOut, ...]
+    last_run: home_status.LastRunOut | None
     unread: tuple[Unread, ...]
 
 
@@ -181,8 +190,15 @@ def build_home(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
     projects = tuple(HomeProject(id=p.id, name=p.name, color=p.color, highlighted=p.highlighted,
                                  current=p.id == current, can_write=p.can_write)
                      for p in read_views.projects(conn, reader))
+    sections = home_status.Sections(conn, now)
+    usage = home_status.usage(sections)
+    holding = home_status.holding(sections, paused is not None, runner)
+    tiles = home_status.owner(conn, sections) if owner else None
+    plan, lineup = home_status.plan(conn, reader, sections, runner.state == "working", now)
+    done = home_status.last_run(conn, reader, sections)
     return HomeResponse(paused=stopped, runner=runner.state, problems=tuple(problems), projects=projects,
-                        unread=tuple(unread))
+                        usage=usage, holding=holding, owner=tiles, plan=plan, lineup=lineup, last_run=done,
+                        unread=(*unread, *sections.unread))
 
 
 # ---- questions, proposals and notices -----------------------------------------------------------
