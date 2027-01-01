@@ -902,12 +902,11 @@ def dropped_pieces(text: str, targets: Sequence[list[str]]) -> list[list[list[An
             if parts and parts[-1][1] == struck:
                 parts[-1][0] += tokens[k]
                 continue
-            if space:
-                if parts:
-                    parts[-1][0] += space
-                else:
-                    parts.append([space, False])
-            parts.append([body, struck])
+            if parts and not parts[-1][1]:          # a space between the two is never struck through
+                parts[-1][0] += space
+                parts.append([body, struck])
+            else:
+                parts.append([body if struck else tokens[k], struck])
         parts[0][0], parts[-1][0] = parts[0][0].lstrip(), parts[-1][0].rstrip()
         out.append([x for x in parts if x[0]])
     return out
