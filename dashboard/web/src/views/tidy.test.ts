@@ -235,7 +235,7 @@ test("nothing dropped says so, unless the sentence says a text only repeats", as
   assert.ok(category.view.text().includes("Nothing is dropped."));
   const repeated = await review(titled("Nothing loud before nine"));
   assert.ok(!repeated.view.text().includes("dropped"), repeated.view.text());
-  assert.ok(repeated.view.text().includes("it will use context") || repeated.view.text().includes("holds for all"));
+  assert.ok(repeated.view.text().includes("It applies to every project."));
 });
 
 test("a stale one says in one line that it can only be rejected", async () => {
