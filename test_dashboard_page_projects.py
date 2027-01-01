@@ -171,7 +171,7 @@ class Endpoints(Data):
         self.assertEqual((body["projects"][0]["phases"], body["projects"][0]["activity"]), ([], "idle"))
         for tail, empty in (("", {"goals": [], "reports": [], "suggestions": []}),
                             ("/lately", {"items": [], "next_before": None}),
-                            ("/threads", {"threads": [], "next_before": None})):
+                            ("/threads", {"threads": [], "next_before": None, "unread": []})):
             self.assertEqual(self.get("editor a", f"/{self.a}{tail}").json(), empty)
 
     def test_goals_documents_and_suggestions(self):
@@ -246,7 +246,8 @@ class SameAsTheRunner(Data):
         for status, verdict in (("pending", None), ("pending", "now"), ("error", None), ("included", "note")):
             self.message(parent_id=root, status=status, verdict=verdict)
         rows = store.inbox_thread_rows(self.conn, root)
-        got = read_views.messages(read_views.Thread(root, None, rows, False, True))
+        got = read_views.messages(self.conn, read_views.Thread(root, None, rows, False, True),
+                                  read_views.Extras({}, False, None))
         self.assertEqual([(m.noted, m.sorting, m.failed) for m in got],
                          [(True, False, False), (False, True, False), (False, False, False), (False, False, True),
                           (True, False, False)])
@@ -258,7 +259,8 @@ class SameAsTheRunner(Data):
             [{"text": "one", "at": "2027-01-01T00:00:00.000Z", "options": ["Yes, sow it"]},
              {"text": "two", "at": "2027-01-01T00:00:01.000Z", "options": ["Yes, water it"]}]))
         rows = store.inbox_thread_rows(self.conn, root)
-        got = read_views.messages(read_views.Thread(root, None, rows, True, True))
+        got = read_views.messages(self.conn, read_views.Thread(root, None, rows, True, True),
+                                  read_views.Extras({}, False, None))
         self.assertEqual([m.suggestions for m in got if not m.mine], [(), tuple(inbox.offered_options(rows))])
 
 

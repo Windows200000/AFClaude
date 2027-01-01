@@ -302,6 +302,8 @@ export interface HomeData {
   readonly lastRun: LastRun | null;
   readonly projects: readonly Project[];
   readonly past: readonly PastItem[];
+  /** Said where the usage tiles, the plan and the last run would be, while they aren't built (no made-up ones). */
+  readonly overviewUnbuilt?: string;
 }
 
 /** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */
