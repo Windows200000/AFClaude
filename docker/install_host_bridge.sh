@@ -8,6 +8,13 @@
 #                                   [--claude-config-mode shared|separate] [--claude-config-days N] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
+#   docker/install_host_bridge.sh --renew VERSION FINGERPRINT    (alone; docker/kit_renew.py, D-692)
+#   docker/install_host_bridge.sh --back                         (alone)
+#     --renew   installs a newer kit without touching authorized_keys, the key, host.json or the afclaude link: the files come from
+#               the commit checked out in host.json's `repo` (never from the working folder), VERSION and FINGERPRINT (one sha256
+#               over all kit files) must be that commit's; new version folder, self-test, link `current`, memory guard replaced.
+#               Put back on failure; how it stands is in <share>/afclaude/renew.state. A kit that needs a new host.json or key is refused
+#     --back    points `current` to the older version the checkout now holds, after comparing that version folder with it
 #     An install that is already there (its authorized_keys line, its `current` link or its host.json): a --from, --bin, --data or --claude that is
 #               not given is taken from it (its own line, the `afclaude` link in ~/.local/bin or a PATH folder, host.json) and
 #               printed; a given one wins. One that can't be read, or is there twice, stops the run before anything changes and names
@@ -85,6 +92,10 @@ unset PYTHONPATH PYTHONHOME      # (for the kit's files, which run by their own 
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
+# --renew and --back are their own program (kit_renew.py) and take no other option
+for a in "$@"; do
+  case "$a" in --renew|--back) exec python3 -I "$DIR/kit_renew.py" "$@";; esac
+done
 CCM=""; CCD=""; CCDAYS=""; CCDAYS_MAX=60; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
 GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)
 KEEP_BACKUPS=10
