@@ -4,7 +4,8 @@ and writes the token file.
 
 https only (plain http to localhost); no redirect is followed (http.client), a certificate error is an error, no
 proxy from the environment, and the whole answer has TIMEOUT_S. The token and the code are in no error message.
-mcp_command() is the line that adds the MCP server to Claude Code, without the token in it.
+mcp_command() is the line that adds the MCP server to Claude Code, without the token in it. connect_script.py
+packs this file into the one the dashboard serves.
 """
 from __future__ import annotations
 
@@ -168,10 +169,15 @@ _HEADERS = ('import json,socket,sys; print(json.dumps({"Authorization": "Bearer 
             '"X-AFClaude-Hostname": socket.gethostname()}))')
 
 
-def mcp_command(server: Server, token_file: str) -> str:
-    """The shell line that adds the MCP server: Claude Code's `headersHelper` reads the token file at each
+def mcp_config(server: Server, token_file: str) -> str:
+    """The MCP server's entry for `claude mcp add-json`: Claude Code's `headersHelper` reads the token file at each
     connection, so the token is in no argument list and no Claude config, a re-issued token needs no new line, and a
     cloned computer sends its own name (D-198's alert)."""
     helper = f"python3 -c {shlex.quote(_HEADERS)} {shlex.quote(token_file)}"
     config = {"type": "http", "url": f"{server.origin}/mcp", "headersHelper": helper}
-    return f"claude mcp add-json --scope user afclaude {shlex.quote(json.dumps(config))}"
+    return json.dumps(config)
+
+
+def mcp_command(server: Server, token_file: str) -> str:
+    """The shell line that adds the MCP server, without the token in it (mcp_config)."""
+    return f"claude mcp add-json --scope user afclaude {shlex.quote(mcp_config(server, token_file))}"

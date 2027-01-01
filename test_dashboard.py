@@ -264,6 +264,7 @@ class RouteTable(Base):
                   "auth_oidc_info", "auth_oidc_begin"}
         self.assertEqual({e.name for e in ENDPOINTS if e.access == "public"}, public)
         self.assertEqual(routes.PUBLIC_ALLOWED, frozenset(public))
+        self.assertEqual(set(routes.PUBLIC_FILES), {"/connect.py"})       # outside /api, each with its reason there
 
     def test_the_browser_routes_are_outside_the_api(self):
         self.assertEqual({(r.name, r.path) for r in routes.BROWSER_ROUTES},

@@ -6,6 +6,7 @@ create_app() builds it from the endpoint table (routes.ENDPOINTS) and the built 
   /api/v1/...      the endpoints; an unknown /api path is a JSON 404 (405 for a known path with
                    another method), never the app shell
   /assets/...      the hashed bundle files (immutable)
+  /connect.py      the file that sets up another computer (connect_script.py; public, GET only)
   everything else  the app shell (GET/HEAD; the frontend's router decides), other methods 405
 
 Every response, errors included, goes through security.SecurityMiddleware (Host check, headers,
@@ -26,11 +27,12 @@ from starlette.routing import BaseRoute, Mount, Route, compile_path
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
+import connect_script
 from dashboard import codegen
 from dashboard.access import Access
 from dashboard.errors import ApiError, error_response, internal
 from dashboard.oidc_login import OidcService
-from dashboard.routes import (BROWSER_ROUTES, ENDPOINTS, AppContext, Endpoint, SessionBackend, VisibleProjects, browser_endpoint, check_table,
+from dashboard.routes import (BROWSER_ROUTES, ENDPOINTS, PUBLIC_FILES, AppContext, Endpoint, SessionBackend, VisibleProjects, browser_endpoint, check_table,
                               endpoint_app)
 from dashboard.security import PublicUrl, SecurityMiddleware
 
@@ -60,6 +62,14 @@ def create_app(public_url: str, static_dir: str, sessions: SessionBackend, *, db
                      oidc=OidcService(oidc_transport))
     known = [(compile_path(ep.path)[0], ep.method) for ep in table]
 
+    files = {connect_script.PATH: (connect_script.build().encode(), "text/x-python")}
+    if set(files) != set(PUBLIC_FILES):
+        raise ValueError("a public file outside routes.PUBLIC_FILES, or one listed there is not served")
+
+    async def public_file(request: Request) -> Response:
+        content, media_type = files[request.url.path]
+        return Response(content, media_type=media_type)
+
     async def shell(request: Request) -> Response:
         return Response(shell_html, media_type="text/html")
 
@@ -73,6 +83,7 @@ def create_app(public_url: str, static_dir: str, sessions: SessionBackend, *, db
     routes: list[BaseRoute] = [Route(ep.path, endpoint_app(ep, ctx), methods=[ep.method])
                                for ep in table]
     routes += [Route(r.path, browser_endpoint(r, ctx), methods=[r.method]) for r in BROWSER_ROUTES]
+    routes += [Route(path, public_file, methods=["GET"]) for path in files]
     routes += [
         Route("/api", api_unknown, methods=ALL_METHODS),
         Route("/api/{rest:path}", api_unknown, methods=ALL_METHODS),

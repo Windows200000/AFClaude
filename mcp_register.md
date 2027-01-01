@@ -17,7 +17,13 @@ Check: `claude mcp list` shows `afclaude … ✓ Connected`; `/mcp` inside a ses
 
 ## Another machine: HTTP
 
-A machine that is not this host takes a one-time code made on the host (`afclaude machine code`, valid 15 minutes). Where the dashboard is reachable from it, it registers itself from a checkout of this repo, without a database. The URL is the dashboard's public address (`AFCLAUDE_PUBLIC_URL`; a request under any other address is refused), so https, or http on localhost when the install is configured that way and you forward that same port:
+A machine that is not this host takes a one-time code made on the host (`afclaude machine code`, valid 15 minutes). Where the dashboard is reachable from it, one line on that machine does everything, with Python 3.9+ and Claude Code there and nothing of this repo (D-730):
+
+```sh
+curl -fsSL <dashboard URL>/connect.py | python3 - <dashboard URL> <code>
+```
+
+`/connect.py` is public and holds no secret (`connect_script.py` puts it together from the sources). It registers, writes the token file as below and runs `claude mcp add-json` itself; an existing token file or `afclaude` entry is never overwritten, and where `claude` is missing or refuses it prints the line to run. Through your own tunnel the MCP port differs from the dashboard's: it says so and prints the line to change. Without the dashboard's file, the same from a checkout of this repo, without a database. The URL is the dashboard's public address (`AFCLAUDE_PUBLIC_URL`; a request under any other address is refused), so https, or http on localhost when the install is configured that way and you forward that same port:
 
 ```sh
 python3 afclaude.py machine register <dashboard URL> [CODE]     # without CODE it is asked for, so it stays out of the shell history

@@ -506,6 +506,9 @@ class _Req:
         self.client = SimpleNamespace(host="192.0.2.10")
 
 
+# a write that needs a fresh sign-in can't be walked here; each is named, so that the next one fails the matrix
+# until someone decides: server_renew's roles are in test_dashboard_page_server
+STEP_UP_ELSEWHERE = ("server_renew",)
 BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup_confirm", "account_time_zone",
                "machines_register",
                # the passkey ceremonies before a session: test_dashboard_passkey
@@ -586,7 +589,7 @@ class RoleMatrix(unittest.TestCase):
                 continue
             if "{" in ep.path:                  # an item's id in the path: the page's test_dashboard_page_*
                 continue
-            if ep.step_up and ep in PAGE_ENDPOINTS:     # needs a fresh sign-in: its page's test_dashboard_page_*
+            if ep.name in STEP_UP_ELSEWHERE:
                 continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who

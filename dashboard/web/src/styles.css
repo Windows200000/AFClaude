@@ -10168,7 +10168,4 @@ span.pr-chip[data-marked="true"] {
 
 /* the Server page's computers (D-574): People's rows, and the set-up guide's steps */
 .server .pl-computers { margin: 0; }
-.sv-guide { gap: 1.2rem; }
-.sv-guide li > * { margin: 0.4rem 0 0; }
-.sv-guide li > strong { display: block; margin: 0; }
 .server a.button { display: inline-flex; align-items: center; text-decoration: none; }
