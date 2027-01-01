@@ -4462,7 +4462,7 @@ def _self(ctx: Ctx) -> int:
     return int(rest)
 
 
-@action("notice.put_away", "notice")
+@action("notice.put_away", "put_away")
 def notice_put_away(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen_at: Any = None) -> Result:
     """One user puts a notice away for themselves (D-635); anyone who may see it, viewers too. seen_at: the time
     of the newest message their card showed (default now): a later one of someone else brings it back (D-636)."""
@@ -4481,7 +4481,7 @@ def notice_put_away(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen_at:
     return Result({"notice_id": n["id"]}, n["id"], None, {"user_id": uid, "seen_at": stamp})
 
 
-@action("postbox.put_away", "postbox")
+@action("postbox.put_away", "put_away")
 def postbox_put_away(conn: sqlite3.Connection, ctx: Ctx, entry_id: Any) -> Result:
     """One user swipes a postbox entry away, for themselves (D-634). Whether they may see it is the endpoint's
     check; a mark on an entry they can't see shows and hides nothing."""

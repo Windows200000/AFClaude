@@ -38,7 +38,7 @@ READERS: Final[dict[str, Reader]] = {
                               "prompt_var", "agent_run", "request")},
     "decision": "decision",
     "grant": "grant",
-    **{t: "account" for t in ("user", "passkey", "auth_session")},
+    **{t: "account" for t in ("user", "passkey", "auth_session", "put_away")},      # put_away: D-635
     **{t: "owner" for t in (
         "setting", "rule", "session", "install", "models", "backup", "prompt", "prompt_defaults", "sprint",
         "driven_session", "start_insert", "auth_challenge", "auth_failure", "setup_code", "machine_registration",
@@ -197,7 +197,7 @@ class _Judge:
             if isinstance(d.get("user_id"), int):
                 return int(d["user_id"])
         target = str(row["target_id"])
-        if not target.isdigit():
+        if not target.isdigit() or row["target_type"] == "put_away":      # its target is the thing, not a user
             return None
         if row["target_type"] == "user":
             return int(target)

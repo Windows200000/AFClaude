@@ -194,6 +194,10 @@ class Postbox(Data):
         stranger = f"user:{self.other}"                 # no grant at all
         with self.assertRaises(actions.Forbidden):
             actions.perform(self.conn, "notice.put_away", {"notice_id": notice}, actor=stranger, via="dashboard")
+        for actor in ("task-manager:s", "agent:s", "machine:1"):
+            for name, params in (("notice.put_away", {"notice_id": notice}), ("postbox.put_away", {"entry_id": 1})):
+                with self.assertRaises(actions.Forbidden):
+                    actions.perform(self.conn, name, params, actor=actor, via="mcp")
         self.assertEqual(home.split_notices(self.conn, self.readers()["nobody"], self.other), ([], []))
 
 

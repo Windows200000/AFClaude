@@ -333,7 +333,9 @@ class Boundary(unittest.TestCase):
     def test_read_views_and_the_pages_import_only_what_reads(self):
         pages = glob.glob(os.path.join(HERE, "dashboard", "pages", "*.py"))
         for path in [os.path.join(HERE, "dashboard", "read_views.py"), *pages]:
-            more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED
+            # the one page that writes: a user's own put-away marks, through actions.py (D-635, D-634)
+            also = {"actions"} if path.endswith(os.path.join("pages", "postbox.py")) else set()
+            more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED - also
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
 
     def test_loading_read_views_loads_no_writer_or_model_module(self):
