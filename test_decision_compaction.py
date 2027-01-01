@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import timedelta
 from unittest import mock
 
 import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
@@ -194,6 +195,20 @@ class Approval(Env):
         d = self.get(a)
         self.assertEqual((d["topics"], d["effective_keywords"]), (["buttons", "backend"], ["download"]))
         self.assertNotIn("shortened", d["source"] or "")
+
+    def test_the_page_offers_undo_for_a_week(self):
+        a = self.add()
+        b = self.add(judged={a: "fits"})
+        first, second = self.propose(shorten(a))[0], self.propose(shorten(b))[0]
+        self.approve(second)
+        self.conn.execute("UPDATE decision_proposals SET decided_at = ? WHERE id = ?",
+                          (store.iso_ms(store._utcnow() - timedelta(days=1)), second))
+        self.approve(first)
+        self.assertEqual([c["id"] for c in dc.page(self.conn)["approved"]], [first, second])
+        self.conn.execute("UPDATE decision_proposals SET decided_at = ? WHERE id = ?",
+                          (store.iso_ms(store._utcnow() - timedelta(days=8)), second))
+        page = dc.page(self.conn)
+        self.assertEqual(([c["id"] for c in page["approved"]], page["done"]), ([first], 2))
 
     def test_a_changed_entry_makes_the_proposal_stale(self):
         a = self.add()

@@ -1491,9 +1491,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   $("past-box").addEventListener("toggle", function () { if ($("past-box").open) { paintPast(); loadPast(); } });
 
-  // D-706/D-707: "Tidy up decisions": one proposal at a time or all by kind; shown while proposals wait (and after
-  // one is decided here, so its Undo stays reachable until the page is reloaded)
-  var tidy = null, tidyList = false, tidyAt = 0, tidyBusy = false, tidyTouched = false;
+  // D-706/D-707: "Tidy up decisions": one proposal at a time or all by kind; shown while proposals wait or one
+  // approved in the last week can still be undone
+  var tidy = null, tidyList = false, tidyAt = 0, tidyBusy = false;
   function tidyApi(path, body) { return api(path, body, BASE + "api/decisions/tidy"); }
   function tidyMarked(parts, tag) {
     return parts.map(function (p) { return p[0] ? "<" + tag + ">" + esc(p[1]) + "</" + tag + ">" : esc(p[1]); }).join("");
@@ -1521,7 +1521,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   function paintTidy() {
     var box = $("s-tidy");
-    if (!tidy || (!tidy.open.length && !tidyTouched)) { box.hidden = true; return; }
+    if (!tidy || (!tidy.open.length && !tidy.approved.length)) { box.hidden = true; return; }
     box.hidden = false;
     var n = tidy.open.length;
     $("c-tidy").textContent = n;
@@ -1548,8 +1548,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     }
     $("tidy").innerHTML = h;
     [].forEach.call($("tidy").querySelectorAll("details"), function (d) { d.open = !!open[d.querySelector("summary").textContent]; });
-    $("tidy-done").innerHTML = tidyTouched && tidy.approved.length ? '<h3 class="tidy-kind">Approved last</h3>' +
-      tidy.approved.map(function (c) { return tidyCard(c, true); }).join("") : "";
+    var wasOpen = $("tidy-done").querySelector("details[open]");
+    $("tidy-done").innerHTML = tidy.approved.length ? "<details" + (wasOpen ? " open" : "") + "><summary>Approved last (" +
+      tidy.approved.length + "), with Undo</summary>" + tidy.approved.map(function (c) { return tidyCard(c, true); }).join("") + "</details>" : "";
   }
   function tidyFail(msg) { $("tidy-error").textContent = msg; $("tidy-error").hidden = !msg; }
   function loadTidy() {
@@ -1566,7 +1567,6 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     tidyBusy = true;
     b.disabled = true;
     tidyApi("/" + b.closest(".tidy").getAttribute("data-n") + "/" + verb, {}).then(function (j) {
-      tidyTouched = true;
       tidy = j.page;
       tidyFail("");
       paintTidy();

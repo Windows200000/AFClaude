@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 import decisions
@@ -26,6 +27,7 @@ KINDS = ("remove", "merge", "shorten", "categories")
 TEXT_FIELDS = ("title", "words", "interpretation", "summary")
 MEANING = TEXT_FIELDS + ("state", "status", "supersedes", "type", "project_id")
 CATEGORY_FIELDS = ("topics", "keywords")
+UNDO_DAYS, UNDO_MAX = 7, 30             # approved proposals the page still shows with Undo
 PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
 GLOBAL_NOTE = "This decision holds for all projects: it uses context in every project."
@@ -315,9 +317,10 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
 
 def page(conn: sqlite3.Connection) -> dict[str, Any]:
     """The dashboard's "Tidy up decisions": the open proposals (a stale one says so and can only be
-    rejected), the last approved ones (undo) and the progress."""
+    rejected), the approved ones of the last week, newest first (undo), and the progress."""
     rows = store.decision_proposals(conn)
-    waiting, done = [], []
+    waiting, done, recent = [], [], []
+    week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
     for p in rows:
         if p["status"] == "open":
             why = stale_why(conn, p)                      # a read: the write paths record it (recheck)
@@ -325,10 +328,13 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
         elif p["status"] == "stale":
             waiting.append(card(p))
         elif p["status"] == "approved":
-            done.append(card(p))
+            done.append(chars_saved(p))
+            if str(p["decided_at"]) >= week_ago:
+                recent.append(p)
+    recent.sort(key=lambda p: str(p["decided_at"]), reverse=True)
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": done[::-1][:5], "done": len(done) + rejected,
-            "total": len(rows), "saved": sum(c["saved"] for c in done)}
+    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) + rejected,
+            "total": len(rows), "saved": sum(done)}
 
 
 # ---------------------------------------------------------------- an approval's writes (inside its transaction)
