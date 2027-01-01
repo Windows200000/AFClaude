@@ -3836,6 +3836,17 @@ def inbox_deliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, plan: Any
     return _inbox_change(before, after)
 
 
+@action("inbox.redeliver", "inbox")
+def inbox_redeliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any) -> Result:
+    """A delivered "now" message whose turn was refused for an expired Claude login (D-685): nobody read it, so it waits
+    again (why: `reason`) and goes in once more after the sign-in."""
+    _runner_only(ctx, "a new delivery")
+    before = store.inbox_row(conn, message_id)
+    after = store.update_inbox(conn, before["id"], ("delivered",), status="pending", delivered_at=None, delivered_via=None,
+                               hold=_short(reason, "reason", INBOX_REASON_MAX), hold_since=store.now_iso())
+    return _inbox_change(before, after)
+
+
 @action("inbox.include", "inbox")
 def inbox_include(conn: sqlite3.Connection, ctx: Ctx, message_ids: Any, by: Any) -> Result:
     """Noted messages went into the session with the message `by` (a start, a compaction's

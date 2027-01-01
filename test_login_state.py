@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
+import actions  # noqa: E402
 import claude_auth  # noqa: E402
 import dispatcher  # noqa: E402
 import export_quickview as qv  # noqa: E402
@@ -63,7 +64,9 @@ class Clean(unittest.TestCase):
     def setUp(self):
         ka.USAGE_STATE_FILE = runner_state.live_path("keepalive.usage_refresh")
         testenv.unpause()
-        sign_in()
+        doc = runner_state.load(claude_auth.COMPONENT, ka.USAGE_STATE_FILE)
+        doc[claude_auth.KEY] = {"expired": False}            # earlier tests' sign-ins out
+        runner_state.save(claude_auth.COMPONENT, doc, ka.USAGE_STATE_FILE)
         self.addCleanup(testenv.unpause)
         self.addCleanup(sign_in)
         self.addCleanup(ka.LAST_REFRESH.clear)
@@ -363,7 +366,7 @@ class Start(Clean):
         self.assertEqual(ka.start_retry(r), MIN5)
 
     def fire(self, entry):
-        path = self.transcript(entry)
+        path, real = self.transcript(entry), ka.verify_reply
         st = {"handled": {}, "fires": {}}
         empty = {"inbox_held": (None, []), "inbox_notes": (None, []), "start_insert_line": (None, []), "project_of": None,
                  "launch_cwd": "", "run_pace_text": "", "_fire_usage": {}, "nightly_tasks_due": (None, []),
@@ -371,7 +374,8 @@ class Start(Clean):
                  "file_size": 0, "adopted_hint": ""}
         with mock.patch.multiple(ka, save_state=mock.DEFAULT, progress_note=mock.DEFAULT, _sleep=mock.DEFAULT,
                                  **{k: mock.Mock(return_value=v) for k, v in empty.items()}), \
-                mock.patch.object(ka, "VERIFY_TIMEOUT", timedelta(seconds=0.05)), mock.patch.object(ka.time, "sleep"):
+                mock.patch.object(ka, "verify_reply", lambda p, since: real(p, since, timedelta(seconds=0.05))), \
+                mock.patch.object(ka.time, "sleep"):
             r = ka._fire_start(SID, {"uuid": "k", "budget": "b"}, "r", st, twp.armed(), "k", "n", "send-keys")
         return r, st
 
@@ -398,6 +402,26 @@ class Messages(Clean):
         self.assertEqual(inbox.held_deadline(m, NIGHT - timedelta(days=3), NIGHT), (False, None))
         claude_auth.record_ok("test", ka.USAGE_STATE_FILE, NIGHT, place=claude_auth.sessions_place())
         self.assertGreaterEqual(inbox.held_deadline(m, NIGHT - timedelta(days=3), NIGHT)[1], NIGHT)
+
+
+    def test_a_message_whose_turn_was_refused_goes_in_again(self):
+        now = ka._now()
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        act = lambda name, actor="runner:inbox", via="runner", **p: actions.perform(conn, name, p, actor=actor, via=via)   # noqa: E731
+        m = act("inbox.post", "cli", "cli", text="hi", session_id=SID)
+        act("inbox.triage", message_id=m["id"], verdict="now", reason="r", cost_usd=None, usage=None)
+        user = {"type": "user", "timestamp": now.isoformat(), "message": {"role": "user", "content": inbox.marker(m["id"])}}
+        for entries, want, status in (([user], "pending", "delivered"), ([user, refusal(now + timedelta(seconds=9))], "held", "pending")):
+            if store.get_inbox(conn, m["id"])["status"] == "pending":
+                act("inbox.deliver", message_id=m["id"], plan="send-keys")
+            path = self.transcript(*entries)
+            entry = {"msg": m["id"], "path": path, "offset": 0, "at": store.iso(now), "deadline": store.iso(now + MIN5)}
+            with mock.patch.object(ka, "transcript_path", lambda sid: path):
+                self.assertEqual(iw.check_verify(conn, entry, now + timedelta(seconds=20)), want)
+            self.assertEqual(store.get_inbox(conn, m["id"])["status"], status)
+        self.assertEqual((self.told, paused()), ([claude_auth.SUBJECT], False))
+        self.assertEqual(iw.after_seen(conn, dict(entry, at=None), now), "seen")      # an entry from before
 
 
 class RunNow(trn.Base):

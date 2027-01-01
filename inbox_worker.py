@@ -117,7 +117,8 @@ ACTIVE_WINDOW = timedelta(minutes=10)     # D-252: a request this recent: the ta
 # waits up to COMPACT_LOCK_WAIT for a compaction, then sends and marks it delivered
 START_GRACE = schedule.CRON_STEP + ka.COMPACT_LOCK_WAIT + timedelta(minutes=5)
 VERIFY_TIMEOUT = timedelta(minutes=10)    # the sent message must be in the transcript by then
-VERIFY_COMPONENT = "inbox"                # runner_state: "entries" {msg, path, offset, deadline} (§3.3)
+ANSWER_LINGER = timedelta(minutes=2)      # a seen message whose turn has not begun is looked at this much longer (D-685)
+VERIFY_COMPONENT = "inbox"                # runner_state: "entries" {msg, path, offset, at, deadline} (§3.3)
 HOLD_SIGNIN = f"{claude_auth.WAITS}: it goes in by itself after it"    # a "now" message while the sessions' login is expired (D-685)
 HOLD_LOCKED = "a compaction or a start is typing into the session"
 # D-262: the keep-alive's compaction flow (keepalive._compact_now: save prompt, hand-off, /compact,
@@ -643,18 +644,37 @@ def store_verify(msg_id: int, path: str, offset: int, now: datetime, timeout: ti
     deadline = now + (VERIFY_TIMEOUT if timeout is None else timeout)
     doc = runner_state.load(VERIFY_COMPONENT, default={"entries": {}})
     doc.setdefault("entries", {})[str(msg_id)] = {"msg": msg_id, "path": path, "offset": offset,
-                                                  "deadline": store.iso(deadline)}
+                                                  "at": store.iso(now), "deadline": store.iso(deadline)}
     runner_state.save(VERIFY_COMPONENT, doc)
     import runner      # runner.py never imports inbox_worker; a plain import would still be safe, but this
     runner.wake()      # matches how runner_jobs.py's own functions import their modules late
 
 
+def after_seen(conn: Any, entry: dict[str, Any], now: datetime) -> str:
+    """D-685: the message is in the transcript; when its turn was refused for an expired login nobody read it: it waits again
+    for the sign-in ("held"). "pending" while that can't be told yet (its turn has not begun, ANSWER_LINGER), else "seen"."""
+    sent = store.parse_iso(entry.get("at"))
+    m = store.get_inbox(conn, entry["msg"])
+    if sent is None or m is None or m["status"] != "delivered":
+        return "seen"
+    sid = ka.current_session(m["session_id"])
+    path = ka.transcript_path(sid)
+    if ka.login_refusal(path, sent):
+        ka.note_login_refusal(sid, now)
+        _act(conn, "inbox.redeliver", message_id=m["id"], reason=HOLD_SIGNIN)
+        log(f"inbox #{m['id']}: its turn was refused for the expired login: {HOLD_SIGNIN}")
+        return "held"
+    last = ka.last_turn_message(path) if path and now - sent < ANSWER_LINGER else None
+    return "pending" if last and last.get("type") == "user" else "seen"
+
+
 def check_verify(conn: Any, entry: dict[str, Any], now: datetime) -> str:
     """One stored entry's outcome: "seen" (its marker is in the transcript after its offset:
     settled), "pending" (keep waiting), or "failed" (past its deadline without being seen: an
-    error on the message, as a live verify always was) -> "seen" | "pending" | "failed"."""
+    error on the message, as a live verify always was), or "held" (after_seen: refused for an expired login, it goes
+    in again after the sign-in) -> "seen" | "pending" | "failed" | "held"."""
     if inbox.seen(entry["path"], entry["offset"], inbox.marker(entry["msg"])):
-        return "seen"
+        return after_seen(conn, entry, now)
     deadline = store.parse_iso(entry.get("deadline"))
     if deadline is not None and now < deadline:
         return "pending"

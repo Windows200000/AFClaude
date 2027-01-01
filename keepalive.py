@@ -1605,7 +1605,10 @@ def verify_reply(path, since, timeout=VERIFY_TIMEOUT):
 def login_refusal(path, since):
     """The CLI's own words when the last turn of the session at `path` ended after `since` because its login has
     expired (D-685), else None: also when anything else, or a reply, came after it."""
-    last = last_turn_message(path) if path and os.path.exists(path) else None
+    try:
+        last = last_turn_message(path) if path else None
+    except FileNotFoundError:        # no turn was written yet
+        last = None
     ts = parse_ts((last or {}).get("timestamp"))
     if not last or (last.get("message") or {}).get("model") != "<synthetic>" or ts is None or ts <= since:
         return None
@@ -4606,7 +4609,7 @@ def last_activity(path):
 def replied_since(path, since):
     """The session answered a message typed at `since` and finished that turn (idle again; a
     transcript-only entry after the answer is no new turn, last_turn_message)."""
-    last = last_turn_message(path) if path and os.path.exists(path) else None
+    last = last_turn_message(path) if path else None
     ts = _entry_ts(last)
     return bool(last and last.get("type") == "assistant" and ts and ts >= since - timedelta(seconds=5)
                 and session_idle(path))
@@ -7509,6 +7512,8 @@ def main():
         print(f"now {berlin(now)} in_window={schedule.in_window(now)} "
               f"next_window={berlin(nws) if nws else 'none'} ({schedule.describe()})")
         print(f"usage: {json.dumps(u, default=str)}")
+        if claude_auth.is_expired(USAGE_STATE_FILE):
+            print(f"HOLD: {claude_auth.WAITS} (D-685): no start before it, whatever the budget says below")
         d = budget_eval(u, now, display=True)
         print((d["go"], d["reason"]))
         print(d["text"])

@@ -1222,6 +1222,7 @@ class EveryAction(Base):
             ("inbox.post", {"text": "q?", "session_id": SID}),
             ("inbox.triage", {"message_id": 1, "verdict": "now", "reason": "a question"}),
             ("inbox.hold", {"message_id": 1, "reason": "the owner is typing"}),
+            ("inbox.redeliver", {"message_id": 1, "reason": "x"}),
             ("inbox.deliver", {"message_id": 1, "plan": "send-keys"}),
             ("inbox.reply", {"message_id": 1, "answer": "a"}),
             ("inbox.dismiss", {"message_id": 1}),

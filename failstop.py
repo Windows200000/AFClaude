@@ -173,11 +173,11 @@ def _current(project: Optional[int]) -> dict[str, Any]:
 def _login_waits(component: str, detail: str, log: LogFn, alert: AlertFn) -> Optional[dict[str, Any]]:
     """fail()'s way for an expired login (module doc) -> its answer, or None: the state does not say so, or can't be
     read or stored (fail() goes on as for any failure)."""
-    import claude_auth
-    import keepalive
-    import runner_state
-    path: Optional[str] = keepalive.USAGE_STATE_FILE
     try:
+        import claude_auth
+        import keepalive
+        import runner_state
+        path: Optional[str] = keepalive.USAGE_STATE_FILE
         expired = claude_auth.is_expired(path)
         if not expired or runner_state.load_failed(claude_auth.COMPONENT):
             return None

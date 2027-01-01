@@ -959,7 +959,9 @@ def sprint_view(now):
         act = None
     ps = failstop.pauses()
     paused = bool(ps["install"]["paused"]) or any(p["name"] == name for p in ps["projects"])
-    text, at = _sprint_next(row, act, paused, now)
+    import claude_auth
+    waits = not paused and claude_auth.is_expired(ka.USAGE_STATE_FILE)      # D-685: no act is planned meanwhile
+    text, at = (claude_auth.WAITS, None) if waits else _sprint_next(row, act, paused, now)
     reset = ka.parse_ts(row["weekly_reset_at"])
     if reset:
         reset = f"the weekly reset{'' if reset > now else ', which was due'} {_sprint_time(reset, now)}"
@@ -1008,6 +1010,9 @@ def next_run_block(u, now, decision=None):
         d = pacing.next_run(u, now, decision, **runner_state(now))
     except Exception as e:   # noqa: BLE001 - the page shows the error instead
         return {"error": f"{type(e).__name__}: {e}"}
+    import claude_auth
+    if d.get("kind") != "now" and claude_auth.is_expired(ka.USAGE_STATE_FILE):      # D-685: no start before the sign-in
+        d = dict(d, reason="; ".join(filter(None, (claude_auth.WAITS, d.get("reason")))))
     r = lambda x: round(x, 1) if isinstance(x, (int, float)) else None   # noqa: E731
     e = d.get("expected") or {}
     return {**({"sprint": d["sprint"]} if d.get("sprint") else {}), "at_berlin": bstr(d.get("at")), "kind": d.get("kind"), "label": d.get("label"),
