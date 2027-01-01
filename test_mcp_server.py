@@ -740,6 +740,12 @@ class Decisions(Env):
             with self.assertRaisesRegex(ToolError, "record needs title and words"):
                 asyncio.run(ms.afclaude_decisions("record", title="T", topics=["x"]))
             r = run(ms.afclaude_decisions("record", title="Said", topics=["x"], words="a verbatim quote"))
+            with self.assertRaisesRegex(ToolError, f"NOT SAVED: {r['id']}"):          # D-713: the same words again
+                asyncio.run(ms.afclaude_decisions("record", title="Said twice", topics=["x"], words="verbatim quote"))
+            again = run(ms.afclaude_decisions("record", title="Another point", topics=["y"], words="verbatim quote",
+                                              summary="the other point", none_touch="a different point entirely",
+                                              shown=[r["id"]]))
+            self.assertNotEqual(again["id"], r["id"])
             self.assertEqual((r["state"], r["source"].split(" ")[:2]), ("active", ["inbox", f"#{n}"]))
             r2 = run(ms.afclaude_decisions("propose", title="Reword", topics=["x"], supersedes=[r["id"]]))
             self.assertEqual((r2["state"], r2["supersedes"]), ("proposed", r["id"]))
