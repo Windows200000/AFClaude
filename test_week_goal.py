@@ -710,6 +710,12 @@ class InPrompts(unittest.TestCase):
             q = usage_review.quota_check(now, "one-off")
         self.assertGreaterEqual(q["until"], RESET)
         self.assertIn("beside the 10% kept for the owner", q["why"])
+        testenv.set_setting("last_stretch_target_pct", 90)      # a target below what the reserve leaves: it is kept all the same
+        self.addCleanup(testenv.clear_settings)
+        usage["weekly"]["percent"] = 87.0
+        self.store(5.0)
+        with mock.patch.object(ka, "fresh_usage", return_value=usage):
+            self.assertIn("beside the 5% kept", usage_review.quota_check(now, "one-off")["why"])
 
 
 if __name__ == "__main__":

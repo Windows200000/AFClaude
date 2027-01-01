@@ -293,7 +293,7 @@ def quota_check(now, what):
                                   f"{what} review: no {meter} meter in the reading ({sorted(u)})")
         pct, reset = float(m.get("percent") or 0), m.get("resets_at")
         aim = ka.week_aim(reset, now) if meter == "weekly" and reset is not None else None
-        held = aim.held if aim else 0.0
+        held = aim.reserve_pct if aim else 0.0
         if 100 - held - pct >= need:
             continue
         if reset is None or reset <= now:
