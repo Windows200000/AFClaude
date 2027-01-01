@@ -11,7 +11,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
 8. [x] After the move: first night and daily backup went well, and the old folder is gone with the owner's yes
 9. [~] UI, the look of all pages: in the preview; the wishes of 26. to 29.12. are being finished (31.12.), then a few from 25.12. are left
-10. [~] Backend of the new dashboard: sign-in works; 10 of 18 steps for showing real data are done (Home, Projects, Decisions, Priority, Chats, the postbox, Settings, People); Hours is being built, then Server and History
+10. [~] Backend of the new dashboard: sign-in works; 11 of 18 steps for showing real data are done (Home, Projects, Decisions, Priority, Chats, the postbox, Settings, People, Hours); Server and History are being built, then documents and Prompts
 11. [ ] Backend for changing things from the new dashboard: tasks, answers, settings
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
 13. [~] Usage split between AFClaude and the owner: first two steps live, the finer split per request is next (after the dashboard)
