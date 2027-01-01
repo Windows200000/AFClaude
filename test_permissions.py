@@ -86,7 +86,7 @@ CLASSES = [
     (["doc.append"], exp("AAAARRARARRPA")),
     (["doc.sync"], exp("AAAARRARARRRA")),
     (["decision.compact_add", "decision.compact_close", "decision.compact_duplicates"], exp("AARRRRRRAAAAR")),   # D-706: any agent proposes
-    (["decision.compact_sentences"], exp("AARRRRRRRRARR")),           # D-722: owner and AFClaude's task-manager
+    (["decision.compact_sentences", "decision.compact_by"], exp("AARRRRRRRRARR")),   # D-722, D-726
     (["decision.compact_confirm", "decision.compact_decline"], exp("AARRRRRRARRRR")),   # D-715: owner and task-manager
     (["user_model.set", "cost_model.set"], exp("AARRRRRRRRRRA")),
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)

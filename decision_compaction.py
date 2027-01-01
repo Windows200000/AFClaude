@@ -157,6 +157,18 @@ def check_sentence(text: object) -> str:
     return text
 
 
+def check_by(conn: sqlite3.Connection, value: Any, own: str) -> list[str]:
+    """The entries a shortening names as replacing what it cuts (D-726): each current and not `own`."""
+    found = list(dict.fromkeys(store.decision_id(i) for i in _clean_list(value, "by")))
+    if not found:
+        raise ValueError("by: a list of the decisions that replace what is cut")
+    for i in found:
+        if i == own:
+            raise ValueError("an entry can't replace itself")
+        _entry(conn, i)
+    return found
+
+
 def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]:
     """An agent's proposal -> {kind, entries: {id: version}, before: {id: view}, after, reason}, or ValueError.
     raw: {"kind", "reason", "ids": [...], and by kind: remove "by" | "over": true; merge "into" + "after";
@@ -190,8 +202,10 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
         raise ValueError("after must be an object")
     if kind != "merge" and raw.get("into") is not None:
         raise ValueError("into belongs to merge")
-    if kind != "remove" and (raw.get("by") is not None or raw.get("over")):
-        raise ValueError("by and over belong to remove")
+    if kind not in ("remove", "shorten") and raw.get("by") is not None:
+        raise ValueError("by belongs to remove and shorten")
+    if kind != "remove" and raw.get("over"):
+        raise ValueError("over belongs to remove")
     after: dict[str, Any] = {}
     if kind == "remove":
         if after_raw:
@@ -239,6 +253,8 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
             raise ValueError("nothing changes")
         if cur["words"] and "words" in after and not after["words"]:
             raise ValueError("the owner's words are shortened, never dropped")
+        if raw.get("by") is not None:                   # only named on the card, an approval doesn't use it
+            after["replaced_by"] = check_by(conn, raw["by"], ids[0])
     before = {i: view(d) for i, d in rows.items()}
     p = {"kind": kind, "entries": {i: before[i]["version"] for i in before}, "before": before, "after": after,
          "reason": reason}
@@ -961,7 +977,7 @@ def _chunks(text: str) -> list[str]:
 def _passage(words: str, going: Sequence[str]) -> list[str]:
     """The stretches of a holder's words that take the place of the `going` texts (D-726): the whole of a short
     quote; else, for each sentence that goes, the one that shares most with it (words in a row, else two words
-    that say something). Nothing shared: the whole words, never a guessed part."""
+    that say something). Nothing shared: the words from their start, cut when long."""
     if len(words) <= PASSAGE_WHOLE:
         return [words] if words else []
     chunks = _chunks(words)
@@ -984,7 +1000,11 @@ def _passage(words: str, going: Sequence[str]) -> list[str]:
             if scores and max(scores) > 0:
                 chosen.add(scores.index(max(scores)))
     if not chosen:
-        return [words]
+        tokens = _TOKEN.findall(words)
+        while len("".join(tokens)) > PASSAGE_WHOLE and len(tokens) > 1:
+            tokens.pop()
+        cut = "".join(tokens).strip()
+        return [cut if cut == words.strip() else cut + " ..."]
     for i in sorted(chosen):
         lo = hi = i
         while len("".join(chunks[lo:hi + 1]).strip()) < PASSAGE_MIN and (lo or hi < len(chunks) - 1):
@@ -1005,8 +1025,9 @@ def _passage(words: str, going: Sequence[str]) -> list[str]:
 
 def _replaced_by(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """What takes the place of what goes (D-726) -> [{"kind": "replaced"|"already", "title", "pieces"}]: `by`
-    of a remove, the entry a merge leaves, and for a shortened entry every other current one (`others`) that
-    holds the words it loses, all of them. No holder named or found: nothing, none is guessed."""
+    of a remove, the entry a merge leaves, and for a shortened entry the ones its proposal names (`by`), else
+    every other current one (`others`) that holds the words it loses, all of them. No holder named or found:
+    nothing, none is guessed."""
     before, after = p["before"], p["after"]
     if p["kind"] in ("remove", "merge"):
         hid = after.get("by") if p["kind"] == "remove" else after["into"]
@@ -1028,6 +1049,10 @@ def _replaced_by(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> l
     stays = [_norm(str(after["words"] or ""))]
     lost = ["".join(t for t, struck in parts if struck)          # sentence by sentence: each has its own holder
             for s in _sentences(_said(old, "words")) for parts in dropped_pieces("".join(s), stays)]
+    by_id = {o["id"]: o for o in others}
+    if after.get("replaced_by"):                                # one that is no longer current gets no line
+        return [{"kind": "replaced", "title": o["title"], "pieces": _passage(_said(o, "words"), lost)}
+                for h in after["replaced_by"] if (o := by_id.get(h))]
     found: dict[str, list[str]] = {}
     for text in lost:
         mine = _norm(text)
@@ -1038,7 +1063,6 @@ def _replaced_by(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> l
             return []
         best = max(holders, key=lambda o: (str(o["date"] or ""), str(o["id"])))
         found.setdefault(best["id"], []).append(text)
-    by_id = {o["id"]: o for o in others}
     return [{"kind": "already", "title": by_id[h]["title"], "pieces": _passage(_said(by_id[h], "words"), texts)}
             for h, texts in found.items()]
 

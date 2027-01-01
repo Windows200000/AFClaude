@@ -569,6 +569,33 @@ class Dropped(Env):
         self.assertEqual([(k, t) for k, t, _ in self.held(c)], [("already", "Sorting"), ("already", "Search")])
         self.assertEqual(dc.page(self.conn)["open"][-1]["replaced_by"], c["replaced_by"])
 
+    def test_a_shortening_names_what_replaces_its_cut(self):
+        a = self.add(words="make it green. the list is sorted by date.")
+        b = self.add("Sorting", "order everything by name", date="2026-02-01", judged={a: "fits"},
+                     keywords=["sorting"])
+        for bad in ([a], ["D-999"], [], "x"):
+            with self.assertRaises(ValueError):
+                self.propose({**shorten(a, words="make it green."), "by": bad})
+        n = self.propose(shorten(a, words="make it green."))[0]
+        self.assertEqual(dc.page(self.conn)["open"][0]["replaced_by"], [])
+        before = store.decision_proposals(self.conn)[0]
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.compact_by", by={str(n): [b]}, **AGENT)
+        for bad_by in ({str(n): [a]}, {"999": [b]}, {}):
+            with self.assertRaises((ValueError, actions.Conflict)):
+                self.do("decision.compact_by", by=bad_by, **OWNER)
+        self.do("decision.compact_by", by={str(n): [b]}, **OWNER)
+        self.assertEqual(store.decision_proposals(self.conn)[0],
+                         {**before, "after": {**before["after"], "replaced_by": [b]}})
+        self.assertEqual(self.held(dc.page(self.conn)["open"][0]),
+                         [("replaced", "Sorting", ["order everything by name"])])
+        self.approve(n)
+        self.assertEqual(self.get(a)["words"], "make it green.")
+
+    def test_a_passage_with_nothing_shared_is_the_start_of_the_words_cut(self):
+        (cut,), = [dc._passage(LONG, ["nothing alike here"])]
+        self.assertTrue(LONG.startswith(cut[:-4]) and cut.endswith(" ...") and len(cut) <= dc.PASSAGE_WHOLE + 4)
+
     def test_no_holder_no_line(self):
         a = self.add(words="make it green. the list is sorted by date.")
         self.assertEqual(self.card(shorten(a, words="make it green."))["replaced_by"], [])

@@ -1336,7 +1336,7 @@ class EveryAction(Base):
                                                  # excluded: a proposal and the owner's click (test_decision_compaction)
                                                  "decision.compact_add", "decision.compact_close", "decision.compact_duplicates",
                                                  "decision.compact_confirm", "decision.compact_decline",
-                                                 "decision.compact_sentences",
+                                                 "decision.compact_sentences", "decision.compact_by",
                                                  "decision.compact_approve", "decision.compact_reject",
                                                  "decision.compact_undo",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
