@@ -5123,8 +5123,9 @@ def prune_runner_runs(conn: sqlite3.Connection, cutoff: str, *, batch_size: int 
 # the know-how used afterwards). Optional on write and read: older hand-offs lack them.
 # D-340: held_workers, the background workers held for the /clear ("<agent id>: <task>, branch <b>"
 # each); the session releases them right after it (`tasks.py worker go <agent id>`, worker_hold.py).
-HANDOFF_LISTS = ("done", "in_progress", "next_steps", "owner_messages", "in_flight", "held_workers", "lessons",
-                 "working_notes")
+# D-705: categories, the decision topics in work; the next start loads their decisions (start_list.py).
+HANDOFF_LISTS = ("done", "in_progress", "next_steps", "categories", "owner_messages", "in_flight", "held_workers",
+                 "lessons", "working_notes")
 HELD_WORKER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}:\s")   # worker_hold.ID_RE, then ": "
 HANDOFF_KEYS = ("summary",) + HANDOFF_LISTS + ("open_question_ids", "notes")
 # Input only, never stored: the numbers (as in the hand-off message the session got back) of earlier
@@ -5184,7 +5185,7 @@ def _note_key(text: str) -> str:
 
 def handoff_body(value: object, carried: Sequence[str] = (), need_tests_note: bool = False) -> dict[str, Any]:
     """Validate + normalize a hand-off body (a dict or its JSON text): summary (required),
-    done / in_progress / next_steps / owner_messages (verbatim) / in_flight / held_workers (each
+    done / in_progress / next_steps / categories (add_handoff checks them) / owner_messages (verbatim) / in_flight / held_workers (each
     starting "<agent id>: ", D-340) / lessons / working_notes (lists of short strings; a single string is one item; missing = empty),
     open_question_ids (task ids), notes. Unknown keys and an oversized body are a ValueError.
     `carried`: the working notes of the hand-off the session was last given back; they go first
@@ -5257,6 +5258,21 @@ def _carry_notes(carried: Sequence[str], new: list[str], drop_raw: object) -> li
     return out
 
 
+def _handoff_categories(conn: sqlite3.Connection, names: Sequence[str], project_id: int | None) -> list[str]:
+    """The hand-off's categories as the decisions spell them; one no decision has is a ValueError, and so is none
+    from the task-manager of a project that has current decisions of its own (D-705: at least one)."""
+    used = decision_topic_counts(conn)
+    out = list(dict.fromkeys(decision_topic(n) for n in names))
+    unknown = [n for n in out if n not in used]
+    if unknown:
+        raise ValueError(f"categories: no decision has the category {', '.join(unknown)} (in use: {', '.join(used)})")
+    if not out and project_id is not None and conn.execute(
+            "SELECT 1 FROM decisions WHERE project_id=? AND state IN ('active', 'partial') LIMIT 1", (project_id,)).fetchone():
+        raise ValueError("categories needs at least one: the decision categories you are working in, whose decisions "
+                         f"are loaded right after the /clear (in use: {', '.join(used)})")
+    return out
+
+
 def _handoff_dict(r: sqlite3.Row) -> Row:
     return dict(r, body=json.loads(r["body"]))
 
@@ -5279,6 +5295,7 @@ def add_handoff(conn: sqlite3.Connection, session_id: object, body: object, proj
     base = last_given_back_handoff(conn, sid, project_id)
     clean = handoff_body(body, carried=(base["body"].get("working_notes") or []) if base else [],
                          need_tests_note=project_id is not None)
+    clean["categories"] = _handoff_categories(conn, clean["categories"], project_id)
     with transaction(conn):
         cur = conn.execute("INSERT INTO handoffs(session_id, project_id, created_at, created_by, body) "
                            "VALUES (?, ?, ?, ?, ?)",
@@ -5343,6 +5360,7 @@ def consume_handoff(conn: sqlite3.Connection, handoff_id: object, start_key: obj
 HANDOFF_LABELS = (("owner_messages", "The owner's messages (verbatim)"), ("in_flight", "In flight"),
                   ("held_workers", "Held workers (waiting for your go)"),
                   ("done", "Done"), ("in_progress", "In progress"), ("next_steps", "Next steps"),
+                  ("categories", "Decision categories in work"),
                   ("lessons", "Lessons from this run"), ("working_notes", "Working notes"))
 
 

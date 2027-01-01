@@ -57,7 +57,7 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
     tasks.py inbox retry ID                send a failed message again (triage / delivery)
     tasks.py handoff write --session S --json BODY [--project P]   a compaction hand-off (D-144):
                                            BODY = JSON {summary, done, in_progress, next_steps,
-                                           owner_messages, in_flight, held_workers, lessons,
+                                           categories, owner_messages, in_flight, held_workers, lessons,
                                            working_notes, drop_working_notes, open_question_ids, notes}
                                            ("-" = read it from stdin)
     tasks.py handoff show [--session S] [--all] [--json]   the latest hand-off (--all: recent ones)
@@ -951,6 +951,15 @@ def decision_out(d):
         print(f"- (keywords in the DB: {', '.join(d['effective_keywords'])})")
 
 
+def category_line(conn, entries=(), topics=()):
+    """Print the categories this session touches and has not loaded (D-705; start_list.category_note), if any."""
+    import start_list
+    w = who(conn)
+    note = start_list.category_note(conn, w.session, w.agent_id, entries, topics)
+    if note:
+        print("\n" + note)
+
+
 def decision_move_ids(args, target):
     """The ids to move: the ones named, or the rows of --from-file (tab-separated: id, target, ...) whose target
     is `target` (a project's name, None: for-all or none). -> (ids, {other target: rows skipped})."""
@@ -1124,7 +1133,7 @@ def decision_write(conn, args):
         if r.get(k):
             print(f"{k.replace('_', ' ')}: {r[k] if isinstance(r[k], str) else ', '.join(r[k])}"
                   + (f". {actions.DECISION_TOPIC_NUDGE}" if k == "new_topics" else ""))
-    return None
+    return category_line(conn, topics=r["topics"]) if dc == "add" else None
 
 
 def run_decision(conn, args):
@@ -1143,7 +1152,8 @@ def run_decision(conn, args):
         if args.json:
             return dump(dict(d, notice=EXPAND_NOTICE))
         decision_out(d)
-        return print(EXPAND_NOTICE)
+        print(EXPAND_NOTICE)
+        return category_line(conn, [d])
     if dc == "move":
         return decision_move(conn, args)
     if dc == "keywords":
@@ -1201,7 +1211,7 @@ def run_decision(conn, args):
         print(f"\n({len(hits) - len(shown)} more matches not shown: "
               + ", ".join(d["id"] for d in hits[len(shown):]) + "; --limit 0 shows all)")
     print("\n" + EXPAND_NOTICE)
-    return None
+    return category_line(conn, shown)
 
 
 def doc_project(conn, p):
@@ -2065,7 +2075,8 @@ def parser():
     q = hs.add_parser("write", help="save a hand-off for your compacted self (prints HANDOFF SAVED)")
     q.add_argument("--session", required=True, help="the writing session (full id or unique prefix)")
     q.add_argument("--json", dest="body", required=True, metavar="BODY",
-                   help="JSON {summary, done, in_progress, next_steps, owner_messages, in_flight, held_workers "
+                   help="JSON {summary, done, in_progress, next_steps, categories (the decision topics in work, at least "
+                        "one: loaded after the /clear), owner_messages, in_flight, held_workers "
                         "(D-340: '<agent id>: <task>, branch <b>' per worker held for the /clear), lessons, "
                         "working_notes, drop_working_notes (numbers of earlier notes that no longer hold; the last "
                         "hand-off's working notes are carried over), open_question_ids, notes}; - = stdin")

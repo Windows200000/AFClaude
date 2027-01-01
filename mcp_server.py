@@ -38,7 +38,7 @@ import logging
 import os
 import sqlite3
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, Literal, Optional, ParamSpec
 from urllib.parse import unquote, urlparse
 
@@ -46,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import store  # noqa: E402  (reads)
 import actions  # noqa: E402  (every write)
+import start_list  # noqa: E402  (the reminder for a decision category not loaded, D-705)
 import decisions  # noqa: E402  (pure: the entry text, the writing rules)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import identity  # noqa: E402  (who is calling: machine user, task-manager or agent, phase 5a A2)
@@ -625,7 +626,8 @@ async def afclaude_rule(action: Literal["add", "list", "rm"], scope: Optional[Li
 
 @tool("Write your hand-off (D-144/D-328): when the AFClaude keep-alive asks you to save your work before "
       "a /clear, record a SHORT structured note for your cleared self; it is given back right after. summary (2-3 sentences, required); done, in_progress, next_steps (lists of "
-      "short items); owner_messages (verbatim); in_flight (exact branches, worktrees, commits, paths); "
+      "short items); categories (required, at least one: the decision topics you are working in, their decisions are "
+      "loaded after the /clear); owner_messages (verbatim); in_flight (exact branches, worktrees, commits, paths); "
       "held_workers (D-340: '<agent id>: <task>, branch <b>' each); lessons; "
       "working_notes (exact commands, gotchas; carried over, drop_working_notes: numbers of obsolete ones; a "
       "`tests:` note is required); open_question_ids (AFClaude task ids of open "
@@ -638,9 +640,10 @@ async def afclaude_handoff(summary: str, done: Optional[list[str]] = None, in_pr
                            working_notes: Optional[list[str]] = None, open_question_ids: Optional[list[int]] = None,
                            notes: Optional[str] = None, session: Optional[str] = None,
                            project: Optional[str] = None, drop_working_notes: Optional[list[int]] = None,
-                           held_workers: Optional[list[str]] = None, ctx: Optional[Context] = None) -> str:
+                           held_workers: Optional[list[str]] = None, categories: Optional[list[str]] = None,
+                           ctx: Optional[Context] = None) -> str:
     body: dict[str, Any] = {"summary": summary, "done": done or [], "in_progress": in_progress or [],
-                            "next_steps": next_steps or [], "owner_messages": owner_messages or [],
+                            "next_steps": next_steps or [], "categories": categories or [], "owner_messages": owner_messages or [],
                             "in_flight": in_flight or [], "held_workers": held_workers or [], "lessons": lessons or [],
                             "working_notes": working_notes or [], "open_question_ids": open_question_ids or [],
                             "notes": notes, "drop_working_notes": drop_working_notes or []}
@@ -730,6 +733,12 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
                     "links": [store.link_text(x) + " " + x["title"] for x in d["links"]] or None, "entry": d["body"]})
 
 
+def touched(conn: sqlite3.Connection, entries: Sequence[Mapping[str, Any]] = (), topics: Sequence[str] = ()) -> Optional[str]:
+    """start_list.category_note for the caller: the categories it touches and has not loaded (D-705), or None."""
+    w = who(conn)
+    return start_list.category_note(conn, w.session, w.agent_id, entries, topics)
+
+
 @tool("The owner's decisions (D-242). find (keywords/topics; all: also done, superseded, proposed): lines only, "
       "NOT enough to act on: full=true or show (id) first. area (topics): their current entries in full. propose "
       "(title, topics, words?, keywords?, project?, supersedes?): your own, active at once (waits for the owner if "
@@ -783,7 +792,7 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "topics": r["topics"],
                                 "replaced": r.get("replaced"), "conflict_questions": r.get("conflict_questions"),
                                 "supersedes": r["supersedes"], "where": r["where"], "new_topics": r.get("new_topics"),
-                                "topic_note": r.get("topic_note"),
+                                "topic_note": r.get("topic_note"), "categories": touched(conn, topics=r["topics"]),
                                 "note": ("Proposed: it changes an owner's decision, so it waits for the owner's "
                                          "confirmation." if r["state"] == "proposed"
                                          else "Recorded as your own decision, active at once (D-322).")}))
@@ -798,7 +807,7 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
                                 "source": r["source"], "topics": r["topics"], "where": r["where"],
                                 "uncovered": r.get("uncovered"),
                                 "new_topics": r.get("new_topics"),
-                                "topic_note": r.get("topic_note"),
+                                "topic_note": r.get("topic_note"), "categories": touched(conn, topics=r["topics"]),
                                 "note": "Recorded as the owner's decision, active, against their message."}))
         if action == "show":
             if not id:
@@ -806,7 +815,8 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             d = store.get_decision_entry(conn, id)
             if d is None or not visible(conn, "decisions", [d], lambda x: x.get("project_id"), public_global=True):
                 raise store.NotFound(f"no decision {id}")
-            return out(dict(decision_full(d), note=FULL_NOTICE))
+            note_of = touched(conn, [d])
+            return out(dict(decision_full(d), note=FULL_NOTICE, **({"categories": note_of} if note_of else {})))
         hits = visible(conn, "decisions", store.find_decision_entries(conn, keywords or [],
                                                                       None if all else ("active", "partial")),
                        lambda x: x.get("project_id"), public_global=True)
@@ -815,6 +825,9 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
         if len(hits) > len(listed):
             res["more"] = [d["id"] for d in hits[len(listed):]]
         res["note"] = FULL_NOTICE if full else EXPAND_NOTICE
+        note_of = touched(conn, listed)
+        if note_of:
+            res["categories"] = note_of
         return out(res)
     finally:
         conn.close()

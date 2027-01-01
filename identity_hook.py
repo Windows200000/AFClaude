@@ -12,7 +12,13 @@ subagent from its parent and a /clear'd session from the id the MCP server start
                              would be refused or ask; there a subagent counts as its parent, except for decision
                              writes and proposal reviews (D-619)
 
-Stdlib only and no database: a bare python3 start is ~14 ms, the whole hook ~24 ms (the plan's latency target
+    identity_hook.py brief   PreToolUse, matcher Agent|Write: as below, for a worker's brief
+
+A brief or a merge that names decisions (named_decisions), by the main thread: the call gets the reminder for the
+decision categories this session has not loaded (D-705, start_list.py) as additionalContext, once per category; it
+decides nothing. Only such a call reads the database.
+
+Otherwise stdlib only and no database: a bare python3 start is ~14 ms, the whole hook ~24 ms (the plan's latency target
 is 50 ms). It returns updatedInput and no permissionDecision, so the permission rules keep applying. It fails
 open: an error is one line on stderr and exit code 1 (a non-blocking hook error), the tool call goes on
 unstamped, and the MCP server logs that once (mcp_server.UNSTAMPED_NOTE). A model-supplied `_afc` is never
@@ -29,6 +35,9 @@ ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 CLI_RE = re.compile(r"\b(tasks|keepalive|usage_report|limit_ratio|runner|project_docs|decisions|prompts|backup|"
                     r"telemetry|compact_timing|deploy|export_quickview|questions|setup|runner_state)\.py\b"
                     r"|(?:^|[;&|(/\s])afclaude\s+(?:tasks|machine|keepalive|usage-report|prompts|runner|hook)\b")
+NAMED_RE = re.compile(r"\bD-\d{3,}\b")
+MERGE_RE = re.compile(r"\bgit\b[^;&|\n]*\smerge\b")
+BRIEF_RE = re.compile(r"(?:>\s*|\btee\s+(?:-a\s+)?)[\"']?[^\s\"';&|]*brief[^\s\"';&|]*", re.I)
 REWRITE_MODES = ("auto", "bypassPermissions")   # payload["permission_mode"] values where the Bash rewrite is safe
 # A subagent's decision writes and proposal reviews get the id in every mode (D-619): without it a task-manager's
 # worker would record what counts at once. There the rewritten command may be asked about (or refused), which is
@@ -63,10 +72,52 @@ def mcp_output(payload: dict) -> dict | None:
     return _updated(dict(clean, **{STAMP_KEY: stamp}))
 
 
+def named_decisions(payload: dict) -> str | None:
+    """The text of a main-thread call that hands work on or takes it in and names decisions: an Agent prompt, a
+    brief written (Write, or Bash into a path with `brief`), a git merge. None for every other call."""
+    tool_input = payload.get("tool_input")
+    if payload.get("agent_id") or not isinstance(tool_input, dict):
+        return None
+    name = payload.get("tool_name")
+    words = None
+    if name == "Agent":
+        words = tool_input.get("prompt")
+    elif name == "Write" and "brief" in str(tool_input.get("file_path")).lower():
+        words = tool_input.get("content")
+    elif name == "Bash":
+        cmd = tool_input.get("command")
+        if isinstance(cmd, str) and (MERGE_RE.search(cmd) or BRIEF_RE.search(cmd)):
+            words = cmd
+    return words if isinstance(words, str) and NAMED_RE.search(words) else None
+
+
+def _category_note(session: str, words: str) -> str | None:
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import start_list
+    import store
+    conn = store.connect()
+    try:
+        return start_list.note_for_text(conn, session, None, words)
+    finally:
+        conn.close()
+
+
+def brief_output(payload: dict) -> dict | None:
+    """The categories the named decisions are in and this session has not loaded, as context for the model."""
+    words, sid = named_decisions(payload), payload.get("session_id")
+    if words is None or not isinstance(sid, str) or not ID_RE.match(sid):
+        return None
+    note = _category_note(sid, words)
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}} if note else None
+
+
 def bash_output(payload: dict) -> dict | None:
     """The command with the agent id exported, only inside a subagent, only for our CLIs and only in a
     permission mode where the rewritten command is still allowed (REWRITE_MODES; decision writes in any)."""
     agent = payload.get("agent_id")
+    if not agent:
+        return brief_output(payload)
     tool_input = payload.get("tool_input")
     if not isinstance(agent, str) or not ID_RE.match(agent) or not isinstance(tool_input, dict):
         return None
@@ -81,9 +132,9 @@ def bash_output(payload: dict) -> dict | None:
 def main(argv: list[str]) -> int:
     try:
         which = argv[1] if len(argv) > 1 else ""
-        fn = {"mcp": mcp_output, "bash": bash_output}.get(which)
+        fn = {"mcp": mcp_output, "bash": bash_output, "brief": brief_output}.get(which)
         if fn is None:
-            raise ValueError(f"usage: identity_hook.py mcp|bash (got {which!r})")
+            raise ValueError(f"usage: identity_hook.py mcp|bash|brief (got {which!r})")
         payload = json.load(sys.stdin)
         out = fn(payload if isinstance(payload, dict) else {})
         if out is not None:
