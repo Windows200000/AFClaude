@@ -1347,10 +1347,11 @@ class SaveResend(Env):
     def test_the_save_prompts_ask_for_the_d305_fields(self):
         """D-305: both the save prompt and its re-send name every hand-off field (the new ones are
         what only the compaction summary used to carry), and each is one the store accepts."""
-        for text in (ka.save_text(SID), ka.save_retry_text(SID, 3)):
+        for text in (ka.save_text(SID, cwd=ka.HERE), ka.save_retry_text(SID, 3)):
             for k in store.HANDOFF_KEYS:
                 self.assertIn(k, text)
             self.assertNotIn("\n", text)
+        self.assertNotIn("categories", ka.save_text(SID, cwd="/srv/elsewhere"))    # its start loads no decisions: not asked
         self.assertIn("VERBATIM", ka.save_text(SID))
 
 
