@@ -4570,6 +4570,11 @@ button.pill::before {
   opacity: 0.5;
 }
 
+/* another control frees or bars a choice: its dimming eases, no paint (flow.ts) */
+:root:not([data-motion="off"]) .chips .chip.flow {
+  transition: opacity 0.3s ease, transform 0.15s ease;
+}
+
 /* -- decisions (views/decisions.ts, decisionEntry.ts, 16_pages.md): blocks, one opens into titles -- */
 .decisions {
   max-width: none;
