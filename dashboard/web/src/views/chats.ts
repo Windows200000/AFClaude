@@ -51,6 +51,7 @@ const STATE_TIPS: Readonly<Record<SessionState, string>> = {
   saving: "It is writing down where it is, so that a fresh chat can go on.",
   waiting: "It waits: for an answer, for usage or for its next turn.",
   done: "Its work is over.",
+  unknown: "Whether it is busy could not be read.",
 };
 
 const KIND_TIPS: Readonly<Record<SessionKind, Text>> = {
@@ -67,6 +68,7 @@ const STATE_WORDS: Readonly<Record<SessionState, string>> = {
   saving: "saving notes",
   waiting: "waiting",
   done: "finished",
+  unknown: "state unknown",
 };
 
 export const stopStatus = (chat: Stopped, verdict: Verdict | null): Status => chat.remote ? "away"

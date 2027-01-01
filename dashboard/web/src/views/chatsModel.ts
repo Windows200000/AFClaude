@@ -73,7 +73,7 @@ export interface Handoff {
 }
 
 export type SessionKind = "manager" | "stall" | "review";
-export type SessionState = "working" | "saving" | "waiting" | "done";
+export type SessionState = "working" | "saving" | "waiting" | "done" | "unknown";
 
 export interface Session {
   readonly id: string;
@@ -98,7 +98,7 @@ export function visible(sessions: readonly Session[], role: Role, projects: read
     || (session.project !== null && projects.includes(session.project.id)));
 }
 
-const ORDER: readonly SessionState[] = ["working", "saving", "waiting", "done"];
+const ORDER: readonly SessionState[] = ["working", "saving", "waiting", "unknown", "done"];
 
 /** Those still there, working first, and the finished ones; within a state the latest activity first. */
 export function split(sessions: readonly Session[]):
