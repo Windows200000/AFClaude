@@ -342,6 +342,30 @@
     "title": "CreationOptions",
     "type": "object"
    },
+   "DoneOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "text"
+    ],
+    "title": "DoneOut",
+    "type": "object"
+   },
    "ErrorBody": {
     "additionalProperties": false,
     "properties": {
@@ -457,6 +481,35 @@
      "reason"
     ],
     "title": "ForbiddenDetails",
+    "type": "object"
+   },
+   "GoalOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "done",
+       "doing",
+       "open"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "text",
+     "state"
+    ],
+    "title": "GoalOut",
     "type": "object"
    },
    "HealthResponse": {
@@ -647,6 +700,36 @@
     "type": "object"
    },
    "JsonValue": {},
+   "LatelyResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/projects/{project}/lately: what was done, newest first.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/DoneOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     }
+    },
+    "required": [
+     "items",
+     "next_before"
+    ],
+    "title": "LatelyResponse",
+    "type": "object"
+   },
    "LoginRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/auth/login (public, with a pre-session's CSRF token).",
@@ -863,6 +946,53 @@
      "time_zone_moves_run_hours"
     ],
     "title": "MeUser",
+    "type": "object"
+   },
+   "MessageOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "failed": {
+      "title": "Failed",
+      "type": "boolean"
+     },
+     "mine": {
+      "title": "Mine",
+      "type": "boolean"
+     },
+     "noted": {
+      "title": "Noted",
+      "type": "boolean"
+     },
+     "sorting": {
+      "title": "Sorting",
+      "type": "boolean"
+     },
+     "suggestions": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Suggestions",
+      "type": "array"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "mine",
+     "text",
+     "at",
+     "failed",
+     "noted",
+     "sorting",
+     "suggestions"
+    ],
+    "title": "MessageOut",
     "type": "object"
    },
    "OidcBeginRequest": {
@@ -1791,6 +1921,57 @@
     "title": "PasswordChangeRequest",
     "type": "object"
    },
+   "PhaseOut": {
+    "additionalProperties": false,
+    "properties": {
+     "eta_ms": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Eta Ms"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "done",
+       "doing",
+       "finishing",
+       "blocked",
+       "pending"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "subtasks": {
+      "items": {
+       "$ref": "#/components/schemas/SubtaskOut"
+      },
+      "title": "Subtasks",
+      "type": "array"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "state",
+     "eta_ms",
+     "subtasks"
+    ],
+    "title": "PhaseOut",
+    "type": "object"
+   },
    "PictureParams": {
     "additionalProperties": false,
     "properties": {
@@ -1805,6 +1986,205 @@
      "id"
     ],
     "title": "PictureParams",
+    "type": "object"
+   },
+   "ProjectCard": {
+    "additionalProperties": false,
+    "properties": {
+     "about": {
+      "title": "About",
+      "type": "string"
+     },
+     "activity": {
+      "enum": [
+       "working",
+       "you",
+       "turn",
+       "idle"
+      ],
+      "title": "Activity",
+      "type": "string"
+     },
+     "built_in": {
+      "title": "Built In",
+      "type": "boolean"
+     },
+     "can_write": {
+      "title": "Can Write",
+      "type": "boolean"
+     },
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "decisions": {
+      "title": "Decisions",
+      "type": "integer"
+     },
+     "default_color": {
+      "title": "Default Color",
+      "type": "string"
+     },
+     "for_you": {
+      "title": "For You",
+      "type": "integer"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "paused": {
+      "title": "Paused",
+      "type": "boolean"
+     },
+     "phases": {
+      "items": {
+       "$ref": "#/components/schemas/PhaseOut"
+      },
+      "title": "Phases",
+      "type": "array"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "default_color",
+     "highlighted",
+     "can_write",
+     "built_in",
+     "about",
+     "activity",
+     "paused",
+     "for_you",
+     "phases",
+     "decisions"
+    ],
+    "title": "ProjectCard",
+    "type": "object"
+   },
+   "ProjectPageParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 50,
+      "maximum": 200,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "project": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project"
+    ],
+    "title": "ProjectPageParams",
+    "type": "object"
+   },
+   "ProjectParams": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project"
+    ],
+    "title": "ProjectParams",
+    "type": "object"
+   },
+   "ProjectResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/projects/{project}: what the list doesn't hold.",
+    "properties": {
+     "goals": {
+      "items": {
+       "$ref": "#/components/schemas/GoalOut"
+      },
+      "title": "Goals",
+      "type": "array"
+     },
+     "reports": {
+      "items": {
+       "$ref": "#/components/schemas/ReportOut"
+      },
+      "title": "Reports",
+      "type": "array"
+     },
+     "suggestions": {
+      "items": {
+       "$ref": "#/components/schemas/SuggestionOut"
+      },
+      "title": "Suggestions",
+      "type": "array"
+     }
+    },
+    "required": [
+     "goals",
+     "reports",
+     "suggestions"
+    ],
+    "title": "ProjectResponse",
+    "type": "object"
+   },
+   "ProjectsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/projects.",
+    "properties": {
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/ProjectCard"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "unread": {
+      "items": {
+       "enum": [
+        "running",
+        "eta"
+       ],
+       "type": "string"
+      },
+      "title": "Unread",
+      "type": "array"
+     }
+    },
+    "required": [
+     "projects",
+     "unread"
+    ],
+    "title": "ProjectsResponse",
     "type": "object"
    },
    "RecoveryCodesBeginResponse": {
@@ -1929,6 +2309,30 @@
      "removed"
     ],
     "title": "RemovedResponse",
+    "type": "object"
+   },
+   "ReportOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "at"
+    ],
+    "title": "ReportOut",
     "type": "object"
    },
    "RequestOptions": {
@@ -2374,6 +2778,154 @@
      "code"
     ],
     "title": "StepUpRequest",
+    "type": "object"
+   },
+   "SubtaskOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "done",
+       "doing",
+       "finishing",
+       "blocked",
+       "pending"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "state"
+    ],
+    "title": "SubtaskOut",
+    "type": "object"
+   },
+   "SuggestionOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "text"
+    ],
+    "title": "SuggestionOut",
+    "type": "object"
+   },
+   "ThreadOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "messages": {
+      "items": {
+       "$ref": "#/components/schemas/MessageOut"
+      },
+      "title": "Messages",
+      "type": "array"
+     },
+     "needs_you": {
+      "title": "Needs You",
+      "type": "boolean"
+     },
+     "quiet": {
+      "title": "Quiet",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "needs_you",
+     "quiet",
+     "messages"
+    ],
+    "title": "ThreadOut",
+    "type": "object"
+   },
+   "ThreadPageParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 20,
+      "maximum": 50,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "project": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project"
+    ],
+    "title": "ThreadPageParams",
+    "type": "object"
+   },
+   "ThreadsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/projects/{project}/threads: the conversations, newest first.",
+    "properties": {
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "threads": {
+      "items": {
+       "$ref": "#/components/schemas/ThreadOut"
+      },
+      "title": "Threads",
+      "type": "array"
+     }
+    },
+    "required": [
+     "threads",
+     "next_before"
+    ],
+    "title": "ThreadsResponse",
     "type": "object"
    },
    "TimeZoneRequest": {
@@ -3978,6 +4530,234 @@
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/PictureParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects": {
+   "get": {
+    "operationId": "projects",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ProjectsResponse"
+        }
+       }
+      },
+      "description": "The reader's projects: what each block and page head shows, and their colours."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The reader's projects: what each block and page head shows, and their colours.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects/{project}": {
+   "get": {
+    "operationId": "project",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ProjectResponse"
+        }
+       }
+      },
+      "description": "A project's goals, documents and what its agents propose. 404: none, or not yours to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A project's goals, documents and what its agents propose. 404: none, or not yours to see.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ProjectParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects/{project}/lately": {
+   "get": {
+    "operationId": "project_lately",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 200,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LatelyResponse"
+        }
+       }
+      },
+      "description": "What was done in a project, newest first, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What was done in a project, newest first, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ProjectPageParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects/{project}/threads": {
+   "get": {
+    "operationId": "project_threads",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 20,
+       "maximum": 50,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ThreadsResponse"
+        }
+       }
+      },
+      "description": "A project's conversations with their messages, newest first, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A project's conversations with their messages, newest first, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ThreadPageParams"
     },
     "x-role": "viewer"
    }
