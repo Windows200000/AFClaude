@@ -3,6 +3,7 @@
 container-quiet wait logic, the three-service flow and the health wait, with fake `docker` output, stub
 subprocess calls and a fake clock/sleep (no docker, no real waiting)."""
 import contextlib
+import hashlib
 import io
 import os
 import shutil
@@ -23,6 +24,7 @@ import schedule  # noqa: E402
 
 CHECK_HOST_KIT = deploy.check_host_kit      # KitGuardTest's; every other test runs main() without asking a kit
 CHECK_MACHINE_HOST = deploy.check_machine_host      # MachineHostTest's; main() elsewhere must never write the real docker/.env
+CHECK_WAY_BACK = deploy.check_way_back
 CHECK_BUILD_MEMORY = deploy.check_build_memory      # BuildMemoryTest's; no other test depends on this host's free memory
 
 
@@ -1095,6 +1097,240 @@ class KitGuardTest(unittest.TestCase):
                     deploy.installed_kit_answer(run=run)
                 self.assertEqual(run.call_args.kwargs["env"]["SSH_ORIGINAL_COMMAND"], "kit-version")
                 self.assertEqual(run.call_args.kwargs["timeout"], deploy.KIT_TIMEOUT)
+
+
+class KitRenewFlowTest(unittest.TestCase):
+    """D-692, docs/host_part_update_plan.md sections 2 and 5: the deploy renews the host kit, and takes it back. main() with
+    a stub docker and a stub installer; the order of the calls is the subject."""
+
+    MINE = deploy.host.HOST_KIT_VERSION
+    BEFORE = str(int(MINE) - 1)            # accepted by the new code (OLD_KITS)
+    ANCIENT = "7"                          # not in OLD_KITS
+    MARK = "f" * 64
+
+    def _main(self, installed, argv=(), layout="services", fail=(), healthy=True, replaced=False, builds=True):
+        """fail: words of the calls that fail (renew, undo, back, check, stop, start, up). replaced: the failed run had
+        already made a new runner container."""
+        events = []
+        self.kit = installed
+        self.alerts = []
+        self.out = []
+        self.envs = []
+        built = []
+
+        def info():
+            files = deploy.host.kit_source_hashes() if self.kit == self.MINE else deploy.host.OLD_KITS.get(self.kit, {})
+            return {"kit_version": self.kit, "files": files}
+
+        def run(cmd, **kw):
+            if cmd[0] == "bash":
+                self.assertEqual(cmd[1], deploy.INSTALLER)
+                mode = cmd[2][2:]
+                events.append(" ".join(cmd[2:]))
+                if mode in fail:
+                    return FakeCompleted("", 1, f"install_host_bridge: --{mode} failed: {self.why}")
+                self.before, self.kit = self.kit, {"renew": self.MINE, "undo": getattr(self, "before", None),
+                                                    "back": self.MINE}[mode]
+                return FakeCompleted("done\n")
+            if cmd[1] == "inspect":
+                return FakeCompleted(("sha256:new" if built and replaced else "sha256:old") + " afclaude:aaa1111\n")
+            if cmd[1] in ("image", "builder"):
+                events.append("prune")
+                return FakeCompleted("")
+            if cmd[1] == "exec":
+                events.append("host check")
+                return FakeCompleted("kit: fail" if "check" in fail else "kit: ok", 1 if "check" in fail else 0)
+            if cmd[1] in ("start", "tag"):
+                events.append(" ".join(cmd[1:]))
+                return FakeCompleted("", 1 if cmd[1] in fail else 0, "no")
+            what = next(w for w in ("stop", "up") if w in cmd)
+            build = "--build" in cmd
+            events.append(" ".join(cmd[cmd.index(what):]))
+            if build:
+                built.append(True)
+            elif what == "up":
+                self.envs.append(kw["env"].get("AFCLAUDE_CODE_VERSION"))
+            return FakeCompleted("", 1 if what in fail or (build and not builds) else 0, "no")
+
+        with mock.patch.object(deploy, "check_host_kit", lambda lay, **kw: CHECK_HOST_KIT(lay, info, **kw)), \
+             mock.patch.object(deploy, "check_way_back", lambda lay, plan: CHECK_WAY_BACK(lay, plan, info)), \
+             mock.patch.object(deploy, "installed_kit_answer", info), \
+             mock.patch.object(deploy, "kit_mode", return_value=True), \
+             mock.patch.object(deploy, "committed_as_built", return_value=self.MARK), \
+             mock.patch.object(deploy, "scheduler_mode", return_value="runner"), \
+             mock.patch.object(deploy, "layout", return_value=layout), \
+             mock.patch.object(deploy, "check_data", return_value="/d/afclaude.db"), \
+             mock.patch.object(deploy, "check_old_container", return_value=True), \
+             mock.patch.object(deploy, "check_start_guard", return_value=True), \
+             mock.patch.object(deploy, "env_value", return_value=""), \
+             mock.patch.object(deploy, "drop_stale_mcp", return_value=False), \
+             mock.patch.object(deploy, "code_version", return_value="bbb2222"), \
+             mock.patch.object(deploy, "print_freshness_reminders"):
+            rc = self._run_main(argv, run, healthy, events)
+        return rc, events
+
+    def _run_main(self, argv, run, healthy, events):
+        with mock.patch.object(deploy, "alert", side_effect=lambda s, b: self.alerts.append((s, b))), \
+             mock.patch.object(deploy.store, "connect", return_value=mock.Mock()), \
+             mock.patch.object(deploy.store, "writers_mark", return_value=None), \
+             mock.patch.object(deploy.runner, "drain", side_effect=lambda *a, **k: events.append("drain") or 0), \
+             mock.patch.object(deploy.runner, "undrain", side_effect=lambda *a: events.append("undrain")), \
+             mock.patch.object(deploy, "container_processes", return_value=[]), \
+             mock.patch.object(deploy, "wait_healthy", side_effect=lambda *a, **k: events.append("health") or healthy), \
+             mock.patch.object(deploy.subprocess, "run", side_effect=run), \
+             mock.patch("builtins.print", side_effect=lambda *a, **k: self.out.append(" ".join(map(str, a)))):
+            return deploy.main(list(argv))
+
+    why = "the disk is full"
+
+    def renew_call(self):
+        return f"--renew {self.MINE} {self.MARK}"
+
+    def text(self):
+        self.assertEqual(len(self.alerts), 1, self.alerts)
+        return self.alerts[0][1]
+
+    def test_the_same_kit_does_nothing_new(self):
+        rc, events = self._main(self.MINE)
+        self.assertEqual((rc, events), (0, ["drain", "up -d --build", "health", "prune", "prune"]))
+        self.assertNotIn("kit", " ".join(self.out).replace("host kit", "kit"))
+        self.assertEqual(self.alerts, [])
+
+    def test_a_newer_kit_is_renewed_after_the_health_checks_then_checked(self):
+        rc, events = self._main(self.BEFORE)
+        self.assertEqual((rc, events), (0, ["drain", "up -d --build", "health", self.renew_call(), "host check", "prune",
+                                            "prune"]))
+        rc, events = self._main(self.BEFORE, layout="single")
+        self.assertEqual((rc, events), (0, ["drain", "up -d --build", self.renew_call(), "host check", "prune", "prune"]))
+
+    def test_no_renewal_after_a_failed_build_or_unhealthy_services(self):
+        rc, events = self._main(self.BEFORE, builds=False)
+        self.assertEqual((rc, events), (1, ["drain", "up -d --build", "undrain"]))
+        rc, events = self._main(self.BEFORE, healthy=False)
+        self.assertEqual((rc, events), (1, ["drain", "up -d --build", "health"]))
+
+    def test_a_failed_renewal_says_what_runs_and_the_line_and_is_not_repeated(self):
+        rc, events = self._main(self.BEFORE, fail=("renew",))
+        self.assertEqual((rc, events), (1, ["drain", "up -d --build", "health", self.renew_call(), "prune", "prune"]))
+        text = self.text()
+        self.assertIn("the disk is full", text)
+        self.assertIn(f"new containers with the old host kit {self.BEFORE}. AFClaude works like that", text)
+        self.assertIn(f"{deploy.INSTALLER} {self.renew_call()}", text)
+
+    def test_a_kit_that_needs_the_full_installer_prints_its_line(self):
+        self.why = f"kit {self.MINE} needs a new host.json or bridge key: run x"
+        rc, _ = self._main(self.BEFORE, fail=("renew",))
+        self.assertEqual(rc, 1)
+        self.assertIn(deploy.INSTALL_HINT, self.text())
+
+    def test_a_failed_host_check_after_the_renewal_is_an_error(self):
+        rc, _ = self._main(self.BEFORE, fail=("check",))
+        self.assertEqual(rc, 1)
+        self.assertIn("docker exec afclaude-runner afclaude host check kit", self.text())
+
+    def test_a_kit_too_old_is_renewed_with_the_runner_stopped_before_the_build(self):
+        rc, events = self._main(self.ANCIENT)
+        self.assertEqual((rc, events), (0, ["drain", "stop afclaude-runner", self.renew_call(), "up -d --build", "health",
+                                            "host check", "prune", "prune"]))
+
+    def test_too_old_and_the_build_fails_goes_back_and_starts_the_old_runner(self):
+        rc, events = self._main(self.ANCIENT, builds=False)
+        self.assertEqual((rc, events), (1, ["drain", "stop afclaude-runner", self.renew_call(), "up -d --build",
+                                            "stop afclaude-runner", "--undo", "start afclaude-runner", "undrain"]))
+        self.assertEqual(self.kit, self.ANCIENT)
+        self.assertIn(f"old containers with host kit {self.ANCIENT}, as before", self.text())
+
+    def test_too_old_and_unhealthy_goes_back_with_the_old_image(self):
+        rc, events = self._main(self.ANCIENT, healthy=False, replaced=True)
+        self.assertEqual((rc, events), (1, ["drain", "stop afclaude-runner", self.renew_call(), "up -d --build", "health",
+                                            "stop afclaude-runner", "--undo", "tag sha256:old afclaude:aaa1111",
+                                            "up -d --no-build", "undrain"]))
+        self.assertEqual(self.envs, ["aaa1111"])
+        self.assertEqual([s for s, _ in self.alerts], ["deploy: the services are not healthy",
+                                                       "deploy: failed after the host kit was changed"])
+
+    def test_too_old_and_the_renewal_fails_builds_nothing(self):
+        rc, events = self._main(self.ANCIENT, fail=("renew",))
+        self.assertEqual((rc, events), (1, ["drain", "stop afclaude-runner", self.renew_call(), "start afclaude-runner",
+                                            "undrain"]))
+        text = self.text()
+        self.assertIn("Nothing was built", text)
+        self.assertIn("AFClaude works as before this deploy", text)
+        self.assertIn(f"{deploy.INSTALLER} {self.renew_call()}", text)
+
+    def test_going_back_fails_too(self):
+        rc, events = self._main(self.ANCIENT, builds=False, fail=("undo",))
+        self.assertEqual(rc, 1)
+        self.assertEqual(events[-3:], ["--undo", "start afclaude-runner", "undrain"])
+        text = self.text()
+        self.assertIn("going back failed too", text)
+        self.assertIn(f"with host kit {self.MINE}. AFClaude may NOT work like that", text)
+        self.assertIn(f"ln -sfn {self.ANCIENT} ", text)
+        rc, _ = self._main(self.ANCIENT, builds=False, fail=("start",))
+        self.assertIn("NO runner", self.text())
+        self.assertIn("Repair: docker start afclaude-runner", self.text())
+
+    def test_back_goes_the_same_way_with_the_installers_back(self):
+        newer = str(int(self.MINE) + 1)
+        rc, events = self._main(newer, argv=["--back"])
+        self.assertEqual((rc, events), (0, ["drain", "stop afclaude-runner", "--back", "up -d --build", "health",
+                                            "host check", "prune", "prune"]))
+        rc, events = self._main(newer, argv=["--back"], builds=False)
+        self.assertEqual(events[-4:], ["stop afclaude-runner", "--undo", "start afclaude-runner", "undrain"])
+        self.assertEqual(self.kit, newer)
+        rc, events = self._main(newer, argv=["--back"], fail=("back",))
+        self.assertEqual((rc, events), (1, ["drain", "stop afclaude-runner", "--back", "start afclaude-runner", "undrain"]))
+
+    def test_refusals_before_the_drain(self):
+        newer = str(int(self.MINE) + 1)
+        for installed, argv, word in ((newer, [], "tools/deploy.py --back"), (self.MINE, ["--back"], "not newer"),
+                                      (self.BEFORE, ["--back"], "not newer")):
+            self.assertEqual(self._main(installed, argv=argv), (1, []))
+            self.assertIn(word, " ".join(self.out))
+
+    def test_uncommitted_kit_files_are_not_renewed_from(self):
+        files = deploy.host.kit_source_hashes()
+        with mock.patch.object(deploy, "committed_kit", return_value=(self.MINE, dict(files, **{"ka_resume.sh": "0"}), "m")):
+            with self.assertRaisesRegex(RuntimeError, "commit them first"):
+                deploy.committed_as_built()
+        with mock.patch.object(deploy, "committed_kit", return_value=(self.MINE, files, "m")):
+            self.assertEqual(deploy.committed_as_built(), "m")
+
+    def test_a_changed_kit_of_a_known_version_is_refused_not_renewed(self):
+        plan = []
+        with mock.patch.object(deploy, "kit_mode", return_value=True), mock.patch("builtins.print"):
+            self.assertFalse(CHECK_HOST_KIT("services", lambda: {"kit_version": self.BEFORE, "files": {}}, old_ok=True,
+                                            plan=plan))
+        self.assertEqual(plan, [])
+
+
+class EveryReleaseAcceptsTheKitBeforeItTest(unittest.TestCase):
+    """docs/host_part_update_plan.md section 5: the containers come first in a deploy, so they must run with the kit of the
+    release before (host.OLD_KITS: its version and exactly its files). Read from git; skipped without a checkout."""
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", HERE, *args], capture_output=True, check=True).stdout
+
+    def test_old_kits_holds_the_previous_kit_as_it_was_released(self):
+        if not os.path.exists(os.path.join(HERE, ".git")):
+            self.skipTest("no checkout")
+        mine = f'HOST_KIT_VERSION = "{deploy.host.HOST_KIT_VERSION}"'.encode()
+        path = "docker/host-kit/host_exec.py"
+        before = "HEAD"
+        if mine in self.git("show", f"HEAD:{path}"):        # else: the bump is not committed yet
+            log = self.git("log", "--first-parent", "--diff-merges=first-parent", "-G^HOST_KIT_VERSION = ", "--format=%H",
+                           "-n1", "--", path).split()
+            if not log:
+                self.skipTest("shallow checkout")
+            before = log[0].decode() + "^1"
+        previous = str(int(deploy.host.HOST_KIT_VERSION) - 1)
+        self.assertIn(f'HOST_KIT_VERSION = "{previous}"'.encode(), self.git("show", f"{before}:{path}"))
+        self.assertIn(previous, deploy.host.OLD_KITS)
+        released = deploy.host.OLD_KITS[previous]
+        paths = dict(deploy.host.KIT_FILES)
+        for name, want in released.items():
+            got = hashlib.sha256(self.git("show", f"{before}:{paths[name].replace(os.sep, '/')}")).hexdigest()
+            self.assertEqual(got, want, name)
 
 
 class StaleMcpTest(unittest.TestCase):

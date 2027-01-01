@@ -10,6 +10,7 @@
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
 #   docker/install_host_bridge.sh --renew VERSION FINGERPRINT    (alone; docker/kit_renew.py, D-692)
 #   docker/install_host_bridge.sh --back                         (alone)
+#   docker/install_host_bridge.sh --undo                         (alone; tools/deploy.py: back to where the last of the two started)
 #     --renew   installs a newer kit without touching authorized_keys, the key, host.json or the afclaude link: the files come from
 #               the commit checked out in host.json's `repo` (never from the working folder), VERSION and FINGERPRINT (one sha256
 #               over all kit files) must be that commit's; new version folder, self-test, link `current`, memory guard replaced.
@@ -92,9 +93,9 @@ unset PYTHONPATH PYTHONHOME      # (for the kit's files, which run by their own 
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
-# --renew and --back are their own program (kit_renew.py) and take no other option
+# --renew, --back and --undo are their own program (kit_renew.py) and take no other option
 for a in "$@"; do
-  case "$a" in --renew|--back) exec python3 -I "$DIR/kit_renew.py" "$@";; esac
+  case "$a" in --renew|--back|--undo) exec python3 -I "$DIR/kit_renew.py" "$@";; esac
 done
 CCM=""; CCD=""; CCDAYS=""; CCDAYS_MAX=60; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
 GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)

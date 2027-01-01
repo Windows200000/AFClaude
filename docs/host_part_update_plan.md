@@ -1,6 +1,6 @@
 # The host part renews itself with an update (plan, task #166)
 
-Design only: nothing of it is built, apart from the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
+Built: steps 1 and 2 of section 6 (the installer's `--renew` / `--back` / `--undo`, and `tools/deploy.py`); steps 3 to 7 are not. Apart from them, the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
 D-694 (state and renewal in the dashboard, other platforms), D-696 (Kubernetes: AFClaude says it can't manage it; Coolify: protected too, D-720;
 plain Docker on a server works fully), D-666 to D-668 and D-690 (memory protection on every deployment, no extra container, same limit
 for all), D-121 / D-338 / D-712 (who installs; `host.json` is written only on the host), D-235 (nothing fails silently), D-630 (look of the

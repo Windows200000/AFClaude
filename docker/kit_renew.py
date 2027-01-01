@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The host kit renews itself and goes back: `install_host_bridge.sh --renew VERSION FINGERPRINT` and `--back`
-(docs/host_part_update_plan.md sections 2 and 5, D-692, D-696). A renewal makes one new version folder and moves the
+(docs/host_part_update_plan.md sections 2 and 5, D-692, D-696), and `--undo`, which tools/deploy.py uses when what
+came after one of the two failed: back to the version folder that run started from. A renewal makes one new version folder and moves the
 link `current`; authorized_keys, the key, host.json and ~/.local/bin/afclaude are never written.
 
 The kit's files are read with `git cat-file` from the commit checked out in host.json's `repo`, never from the working
@@ -125,6 +126,26 @@ class Kit:
             raise Refused(f"the commit's kit version {self.version!r} is no number")
         # what a renewal can't change: host.json's format, and the key and its authorized_keys line
         self.formats = (literal(values, "CONFIG_FORMAT"), literal(values, "BRIDGE_KEY_FORMAT", 1))
+
+    @classmethod
+    def installed(cls, folder: str) -> "Kit":
+        """The kit as a version folder holds it, without the checkout (--undo: the checkout has moved on)."""
+        kit = cls.__new__(cls)
+        path = os.path.join(folder, "host_exec.py")
+        try:
+            with open(path, "rb") as fh:
+                values = constants(fh.read(), path)
+            kit.files = {}
+            for name in literal(values, "KIT_FILES", ()):
+                with open(os.path.join(folder, str(name)), "rb") as fh:
+                    kit.files[str(name)] = fh.read()
+        except OSError as e:
+            raise Refused(f"the kit in {folder} can't be read: {e}")
+        kit.version = literal(values, "HOST_KIT_VERSION")
+        if kit.version != os.path.basename(folder) or "afclaude" not in kit.files:
+            raise Refused(f"{folder} holds no complete kit of its version")
+        kit.commit, kit.formats = "", (literal(values, "CONFIG_FORMAT"), literal(values, "BRIDGE_KEY_FORMAT", 1))
+        return kit
 
 
 # --- the folders ---
@@ -386,6 +407,21 @@ def back(install: Install) -> str:
     return f"host kit {kit.version} is the current one again (before: {old})"
 
 
+def undo(install: Install, last: Mapping[str, str]) -> str:
+    """Back to the version the last --renew or --back started from (`last`: the state it left)."""
+    old = install.current()
+    before = last.get("from", "")
+    if last.get("action") not in ("renew", "back") or not VERSION_RE.match(before) or before == old \
+            or (last.get("action") == "renew" and last.get("version") != old):
+        raise Refused(f"the last run left nothing to undo: kit {old} stays")
+    folder = os.path.join(install.kits, before)
+    switch_checked(install, old, Kit.installed(folder))
+    new_dir = os.path.join(install.kits, old)
+    if not os.path.exists(os.path.join(folder, "guard_start.py")) and os.path.exists(os.path.join(new_dir, "guard_start.py")):
+        guard(new_dir, "stop")                          # a kit from before the guard would leave this one running
+    return f"host kit {before} is the current one again (before: {old})"
+
+
 def status(install: Install) -> Dict[str, str]:
     """The state file, with a `running` that nobody holds the lock of told as what it is: cut off."""
     state = install.read_state()
@@ -402,8 +438,8 @@ def status(install: Install) -> Dict[str, str]:
 
 def main(argv: List[str]) -> int:
     if not (len(argv) == 3 and argv[0] == "--renew" and VERSION_RE.match(argv[1]) and FINGERPRINT_RE.match(argv[2])) \
-            and argv != ["--back"]:
-        print("install_host_bridge: --renew VERSION FINGERPRINT (64 hex characters) or --back, each alone", file=sys.stderr)
+            and argv not in (["--back"], ["--undo"]):
+        print("install_host_bridge: --renew VERSION FINGERPRINT (64 hex characters), --back or --undo, each alone", file=sys.stderr)
         return 2
 
     def ended(signum: int, _frame: object) -> None:
@@ -428,7 +464,10 @@ def main(argv: List[str]) -> int:
             install.write_state(state="running", **about)
             step("locked")
             try:
-                done = renew(install, argv[1], argv[2]) if action == "renew" else back(install)
+                if action == "renew":
+                    done = renew(install, argv[1], argv[2])
+                else:
+                    done = back(install) if action == "back" else undo(install, cut)
             except BaseException as e:
                 reason = str(e) if isinstance(e, Refused) else f"{type(e).__name__}: {e}"
                 install.write_state(state="failed", reason=reason, **about)
