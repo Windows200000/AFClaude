@@ -403,6 +403,7 @@ TICK_PICKS = ("compaction_check",)   # ticks that run pick_start's passes (PICK_
 # a tick's once-per-tick part (keepalive.TICK_ONCE): (module, function, timeout s, the keepalive constant
 # that bounds its calls, or None for one call)
 TICK_ONCE_CALLS: dict[str, tuple[tuple[str, str, int, str | None], ...]] = {
+    "watch": (("host", "usage_cache", 30, None),),           # a stored week goal: its weekly reset (week_goal_tick)
     "compaction_check": (("host", "usage_cache", 30, None), ("keepalive", "tmux_has", 30, "LONG_RUN_TMUX_MAX")),
 }
 TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
@@ -410,7 +411,8 @@ TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     # sender's host call (the bridge's ssh timeout), then the poll for the thread's reply
     "dispatcher": (("rc_continue", "SEND_TIMEOUT"), ("rc_continue", "VERIFY_SECONDS")),
     "prompt_watch": (("permission_prompt", "LOOK_AGAIN"), ("permission_prompt", "GO_ON_WITHIN"), ("permission_prompt", "SETTLE")),
-    "usage_review": (("usage_review", "LOCK_WAIT"),),      # waits this long for another pass
+    # waits this long for another pass, then once a day the score of the shown model error (D-684)
+    "usage_review": (("usage_review", "LOCK_WAIT"), ("usage_review", "MODEL_ERROR_TIME")),
     "host_check": (("hostcheck", "RUN_WORST_CASE"), ("models", "CHECK_BUDGET")),   # every check at its own budget (seconds)
 }
 TICK_MARGIN = timedelta(minutes=1)

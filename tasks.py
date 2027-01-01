@@ -105,6 +105,11 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            project's task-manager (default: this directory's project); S1 only records
                                            the row, the runner's keep-warm / resume job comes with S2
     tasks.py sprint stop [--project P] [--reason TEXT]   queue the end of the project's open sprint
+    tasks.py goal set (--promo-ends DAY | --full-by "DAY HH:MM") [--reserve PCT | --reserve-sessions N]
+                                           the running week full by a set date (D-681, docs/full_by_date_design.md):
+                                           --promo-ends = midnight the day before that day; the reserve stays free
+                                           for you until the weekly reset (D-682)
+    tasks.py goal show | clear             the goal and what it means now | back to the normal rules
     tasks.py sprint status                 the open sprint (and the recent ones), its stop and the usage now
     tasks.py doc list [--project P]        the project's docs in the DB (phase 2d, project_docs.py)
     tasks.py doc show NAME [--project P] [--entries N]   a doc's text (--entries: its newest entries)
@@ -213,6 +218,8 @@ import host as host_mod  # noqa: E402  (register-host is refused in the containe
 import permissions  # noqa: E402  (FOR_ALL; decision move --dry-run's verdict)
 import proposals  # noqa: E402  (phase 5a A4: the run summary text)
 import pictures  # noqa: E402  (D-428: --image files)
+import schedule  # noqa: E402  (the owner's time zone)
+import week_goal  # noqa: E402  (pure: the week full by a set date, D-681)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import worker_hold  # noqa: E402  (D-340: hold workers across the hand-off + /clear)
 import worker_carry  # noqa: E402  (D-340: continue a finished worker after a /clear)
@@ -1430,6 +1437,8 @@ def run(conn, args):
         return run_now(conn, args) or 0
     elif c == "sprint":
         return run_sprint(conn, args) or 0
+    elif c == "goal":
+        return run_goal(conn, args) or 0
     elif c == "refusals":
         run_refusals(conn, args)
     elif c == "notice":
@@ -1660,6 +1669,70 @@ def sprint_status_lines(conn):
             end = f"  ended {berlin(r['ended_at'])}: {r['end_reason']}" if r["ended_at"] else ""
             lines.append(f"#{r['id']}  {r['status']}  {r['mode']}  project #{r['project_id']}  {berlin(r['started_at'])}{end}")
     return lines
+
+
+def _goal_lines(conn, now):
+    """The stored goal in words, with the week now from the usage cache (a reading that fails is said so)."""
+    import keepalive as ka
+    row = actions.week_goal_row(conn)
+    g = week_goal.parse(row)
+    if g is None:
+        return ["(no goal: the week is filled right before its reset)"]
+    fmt = "%a %Y-%m-%d %H:%M %Z"
+    tz = schedule.load().zone
+    at = g.at.astimezone(tz)
+    kind = f"something ends on {at:%A}: full by midnight the day before" if g.kind == "promo_ends" else "full by a set time"
+    kept = f"{g.reserve:g}%" if g.unit == "pct" else f"{g.reserve:g} session window(s)"
+    lines = [f"goal: the week full by {at.strftime(fmt)} ({kind}), reserve {kept if g.reserve else 'none'}, set "
+             f"{g.set_at.astimezone(tz).strftime(fmt)}"]
+    try:
+        w = (ka.usage_cache_checked() or {}).get("weekly") or {}
+        pct, reset = w.get("percent"), w.get("resets_at")
+        if pct is None or reset is None or reset <= now:
+            return lines + ["  the usage cache has no current weekly reading"]
+        a = ka.week_aim(reset, now)
+        if not a.active:
+            return lines + ["  over: its week has ended or its reset has moved (the runner clears it)"]
+        what = ("until the goal" if a.phase == "before" else "the goal's time has passed: normal rules until the weekly reset")
+        lines.append(f"  {what}; the week is at {pct:.0f}%, filled to {a.top:.0f}%"
+                     + (f", {a.reserve_pct:.0f}% stay free until the reset {ka.berlin(reset)}" if a.reserve_pct else ""))
+    except Exception as e:  # noqa: BLE001 - shown as what it is: a display, not a decision
+        lines.append(f"  usage NOT READ ({type(e).__name__}: {str(e)[:200]})")
+    return lines
+
+
+def run_goal(conn, args):
+    """The week full by a set date (docs/full_by_date_design.md; D-681, D-682). `set` reads the usage first (never set
+    blind): a reading that fails sets nothing."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    if args.goal_cmd == "set":
+        import keepalive as ka
+        tz = schedule.load().zone
+        at = week_goal.promo_ends(args.promo_ends, tz, now) if args.promo_ends else week_goal.full_by(args.full_by, tz, now)
+        sessions = args.reserve_sessions is not None
+        u = ka.fresh_usage(now, display=True) or {}
+        w = u.get("weekly") or {}
+        known = u and w and not w.get("percent_missing")
+        r = act(conn, "goal.set", at=at.isoformat(), kind="promo_ends" if args.promo_ends else "full_by",
+                reserve=(args.reserve_sessions if sessions else args.reserve) or 0, unit="sessions" if sessions else "pct",
+                weekly_reset=w["resets_at"].isoformat() if known and w.get("resets_at") else None,
+                week_pct=w.get("percent") if known else None, read_at=u["fetched_at"].isoformat() if known else None,
+                ratio=ka._fillup_ratio() if sessions else None)
+        if args.json:
+            return dump(r)
+        print("\n".join(_goal_lines(conn, now) + [f"note: {x}" for x in r["warnings"]]))
+        return 0
+    if args.goal_cmd == "clear":
+        r = act(conn, "goal.clear", reason="the owner cleared it")
+        if args.json:
+            return dump(r)
+        print("goal cleared: the normal rules apply again" if r["cleared"] else "(no goal was set)")
+        return 0
+    if args.json:
+        return dump(actions.week_goal_row(conn))
+    print("\n".join(_goal_lines(conn, now)))
+    return 0
 
 
 def run_sprint(conn, args):
@@ -2060,6 +2133,18 @@ def parser():
     q.add_argument("--project", help="name, directory or id (default: this directory's project)")
     q.add_argument("--reason", help="why (kept with the sprint's end reason)")
     sps.add_parser("status", parents=[js], help="the open sprint and the recent ones")
+    p = sub.add_parser("goal", help="the running week full by a set date, with a reserve (D-681, D-682): set | show | clear")
+    gls = p.add_subparsers(dest="goal_cmd", required=True)
+    q = gls.add_parser("set", parents=[js], help="set it (again: replace it), for the running week only")
+    g = q.add_mutually_exclusive_group(required=True)
+    g.add_argument("--promo-ends", metavar="DAY", help=f"the day something ends: the week is full by midnight the day "
+                                                       f"before ({week_goal.DAY_FORMS})")
+    g.add_argument("--full-by", metavar='"DAY HH:MM"', help="that very time; 24:00 = the end of the day")
+    g = q.add_mutually_exclusive_group()
+    g.add_argument("--reserve", type=float, metavar="PCT", help="weekly %% that stays free for you until the reset (default 0)")
+    g.add_argument("--reserve-sessions", type=float, metavar="N", help="the same as a number of full session windows")
+    gls.add_parser("show", parents=[js], help="the goal and what it means now")
+    gls.add_parser("clear", parents=[js], help="back to the normal rules")
     p = sub.add_parser("writers", parents=[js], help="who may write the database (K5 part 2b, D-344): "
                                                      "`container` = only the container does, `host` = any process "
                                                      "(the rollback); no value = show")

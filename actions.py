@@ -86,6 +86,7 @@ import roles  # noqa: E402  (pure: grants, effective roles, the last owner, cred
 import permissions  # noqa: E402  (the permission matrix and its check, phase 5a A3)
 import proposals  # noqa: E402  (pure: a proposal's summary line and vocabulary, phase 5a A4)
 import failstop  # noqa: E402  (stdlib only at import: the owner alert + pause for a failing roles diagnostic, D-235)
+import week_goal  # noqa: E402  (pure: the week full by a set date, D-681)
 import workroot  # noqa: E402  (pure: the working-root rules and the launch plan, phase 5d X1)
 import plans  # noqa: E402  (pure: the per-plan defaults, phase 5d X3)
 import setupstate  # noqa: E402  (pure: the setup steps and the record meta.setup_state, phase 5d X3)
@@ -1873,6 +1874,58 @@ def setting_import(conn: sqlite3.Connection, ctx: Ctx, source: Any, values: Any,
     before = {"settings": {k: None for k in imported}}
     after = {"settings": imported, "kept": kept or None, "default": same or None, "notes": out_notes or None}
     return Result(result, src, before, after, changed=changed)
+
+
+# The week full by a set date, with a reserve (D-681, D-682; docs/full_by_date_design.md): one settings row outside
+# SETTINGS (setting.set can't write it), read by afclaude_config.week_goal(). goal.set / goal.clear are the owner's; the
+# runner stores a moved weekly reset (goal.moved) and clears a goal whose week is over (keepalive.week_goal_tick).
+WEEK_GOAL_KEY = "week_goal"
+
+
+def week_goal_row(conn: sqlite3.Connection) -> Optional[dict[str, Any]]:
+    """The stored goal (week_goal.parse reads it), None without one."""
+    row = store.get_setting_row(conn, WEEK_GOAL_KEY)
+    value = row["value"] if row is not None else None
+    return copy.deepcopy(value) if value is not None else None
+
+
+@action("goal.set", "setting")
+def goal_set(conn: sqlite3.Connection, ctx: Ctx, at: Any, kind: Any, weekly_reset: Any = None, week_pct: Any = None,
+             read_at: Any = None, reserve: Any = 0, unit: Any = "pct", ratio: Any = None) -> Result:
+    """The running week is to be full by `at` (ISO time; kind: promo_ends | full_by, how it was given), `reserve`
+    (unit pct = weekly %, sessions = full session windows; ratio = the measured weekly % per session %, needed for
+    sessions) stays free until the reset. week_pct, weekly_reset, read_at: the usage reading it is set on, required
+    (never set blind, D-235). Set again = replaced. -> the stored row + "warnings"."""
+    g, warnings = week_goal.check(at=at, kind=kind, reserve=reserve, unit=unit, weekly_reset=weekly_reset,
+                                  week_pct=week_pct, read_at=read_at, ratio=ratio,
+                                  top=float(get_setting(conn, "last_stretch_target_pct")), now=datetime.now(week_goal.UTC))
+    before, after = week_goal_row(conn), week_goal.to_row(g)
+    store.put_setting(conn, WEEK_GOAL_KEY, after, ctx.actor)
+    return Result(dict(after, warnings=warnings), WEEK_GOAL_KEY, before, after)
+
+
+@action("goal.moved", "setting")
+def goal_moved(conn: sqlite3.Connection, ctx: Ctx, set_at: Any, weekly_reset: Any) -> Result:
+    """The week's reset moved while the goal set at `set_at` is still for this week: its new time. The runner's step."""
+    _runner_only(ctx, "goal.moved")
+    before = week_goal_row(conn)
+    if before is None or before.get("set_at") != set_at:
+        raise store.InvalidTransition("the week goal was changed or cleared meanwhile")
+    after = dict(before, cycle_reset=week_goal.reset_time(weekly_reset).isoformat())
+    store.put_setting(conn, WEEK_GOAL_KEY, after, ctx.actor)
+    return Result(after, WEEK_GOAL_KEY, before, after)
+
+
+@action("goal.clear", "setting")
+def goal_clear(conn: sqlite3.Connection, ctx: Ctx, set_at: Any = None, reason: Any = None) -> Result:
+    """No goal any more: the normal rules at once. set_at (the runner's): only the goal set then, one set since stays.
+    reason: why, kept in the audit row. No goal stored: a no-op. -> {"cleared": the row that was stored or None}."""
+    before = week_goal_row(conn)
+    if before is None or (set_at is not None and before.get("set_at") != set_at):
+        return Result({"cleared": None}, WEEK_GOAL_KEY, before, before, changed=False)
+    store.reset_setting(conn, WEEK_GOAL_KEY, ctx.actor)
+    after = {**dict.fromkeys(before), **({"cleared": _reason(reason)} if reason else {})}
+    return Result({"cleared": before}, WEEK_GOAL_KEY, before, after)
 
 
 @action("automation.set", "setting")

@@ -1157,6 +1157,8 @@ class LogRetention(Base):
 
 class EveryAction(Base):
     def test_every_registered_action_writes_one_audit_row(self):
+        def day(n):
+            return (datetime.now(UTC) + timedelta(days=n)).isoformat()
         self.stall(SID)
         src = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)     # a synthetic decision source
         self.addCleanup(os.remove, src.name)
@@ -1314,6 +1316,8 @@ class EveryAction(Base):
             ("sprint.start", {"project": "P", "mode": "extra-reset", "session_id": SID, "stop_pct": 90}),
             ("sprint.update", {"sprint_id": 1, "status": "waiting_extra_reset"}),
             ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
+            ("goal.set", {"at": day(1), "kind": "full_by", "weekly_reset": day(3), "week_pct": 50, "read_at": day(0)}),
+            ("goal.clear", {}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
@@ -1324,6 +1328,7 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "decision.resolve", "decision.ask", "decision.covered",
+                                                 "goal.moved",        # excluded: needs the stored goal's time (test_week_goal)
                                                  "decision.judge",    # excluded: needs two entries (test_decisions_conflicts)
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)
