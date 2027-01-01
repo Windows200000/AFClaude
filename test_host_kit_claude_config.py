@@ -191,6 +191,13 @@ class Apply(TempDir):
             "a broad allow rule": {"config_files": {"settings.json": settings(permissions={"allow": ["Bash(*)"]})}},
             "a deny rule": {"config_files": {"settings.json": settings(permissions={"deny": ["Bash(rm:*)"]})}},
             "a retention below 30": {"config_files": {"settings.json": settings(cleanupPeriodDays=7)}},
+            "a deny rule that is no tool name": {"config_files": {"settings.json": settings(permissions={"deny": [1]})}},
+            "connectors switched on": {"config_files": {"settings.json": settings(disableClaudeAiConnectors=False)}},
+            "account skills synced": {"config_files": {"settings.json": settings(syncClaudeAiSkills=True)}},
+            "account plugins 0 (not false)": {"config_files": {"settings.json": settings(syncClaudeAiPlugins=0)}},
+            "page tools on": {"config_files": {"settings.json": settings(enableArtifact=True)}},
+            "a skill switched on": {"config_files": {"settings.json": settings(skillOverrides={"loop": "on"})}},
+            "plugins enabled": {"config_files": {"settings.json": settings(enabledPlugins={"x@y": True})}},
             "auto-continue on": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=True)}},
             "auto-continue 0 (not false)": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=0)}},
             "auto-continue null": {"config_files": {"settings.json": settings(autoContinueAtUsageLimit=None)}},
@@ -200,6 +207,14 @@ class Apply(TempDir):
             self.assertFalse(os.path.exists(self.cfgdir), f"{why}: something was written before the denial")
             self.assertFalse(os.path.exists(os.path.join(self.root, "CLAUDE.md")), why)
             self.assertFalse(os.path.exists(os.path.join(self.owner, "CLAUDE.md")), why)
+
+    def test_the_templates_trim_is_taken(self):
+        """D-703: the template's own switches and deny rules pass the kit's settings check."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_home", "settings.json")) as fh:
+            tpl = json.load(fh)
+        trim = {k: tpl[k] for k in ("disableClaudeAiConnectors", "syncClaudeAiSkills", "syncClaudeAiPlugins",
+                                    "enableArtifact", "skillOverrides")}
+        self.ok(self.spec(config_files={"settings.json": settings(permissions=tpl["permissions"], **trim)}))
 
     def test_the_kit_copies_the_owners_original_and_never_the_callers_bytes(self):
         out = self.ok(self.spec())

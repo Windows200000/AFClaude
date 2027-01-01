@@ -3,6 +3,7 @@
 owner has installed the current kit, every start goes through the older one (host.OLD_KITS). The old kit here is the real
 one, taken from git; a fake `ssh` runs the kit's host_exec.py as sshd would, and ka_resume.sh is a stub that records its
 arguments, so nothing real starts. Run: python3 -m unittest test_host_kit_transition"""
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,7 @@ import validate_restore
 from test_host_kit import HERE, SID, write_json
 from tools import deploy
 
-OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7"}       # the kit versions of host.OLD_KITS as installed
+OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7", "16": "8a4807d"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
 NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in host.KIT_FILES}
@@ -203,6 +204,15 @@ class Kit14(Bridge):
             for kit in self.CHECKS:
                 with self.assertRaisesRegex(RuntimeError, "host kit version '8'", msg=str(kit)):
                     kit().check()
+
+    def test_the_last_kit_s_checksums_are_the_ones_of_its_commit(self):
+        for name, rel in host.KIT_FILES:
+            r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMITS['16']}:{rel}"], capture_output=True, timeout=60)
+            if r.returncode:
+                self.skipTest("no history here")
+            self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), host.OLD_KITS["16"][name], name)
+        self.assertEqual(set(host.OLD_KITS["16"]), {n for n, _ in host.KIT_FILES})
+        self.assertTrue(host.is_old_kit({"kit_version": "16", "commands": [], "files": host.OLD_KITS["16"]}, host.NEW_ARGS_KIT))
 
     def test_from_kit_14_on(self):
         files = {"host_exec.py": "a"}

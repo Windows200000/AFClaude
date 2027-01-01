@@ -1127,6 +1127,45 @@ def decision_write(conn, args):
     return None
 
 
+def gone_line(gone):
+    """A removed or merged number leads to what took its place (D-706)."""
+    head = f"{gone['id']} was tidied away (tidy-up #{gone['proposal']}, approved by the owner)"
+    head += f": {gone['new']} holds now." if gone["new"] else ": it was a one-off that is over."
+    return head + (f"\nIts words then: \"{gone['words']}\"" if gone["words"] else "")
+
+
+def decision_compact(conn, args):
+    """`decision compact brief|list|add|close|show`: the reviewing agent's brief (the prompt decision_compaction, with the
+    owner's edits) and what it uses."""
+    import decision_compaction
+    if args.compact_cmd == "brief":
+        import prompts
+        return print(prompts.bundle("decision_compaction"))
+    if args.compact_cmd == "list":
+        parts = decision_compaction.portions(conn, args.size)
+        if args.part is None:
+            return print(f"{len(parts)} portion(s) to review: decision compact list --part 1..{len(parts)}")
+        if not 1 <= args.part <= len(parts):
+            raise ValueError(f"there are {len(parts)} portion(s)")
+        return print(parts[args.part - 1], end="")
+    if args.compact_cmd == "add":
+        if args.file == "-":
+            raw = json.load(sys.stdin)
+        else:
+            with open(args.file, encoding="utf-8") as fh:
+                raw = json.load(fh)
+        r = act(conn, "decision.compact_add", proposals_list=raw if isinstance(raw, list) else [raw])
+        return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added'])}")
+    if args.compact_cmd == "close":
+        return dump(act(conn, "decision.compact_close", run=args.run))
+    rows = store.decision_proposals(conn, run=args.run)
+    if args.json:
+        return dump(rows)
+    for p in rows:
+        print(f"#{p['id']} run {p['run_id']} {p['status']:<8} {p['kind']:<10} {', '.join(p['before'])}  {p['reason']}")
+    return print(json.dumps(decision_compaction.summary(conn, args.run)))
+
+
 def run_decision(conn, args):
     import decisions
     dc = args.decision_cmd
@@ -1136,10 +1175,25 @@ def run_decision(conn, args):
             return dump([{"id": d["id"], "title": d["title"], "state": d["state"], "status": d["status"],
                           "topics": d["topics"]} for d in rows])
         return print(decisions.tldr_text([decisions.tldr_line(d) for d in rows]))
+    if dc == "compact":
+        return decision_compact(conn, args)
     if dc == "show":
         d = store.get_decision_entry(conn, args.id)
+        gone = None
         if d is None:
-            raise store.NotFound(f"no decision {args.id}")
+            gone = store.decision_successor(conn, args.id)
+            if gone is None:
+                raise store.NotFound(f"no decision {args.id}")
+            d = None if gone["new"] is None else store.get_decision_entry(conn, gone["new"])
+        if gone is not None and not args.json:
+            print(gone_line(gone))
+            if d is None:
+                return None
+        if args.json and d is None:
+            return dump({"replaced": gone})
+        assert d is not None
+        if args.json and gone is not None:
+            return dump(dict(d, notice=EXPAND_NOTICE, replaced=gone))
         if args.json:
             return dump(dict(d, notice=EXPAND_NOTICE))
         decision_out(d)
@@ -2206,6 +2260,18 @@ def parser():
     q.add_argument("keywords", nargs="+", help="keywords or phrases (quote a phrase); any may match")
     q.add_argument("--all", action="store_true", help="also the done, superseded and proposed ones")
     q.add_argument("--limit", type=int, default=10, help="entries shown (default 10; 0 = all)")
+    q = dcs.add_parser("compact", help="tidy the decision store: proposals the owner approves one by one (D-706)")
+    cps = q.add_subparsers(dest="compact_cmd", required=True)
+    cps.add_parser("brief", help="the reviewing agent's task, to be followed to the letter")
+    c = cps.add_parser("list", help="what to review, in portions")
+    c.add_argument("--part", type=int, help="portion to print (none: how many there are)")
+    c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
+    c = cps.add_parser("add", help="add proposals from a JSON file (- = stdin): one object or a list")
+    c.add_argument("file")
+    c = cps.add_parser("close", help="close a run with its summary")
+    c.add_argument("run", type=int)
+    c = cps.add_parser("show", parents=[js], help="the proposals and the summary")
+    c.add_argument("--run", type=int)
     q = dcs.add_parser("show", parents=[js], help="one decision's full entry")
     q.add_argument("id", help="D-NNN or M-NNN")
     q = dcs.add_parser("keywords", parents=[js], help="add or remove keywords of a decision (audited)")
