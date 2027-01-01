@@ -400,8 +400,10 @@ export interface HistoryItem {
   readonly at: string;
   readonly actor: HistoryActor;
   readonly project: HistoryProject | null;
-  readonly action: string;
-  readonly target_type: string | null;
+  readonly say: string;
+  readonly before: string | null;
+  readonly after: string | null;
+  readonly secret: boolean;
 }
 
 export interface HistoryParams {
@@ -413,11 +415,14 @@ export interface HistoryParams {
 export interface HistoryProject {
   readonly id: number;
   readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
 }
 
 export interface HistoryResponse {
   readonly items: readonly HistoryItem[];
   readonly next_before: number | null;
+  readonly stopped: boolean;
 }
 
 /**
