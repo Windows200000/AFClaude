@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 import unittest
@@ -530,6 +531,113 @@ class Renew(unittest.TestCase):
         self.assertEqual(self.reported()["state"], "unknown")
         self.denied(self.ask(), "can't be read")
         self.assertEqual(self.current(), OLD)
+
+    def inside(self, patch, command):
+        """The installed host_exec.py answering `command` in a process of its own, `patch` applied to its renewal module
+        (`kr`) first."""
+        path = os.path.realpath(os.path.join(self.kits, "current", "host_exec.py"))
+        code = ("import importlib.util, os, subprocess, sys\n"
+                "sys.dont_write_bytecode = True\n"
+                "spec = importlib.util.spec_from_file_location('he', sys.argv[1]); he = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(he)\n"
+                "kr = he.renew_module(); he.renew_module = lambda: kr\n"
+                + patch + "\nsys.exit(he.install_args(['--run', sys.argv[2]]))")
+        return subprocess.run([sys.executable, "-I", "-c", code, path, command], env=self.env(), capture_output=True,
+                              text=True, timeout=120)
+
+    def test_kit_renew_a_flood_of_refused_calls_never_keeps_the_installer_out(self):
+        self.newer()
+        mark = self.fingerprint()
+        stop, refused = threading.Event(), []
+
+        def flood():
+            while not stop.is_set():
+                refused.append(self.ask(mark="0" * 64).returncode)
+
+        loops = [threading.Thread(target=flood) for _ in range(4)]
+        for t in loops:
+            t.start()
+        try:
+            for _ in range(8):
+                r = self.renew(mark=mark)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                r = self.script("--undo")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        finally:
+            stop.set()
+            for t in loops:
+                t.join()
+        self.assertEqual(set(refused), {126})
+
+    def test_kit_renew_a_refused_call_never_takes_the_lock(self):
+        self.newer()
+        taken = os.path.join(self.tmp, "taken")
+        patch = (f"orig = kr.Install.take_lock\n"
+                 f"def take(self):\n    open({taken!r}, 'w').close()\n    return orig(self)\n"
+                 "kr.Install.take_lock = take")
+        self.denied(self.inside(patch, f"kit-renew {NEW} {'0' * 64}"), "pull and build first")
+        self.assertFalse(os.path.exists(taken))
+        with open(os.path.join(self.base, "renew.state"), "w") as fh:     # held back after a failure
+            json.dump({"state": "failed", "reason": "faked",
+                       "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, fh)
+        self.denied(self.inside(patch, f"kit-renew {NEW} {self.fingerprint()}"), "less than 10 minutes")
+        self.assertFalse(os.path.exists(taken))
+
+    def test_kit_renew_a_renewal_that_ends_before_the_lock_is_taken_stays_done(self):
+        self.newer()
+        mark = self.fingerprint()
+        line = [os.path.join(self.repo, "docker", "install_host_bridge.sh"), "--renew", NEW, mark]
+        patch = ("orig = kr.Install.take_lock\n"
+                 "def take(self):\n"
+                 "    kr.Install.take_lock = orig\n"
+                 f"    subprocess.run(['bash'] + {line!r}, stdout=subprocess.DEVNULL,\n"
+                 "                   env={k: v for k, v in os.environ.items() if k != 'SSH_ORIGINAL_COMMAND'})\n"
+                 "    return orig(self)\n"
+                 "kr.Install.take_lock = take")
+        self.denied(self.inside(patch, f"kit-renew {NEW} {mark}"), "not newer than the installed kit")
+        self.assertEqual((self.state()["state"], self.current()), ("done", NEW))
+
+    def test_kit_renew_a_state_that_cannot_be_written_is_refused_and_logged(self):
+        self.newer()
+        patch = ("def full(self, **values):\n    raise OSError(28, 'No space left on device')\n"
+                 "kr.Install.write_state = full")
+        r = self.inside(patch, f"kit-renew {NEW} {self.fingerprint()}")
+        self.denied(r, "No space left on device")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("No space left on device", read(os.path.join(self.base, "host_exec.log")).decode())
+        self.assertEqual(self.current(), OLD)
+
+    def partial_clone(self, name):
+        """-> (a clone of the kit's repo without its blobs whose config names a program to run, its marker, a blob)."""
+        where, ran = os.path.join(self.tmp, name), os.path.join(self.tmp, name + "-ran")
+        self.git("config", "uploadpack.allowFilter", "true")
+        subprocess.run(["git", "clone", "-q", "--no-local", "--filter=blob:none", "--no-checkout", "file://" + self.repo, where],
+                       env=self.env(), check=True, capture_output=True)
+        subprocess.run(["git", "-C", where, "config", "remote.origin.uploadpack", f"touch {ran}; git-upload-pack"],
+                       env=self.env(), check=True)
+        return where, ran, self.git("rev-parse", "HEAD:host.py")
+
+    def test_git_never_fetches_a_missing_object(self):
+        where, ran, blob = self.partial_clone("control")
+        subprocess.run(["git", "-C", where, "cat-file", "blob", blob], env=self.env(), check=True, capture_output=True)
+        self.assertTrue(os.path.exists(ran), "this git no longer runs uploadpack: the test proves nothing")
+        where, ran, blob = self.partial_clone("ours")
+        with self.assertRaisesRegex(kit_renew.Refused, "git cat-file failed"):
+            kit_renew.git(where, "cat-file", "blob", blob)
+        self.assertFalse(os.path.exists(ran))
+
+    def test_a_replace_ref_never_changes_what_is_installed(self):
+        self.newer()
+        committed, mark = self.committed(), self.fingerprint()
+        real = self.git("rev-parse", "HEAD:docker/host-kit/session_limit.sh")
+        other = os.path.join(self.tmp, "other")
+        with open(other, "wb") as fh:
+            fh.write(committed["session_limit.sh"] + b"# another kit\n")
+        self.git("replace", real, self.git("hash-object", "-w", other))
+        self.assertIn("another kit", self.git("cat-file", "blob", real))       # the ref is in force
+        r = self.renew(mark=mark)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(read(os.path.join(self.kits, NEW, "session_limit.sh")), committed["session_limit.sh"])
 
     def test_the_lock_handed_over_must_be_the_renewal_s_own(self):
         self.newer()

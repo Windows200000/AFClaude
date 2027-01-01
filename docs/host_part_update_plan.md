@@ -150,6 +150,9 @@ Each of these is shown on the page and, where marked, is also an alert. Nothing 
 to the older version folder after comparing its files with the checkout's, replaces the guard, and starts the older containers. The bridge can't do
 it. Without the option the deploy refuses, as today, and names it.
 
+**The first renewal (17 to 18)** can't be taken back that way: a checkout with kit 17 has no `--back` (its installer doesn't know the option). Run
+`docker/install_host_bridge.sh --undo` from the NEW checkout first (it undoes the last renewal only), then check out and deploy the old one.
+
 **Rule for later kits**, held by a test: each release accepts the kit of the release before it (`host.OLD_KITS`).
 
 ## 6. Build steps

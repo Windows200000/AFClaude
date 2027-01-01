@@ -55,7 +55,9 @@ def fingerprint(files: Mapping[str, bytes]) -> str:
 # --- the commit ---
 
 def git(repo: str, *args: str) -> bytes:
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.expanduser("~"), "GIT_NO_REPLACE_OBJECTS": "1"}
+    # no replace refs, and no fetch of a missing object: in a partial clone that would run a program the repo's config names
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.expanduser("~"), "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_ALLOW_PROTOCOL": "", "GIT_NO_LAZY_FETCH": "1"}
     try:
         r = subprocess.run(["git", "-C", repo, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:

@@ -192,9 +192,9 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
 # protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`; 17: the config dir's settings.json may switch off
-# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703; 18: the wrapper runs `afclaude setup` in the runner's container; `kit-renew`, kit_renew.py in the kit). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703; 18: the wrapper runs `afclaude setup` in the runner's container; 19: `kit-renew`, kit_renew.py in the kit). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "18"
+HOST_KIT_VERSION = "19"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",
@@ -949,25 +949,44 @@ def refused_since(state: Dict[str, str]) -> Optional[str]:
 
 def kit_renew_start(version: str, fingerprint: str) -> int:
     """Take the renewal's lock, write `running` and hand both to this kit's kit_renew.py, a process of its own session with
-    no pipe to the caller: the bridge call may break off, the renewal goes on. Its words go into renew.log beside host.json."""
+    no pipe to the caller: the bridge call may break off, the renewal goes on. Its words go into renew.log beside host.json.
+
+    Everything a call can be refused for is asked without the lock: a caller that repeats refused calls never keeps the
+    installer's own `--renew` or `--back` out. What a renewal that ends meanwhile changes is asked again under it."""
     kr = renew_module()
     install = kr.Install(os.path.dirname(HOST_JSON))
+
+    def newer_than_installed() -> str:
+        try:
+            installed = str(install.current())
+        except kr.Refused as e:
+            deny(f"kit-renew: {e}")
+        if int(version) <= int(installed):
+            deny(f"kit-renew: kit {version} is not newer than the installed kit {installed}")
+        return installed
+
+    def take_lock() -> int:
+        try:
+            return int(install.take_lock())
+        except (kr.Refused, OSError) as e:
+            deny(f"kit-renew: {e}")
+
+    def held_back() -> None:
+        try:
+            why = refused_since(install.read_state())
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            why = f"{install.state} can't be read ({type(e).__name__}: {e})"
+        if why:
+            deny(f"kit-renew: {why}")
+
+    newer_than_installed()
     try:
-        installed = install.current()
-    except kr.Refused as e:
-        deny(f"kit-renew: {e}")
-    if int(version) <= int(installed):
-        deny(f"kit-renew: kit {version} is not newer than the installed kit {installed}")
-    try:
-        lock = install.take_lock()
-    except kr.Refused as e:
-        deny(f"kit-renew: {e}")
-    try:
-        why = refused_since(install.read_state())
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        why = f"{install.state} can't be read ({type(e).__name__}: {e})"
-    if why:
-        deny(f"kit-renew: {why}")
+        running = install.read_state().get("state") == "running"
+    except (OSError, ValueError, KeyError, TypeError):
+        running = False                  # held_back() says that it can't be read
+    if running:
+        os.close(take_lock())            # "is running", or it was cut off
+    held_back()
     # what the commit holds, asked before anything is written: a request it can't fulfil leaves no trace in the state, so it
     # neither holds the next one back nor hides what a deploy's --undo needs. The renewal reads and compares it again.
     try:
@@ -976,8 +995,14 @@ def kit_renew_start(version: str, fingerprint: str) -> int:
             deny(f"kit-renew: the checkout holds kit {kit.version}, not the kit {version} with this fingerprint: pull and build first")
     except kr.Refused as e:
         deny(f"kit-renew: {e}")
+    lock = take_lock()
+    installed = newer_than_installed()
+    held_back()
     about = {"action": "renew", "from": installed, "version": version}
-    install.write_state(state="running", **about)
+    try:
+        install.write_state(state="running", **about)
+    except OSError as e:
+        deny(f"kit-renew: {install.state} can't be written: {e}")
     env = dict(ENV, XDG_DATA_HOME=os.path.dirname(install.base), **{kr.LOCK_FD_ENV: str(lock)})
     # the version folder, not the `current` link: the link moves while this program runs
     program = os.path.realpath(kit_file("kit_renew.py"))
@@ -989,7 +1014,10 @@ def kit_renew_start(version: str, fingerprint: str) -> int:
         finally:
             os.close(out)
     except OSError as e:
-        install.write_state(state="failed", reason=f"could not be started: {e}", **about)
+        try:
+            install.write_state(state="failed", reason=f"could not be started: {e}", **about)
+        except OSError as second:
+            deny(f"kit-renew: could not be started: {e}; and {install.state} can't be written: {second}")
         deny(f"kit-renew: could not be started: {e}")
     os.close(lock)                       # the renewal holds it through its own descriptor
     log(f"OK kit-renew {version} {fingerprint}")
