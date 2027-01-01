@@ -56,11 +56,13 @@ export function Fold(props: { readonly label: string; readonly tip: string; read
 }
 
 function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActions; readonly project: string;
-  readonly may: boolean; readonly done?: boolean }) {
+  readonly may: boolean; readonly done?: boolean;
+  /** Under a heading that says the kind already. */
+  readonly grouped?: boolean }) {
   const { one, actions, project } = props;
   const stale = one.status === "stale";
   return h("article", { className: `tidy-item tidy-item--${one.kind}`, "data-part": "", "data-suggestion": one.id }, [
-    h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
+    props.grouped === true ? null : h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
     h("p", { key: "what", className: "tidy-what" }, one.what),
     h("p", { key: "why", className: "dec-note" }, one.reason),
     one.globalNote === null ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
@@ -99,7 +101,8 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   const open = openOnes(tidy);
   const index = Math.max(0, Math.min(at, open.length - 1));
   const decided = tidy.suggestions.length - open.length;
-  const card = (one: Suggestion) => h(Card, { key: one.id, one, actions, project, may });
+  const card = (one: Suggestion, grouped = false) =>
+    h(Card, { key: one.id, one, actions, project, may, grouped });
   const choice = (label: string, on: boolean, tip: string, press: () => void) => h(Tooltip, { text: tip,
     control: true, children: h("button", { type: "button", className: "chip flow", "aria-pressed": on ? "true" : "false",
       onClick: press }, label) });
@@ -119,7 +122,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
       const own = open.filter((one) => one.kind === kind);
       return own.length === 0 ? null : h("section", { key: kind, className: "tidy-group" }, [
         h("h3", { className: "tidy-group-head" }, h(Kind, { kind, count: own.length })),
-        ...own.map(card)]);
+        ...own.map((one) => card(one, true))]);
     }) : h("div", { key: "one", className: "tidy-one" }, [
       open.length < 2 ? null : h("div", { key: "nav", className: "tidy-nav" }, [
         h(Button, { label: "Previous", quiet: true, tip: "Goes back one, without deciding anything.",

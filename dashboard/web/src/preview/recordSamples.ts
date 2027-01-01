@@ -248,7 +248,11 @@ export function withTidy(data: DecisionsData, state: DecisionState): { data: Dec
   if (state === "tidy-waiting" || state === "tidy-done" || state === "guest") {
     const more = { ...data, decisions: [...data.decisions, ...doubles(data.now, top + 1), ...waits] };
     const made = tidyOf(more, state === "tidy-done" ? "done" : "waiting");
-    return { data: { ...more, tidy: made.tidy }, effects: made.effects };
+    // what was approved is gone from the list
+    const gone = new Set((made.tidy["garden"]?.suggestions ?? []).filter((one) => one.status === "approved")
+      .flatMap((one) => made.effects[one.id]?.gone ?? []));
+    return { data: { ...more, tidy: made.tidy, decisions: more.decisions.filter((item) => !gone.has(item.id)) },
+      effects: made.effects };
   }
   return { data: { ...data, decisions: [...data.decisions, ...waits] }, effects: {} };
 }

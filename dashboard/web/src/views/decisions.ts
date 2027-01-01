@@ -160,8 +160,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const tidy = openOnes(data.tidy?.[key] ?? NO_TIDY).length;
     // one state at most: what needs an answer first
     const status = waiting > 0 ? h(Chip, { tone: "wait", children: `${waiting} to confirm` })
-      : global > 0 ? h(Chip, { tone: "wait", children: `${global} to approve` })
-      : tidy > 0 ? h(Chip, { tone: "plain", children: suggestions(tidy) }) : null;
+      : global > 0 && more.open !== true ? h(Chip, { tone: "wait", children: `${global} to approve` })
+      : tidy > 0 && more.open !== true ? h(Chip, { tone: "plain", children: suggestions(tidy) }) : null;
     return h(Block, { key, project: item, name, bare: true, ...more,
       // the common ones are no project, so they are never highlighted
       ...(item === null ? {} : { marked: props.marked?.has(item.id) === true }),

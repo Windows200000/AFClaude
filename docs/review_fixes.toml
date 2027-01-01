@@ -1383,6 +1383,7 @@ tests = [
 commit = "e285080"
 decisions = ["D-622"]
 
+[[fix]]
 id = "RF-077"
 review = "security: phase 5b K1"
 date = "2026-11-08"

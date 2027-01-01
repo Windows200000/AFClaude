@@ -9805,8 +9805,29 @@ span.pr-chip[data-marked="true"] {
   overflow-wrap: anywhere;
 }
 
+/* an open fold stays filled, in the project's colour (D-544) */
+.tidy-fold > .tooltip > button {
+  --flow-fill: var(--p-fill, var(--accent));
+  --flow-ink: var(--p-on, var(--on-accent));
+}
+
+.tidy-fold > .tooltip > button[aria-expanded="true"] {
+  color: var(--p-on, var(--on-accent));
+}
+
+.tidy-fold.dec-cat {
+  align-items: stretch;
+}
+
+.dec-cat > .tooltip {
+  display: block;
+}
+
 .dec-cat > .tooltip > button {
+  width: 100%;
+  min-height: 44px;
   font-size: 15px;
+  text-align: left;
 }
 
 /* the waiting global decision: the one box here, on the page itself */
