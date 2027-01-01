@@ -304,7 +304,7 @@ class MeasuredCapacity(unittest.TestCase):
 
 
 class CapacityFrom(unittest.TestCase):
-    """gather() takes the measured weeks only when CAPACITY_FROM says so (default: the forecast, D-213)."""
+    """gather() takes the measured weeks only when CAPACITY_FROM says so (default: yes, D-691)."""
 
     def run_gather(self, weeks):
         testenv.fresh_db(self)
@@ -317,21 +317,49 @@ class CapacityFrom(unittest.TestCase):
             r = se.gather(conn, usage, NOW)
         return r["assumptions"], se.assumptions_text(r), measure
 
-    def test_the_default_is_the_forecast(self):
-        self.assertEqual(se.CAPACITY_FROM, "forecast")
-        a, text, measure = self.run_gather(8)
+    def test_the_forecast_can_still_be_chosen(self):
+        with mock.patch.object(se, "CAPACITY_FROM", "forecast"):
+            a, text, measure = self.run_gather(8)
         measure.assert_not_called()
         self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 0))
         self.assertIn("capacity from the usage FORECAST:", text)
 
-    def test_measured(self):
-        with mock.patch.object(se, "CAPACITY_FROM", "measured"):
-            a, text, _ = self.run_gather(8)
-            self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("measured", 45.0, 8))
-            self.assertIn("capacity from the MEASURED weeks", text)
-            a, text, _ = self.run_gather(3)
+    def test_measured_is_the_default(self):
+        self.assertEqual(se.CAPACITY_FROM, "measured")
+        a, text, _ = self.run_gather(8)
+        self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("measured", 45.0, 8))
+        self.assertIn("capacity from the MEASURED weeks", text)
+        self.assertNotIn("left out", text)
+        a, text, _ = self.run_gather(3)
         self.assertEqual((a["capacity"], a["measured_week"], a["measured_weeks"]), ("forecast", None, 3))
         self.assertIn("FORECAST (only 3 measured weeks < 4)", text)
+
+    def test_abnormal_weeks_are_left_out_and_older_ones_fill_in(self):
+        period = [(NOW - 3 * se.WEEK + se.DAY, NOW, "promo")]
+        with mock.patch.object(se, "abnormal_periods", return_value=period):
+            a, text, _ = self.run_gather(10)
+            self.assertEqual((a["capacity"], a["measured_weeks"]), ("measured", 8))
+            self.assertIn("abnormal week(s) left out (promo)", text)
+            a, text, _ = self.run_gather(5)
+        self.assertEqual(a["capacity"], "forecast")
+
+    def test_normal_weeks_drops_every_overlapping_week(self):
+        weeks = [(NOW + i * se.WEEK, float(i)) for i in range(5)]      # week i: [NOW+(i-1)w, NOW+iw)
+        period = [(NOW + se.WEEK + se.DAY, NOW + 2 * se.WEEK + se.DAY, "p")]
+        self.assertEqual(se.normal_weeks(weeks, period), ([0.0, 1.0, 4.0], ["p"]))
+        self.assertEqual(se.normal_weeks(weeks, [(NOW, NOW + se.WEEK, "p")])[0], [0.0, 2.0, 3.0, 4.0])
+
+    def test_the_periods_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "p.json")
+            self.assertEqual(se.abnormal_periods(path), [])
+            with open(path, "w") as f:
+                json.dump([{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00+00:00", "reason": "x"}], f)
+            self.assertEqual([r for _, _, r in se.abnormal_periods(path)], ["x"])
+            with open(path, "w") as f:
+                json.dump([{"start": "2026-01-02T00:00:00Z", "end": "2026-01-01T00:00:00Z", "reason": "x"}], f)
+            with self.assertRaises(ValueError):
+                se.abnormal_periods(path)
 
     def test_an_unknown_value_is_an_error(self):
         with mock.patch.object(se, "CAPACITY_FROM", "guess"), self.assertRaises(ValueError):
