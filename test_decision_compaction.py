@@ -204,7 +204,7 @@ class Approval(Env):
         text = out.getvalue()
         self.assertIn("You change nothing", text)
         example = text.split("```json")[1].split("```")[0]
-        self.assertEqual([p["kind"] for p in json.loads(example)], ["remove", "remove", "merge", "shorten", "categories"])
+        self.assertEqual([p["kind"] for p in json.loads(example)], ["remove", "remove", "remove", "merge", "shorten", "categories"])
 
     def test_the_page_offers_undo_for_a_week(self):
         a = self.add()
@@ -653,7 +653,7 @@ class Duplicates(Env):
         out = self.cli("duplicates", "--dry-run")
         self.assertEqual(sum(" would go: " in line for line in out.splitlines()), len(want))
         self.assertEqual(self.found(), want)
-        self.assertIn(f"{len(want)} exact duplicate(s) removed", self.cli("duplicates"))
+        self.assertIn(f"{len(want)} contained entr(ies) removed", self.cli("duplicates"))
         self.assertEqual(self.found(), {})
 
     def cli(self, *args):
@@ -713,6 +713,175 @@ class Recording(Env):
                 code = e.code
         self.assertTrue(code)
         self.assertIn(f"NOT SAVED: {keep}", err.getvalue())
+
+
+# ---- entirely contained (D-715): real entries (a copy of the store on 1.1.2027)
+
+RV = ("The usage review should only improve the prediction model, and might suggest architectural changes, but "
+      "those are up to me in the end.")
+BACK = "The prediction mdel should also backwards calculate the variance from usage data."
+CALC = "The calculation should happen in code."
+D141 = ('"A night session should only run, if using a full session window means that after that session is done, at '
+        "the time of session reset, the model predicts that usage will be below the set threshhold. The modell "
+        "itself should also not have 25 percent spare, thats what the reserve threshholfd is for. "
+        f'{BACK} {CALC} {RV} The variance/inaccuracy of usage mdoel should also be shown in the ui"')
+D142 = dict(words=f'(same message as D-141) "{BACK} {CALC} {RV}"', scope="AFClaude usage review, pacing",
+            interpretation="none.",
+            summary="The usage review improves the prediction model only; it may suggest architectural changes, but "
+                    "the owner decides. The prediction model back-calculates its own variance from usage data, in "
+                    "code (not in the review).")
+PROOF = [{"text": BACK, "quote": BACK}, {"text": CALC, "quote": CALC}, {"text": RV, "quote": RV},
+         {"text": "The usage review improves the prediction model only; it may suggest architectural changes, but "
+                  "the owner decides.", "quote": RV},
+         {"text": "The prediction model back-calculates its own variance from usage data, in code (not in the "
+                  "review).", "quote": f"{BACK} {CALC}"},
+         {"text": "AFClaude usage review, pacing", "quote": "AFClaude"}]
+SAID = "the export button is always green so that I can find it again"
+TM = dict(actor=f"task-manager:{SID}", via="cli", autonomous=True, session=SID)
+
+
+class Contained(Env):
+    def entry(self, words, said, project="AFClaude", **kw):
+        with mock.patch.object(actions, "_judge_gate", return_value=[]), \
+                mock.patch.object(actions, "_refuse_duplicate"):
+            return self.add(words=words, source=f"chat {said}", project=project, **kw)
+
+    def found(self):
+        return {g["id"]: k["id"] for g, k in dc.duplicates(self.conn)}
+
+    def usage(self):
+        keep = self.entry(D141, "s 04.10. 19:00", scope="AFClaude", summary="a night runs only below it")
+        return self.entry(said="s 04.10. 19:00", **D142), keep
+
+    def proof(self, goes, stays, pairs=PROOF, **kw):
+        return {"kind": "remove", "ids": [goes], "by": stays, "reason": "all of it is there", "contained": pairs, **kw}
+
+    def confirm(self, n, **who):
+        return self.do("decision.compact_confirm", proposal=n, why="read both", **(who or TM))
+
+    def test_words_of_another_message_go_by_themselves(self):
+        keep = self.entry(f"{SAID}, and three clicks at most", "a 01.01. 10:00")
+        old = self.entry(SAID, "b 02.01. 10:00")
+        self.assertEqual(self.found(), {old: keep})
+        self.do("decision.compact_add", proposals_list=[
+            {"kind": "categories", "ids": [keep], "reason": "r", "after": {"topics": ["ui"]}}], **AGENT)
+        self.assertIsNone(self.get(old))
+        card, = dc.page(self.conn)["approved"]
+        self.assertIn(f"Contained in {keep}, removed without asking", card["what"])
+        self.assertIn(f"contained in {keep}, removed without asking",
+                      tasks.gone_line(store.decision_successor(self.conn, old)))
+        a = next(a for a in store.audit_log(self.conn, 50) if a["action"] == "decision.compact_duplicate")
+        self.assertEqual((a["actor"], a["after"]["decision"]), ("AFClaude", "D-715"))
+        self.do("decision.compact_undo", proposal=card["id"], **OWNER)
+        self.assertEqual((self.get(old)["words"], self.found()), (SAID, {}))
+
+    def test_words_alone_are_no_proof(self):
+        keep = f"{SAID}, 2 ok, Up to 5, A, and Yes but only on the first two weeks of every month please"
+        self.entry(keep, "a 01.01. 10:00")
+        for n, words in enumerate(("2 ok", "Up to 5", "ok to all of it",
+                                   "Yes but only on the first two weeks of every month")):
+            self.entry(words, f"b{n} 02.01. 10:00")
+        self.entry(SAID, "c 02.01. 10:00", summary="about the import button")
+        self.entry("1 ok", "d 04.10. 18:00", summary="x")           # D-146 / D-183
+        self.entry("1 ok", "e 04.10. 23:00")
+        for n in range(4):                                          # D-642..645
+            self.entry(ANSWERS, "f 25.12. 19:56", summary=f"Answer to point {n}")
+        self.assertEqual(self.found(), {})
+
+    def test_never_by_itself_into_a_narrower_entry(self):
+        self.entry(f"{SAID} in this project", "a 01.01. 10:00")
+        self.entry(SAID, "b 02.01. 10:00", project="none")
+        self.assertEqual(self.found(), {})
+
+    def test_a_confirmed_proof(self):
+        goes, keep = self.usage()
+        self.assertEqual(self.found(), {})
+        n, = self.propose(self.proof(goes, keep))
+        page = dc.page(self.conn)
+        self.assertEqual((page["open"], page["total"]), ([], 0))                # not the owner's to approve
+        self.assertIsNotNone(self.get(goes))
+        with self.assertRaises(actions.Forbidden):                              # a worker doesn't confirm
+            self.confirm(n, **AGENT)
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.compact_decline", proposal=n, why="x", **AGENT)
+        with self.assertRaisesRegex(ValueError, "say why"):
+            self.do("decision.compact_confirm", proposal=n, why=" ", **TM)
+        self.assertEqual(self.confirm(n)["removed"], goes)
+        self.assertIsNone(self.get(goes))
+        self.assertEqual(store.decision_successor(self.conn, goes)["contained_in"], keep)
+        card, = dc.page(self.conn)["approved"]
+        self.assertIn(f"Contained in {keep}, removed without asking", card["what"])
+        a = next(a for a in store.audit_log(self.conn, 50) if a["action"] == "decision.compact_contained")
+        self.assertEqual((a["actor"], a["after"]["decision"], a["after"]["confirmed_by"]),
+                         ("AFClaude", "D-715", TM["actor"]))
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.assertEqual(self.get(goes)["words"], D142["words"])
+        with self.assertRaisesRegex(ValueError, "the owner kept it"):           # not removed again by itself
+            self.propose(self.proof(goes, keep))
+
+    def test_a_proof_that_is_none(self):
+        goes, keep = self.usage()
+        bad = {
+            "doesn't stand in": [*PROOF[:-1], {"text": PROOF[-1]["text"], "quote": "every project"}],
+            "no quote of .* of D-002's words": PROOF[1:],
+            "no quote of .* summary": PROOF[:3] + PROOF[5:],
+            "doesn't say": [*PROOF, {"text": "never at night", "quote": BACK}],
+        }
+        for why, pairs in bad.items():
+            with self.subTest(why), self.assertRaisesRegex(ValueError, why):
+                self.propose(self.proof(goes, keep, pairs))
+        with self.assertRaisesRegex(ValueError, "loses only"):
+            self.propose(self.proof(goes, keep, [{"text": RV, "quote": BACK}, *PROOF]))
+        narrow = self.entry(D141, "t 04.10. 19:00", summary="a point of its own")
+        wide = self.entry(BACK, "u 04.10. 19:00", project="none")
+        with self.assertRaisesRegex(ValueError, "another project's|fewer projects"):
+            self.propose(self.proof(wide, narrow, PROOF[:1]))
+        self.assertEqual(store.decision_proposals(self.conn), [])
+
+    def test_a_proof_beside_the_suggestion_that_waits(self):
+        goes, keep = self.usage()
+        old, = self.propose(remove(goes, keep))
+        n, = self.propose(self.proof(goes, keep))
+        self.assertEqual([c["id"] for c in dc.page(self.conn)["open"]], [old])
+        self.assertEqual(self.do("decision.compact_decline", proposal=n, why="unsure", **TM)["asked"], old)
+        self.assertEqual([c["id"] for c in dc.page(self.conn)["open"]], [old])
+        n, = self.propose(self.proof(goes, keep))                              # a decline is not the owner's no
+        self.confirm(n)
+        self.assertEqual((self.status(old), dc.page(self.conn)["open"]), ("rejected", []))
+
+    def test_a_declined_proof_becomes_an_ordinary_suggestion(self):
+        goes, keep = self.usage()
+        n, = self.propose(self.proof(goes, keep))
+        self.do("decision.compact_decline", proposal=n, why="the scope differs", **TM)
+        card, = dc.page(self.conn)["open"]
+        self.assertEqual(card["id"], n)
+        self.assertIn("Not removed by itself: the scope differs", card["reason"])
+        with self.assertRaisesRegex(actions.Conflict, "no contained proof"):
+            self.confirm(n)
+        self.approve(n)
+        self.assertIsNone(self.get(goes))
+
+    def test_a_changed_entry_is_not_confirmed(self):
+        goes, keep = self.usage()
+        n, = self.propose(self.proof(goes, keep))
+        self.do("decision.edit", decision=keep, interpretation="something else", **OWNER)
+        with self.assertRaisesRegex(actions.Conflict, "out of date"):
+            self.confirm(n)
+        self.assertIsNotNone(self.get(goes))
+
+    def test_the_command(self):
+        goes, keep = self.usage()
+        n, = self.propose(self.proof(goes, keep))
+        out = self.cli("contained")
+        for text in (f"#{n} {goes} contained in {keep}?", BACK, "--- proof ---", "1 proof(s) wait"):
+            self.assertIn(text, out)
+        self.assertIn(f"{goes} removed", self.cli("contained", "--confirm", str(n), "--why", "read"))
+        self.assertIn("0 proof(s) wait", self.cli("contained"))
+
+    def cli(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tasks.main(["--db", self.db, "decision", "compact", *args])
+        return out.getvalue()
 
 
 class Migration(Env):

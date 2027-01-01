@@ -1148,7 +1148,9 @@ def decision_write(conn, args):
 
 def gone_line(gone):
     """A removed or merged number leads to what took its place (D-706)."""
-    how = "exact duplicate, removed without asking" if gone.get("duplicate") else "approved by the owner"
+    how = ("exact duplicate, removed without asking" if gone.get("duplicate") else
+           f"contained in {gone['contained_in']}, removed without asking" if gone.get("contained_in") else
+           "approved by the owner")
     head = f"{gone['id']} was tidied away (tidy-up #{gone['proposal']}, {how})"
     head += f": {gone['new']} holds now." if gone["new"] else ": it was a one-off that is over."
     return head + (f"\nIts words then: \"{gone['words']}\"" if gone["words"] else "")
@@ -1176,18 +1178,26 @@ def decision_compact(conn, args):
                 raw = json.load(fh)
         r = act(conn, "decision.compact_add", proposals_list=raw if isinstance(raw, list) else [raw])
         for i in r["skipped"]:
-            print(f"{i}: an exact duplicate, the code removed it (D-713); its proposal was not needed")
-        return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+            print(f"{i}: removed already, another entry contains it (D-713, D-715); its proposal was not needed")
+        print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+        proofs = [p["id"] for p in store.decision_proposals(conn, ("open",))
+                  if p["id"] in r["added"] and decision_compaction.waiting_confirmation(p)]
+        if proofs:
+            print(f"{', '.join('#' + str(n) for n in proofs)}: a contained proof, not shown to the owner; the "
+                  "project's task-manager reads it: decision compact contained")
+        return None
     if args.compact_cmd == "duplicates":
         if args.dry_run:
             found = decision_compaction.duplicates(conn)
             for gone, kept in found:
                 print(f"{gone['id']} would go: {kept['id']} says all of it")
-            return print(f"{len(found)} exact duplicate(s); nothing was changed (dry run)")
+            return print(f"{len(found)} contained entr(ies); nothing was changed (dry run)")
         removed = act(conn, "decision.compact_duplicates")["removed"]
         for x in removed:
             print(f"{x['id']} removed: {x['by']} says all of it (undo on the dashboard)")
-        return print(f"{len(removed)} exact duplicate(s) removed")
+        return print(f"{len(removed)} contained entr(ies) removed")
+    if args.compact_cmd == "contained":
+        return decision_compact_contained(conn, args)
     if args.compact_cmd == "close":
         return dump(act(conn, "decision.compact_close", run=args.run))
     rows = store.decision_proposals(conn, run=args.run)
@@ -1196,6 +1206,32 @@ def decision_compact(conn, args):
     for p in rows:
         print(f"#{p['id']} run {p['run_id']} {p['status']:<8} {p['kind']:<10} {', '.join(p['before'])}  {p['reason']}")
     return print(json.dumps(decision_compaction.summary(conn, args.run)))
+
+
+def decision_compact_contained(conn, args):
+    """`decision compact contained [--confirm N | --reject N --why ...]`: the second reading of the contained
+    proofs (D-715), by the project's task-manager."""
+    import decision_compaction
+    for n, name in ((args.confirm, "decision.compact_confirm"), (args.reject, "decision.compact_decline")):
+        if n is not None:
+            r = act(conn, name, proposal=n, why=args.why)
+            return print(f"#{n}: {r['removed']} removed, {r['kept']} holds now (undo on the dashboard)"
+                         if "removed" in r else f"#{n} declined: the owner is asked (suggestion #{r['asked']})")
+    waiting = [p for p in store.decision_proposals(conn, ("open",))
+               if decision_compaction.waiting_confirmation(p)]
+    for p in waiting:
+        gone, = decision_compaction.changed_ids(p)
+        stale = decision_compaction.stale_why(conn, p)
+        print(f"#{p['id']} {gone} contained in {p['after']['by']}? {p['reason']}"
+              + (f"\nOUT OF DATE: {stale}" if stale else ""))
+        for title, did in (("goes", gone), ("stays", p["after"]["by"])):
+            print(f"\n--- {did} {title} ---\n{p['before'][did]['body'].rstrip()}")
+        print("\n--- proof ---")
+        for x in p["after"]["contained"]:
+            print(f"- {x['text']!r}\n  covered by {x['quote']!r}")
+        print()
+    return print(f"{len(waiting)} proof(s) wait for a confirmation"
+                 + (": --confirm N --why ... or --reject N --why ..." if waiting else ""))
 
 
 def run_decision(conn, args):
@@ -2305,8 +2341,14 @@ def parser():
     c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
     c = cps.add_parser("add", help="add proposals from a JSON file (- = stdin): one object or a list")
     c.add_argument("file")
-    c = cps.add_parser("duplicates", help="remove exact duplicates at once, without asking (D-713)")
+    c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, without asking "
+                                          "(D-713, D-715)")
     c.add_argument("--dry-run", action="store_true", help="only list them")
+    c = cps.add_parser("contained", help="the contained proofs to confirm (D-715): the project's task-manager")
+    g = c.add_mutually_exclusive_group()
+    g.add_argument("--confirm", type=int, metavar="N", help="every rule is covered: the entry goes")
+    g.add_argument("--reject", type=int, metavar="N", help="not sure: the owner is asked")
+    c.add_argument("--why", help="what you checked (needed with --confirm and --reject)")
     c = cps.add_parser("close", help="close a run with its summary")
     c.add_argument("run", type=int)
     c = cps.add_parser("show", parents=[js], help="the proposals and the summary")

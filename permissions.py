@@ -259,10 +259,19 @@ def _r_decision_move(conn: sqlite3.Connection, p: Params) -> Scope:
     return tuple(dict.fromkeys(scope))
 
 
+def _r_tidy_entry(conn: sqlite3.Connection, p: Params) -> Scope:
+    """The projects of the entries a tidy-up proposal takes away (`by` only stays)."""
+    x = next((x for x in store.decision_proposals(conn) if x["id"] == p.get("proposal")), None)
+    if x is None:
+        raise Unresolved(f"no tidy-up proposal {p.get('proposal')}")
+    scope = [d["project_id"] for i, d in x["before"].items() if i != x["after"].get("by")]
+    return tuple(dict.fromkeys(scope))
+
+
 def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope:
     """What a task-manager or agent is held to: an install-wide decision or a dismissed notice (scope NULL) counts as a thing of
     AFClaude's own project, so only a task-manager that manages it (or an agent working in it) qualifies."""
-    if perm.scope not in ("decision", "decision_move", "notice_dismiss") or None not in scope:
+    if perm.scope not in ("decision", "decision_move", "notice_dismiss", "tidy_entry") or None not in scope:
         return scope
     own = afclaude_project_id(conn)
     return tuple(own if p is None else p for p in scope)
@@ -376,6 +385,7 @@ SCOPES: dict[str, Resolver] = {
     "task": _r_task,
     "decision": _r_decision,
     "decision_move": _r_decision_move,
+    "tidy_entry": _r_tidy_entry,
     "doc": _r_project_strict,
     "handoff": _r_handoff,
     "inbox_post": _r_inbox_post,
@@ -721,6 +731,9 @@ MATRIX: dict[str, Perm] = {
     "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_close": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_duplicates": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
+    # D-715: the second reading of a contained proof is the project's task-manager's, never a worker's
+    "decision.compact_confirm": Perm(scope="tidy_entry", task_manager="own_project"),
+    "decision.compact_decline": Perm(scope="tidy_entry", task_manager="own_project"),
     "decision.compact_approve": OWNER,
     "decision.compact_reject": OWNER,
     "decision.compact_undo": OWNER,
