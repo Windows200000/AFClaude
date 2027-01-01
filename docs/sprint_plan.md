@@ -115,7 +115,7 @@ The week pace: in the last stretch's span (or whenever the sprint's week target 
 
 ### 3.6 The end of a sprint (D-404)
 
-Week target = `last_stretch_target_pct` (99, D-368); `fresh_usage` before every act and every 5 min while waiting.
+Week target = `last_stretch_target_pct` (99, D-368), or less when a stored week goal keeps a reserve free (D-683, `keepalive.sprint_aim`); `fresh_usage` before every act and every 5 min while waiting.
 
 - **Mode `week-full`:** ends when the week reaches the target (`end_reason "week full"`), or at the normal weekly reset if that comes first (`"weekly reset"`), or on the owner's stop. At the end the runner sends `sprint_end.md` if the session is live and not at a limit; else it only ends the row and notes PROGRESS.
 - **Mode `extra-reset`:** phase 1 as above, but reaching the target does not end it:
@@ -173,7 +173,7 @@ S1 (the row and its plumbing) → S2 (the plan and the job, the core of the requ
 
 ## 5. Settings (actions.SETTINGS, group "budget")
 
-`sprint_end_mode` (`week-full`; `extra-reset`), `sprint_session_stop_pct` (93; 85-97), `sprint_final_hour_pct` (99; 95-100), `sprint_keepwarm_min` (45; 20-50), `sprint_resume_wait_min` (10; 2-30). The week target is `last_stretch_target_pct`.
+`sprint_end_mode` (`week-full`; `extra-reset`), `sprint_session_stop_pct` (93; 85-97), `sprint_final_hour_pct` (99; 95-100), `sprint_keepwarm_min` (45; 20-50), `sprint_resume_wait_min` (10; 2-30). The week target is `last_stretch_target_pct`, lowered by a week goal's reserve (D-683).
 
 ## 6. Steps
 
@@ -201,7 +201,7 @@ Tests: `test_sprint_gate` (each other start skipped and not replayed, the going 
 - Temp dashboard: the "Holding until" tile shows the sprint; a Sprint card with stop, and start while none is open (the card is hidden while `actions.SPRINT_READY` is False and no sprint is open); `POST /afclaude-api/sprint` (inbox_api, owner) queues `sprint_start` / `sprint_stop`. No card on the 4a dashboard page: its pages aren't built yet.
 - Request lists (`tasks.py run-now list`, quickview): a request's target shows as the project's name, sprint kinds in words. A `recorded` outcome's note was already shown (stored as the reason); `run_now`'s sprint notes are reworded without ids.
 - `run_metrics.summary` and `fillup.fill_rate` leave runs of kind `sprint` out of the fill-rate medians.
-- `stage_eta`: while a sprint is open, this week's capacity is every session window back to back until the week is at `last_stretch_target_pct`, instead of the night plan. No extra reset is predicted; these windows serve only the stages of the sprint's own project (S5 review), and while that project is paused the night plan stands (D-422).
+- `stage_eta`: while a sprint is open, this week's capacity is every session window back to back until the week is at its target (`last_stretch_target_pct`, or a week goal's top), instead of the night plan. No extra reset is predicted; these windows serve only the stages of the sprint's own project (S5 review), and while that project is paused the night plan stands (D-422).
 - `owner_words.KEEPALIVE_PREFIXES` needed no change: every sprint message starts with `[keep-alive]` (checked in test_owner_words).
 
 **S6 Prompts and rules (not live code; prompts are read at each send). Status 23.12.: built and reviewed, on branch `chat-sprint`.** `prompts/run_sprint.md`, `sprint_ping.md`, `sprint_resume.md`, `sprint_end.md`, `sprint_week_full.md`; `manager_project.md`: in a sprint no own sleep timers, the stop rules, the week-full notice + chat; `keepalive.py --decide` sprint line (this one is live: fold into S2 if S6 runs before S2's merge); `prompts/README.md`. Tests: `test_prompts` renders each with its fields. Done: a rendered start / ping / resume reads as §3.4.
