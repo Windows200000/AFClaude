@@ -324,8 +324,9 @@ function Computers(props: { readonly data: ServerState; readonly actions: Server
     note("p", "Each computer has its own rights, set by an owner.", { className: "sv-muted" },
       "Claude Code on another computer of yours can add tasks to AFClaude and see what waits for you."),
     computers.length === 0 ? null : h("dl", { className: "sv-facts" }, computers.map((computer) =>
-      h(Fragment, { key: computer.id }, [h("dt", null, computer.name), h("dd", null, computer.lastSeen === null
-        ? "not seen yet" : `last seen ${ago(computer.lastSeen, data.facts.now)}`)]))),
+      h(Fragment, { key: computer.id }, [h("dt", null, computer.name),
+        note("dd", "When this computer last reached AFClaude.", {}, computer.lastSeen === null ? "not seen yet"
+          : `last seen ${ago(computer.lastSeen, data.facts.now)}`)]))),
     h("div", { className: "sv-buttons" }, h(Button, { text: "How to set one up",
       tip: "Opens the short guide for connecting another computer.", onClick: () => actions.guide?.() })),
   ]);
