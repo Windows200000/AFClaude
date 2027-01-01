@@ -1397,10 +1397,54 @@ def _rnd(x, k=1):
     return round(x, k) if _num(x) else None
 
 
+# The shown model error (D-684) is scored over the whole history, which takes about two minutes: the
+# hourly usage-review job does it once a day (usage_review.refresh_model_error) and stores it in its
+# state; everything that shows it only reads it. Display only: the gate uses no model error (D-141).
+MODEL_ERROR_MAX_AGE = timedelta(days=3)
+
+
+def score_model_error(now):
+    """forecast_backtest() over all samples, the closed horizons only -> {"other": error_stats,
+    "with_design": the same of the gate's sum (D-325)}; no closed week yet: "insufficient_data". Raises on
+    a failure."""
+    rows = _parse_rows(telemetry.lines(SAMPLES_FILE))
+    bt = [x for x in forecast_backtest(rows, fire_times(), now, runs=run_rows()) if x["closed"]]
+    return {"other": error_stats(bt), "with_design": error_stats([dict(x, error=x["error_gate"]) for x in bt])}
+
+
+def stored_model_error(now):
+    """The stored score_model_error() -> (other, with_design), error_stats dicts with computed_at.
+    status "unavailable" (never scored), "failed" (the last try did; older numbers stay, dated) or
+    "stale" (older than MODEL_ERROR_MAX_AGE), each with a note that says so (D-235)."""
+    empty = dict(error_stats([]), status="unavailable", computed_at=None)
+    try:
+        rec = (runner_state.read_json(os.path.join(DATA_DIR, "usage_review_state.json")) or {}).get("model_error")
+    except FileNotFoundError:
+        rec = None
+    except (OSError, ValueError) as e:
+        empty.update(status="failed", note=f"the stored model error can't be read ({type(e).__name__})")
+        return empty, dict(empty)
+    rec = rec or {}
+    at = _ts(rec.get("computed_at"))
+    me, mg = (dict(rec.get(k) or empty, computed_at=rec.get("computed_at")) for k in ("other", "with_design"))
+    day = lambda t: t.astimezone(ZoneInfo("Europe/Berlin")).strftime("%d.%m. %H:%M")   # noqa: E731
+    if rec.get("error"):
+        status = "failed"
+        note = f"scoring it failed ({rec['error']}); " + (f"the numbers are from {day(at)}" if at else "no numbers yet")
+    elif not at:
+        status, note = "unavailable", "not scored yet (the hourly usage-review job does it once a day)"
+    elif now - at > MODEL_ERROR_MAX_AGE:
+        status, note = "stale", f"out of date: last scored {day(at)}, more than {MODEL_ERROR_MAX_AGE.days} days ago"
+    else:
+        return me, mg
+    me.update(status=status, note=note)
+    return me, dict(mg, status=status, note=note)
+
+
 def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
     """Everything the threshold setting shows, computed in code: the session/weekly ratio +- its
     spread per session window, the full-session weekly cost +- its uncertainty, the predictor's
-    back-calculated error (forecast_backtest), the uncertainty of the predicted week end, the
+    back-calculated error (the stored one, stored_model_error), the uncertainty of the predicted week end, the
     dynamic default threshold (one session window left) and the active threshold and its source.
     decision = a decide() dict to add the current gate numbers ("now")."""
     now = now or datetime.now(UTC)
@@ -1417,13 +1461,7 @@ def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
     cost = full_session_cost(ratio)
     intr, se, spread = rs["intrinsic_stdev"], rs["se"], rs["weighted_stdev"]
     cost_sd = 100.0 * ((intr or 0.0) ** 2 + (se or 0.0) ** 2) ** 0.5 if intr is not None or se is not None else None
-    try:
-        bt = forecast_backtest(rows, fires, now, runs=runs)
-        me = error_stats(bt)
-        mg = error_stats([dict(x, error=x["error_gate"]) for x in bt])   # + the design chats (D-325)
-    except Exception as e:   # noqa: BLE001 - advisory
-        me = dict(error_stats([]), note=f"backtest failed: {type(e).__name__}")
-        mg = dict(me)
+    me, mg = stored_model_error(now)   # read only: never scored in a page, a tick or --decide
     try:
         logged = [x["actual"] - x["forecast"] for x in forecast_errors(rows, fires, now, runs=runs)]
     except Exception:   # noqa: BLE001
@@ -1434,7 +1472,9 @@ def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
     active = dyn if setting == "auto" else float(setting)
     # the predicted end's spread: the whole forecast's error (other use + design chats) and the run's cost;
     # shown only, the gate keeps no margin (D-141)
-    end_sd = (mg["sd"] ** 2 + cost_sd ** 2) ** 0.5 if mg["sd"] is not None and cost_sd is not None else None
+    current = me["status"] in ("ok", "preliminary")   # an old or failed score gives no spread
+    end_sd = ((mg["sd"] ** 2 + cost_sd ** 2) ** 0.5
+              if current and mg["sd"] is not None and cost_sd is not None else None)
     out = {
         "ratio": {"value": _rnd(ratio, 4), "source": rs["source"], "kind": rs["kind"], "n": rs["n"],
                   "spread": _rnd(spread, 4), "stdev": _rnd(rs["stdev"], 4),
@@ -1486,6 +1526,7 @@ def threshold_lines(ti):
             f"actual - predicted other user use"
             + (f"; with your design chats (D-325): bias {w['bias']:+g}, sd {w['sd'] if w['sd'] is not None else '?'}, "
                f"worst {w['worst']:+g}" if w.get("bias") is not None else "")
+            + (f"; {m['note']}" if m["status"] in ("stale", "failed") else "")
             if m["n"] else f"model error: {m['note']}"),
            f"predicted week end ± {ti['predicted_end_sd']:g} weekly %" if ti["predicted_end_sd"] is not None
            else "predicted week end ± ? (too little data)",

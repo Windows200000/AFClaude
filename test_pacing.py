@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import afclaude_config  # noqa: E402
 import pacing as pm  # noqa: E402
+import runner_state  # noqa: E402
 import schedule  # noqa: E402
 
 UTC = timezone.utc
@@ -933,6 +934,51 @@ class Accuracy(unittest.TestCase):
         rows[-1]["limit_ratio"] = self.SNAP
         return rows
 
+    def store_error(self, rec):
+        path = os.path.join(pm.DATA_DIR, "usage_review_state.json")
+        runner_state.save("usage_review", {"model_error": rec}, path)
+        self.addCleanup(runner_state.save, "usage_review", {"model_error": None}, path)
+
+    def setUp(self):     # a steady user's samples, what score_model_error reads
+        now = R + timedelta(days=1)
+        lines = [json.dumps(r) for r in self.cycles([0.2, 0.2, 0.2], now)]
+        for p in (mock.patch.object(pm.telemetry, "lines", return_value=lines),
+                  mock.patch.object(pm, "run_rows", return_value=[]), mock.patch.object(pm, "fire_times", return_value=[]),
+                  mock.patch.object(pm.schedule, "load", return_value=WIN)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_stored_model_error(self):
+        now = R + timedelta(days=1)
+        me = pm.stored_model_error(now)[0]
+        self.assertEqual((me["status"], me["n"]), ("unavailable", 0))
+        got = pm.score_model_error(now)
+        self.assertEqual(got["other"]["n"], got["other"]["n_closed"])       # closed horizons only
+        self.assertGreaterEqual(got["other"]["n"], 14)
+        self.store_error(dict(got, computed_at=now.isoformat()))
+        self.assertEqual(pm.stored_model_error(now + timedelta(days=3))[0]["status"], "ok")
+        me, mg = pm.stored_model_error(now + timedelta(days=3, minutes=1))
+        self.assertEqual((me["status"], mg["status"], me["n"]), ("stale", "stale", got["other"]["n"]))
+        self.assertIn("out of date", me["note"])
+        ti = pm.threshold_info([], [], now + timedelta(days=4))
+        self.assertIsNone(ti["predicted_end_sd"])
+        self.assertIn("out of date", "\n".join(pm.threshold_lines(ti)))
+        self.store_error(dict(got, computed_at=now.isoformat(), error="ValueError: x"))
+        me = pm.stored_model_error(now)[0]
+        self.assertEqual(me["status"], "failed")
+        self.assertIn("ValueError: x", me["note"])
+
+    def test_the_gate_does_not_read_the_model_error(self):
+        u = {"weekly": {"percent": 30, "resets_at": R + pm.WEEK}, "session": {}}
+
+        def gate():
+            return [pm.decide(u, t, params=(dict(pm.DEFAULTS), "t"), msu=600.0, activity_known=True)
+                    for t in (SUN, SUN + timedelta(days=2), R + pm.WEEK - timedelta(hours=3))]
+        before = gate()
+        self.store_error({"computed_at": SUN.isoformat(), "other": {"status": "ok", "n": 9, "sd": 99.0, "bias": 50.0},
+                          "with_design": {"status": "ok", "sd": 99.0, "bias": 50.0}})
+        self.assertEqual(gate(), before)
+
     def test_backtest_matches_a_steady_user(self):
         now = R + timedelta(days=1)
         rows = self.cycles([0.2, 0.2, 0.2], now)
@@ -1001,7 +1047,9 @@ class Accuracy(unittest.TestCase):
         rows = self.cycles([0.2, 0.2, 0.2], now)
         d = pm.decide_core(30, R + pm.WEEK, now, 600.0, None, None, None, True, 0.15, "auto", WIN, "auto",
                            flat_fc(0.2))
-        ti = pm.threshold_info(rows, [], now, d)
+        self.store_error(dict(pm.score_model_error(now), computed_at=now.isoformat()))
+        with mock.patch.object(pm, "forecast_backtest", side_effect=AssertionError("scored on read")):
+            ti = pm.threshold_info(rows, [], now, d)
         self.assertEqual(set(ti), {"ratio", "full_session_cost", "model_error", "predicted_end_sd", "forecast",
                                    "threshold", "now"})
         self.assertEqual((ti["ratio"]["value"], ti["ratio"]["n"], ti["ratio"]["spread"]), (0.15, 10, 0.02))
@@ -1027,7 +1075,7 @@ class Accuracy(unittest.TestCase):
             testenv.clear_settings()
         self.assertEqual((t["active"], t["source"], t["dynamic_default"], t["override"]), (90.0, "override", 85.0, 90.0))
         ti = pm.threshold_info([], [], now)                           # no data at all: still a valid shape
-        self.assertEqual(ti["model_error"]["status"], "insufficient_data")
+        self.assertEqual(ti["model_error"]["status"], "ok")             # the stored one, whatever the rows
         self.assertEqual(ti["threshold"]["active"], 80.0)             # the conservative default ratio 0.2
         self.assertTrue(pm.threshold_lines(ti))
 
