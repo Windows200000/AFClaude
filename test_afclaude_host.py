@@ -50,6 +50,14 @@ class Build(unittest.TestCase):
         self.assertEqual(cmd[:3], ["/usr/bin/docker", "exec", "-i"])
         self.assertEqual(cmd[-4:], ["afclaude-mcp", "afclaude", "mcp", "stdio"])
 
+    def test_the_setup_runs_in_the_container_with_the_bridge(self):
+        """`afclaude setup --reapply` writes through the host bridge, which the mcp container does not have (#166)."""
+        for argv in (("setup", "--reapply"), ("setup", "--reapply", "--force"), ("setup",)):
+            cmd, _ = self.build({}, argv=argv)
+            self.assertEqual(cmd[-2 - len(argv):], ["afclaude-runner", "afclaude", *argv])
+        cmd, _ = self.build({}, argv=("tasks", "add", "setup"))          # the command only, no later word
+        self.assertIn("afclaude-mcp", cmd)
+
     def test_only_the_identity_env_goes_in(self):
         env = {"CLAUDE_CODE_SESSION_ID": SID, "CLAUDECODE": "1", "AFCLAUDE_AGENT_ID": "a1b2", "CLAUDE_GUARD_DISABLE": "1",
                "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_MESSAGING_TOKEN": "secret", "FOO": "bar",

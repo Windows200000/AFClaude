@@ -182,9 +182,9 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
 # protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`; 17: the config dir's settings.json may switch off
-# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703; 18: the wrapper runs `afclaude setup` in the runner's container). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "17"
+HOST_KIT_VERSION = "18"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",

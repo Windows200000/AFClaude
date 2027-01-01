@@ -62,6 +62,9 @@ OWNER_HOOKS = ".claude/hooks"
 HOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(sh|py)\Z")
 HOOK_INTERPRETERS = ("bash", "sh", "python3")      # what the kit's settings check lets a hook command start with
 HOOKS_MAX = 8
+NO_BRIDGE_SERVICES = ("mcp", "web")                # compose.services.yml's AFCLAUDE_SERVICE: no bridge key there (D-339)
+# the re-apply as a line for the host: right with every installed kit (the `afclaude` command of a kit before 18 runs it in the mcp container)
+REAPPLY = "docker exec afclaude-runner afclaude setup --reapply"
 START_GUARD = timedelta(minutes=30)                # no re-apply this close to a session-window start (tools/deploy.py's guard)
 LOGIN_TIMEOUT = 900.0
 LOGIN_POLL = 5.0
@@ -560,12 +563,12 @@ def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templat
             scope, rel = (rscope, path[len("root/"):]) if path.startswith("root/") else (cscope, path)
             have = _fetch_sha(kit, scope, rel, stage)
             if have is None:
-                out.append(Finding(path, "fail", f"{path} is missing on the host: afclaude setup --reapply"))
+                out.append(Finding(path, "fail", f"{path} is missing on the host: {REAPPLY}"))
             elif have != want and path == "settings.json" and (added := _claude_added(kit, scope, want, stage)):
                 out.append(Finding(path, "ok", f"{path} matches (Claude Code itself added {', '.join(added)})"))
             elif have != want:
                 out.append(Finding(path, "warn", f"{path} differs from what AFClaude applied: edited by hand? "
-                                                 "afclaude setup --reapply puts it back"))
+                                                 f"{REAPPLY} puts it back"))
             else:
                 out.append(Finding(path, "ok", f"{path} matches"))
         for h in rec["hooks"]:
@@ -577,14 +580,14 @@ def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templat
                                                  "the copy in AFClaude's folder is what runs"))
             elif orig != h["sha256"]:
                 out.append(Finding(name, "warn", f"the owner's original of {h['name']} changed since it was copied "
-                                                 f"({h['copied_at']}): afclaude setup --reapply copies it again"))
+                                                 f"({h['copied_at']}): {REAPPLY} copies it again"))
             else:
                 out.append(Finding(name, "ok", f"the copy of {h['name']} matches the owner's original"))
         tpl = templates or load_templates()
         for path, text in (("CLAUDE.md", tpl.user_md), ("root/CLAUDE.md", tpl.root_md)):
             if rec["files"].get(path) != sha(text.encode("utf-8")):
                 out.append(Finding(f"template {path}", "warn", f"the template {path} changed since it was applied: "
-                                                               "afclaude setup --reapply"))
+                                                               f"{REAPPLY}"))
         if any(f.name == "settings.json" and f.level != "fail" for f in out):
             got = kit.fetch(cscope, ["settings.json"], tempfile.mkdtemp(dir=stage))["settings.json"]
             with open(got.local, encoding="utf-8") as fh:
@@ -673,6 +676,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     a = ap.parse_args(list(argv) if argv is not None else sys.argv[1:])
     if not a.reapply:
         print("afclaude setup: only --reapply is built (the setup itself is phase 5d X3)", file=sys.stderr)
+        return 2
+    service = os.environ.get("AFCLAUDE_SERVICE")
+    if service in NO_BRIDGE_SERVICES:
+        print(f"setup --reapply: the {service} container has no host bridge: run it in the runner container, on the host "
+              f"`{REAPPLY}` (nothing was changed)", file=sys.stderr)
         return 2
     kit = BridgeConfigKit()
     conn = store.connect(a.db or store.current_db())      # the data folder is AFCLAUDE_DATA (D-180), never the checkout's data/

@@ -17,7 +17,7 @@ which module does what.
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
     afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host); in the container: the rest of the setup, resumed where it stopped (setup_steps.py; 5d X3)
     afclaude setup --answers FILE --stop-before services [--json]  in the container: the restore and the setup up to the services from an answers file, no prompt (setup_answers.py; 5d X3b; the cut-over driver's call)
-    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
+    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs; in the runner container (claudehome.py; 5d X2)
     afclaude key                                                 not built yet (K4, 5d/6a): refused with a message
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and

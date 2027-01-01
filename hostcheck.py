@@ -525,7 +525,7 @@ def _kit_error(e: Exception, what: str) -> Result:
     """The kit refused or failed: a command the kit lacks is a warn, anything else a fail naming it (D-235)."""
     if isinstance(e, export.KitUnavailable):
         return Result("warn", f"{what}: {_first(str(e), 240)}", KIT_REINSTALL)
-    return Result("fail", f"{what}: {_first(str(e), 400)}", "see the message; `afclaude setup --reapply` puts AFClaude's config "
+    return Result("fail", f"{what}: {_first(str(e), 400)}", f"see the message; `{claudehome.REAPPLY}` puts AFClaude's config "
                   "dir back, the host kit installer fixes host.json")
 
 
@@ -693,7 +693,7 @@ def check_claude_config(ctx: Ctx) -> Result:
         return Result("ok", f"AFClaude's own Claude folder matches what the setup applied ({len(findings)} items, the guard "
                       "hooks match the owner's originals)")
     return Result(status, "; ".join(f.text for f in bad)[:600],
-                  "`afclaude setup --reapply` between runs puts the files back and copies the owner's current hooks again")
+                  f"`{claudehome.REAPPLY}` between runs puts the files back and copies the owner's current hooks again")
 
 
 def check_e2e(ctx: Ctx) -> Result:
@@ -949,7 +949,7 @@ pre_start = run_pre_start
 
 # compose.services.yml names these services in AFCLAUDE_SERVICE: they see no bridge key (D-339), so a check run
 # there would only record a failure of the container, not of the host
-NO_BRIDGE_SERVICES = ("mcp", "web")
+NO_BRIDGE_SERVICES = claudehome.NO_BRIDGE_SERVICES
 
 def render(rows: list[dict[str, Any]]) -> str:
     out = []
