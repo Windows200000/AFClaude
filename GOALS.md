@@ -22,7 +22,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 18. [x] An expired Claude login shows the exact command to paste, with a copy button: live since 31.12.
 19. [~] Fixes from reviews are recorded and shown when a later change touches one: live since 31.12., a few older reviews are still to be added
 20. [~] The week is full by a date the owner sets, with a reserve: first 3 steps live since 1.1., sprints and finish dates are being built
-21. [~] An expired Claude login no longer pauses everything: built and reviewed, the review's fixes are in work (1.1.)
+21. [x] An expired Claude login no longer pauses everything: AFClaude waits and goes on after the sign-in, live since 1.1.
 22. [x] More honest usage numbers: the forecast's error is measured every day, live since 1.1.
 23. [~] Tidying up the decisions: since 1.1. 16:14 each item shows one sentence and only what is dropped; then the new dashboard
 24. [~] A smaller fresh start: what Claude Code itself loads is cut and waits for the owner's yes; decisions and hand-off are in work
