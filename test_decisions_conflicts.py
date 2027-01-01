@@ -459,14 +459,13 @@ class Writing(Env):
         with self.assertRaises(dec.TitleTooLong):
             self.do("decision.edit", decision="D-001", title=self.LONG)
 
-    def test_an_area_is_printed_whole_with_keywords_and_marks(self):
+    def test_an_area_is_printed_whole(self):
         self.add()
         self.add("Night runs", "runs fill the night", topics=["runs"], keywords=["night"])
         text = dec.area_text(store.list_decision_entries(self.conn), ["buttons"])
         first = text.splitlines()[0]
-        self.assertRegex(first, r"Area buttons: 1 current decisions, \d+ characters")
-        for part in (OLD, "keywords: export"):
-            self.assertIn(part, text)
+        self.assertRegex(first, r"^Area buttons, page 1 of 1: 1 current decisions, \d+ characters follow\.$")
+        self.assertIn(OLD, text)
         self.assertNotIn("Night runs", text)
 
 

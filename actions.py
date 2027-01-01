@@ -1445,11 +1445,13 @@ SETTINGS: dict[str, Setting] = {
     "compaction_enabled": _flag(True, "Compaction (D-144/D-233/D-238/D-307): the watcher compacts the "
                                 "task-manager (save a hand-off, /compact, inject the hand-off) when a run ends, "
                                 "after 50 min idle before its prompt cache expires, and during a run at an idle "
-                                "point, if its context is at or above compaction_threshold_tokens", "automation"),
-    "compaction_threshold_tokens": _int(150_000, 50_000, 1_000_000, "Compaction threshold (D-307): the watcher "
-                                        "compacts the task-manager only once its context is at or above this many "
-                                        "tokens, and during a run as soon as it passes it (replaced the computed "
-                                        "break-even of D-238, which the quickview still shows)", "automation"),
+                                "point, if its context is at or above its clearing point (compaction_threshold_tokens)", "automation"),
+    "compaction_threshold_tokens": _auto_or_num(50_000, 1_000_000, "The context size from which a task-manager is "
+                                                "cleared after a hand-off. auto (default): each session's own point, "
+                                                "calculated from what it started with (D-608/D-701, "
+                                                "compact_timing.clearing_point). A number: that many tokens for every "
+                                                "project. Either stays below the size at which Claude Code "
+                                                "compacts by itself (compact_timing.point_cap)", "automation"),
     "automation_paused": _flag(False, "Every runner holds new starts and continues (running sessions go "
                                "on). A runner sets it itself on any failure or timeout (D-234/D-235, "
                                "failstop.py); the owner clears it: `tasks.py automation resume`",
@@ -7230,6 +7232,8 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive.usage_refresh", "runner:keepalive", ("window_start",)),
     StateComponent("dispatcher", "runner:dispatcher", ("sessions", "handled", "starts", "alerted", "rc_held")),
     StateComponent("sampler", "runner:sampler", ("offsets", "sessions")),
+    # the largest context and the lowest automatic compaction seen per model and Claude Code version, one entry each
+    StateComponent("context_sizes", "runner:sampler", ("pairs",), deletes=False),   # compact_timing.context_sizes
     StateComponent("usage_review", "runner:usage_review", deletes=False),
     StateComponent("nightly_tasks", "runner:nightly_tasks", ("tasks",), deletes=False),   # D-254/D-261: one row per task
     StateComponent("runner", "runner"),       # the resident runner: boot, exit, drain (runner.py)
@@ -7635,6 +7639,30 @@ def runner_state_put(conn: sqlite3.Connection, entries: Mapping[str, Any], *, ac
         else:
             doc[k] = v
     state_save(conn, "runner", doc, base=base, actor=actor, via=via)
+
+
+def context_sizes_note(conn: sqlite3.Connection, pairs: Mapping[str, Mapping[str, int]], *, actor: str,
+                       via: str) -> dict[str, dict[str, int]]:
+    """Merge what was seen per model and Claude Code version (compact_timing.SizeTally) into what is remembered:
+    "high" only grows, "auto" only falls, so the same transcript may be read twice. -> the entries that changed
+    (audited; none: nothing is written)."""
+    _check_writer(actor, via, store.DEFAULT_ACCOUNT)
+    changed: dict[str, dict[str, int]] = {}
+    with store.transaction(conn):
+        old = state_unflatten("context_sizes", store.state_rows(conn, "context_sizes"))["pairs"]
+        for key, new in pairs.items():
+            was = old.get(key, {})
+            now = {"high": max(new["high"], was.get("high", 0))}
+            autos = [d["auto"] for d in (new, was) if "auto" in d]
+            if autos:
+                now["auto"] = min(autos)
+            if now != was:
+                changed[key] = now
+                store.state_set(conn, "context_sizes", _state_json(["pairs", key]), _state_json(now), actor, via)
+        if changed:
+            store.add_audit(conn, actor, via, "runner_state.save", "runner_state", "context_sizes",
+                            {k: old.get(k) for k in changed}, changed)
+    return changed
 
 
 def runner_state_get(conn: sqlite3.Connection) -> dict[str, Any]:

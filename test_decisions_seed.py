@@ -298,7 +298,7 @@ class After(Seed):
         self.assertIn("D-001", dec.hook_output(1, 3, {"source": "compact", "cwd": dec.HERE}, self.db)["hookSpecificOutput"]["additionalContext"])
 
     def test_hook_failure_names_find_not_the_file(self):
-        with mock.patch.object(dec, "tldr_lines", side_effect=RuntimeError("boom")), \
+        with mock.patch.object(dec.start_list, "build", side_effect=RuntimeError("boom")), \
                 contextlib.redirect_stderr(io.StringIO()):
             text = dec.hook_output(1, 3, {"source": "compact", "cwd": dec.HERE}, self.db)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("could NOT be built", text)
