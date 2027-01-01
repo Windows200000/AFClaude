@@ -2,7 +2,7 @@
 // colour area; going back to an earlier moment on the bar of copies; and moving to another server (design
 // 16_pages.md "Server", §11). Going back and moving happen on the server itself: the page shows the steps to
 // do there and never does them.
-import { Fragment, h } from "preact";
+import { Fragment, h, type ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Warning } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -316,17 +316,21 @@ function Tiles(props: { readonly data: ServerState }) {
 // ---- other computers ----------------------------------------------------------
 
 /** The computers that may use AFClaude besides this server (D-574): what can be set up, and the list if any. */
-function Computers(props: { readonly data: ServerState; readonly actions: ServerActions }) {
+function Computers(props: { readonly data: ServerState; readonly actions: ServerActions;
+  readonly rows?: ComponentChildren }) {
   const { data, actions } = props;
   const computers = data.computers ?? [];
   return h("section", { className: "sv-part" }, [
     h("h2", null, "Computers"),
-    note("p", "Each computer has its own rights, set by an owner.", { className: "sv-muted" },
-      "Claude Code on another computer of yours can add tasks to AFClaude and see what waits for you."),
-    computers.length === 0 ? null : h("dl", { className: "sv-facts" }, computers.map((computer) =>
+    note("p", "Each computer has its own key and rights, so one can be shut out without touching the others.",
+      { className: "sv-muted" }, "Claude Code on another computer of yours can use this AFClaude: add tasks and see what "
+        + "waits for you. It can do nothing until an owner gives it rights, and with the right to edit, what it writes "
+        + "reaches a Claude that runs commands without asking."),
+    // `rows`: the list where each computer can be managed; without it, names and last visits
+    props.rows ?? (computers.length === 0 ? null : h("dl", { className: "sv-facts" }, computers.map((computer) =>
       h(Fragment, { key: computer.id }, [h("dt", null, computer.name),
         note("dd", "When this computer last reached AFClaude.", {}, computer.lastSeen === null ? "not seen yet"
-          : `last seen ${ago(computer.lastSeen, data.facts.now)}`)]))),
+          : `last seen ${ago(computer.lastSeen, data.facts.now)}`)])))),
     h("div", { className: "sv-buttons" }, h(Button, { text: "How to set one up",
       tip: "Opens the short guide for connecting another computer.", onClick: () => actions.guide?.() })),
   ]);
@@ -451,7 +455,8 @@ function MoveSteps(props: { readonly data: ServerState; readonly actions: Server
   ]);
 }
 
-export function ServerPage(props: { readonly data: ServerData; readonly actions: ServerActions }) {
+export function ServerPage(props: { readonly data: ServerData; readonly actions: ServerActions;
+  readonly computerRows?: ComponentChildren }) {
   const { data, actions } = props;
   if (data.load === "loading") {
     return h("div", { className: "server" }, h("p", { className: "sv-muted", role: "status" }, "Checking…"));
@@ -466,7 +471,8 @@ export function ServerPage(props: { readonly data: ServerData; readonly actions:
     h(Verdict, { data, actions }),
     h(Back, { data, actions }),
     h(Tiles, { data }),
-    data.computers === undefined ? null : h(Computers, { data, actions }),
+    data.computers === undefined ? null : h(Computers, { data, actions,
+      ...(props.computerRows === undefined ? {} : { rows: props.computerRows }) }),
     h(MoveSteps, { data, actions }),
   ]);
 }

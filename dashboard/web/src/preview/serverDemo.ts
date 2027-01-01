@@ -4,11 +4,17 @@ import { useEffect, useState } from "preact/hooks";
 import type { CheckName, CheckStatus, HealthFacts, Job } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
 import { MOVE_STEPS, type Copy, type Move, type Tier } from "../views/serverModel.ts";
+import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
+import { ComputerRows } from "../views/people.ts";
+import type { PeopleProject } from "../views/peopleModel.ts";
+import type { LinkProps } from "../views/projects.ts";
 import { StepUpDialog } from "../views/stepUp.ts";
+import { DEMO_CODE, usePeopleDemo } from "./peopleDemo.ts";
 import type { StepUpView } from "../auth/stepup.ts";
 
 export const SERVER_STATES = [
   { id: "normal", label: "all fine" },
+  { id: "alone", label: "no other computer" },
   { id: "one", label: "one problem" },
   { id: "several", label: "several problems" },
   { id: "failing", label: "copies failing" },
@@ -102,7 +108,11 @@ const CONFIRM: StepUpView = { passkey: true, pairs: [], pair: 0, provider: null,
 export const STEP_MS = 1500;
 
 export function ServerDemo(props: { readonly state: ServerDemoState; readonly now: string;
-  readonly timeZone: string }) {
+  readonly timeZone: string; readonly projects: readonly PeopleProject[]; readonly path: string;
+  readonly link: (to: string) => LinkProps; readonly go: (to: string) => void }) {
+  // the computers and what can be done with one are People's made-up data (D-574 moved the list here)
+  const people = usePeopleDemo(props.state === "alone" ? "alone" : "normal", props.now, props.projects);
+  const computers = people.data.load === "ok" ? people.data.computers : [];
   const sample = (state: ServerDemoState): ServerData => serverSample(state, props.now, props.timeZone);
   const [data, setData] = useState<ServerData>(() => sample(props.state));
   const [confirm, setConfirm] = useState<((yes: boolean) => void) | null>(null);
@@ -163,9 +173,23 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
     }),
     download: () => void stepUp().then(setSaid),
     reload: () => setData(sample("normal")),
+    guide: () => props.go(GUIDE_PATH),
   };
+  if (props.path === GUIDE_PATH) {
+    const job = people.data.load === "ok" ? people.data.job : null;
+    return h(Fragment, null, [
+      h(ComputerGuide, { address: "https://afclaude.example.com", manages: true, back: props.link("/host"),
+        code: job !== null && job.change.kind === "addComputer" && job.secret !== undefined ? DEMO_CODE : null,
+        said: null, onCode: () => people.actions.act({ kind: "addComputer" }) }),
+      people.dialog,
+    ]);
+  }
   return h(Fragment, null, [
-    h(ServerPage, { data, actions }),
+    h(ServerPage, { data: data.load === "ok" ? { ...data, computers: computers.map((one) => (
+      { id: one.id, name: one.name, lastSeen: one.lastUsed ?? null })) } : data, actions,
+    computerRows: h(ComputerRows, { data: people.data, actions: people.actions,
+      clock: { now: props.now, timeZone: props.timeZone } }) }),
+    people.dialog,
     said ? h("p", { className: "sv-muted", role: "status" }, "The preview has no file to download.") : null,
     confirm === null ? null : h(StepUpDialog, { view: CONFIRM, name: "alex", actions: {
       passkey: () => answer(true), choosePair: () => {}, factors: () => answer(true), provider: () => answer(true),

@@ -6,7 +6,9 @@ import { FIXTURES } from "../preview/fixtures.ts";
 import { render } from "preact-render-to-string";
 import { problems } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions } from "../views/server.ts";
+import { GUIDE_PATH } from "../views/computerGuide.ts";
 import { doubtOf, NOT_BUILT, screen, serverState } from "./server.ts";
+import type { ScreenContext } from "./screen.ts";
 
 const ACTIONS: ServerActions = { check: () => {}, copyNow: () => {}, look: async () => [], rollback: async () => false,
   makeMove: () => {}, download: () => {}, reload: () => {} };
@@ -58,4 +60,14 @@ test("a history that can't be told is said, not shown as no copy; a gap until no
 
 test("the background work that never reported is not running", () => {
   assert.equal(problems(serverState({ ...FIXTURES.server, heartbeat_at: null }, "UTC").facts)[0]!.id, "stopped");
+});
+
+test("the guide's address shows the steps with this dashboard's own command, and reads nothing", () => {
+  const ctx = { path: GUIDE_PATH, link: (to: string) => ({ href: to, onClick: () => {} }) } as unknown as ScreenContext;
+  const html = render(h(screen!, { ctx }));
+  assert.equal((html.match(/<li/g) ?? []).length, 6);
+  for (const shown of ["Set up a computer", "Get a code", "python3 afclaude.py machine register ", "claude mcp list",
+    "isn&#39;t built yet", "href=\"/host\""]) {
+    assert.ok(html.includes(shown) || html.includes(shown.replace("&#39;", "'")), shown);
+  }
 });

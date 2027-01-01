@@ -82,9 +82,12 @@ export function peopleSample(state: PeopleDemoState, now: string, projects: read
     address: "https://afclaude.example.com" };
 }
 
+/** The made-up one-time code. */
+export const DEMO_CODE = "K7QF-2M9X-DEMO";
+
 export function secretFor(kind: Secret["kind"], now: string): Secret {
   return kind === "code"
-    ? { kind, text: "afclaude machine register https://afclaude.example.com K7QF-2M9X-DEMO", until: after(now, 1) }
+    ? { kind, text: `python3 afclaude.py machine register https://afclaude.example.com ${DEMO_CODE}`, until: after(now, 0.25) }
     : { kind, text: `https://afclaude.example.com/setup#${kind}-demo-4hT9qLm2vXc8`, until: after(now, kind === "reset" ? 1 : 48) };
 }
 
@@ -103,9 +106,9 @@ export function finished(data: Extract<PeopleData, { load: "ok" }>, change: Chan
 const CONFIRM: StepUpView = { passkey: true, pairs: [], pair: 0, provider: null, unsupported: false, busy: false,
   asking: false, error: null };
 
-export function PeopleDemo(props: { readonly state: PeopleDemoState; readonly now: string; readonly timeZone: string;
-  readonly projects: readonly PeopleProject[] }) {
-  const { state, now, projects } = props;
+/** The made-up People data and what pressing does to it: the People page and the computers on the Server page
+ * each have their own. `dialog`: the check that it is you, while it stands. */
+export function usePeopleDemo(state: PeopleDemoState, now: string, projects: readonly PeopleProject[]) {
   const [data, setData] = useState(() => peopleSample(state, now, projects));
   const [confirm, setConfirm] = useState<Change | null>(null);
   const [running, setRunning] = useState<Change | null>(null);
@@ -127,14 +130,20 @@ export function PeopleDemo(props: { readonly state: PeopleDemoState; readonly no
     if (yes && confirm !== null) start(confirm);
     setConfirm(null);
   };
+  return { data, actions: {
+    act: (change: Change): void => needsStepUp(change) ? setConfirm(change) : start(change),
+    dismiss: (): void => setData((old) => old.load === "ok" ? { ...old, job: null } : old),
+    reload: (): void => setData(peopleSample("normal", now, projects)),
+  }, dialog: confirm === null ? null : h(StepUpDialog, { view: CONFIRM, name: "alex", actions: {
+    passkey: () => answer(true), choosePair: () => {}, factors: () => answer(true), provider: () => answer(true),
+    fullPage: () => answer(true), cancel: () => answer(false) } }) };
+}
+
+export function PeopleDemo(props: { readonly state: PeopleDemoState; readonly now: string; readonly timeZone: string;
+  readonly projects: readonly PeopleProject[] }) {
+  const demo = usePeopleDemo(props.state, props.now, props.projects);
   return h(Fragment, null, [
-    h(PeoplePage, { data, clock: { now, timeZone: props.timeZone }, actions: {
-      act: (change) => needsStepUp(change) ? setConfirm(change) : start(change),
-      dismiss: () => setData((old) => old.load === "ok" ? { ...old, job: null } : old),
-      reload: () => setData(peopleSample("normal", now, projects)),
-    } }),
-    confirm === null ? null : h(StepUpDialog, { view: CONFIRM, name: "alex", actions: {
-      passkey: () => answer(true), choosePair: () => {}, factors: () => answer(true), provider: () => answer(true),
-      fullPage: () => answer(true), cancel: () => answer(false) } }),
+    h(PeoplePage, { data: demo.data, clock: { now: props.now, timeZone: props.timeZone }, actions: demo.actions }),
+    demo.dialog,
   ]);
 }

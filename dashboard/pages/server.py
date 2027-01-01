@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, get_args
 
 import actions
+import identity
 import store
 from dashboard import login, snapshot_models
 from dashboard.api_types import Model
@@ -125,13 +126,24 @@ def _problem(rows: list[store.Row], source: str) -> BackupProblemOut | None:
     return BackupProblemOut(since=row["since"], failures=row["failures"], cause="disk" if row["cause"] == "disk" else "other")
 
 
+def _is_this_server(conn: sqlite3.Connection, user_id: int, tokens: list[store.Row]) -> bool:
+    """The machine user the set-up made for this server itself (`tasks.py machine register-host`): an owner whose
+    tokens were issued for this host's name and never used under another. The name alone is not enough, since a
+    computer names itself. Anything less certain stays in the list."""
+    host = identity.host_name().casefold()
+    return (all(str(t["hostname_at_issue"] or "").casefold() == host
+                and str(t["last_hostname"] or host).casefold() == host for t in tokens)
+            and any(g["scope"] == "owner" for g in store.list_grants(conn, user_id)))
+
+
 def _computers(conn: sqlite3.Connection) -> tuple[ComputerOut, ...]:
-    """Machine users that can still get in: not revoked and with an unrevoked token."""
+    """The other computers that can still get in: machine users not revoked and with an unrevoked token, without
+    this server's own (D-574)."""
     tokens = store.list_machine_tokens(conn, active_only=True)
     out = []
     for user in store.list_users(conn, "machine"):
         own = [t for t in tokens if t["user_id"] == user["id"]]
-        if user["revoked_at"] is None and own:
+        if user["revoked_at"] is None and own and not _is_this_server(conn, user["id"], own):
             seen = [str(t["last_seen_at"]) for t in own if t["last_seen_at"]]
             out.append(ComputerOut(id=user["id"], name=user["label"], last_seen_at=max(seen, default=None)))
     return tuple(out[:COMPUTERS_MAX])

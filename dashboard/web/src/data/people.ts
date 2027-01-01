@@ -39,7 +39,6 @@ function member(item: MemberOut): Member {
 
 export function peopleState(read: Read): PeopleState {
   return { you: String(read.you), people: read.people.map(member), invites: [], computers: [],
-    computersElsewhere: true,
     projects: read.projects.map((project) => ({ id: String(project.id), name: project.name, color: project.color,
       highlighted: project.highlighted })),
     // every chat runs on the server itself: there is no other place yet
