@@ -887,6 +887,12 @@ def week_aim(resets_at, now):
     return afclaude_config.week_aim(resets_at, now, _fillup_ratio)
 
 
+def week_top(u, now):
+    """The weekly % the week of the usage `u` is filled to: week_aim's top, without a reset time the week target."""
+    reset = ((u or {}).get("weekly") or {}).get("resets_at")
+    return week_aim(reset, now).top if reset else afclaude_config.last_stretch_target()
+
+
 def last_mile_hours(weekly_pct, resets_at=None, now=None):
     """Last-stretch length in hours: the last_mile_hours setting, by default "auto" =
     min(ceil(session windows of quota left), 2) x session length (pacing.py); the quota is less a
@@ -2135,7 +2141,7 @@ def refire_blocked(u, now):
     w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
     if w.get("percent") is None:
         return "weekly usage unknown"
-    t = week_aim(w["resets_at"], now).top if w.get("resets_at") else afclaude_config.last_stretch_target()
+    t = week_top(u, now)
     if float(w["percent"]) >= t - 1:
         return f"week {float(w['percent']):.0f}% is at the target {t:g}% - 1"
     if s.get("percent") is not None and float(s["percent"]) >= 100:
@@ -2565,7 +2571,7 @@ def run_pace_text(sid, stall, now, u):
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
     end = stall.get("run_end") or claude_reset
     if in_last_mile(now, u or {"weekly": {}}):     # D-389: the week pace, instead of filling the window
-        t = week_aim(u["weekly"]["resets_at"], now).top
+        t = week_top(u, now)
         text = load_prompt("run_last_stretch").format(
             target=f"{t:g}", pace=last_stretch_pace_text(now, u),
             aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
