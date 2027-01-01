@@ -34,7 +34,7 @@ SCROLLERS = """() => {
 
 def texts(card):
     """Every text of a card that stands open (D-722): the sentence and what is dropped."""
-    out = [card["sentence"], *card["repeats"], card["global_note"] or ""]
+    out = [card["sentence"], card["global_note"] or ""]
     for group in card["dropped"]:
         out += ["".join(t for t, _ in parts) for parts in group["pieces"]]
     return [" ".join(t.split()) for t in out if t.strip()]

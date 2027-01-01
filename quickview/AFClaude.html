@@ -1525,14 +1525,14 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   // D-722: open stands only what is dropped, each piece whole; all the rest is behind one closed line
   function tidyDropped(c) {
-    var h = c.repeats.map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("");
-    h += c.dropped.map(function (g) {
+    var h = c.dropped.map(function (g) {
       return '<div class="lbl">' + (g.who === "yours" ? "Your words, dropped" : "Written by Claude, dropped") + "</div>" +
         g.pieces.map(function (parts) {
           return '<div class="txt">' + parts.map(function (p) { return p[1] ? "<del>" + esc(p[0]) + "</del>" : esc(p[0]); }).join("") + "</div>";
         }).join("");
     }).join("");
-    return h || "<div>Nothing is dropped.</div>";
+    // a summary that only repeats the owner's words: the sentence above is the line that says so
+    return h || (c.repeats.length ? "" : "<div>Nothing is dropped.</div>");
   }
   function tidyCard(c, done) {
     var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + '" data-n="' + c.id +

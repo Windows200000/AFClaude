@@ -920,7 +920,8 @@ def _said(v: Mapping[str, Any], f: str) -> str:
 
 def _dropped(p: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     """What is in the old entries and in no entry afterwards (D-722) -> ([{"who": "yours"|"claude", "pieces"}],
-    the lines that stand for a text of Claude's that only repeated the owner's words)."""
+    one line for each text of Claude's that is not listed because the proposal's sentence says it only repeats the
+    owner's words)."""
     before, after = p["before"], p["after"]
     if p["kind"] == "categories":
         return [], []
