@@ -459,7 +459,7 @@ def _mirror_words(problem: str) -> str:
 
 
 def mirror_project(conn: sqlite3.Connection, project: store.Row, others: list[str]) -> dict[str, Any]:
-    """Mirror one project's files; alerts once for each new problem. -> the counts of what changed."""
+    """Mirror one project's files; alerts once for each new problem (none for a folder out of reach). -> the counts of what changed."""
     pid = int(project["id"])
     root = project_folder(str(project["path"]))
     real = os.path.realpath(root) if root is not None else ""
@@ -481,6 +481,8 @@ def mirror_project(conn: sqlite3.Connection, project: store.Row, others: list[st
         counts = actions.perform(conn, MIRROR_ACTION, {"project": project["name"], "changed": changed,
                                                        "removed": removed, "unread": unread, "more": more},
                                  actor=IMPORT_ACTOR, via="runner")
+    if root is None:            # a folder this process can't reach at all (the container): a known limit, no failure;
+        problems = []           # the page still says it could not be read
     key = f"{MIRROR_MARK}{pid}"
     told = set(json.loads(store.get_meta(conn, key) or "[]"))
     if set(problems) - told:

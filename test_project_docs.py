@@ -646,6 +646,18 @@ class Mirror(Env):
             pd.mirror_all(self.db)
         self.assertEqual((sorted(self.mirrored()), self.state()), (["a.md", "d/b.md"], ("part", 0)))
 
+    def test_a_folder_out_of_reach_is_not_alerted_but_an_unreadable_one_is(self):
+        with mock.patch.object(pd.host, "in_container", lambda: True), \
+                mock.patch.object(pd.host, "repo_dir", lambda: "/work/repo"):
+            pd.mirror_all(self.db)
+            pd.mirror_all(self.db)
+        self.assertEqual((self.state(), self.alerts), (("folder", 0), []))
+        os.rename(self.repo, self.repo + ".away")          # in reach again, and it can't be read
+        pd.mirror_all(self.db)
+        pd.mirror_all(self.db)
+        self.assertEqual((self.state(), len(self.alerts)), (("folder", 0), 1))
+        os.rename(self.repo + ".away", self.repo)
+
     def test_in_the_container_only_the_repo_mount_is_the_folder(self):
         mount = os.path.join(self.tmp, "mount")
         with mock.patch.object(pd.host, "in_container", lambda: True), \
