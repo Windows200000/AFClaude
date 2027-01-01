@@ -33,21 +33,10 @@ SCROLLERS = """() => {
 
 
 def texts(card):
-    """Every text of a card that changes or goes, and what a remove holds against it."""
-    out = [*card["lines"], card["reason"]]
-    for r in card["rows"]:
-        if r["type"] == "diff":
-            out += [p[1] for p in r["parts"] if p[0] in ("del", "ins")]
-        elif r["type"] == "gone":
-            out.append(r["text"])
-        elif r["type"] == "from":
-            out += [p[1] for p in r["pieces"]]
-        elif r["type"] == "lost":
-            out += r["texts"]
-        elif r["type"] == "list":
-            out += r["added"] + r["removed"]
-        elif r["type"] == "entry":
-            out += [r["title"], r["text"], *(t for _, t in r["also"])]
+    """Every text of a card that stands open (D-722): the sentence and what is dropped."""
+    out = [card["sentence"], card["global_note"] or ""]
+    for group in card["dropped"]:
+        out += ["".join(t for t, _ in parts) for parts in group["pieces"]]
     return [" ".join(t.split()) for t in out if t.strip()]
 
 
