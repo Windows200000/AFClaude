@@ -38,7 +38,7 @@ ours: the watch pass notices it and records it, and it is a run like any other (
 Compaction (D-238, D-328): the watcher resets the task-manager (save a hand-off, /clear, give the
 hand-off back into the new session; D-233) when a run has ended, after 50 min without a request,
 and during a run (D-307), while its prompt cache is still warm, if its context is at or above the
-threshold (compaction_threshold_tokens); never at a start (compaction_pass).
+threshold, its session's clearing point (D-608/D-701); never at a start (compaction_pass).
 
 Budget rule: by default pacing.py (the original linear rule evolved into a night gate: a
 night runs a FULL session window only if the week is then predicted to end at or below the
@@ -3945,8 +3945,8 @@ def plan_fillup_test(sid, remaining, args):
 # the task-manager while its prompt cache is still warm, (a) right when a keep-alive run has ended
 # (D-224) and (b) after compact_timing.IDLE_AFTER (50 min) without a request, shortly before the
 # 1-hour cache expires (this also covers the owner's daytime chats), each only if its context is at
-# or above the setting compaction_threshold_tokens (D-307, default 150k; it replaced the break-even
-# computed from the stored cost model, which the records and the quickview still show), and (c)
+# or above its own clearing point (compact_timing.clearing_point, D-608/D-701: what the session started
+# with plus a calculated room; or the fixed size the owner set in compaction_threshold_tokens), and (c)
 # during a run (D-307: "mid-run", D-328: also with /clear), at the first idle point once the context
 # passed that threshold, unless compact_timing.mid_run_hold says no (the owner's message within 10
 # min); (c) needs only the session itself idle at its prompt: background subagents may still be
@@ -4030,7 +4030,11 @@ TRIGGER_TEXT = {   # trigger -> (the save prompt's why, the resume text's when)
 
 
 def _compaction_settings():
-    return afclaude_config.settings("compaction_enabled", "compaction_threshold_tokens")
+    """-> {compaction_enabled, compaction_threshold_tokens: the owner's fixed clearing point, None for "auto" (each
+    session's own, compact_timing.clearing_point)}."""
+    cfg = afclaude_config.settings("compaction_enabled", "compaction_threshold_tokens")
+    fixed = cfg["compaction_threshold_tokens"]
+    return dict(cfg, compaction_threshold_tokens=None if fixed == "auto" else int(fixed))
 
 
 def session_lock(sid, wait=timedelta(0)):
@@ -5350,7 +5354,7 @@ def _compact_log(line):
 def compaction_pass(sid, now, args):
     """D-238/D-307: compact the task-manager when its run ended, after 50 min idle, or during a run
     at an idle point, while the cache is warm, if its context is at or above the threshold
-    (compaction_threshold_tokens; see the section comment). -> the compact_timing.Decision, or
+    (its clearing point; see the section comment). -> the compact_timing.Decision, or
     None (compaction_enabled off, automation paused, no transcript). A hold is logged once per
     reason; an attempt is recorded (record_compaction) and never retried for the same activity; a
     context above the threshold whose cache expired without a compaction is recorded "missed" (the
@@ -5393,7 +5397,6 @@ def compaction_plan(sid, now, args):
     if not cfg["compaction_enabled"]:
         _compact_log("compaction: compaction_enabled is off")
         return None, None
-    threshold = int(cfg["compaction_threshold_tokens"])
     if automation_paused(f"the compaction of {sid[:8]}", sid):
         return None, None
     path = transcript_path(sid)
@@ -5404,7 +5407,8 @@ def compaction_plan(sid, now, args):
     sc = ct.scan_cached(path)
     if getattr(args, "arm", False):
         note_auto_compactions(sid, sc, now)
-    state = ct.context_state(sc, model, now, threshold)
+    state = ct.context_state(sc, model, now, cfg["compaction_threshold_tokens"])
+    threshold = state["threshold"]
     st = load_state()
     using = run_active(sid, now, st) is not None or (state["above"] and run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
@@ -5420,7 +5424,7 @@ def compaction_plan(sid, now, args):
     head = (f"compaction of {sid[:8]}: context {ctx / 1000:.0f}k, threshold {threshold / 1000:.0f}k: "
             if ctx is not None else f"compaction of {sid[:8]}: ")
     rec = {"at": now, "trigger": d.trigger, "reason": d.reason, "context": ctx, "threshold": threshold,
-           "break_even": state["break_even"],
+           "start": state["start"], "break_even": state["break_even"],
            "est_cost_pct": round(state["compaction_cost"], 2) if ctx is not None else None,
            "saves_per_reread_pct": (round(ct.reread_cost(model, ctx - model["compaction"]["base_tokens"]), 2)
                                     if ctx is not None else None)}

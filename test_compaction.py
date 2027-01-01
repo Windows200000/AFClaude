@@ -92,6 +92,7 @@ class Env(unittest.TestCase):
 
     def setUp(self):
         testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)      # fixed; OwnPoint tests the calculated one
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.old = {n: getattr(ka, n) for n in self.NAMES}
@@ -520,6 +521,22 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()                                                # the lock is free: now
         self.assertEqual(rec["status"], "compacted")
 
+    def test_without_a_fixed_size_the_sessions_own_point_decides(self):
+        """D-608/D-701: what the session started with plus the calculated room; the record names both."""
+        testenv.clear_settings()
+        point = ct.clearing_point(ct.load(), 75_000, 52_000)
+        for ctx, due in ((point - 5_000, False), (point + 5_000, True)):
+            self.write([owner(self.now - timedelta(hours=3)),
+                        assistant(self.now - timedelta(hours=3), ctx=75_000, write=52_000),
+                        owner(self.now - timedelta(minutes=56)),
+                        assistant(self.now - timedelta(minutes=55), ctx=ctx, write=3_000)])
+            self.make_old()
+            d, rec = self.compact()
+            self.assertEqual(d.due, due, d.reason)
+            if not due:
+                self.assertIn(f"below the threshold {point / 1000:.0f}k", d.reason)
+        self.assertEqual((rec["threshold"], rec["start"]), (point, 75_000))
+
     def test_the_threshold_setting_decides_not_the_break_even(self):
         """D-307: the setting compaction_threshold_tokens is the trigger; a stored cost model whose
         break-even (cheaper cache writes: ~550k) lies above the context no longer holds it."""
@@ -527,7 +544,7 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()
         self.assertFalse(d.due)
         self.assertIn("below the threshold 400k", d.reason)
-        testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)
         m = ct.builtin()
         m["weights"]["cache_write"] = 5.0
         ct.store_model(m)

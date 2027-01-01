@@ -659,7 +659,7 @@ COMPACTIONS_SHOWN = 5
 def context_block(now):
     """D-237: the task-manager's context (compact_timing.context_block): its size, when its prompt
     cache expires and what the next message would re-read, a daily split (re-reads / warm reads /
-    writes / output), the compaction threshold (D-307) and the cost model's break-even, and the
+    writes / output), the clearing point (D-608) and the cost model's break-even, and the
     latest compaction attempts of every task-manager with its project (D-238, 3c S1; the keepalive
     state's "compactions"). The per-message list
     is dropped: the owner keeps only the daily split (owner, 25.10.). A display path: an error is
@@ -668,7 +668,7 @@ def context_block(now):
     try:
         import compact_timing
         out = compact_timing.context_block(ka.transcript_path(own), now,
-                                           threshold=int(ka._compaction_settings()["compaction_threshold_tokens"]))
+                                           threshold=ka._compaction_settings()["compaction_threshold_tokens"])
         out.pop("messages", None)
     except Exception as e:   # noqa: BLE001 - the page shows the error instead
         return {"error": f"{type(e).__name__}: {e}"[:300]}

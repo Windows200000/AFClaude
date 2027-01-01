@@ -640,7 +640,7 @@ class SettingActions(Base):
                           "run_start_factor": 1.5, "window_ping": True,
                           "sprint_end_mode": "week-full", "sprint_session_stop_pct": 93.0,      # D-403, D-405
                           "sprint_final_hour_pct": 99.0, "sprint_keepwarm_min": 45.0, "sprint_resume_wait_min": 10.0,
-                          "compaction_enabled": True, "compaction_threshold_tokens": 150_000,
+                          "compaction_enabled": True, "compaction_threshold_tokens": "auto",
                           "ui_chat_reset_hours": 5.0, "preview_publish_enabled": False,
                           "automation_paused": False, "automation_paused_reason": "",
                           "stall_take_over_idle": True, "stall_verify_minutes": 15.0,

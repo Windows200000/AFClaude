@@ -12,9 +12,10 @@ the time to compact it is while the cache is still warm (D-238):
       covers the owner's daytime chats),
   (c) during a run (D-307), at an idle point once the context passed the threshold (mid_run_hold:
       its loop and owner guards),
-each only if the context is at or above the threshold: the setting compaction_threshold_tokens
-(D-307, default 150k), which replaced D-238's computed break-even below as the trigger; the
-break-even stays as information (the quickview, the records). Below it, no compaction ("maybe
+each only if the context is at or above the threshold: the session's own clearing point
+(clearing_point, D-608/D-701, below), or a fixed size the owner set (compaction_threshold_tokens,
+"auto" by default); it replaced the fixed 150k of D-307 and D-238's computed break-even, which stays
+as information (the quickview, the records). Below it, no compaction ("maybe
 compacting isn't necessary at all after just questions"). keepalive.compaction_pass() runs the
 triggers in the watcher; this module holds the pure parts: the cost model, the transcript
 reading, the break-even and the decision, and the quickview's context block (D-237).
@@ -40,8 +41,19 @@ Break-even (tokens). Resetting a context of C tokens now (the whole flow, D-328:
 r, w, o: the model's cache-read / cache-write / output weights; B: the context the new session
 starts with (system prompt, tools, rules and the hand-off message; built-in 45k, `fit` measures
 it), H: the hand-off turn's output (~2k). Under /compact the flow also wrote a summary (~12k
-output) and counted one read only; the threshold that triggers it is the setting
-compaction_threshold_tokens (D-307), the break-even is information.
+output) and counted one read only. The break-even is information: it weighs one later re-read after a
+break, not the work in between.
+
+The clearing point (tokens; D-701: a simple calculation until each project's own inputs are measured,
+D-608). Between two clears the context grows from S (the session's start: its first request) by g per
+request. One cycle of N requests costs the clear itself, F (S written and read at the start, the save
+turn's writes and its hand-off), n reads of the full context in the save turn, and the reads of the
+grown context in between. Per request that is smallest when the context has grown by
+    room = sqrt(2·g·H / r),   H = F + n·r·S        ->  point = S + room
+S and how much of it was written come from the transcript, r, w and o from the stored cost model; g, n
+and the save turn's sizes are constants measured on 1.1.2027 (GROWTH_PER_REQUEST, CLEAR_SAVE_*). The
+curve is flat around it. Not counted: what has to be read again after a clear, and worse work in a long
+context.
 
 Transcript conventions (keepalive.iter_entries reads the file): a request is an assistant entry
 with `message.usage` (deduplicated by requestId: a request's content blocks are separate entries);
@@ -85,6 +97,14 @@ IDLE_AFTER = timedelta(minutes=50)  # D-238 (b): compact after this long without
 SEND_MARGIN = timedelta(minutes=3)  # the save prompt must go out at least this long before the cache expires
 RUN_END_SLACK = timedelta(seconds=5)
 CLEAR_MARK = "<command-name>/clear</command-name>"   # the first user entry of a transcript after /clear
+# The clearing point's constants, measured on 1.1.2027 in 14 transcripts of the AFClaude task-manager
+GROWTH_PER_REQUEST = 3_000          # tokens the context grows per request (2.5k to 4.6k)
+CLEAR_SAVE_REQUESTS = 5             # requests from the save prompt to the /clear (4 to 8), each reads the context
+CLEAR_SAVE_WRITE = 8_000            # tokens they write into the cache
+CLEAR_SAVE_OUTPUT = 5_000           # tokens they answer (the hand-off and the work around it)
+# The bounds: below 125k a clear comes every few requests; 225k is the top of the range found best on 1.1.2027, above it
+# the curve is flat (at most 1% cheaper per request) while a longer context works worse
+POINT_MIN, POINT_MAX = 125_000, 225_000
 SAVE_READS = 3                      # the save turn reads the whole context about this often (02.11.: ~3 of ~228k)
 MID_RUN_GAP = timedelta(minutes=20)          # D-418: no mid-run clear this soon after the last /clear
 MID_RUN_OWNER_QUIET = timedelta(minutes=10)  # ... nor this soon after the owner's last message
@@ -239,6 +259,20 @@ def break_even(m: Mapping[str, Any]) -> int:
     c = m["compaction"]
     return int(round((float(c["handoff_tokens"]) * k["output"] + 2 * float(c["base_tokens"]) * k["write_1h"])
                      / (k["write_1h"] - SAVE_READS * k["read"])))
+
+
+def clearing_point(m: Mapping[str, Any], start: int, written: int) -> int:
+    """The context size from which the session is cleared (the module doc's formula), within POINT_MIN..POINT_MAX:
+    `start`: the context of its first request, `written`: how much of that went into the cache (the rest was
+    read from it). ValueError for a start that can't be one (D-235)."""
+    if start <= 0 or not 0 <= written <= start:
+        raise ValueError(f"no clearing point from a start of {start} tokens, {written} of them written")
+    k = per_token(m)
+    clear = (written * k["write_1h"] + (start - written) * k["read"]
+             + CLEAR_SAVE_WRITE * k["write_1h"] + CLEAR_SAVE_OUTPUT * k["output"]
+             + CLEAR_SAVE_REQUESTS * start * k["read"])
+    room = math.sqrt(2 * GROWTH_PER_REQUEST * clear / k["read"])
+    return max(POINT_MIN, min(POINT_MAX, int(round(start + room))))
 
 
 def compaction_cost(m: Mapping[str, Any], context: float) -> float:
@@ -458,29 +492,40 @@ def context_level(tokens: float, limits: Mapping[str, Any]) -> str:
     return "red" if tokens >= limits["red_tokens"] else "amber" if tokens >= limits["amber_tokens"] else "ok"
 
 
+def start_request(s: Scan) -> Optional[Request]:
+    """The session's first request since its last reset (a /clear, a compaction): what it started with. None
+    before there is one."""
+    since = s.compactions[-1] if s.compactions else None
+    return next((r for r in s.requests if since is None or r.ts > since), None)
+
+
 def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None) -> dict[str, Any]:
     """The context the next message re-sends and how long the cache holds it:
     context (tokens: the last request's context + its reply; after a compaction with no request
     since, the model's base_tokens, `estimated`), last_request_at, cache_expires_at, minutes_left,
     warm, reread_cost / weekly (session-% / weekly-% a re-read of it costs), break_even,
-    threshold (the compaction trigger: `threshold`, the setting compaction_threshold_tokens, D-307;
-    None: the break-even, D-238) and above (at or above the threshold); level and the colour limits
-    (context_level, context_limits)."""
+    start (the context of the first request since the last reset; without one yet the model's base_tokens:
+    nothing is due then), threshold (the compaction trigger: the clearing_point of that start, or `threshold`, a
+    fixed size the owner set) and above (at or above it); level and the colour limits (context_level,
+    context_limits)."""
     be = break_even(m)
-    thr = be if threshold is None else int(threshold)
+    first = start_request(s)
+    base = int(m["compaction"]["base_tokens"])
+    start, written = (first.context, first.write) if first else (base, base)
+    thr = clearing_point(m, start, written) if threshold is None else int(threshold)
     limits = context_limits(m, thr)
     if not s.requests:
-        return {"context": None, "last_request_at": None, "break_even": be, "threshold": thr, "above": False,
-                "level": None, **limits}
+        return {"context": None, "last_request_at": None, "break_even": be, "start": start, "threshold": thr,
+                "above": False, "level": None, **limits}
     last = s.requests[-1]
     ctx, estimated = last.context + last.output, False
     if s.compactions and s.compactions[-1] > last.ts:
-        ctx, estimated = int(m["compaction"]["base_tokens"]), True
+        ctx, estimated = base, True
     expires = last.ts + timedelta(minutes=float(m["cache_ttl_min"]))
     cost = reread_cost(m, ctx)
     return {"context": ctx, "estimated": estimated, "last_request_at": last.ts, "cache_expires_at": expires,
             "minutes_left": max(0.0, (expires - now).total_seconds() / 60), "warm": now < expires,
-            "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "threshold": thr,
+            "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "start": start, "threshold": thr,
             "above": ctx >= thr, "level": context_level(ctx, limits), **limits,
             "compaction_cost": compaction_cost(m, ctx)}
 
@@ -641,8 +686,8 @@ def daily_split(s: Scan, m: Mapping[str, Any], since: datetime) -> list[dict[str
 
 def context_block(path: Optional[str], now: datetime, m: Optional[Mapping[str, Any]] = None, days: int = 7,
                   messages: int = 20, threshold: Optional[int] = None) -> dict[str, Any]:
-    """The quickview's task-manager context block (D-237); threshold: the compaction trigger
-    (context_state). Raises on a read failure (the caller shows the error; a display path never
+    """The quickview's task-manager context block (D-237); threshold: a fixed clearing point
+    the owner set (None: the session's own, context_state). Raises on a read failure (the caller shows the error; a display path never
     pauses, D-239)."""
     m = m if m is not None else load()
     if not path:
@@ -890,8 +935,8 @@ def summary(m: Mapping[str, Any]) -> str:
     return (f"cost model ({m.get('source')}, fitted {m.get('fitted_at')}): per 1M {m['reference_model']} tokens "
             f"cache read {w['cache_read']} / cache write {w['cache_write']} / input {w['input']} / output "
             f"{w['output']} session-%, weekly = session x {m['weekly_per_session']}; break-even {be / 1000:.0f}k tokens "
-            f"(a compaction there ~{compaction_cost(m, be):.1f} session-%; information only: the trigger is the "
-            "setting compaction_threshold_tokens, D-307)")
+            f"(a compaction there ~{compaction_cost(m, be):.1f} session-%; information only); clearing point "
+            f"{clearing_point(m, 75_000, 53_000) / 1000:.0f}k for a start at 75k (53k of it written)")
 
 
 # ---------------------------------------------------------------- CLI

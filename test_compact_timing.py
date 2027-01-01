@@ -379,9 +379,57 @@ class MidRunHold(unittest.TestCase):
         st = ct.context_state(s, m, T0, 150_000)
         self.assertEqual((st["level"], st["red_tokens"]), ("red", 150_000))
         self.assertEqual((st["threshold"], st["above"], st["break_even"]), (150_000, True, ct.break_even(m)))
-        s = self.scan([(T0, 100_000)])
-        st = ct.context_state(s, m, T0)                                            # no threshold: the break-even
-        self.assertEqual((st["threshold"], st["above"]), (ct.break_even(m), False))
+        s = self.scan([(T0, 60_000), (T0 + timedelta(minutes=5), 100_000)])        # no fixed one: its own point
+        st = ct.context_state(s, m, T0)
+        self.assertEqual((st["start"], st["threshold"], st["above"]), (60_000, ct.clearing_point(m, 60_000, 0), False))
+
+
+class ClearingPoint(unittest.TestCase):
+    """D-608/D-701: each session is cleared at what it started with plus the calculated room."""
+    def scan(self, reqs, compactions=()):
+        return ct.Scan(requests=[ct.Request(ts=T0 + timedelta(minutes=t), model="claude-opus-5-5", read=c - w, write=w)
+                                 for t, c, w in reqs], compactions=[T0 + timedelta(minutes=t) for t in compactions])
+
+    def test_the_numbers_of_the_measurement(self):
+        m = ct.builtin()                      # the weights of 14.10.2026, 22,788 tokens read from the cache
+        self.assertAlmostEqual(ct.clearing_point(m, 75_000, 52_212), 195_000, delta=1_000)
+        self.assertAlmostEqual(ct.clearing_point(m, 60_000, 37_212), 168_500, delta=1_000)
+
+    def test_it_is_the_cheapest_size(self):
+        m, start, written = ct.builtin(), 75_000, 52_212
+        k = ct.per_token(m)
+        clear = (written * k["write_1h"] + (start - written) * k["read"] + ct.CLEAR_SAVE_WRITE * k["write_1h"]
+                 + ct.CLEAR_SAVE_OUTPUT * k["output"])
+
+        def per_request(n):                   # a cycle of n requests, added up one by one
+            full = start + n * ct.GROWTH_PER_REQUEST
+            reads = sum(start + i * ct.GROWTH_PER_REQUEST for i in range(1, n + 1))
+            return (clear + (ct.CLEAR_SAVE_REQUESTS * full + reads) * k["read"]) / n
+        best = min(range(2, 200), key=per_request)
+        self.assertAlmostEqual(ct.clearing_point(m, start, written), start + best * ct.GROWTH_PER_REQUEST,
+                               delta=ct.GROWTH_PER_REQUEST)
+
+    def test_the_bounds(self):
+        m = ct.builtin()
+        self.assertEqual(ct.clearing_point(m, 10_000, 1_000), ct.POINT_MIN)
+        self.assertEqual(ct.clearing_point(m, 160_000, 160_000), ct.POINT_MAX)
+
+    def test_a_start_that_cannot_be_one_is_an_error(self):
+        for start, written in ((0, 0), (-5, 0), (50_000, 60_000), (50_000, -1)):
+            with self.subTest(start=start, written=written), self.assertRaisesRegex(ValueError, "no clearing point"):
+                ct.clearing_point(ct.builtin(), start, written)
+
+    def test_the_start_is_the_first_request_after_the_last_reset(self):
+        m = ct.builtin()
+        s = self.scan([(0, 50_000, 50_000), (5, 180_000, 2_000), (12, 75_000, 52_212), (20, 190_000, 3_000)], [10])
+        st = ct.context_state(s, m, T0 + timedelta(minutes=21))
+        self.assertEqual((st["start"], st["threshold"]), (75_000, ct.clearing_point(m, 75_000, 52_212)))
+        self.assertEqual((st["level"], st["amber_tokens"]), ("amber", st["threshold"] - 25_000))     # D-618
+
+    def test_right_after_a_reset_nothing_is_due(self):
+        m = ct.builtin()
+        st = ct.context_state(self.scan([(0, 300_000, 9_000)], [10]), m, T0 + timedelta(minutes=11))
+        self.assertEqual((st["start"], st["estimated"], st["above"]), (m["compaction"]["base_tokens"], True, False))
 
 
 class Fit(unittest.TestCase):
