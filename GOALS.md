@@ -18,10 +18,13 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 14. [ ] Usage optimisation: use the full limits with the measured session/week ratios
 15. [ ] Use the monthly extra usage of Team plans too, up to a limit the owner sets
 16. [ ] Shared review and experience store across AFClaude users
-17. [~] Protection against running out of memory: first of 4 steps live since 26.12., the next ones follow in the promotion week
+17. [~] Protection against running out of memory: ready and live on the dashboard side since 1.1.; works once the owner has run the install line on the server
 18. [x] An expired Claude login shows the exact command to paste, with a copy button: live since 31.12.
-19. [~] Fixes from reviews are recorded and shown when a later change touches one: live since 31.12., the older reviews are being added
-20. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
+19. [~] Fixes from reviews are recorded and shown when a later change touches one: live since 31.12., a few older reviews are still to be added
+20. [~] The week is full by a date the owner sets, with a reserve: first 3 steps live since 1.1., sprints and finish dates are being built
+21. [~] An expired Claude login no longer pauses everything: AFClaude waits for the sign-in and goes on by itself; next after goal 20
+22. [x] More honest usage numbers: the forecast's error is measured every day, live since 1.1.
+23. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
 
 ## Details of the earlier goals
 
