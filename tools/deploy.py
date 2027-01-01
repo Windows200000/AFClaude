@@ -815,10 +815,22 @@ def kit_check(lay: str) -> bool:
     return False
 
 
+def renewed_already(change: KitChange) -> bool:
+    """Is the installed kit the one `--renew` was to install, version and every file? The new containers may have asked for
+    it first (`kit-renew`), and then the installer refuses it as not newer."""
+    try:
+        info = installed_kit_answer()
+        theirs = info.get("files")
+        return info["kit_version"] == change.new and isinstance(theirs, dict) and host.kit_fingerprint(theirs) == change.args[2]
+    except RuntimeError as e:
+        print(e)                                # the caller's alert says the version can't be read
+        return False
+
+
 def renew_after(lay: str, change: KitChange) -> bool:
     """The renewal once the new containers run (they accept the kit before theirs). -> False: failed and said."""
     why = run_installer(*change.args)
-    if why is None:
+    if why is None or renewed_already(change):
         return kit_check(lay)
     now = installed_version()
     if now == change.old:
