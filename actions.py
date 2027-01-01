@@ -5183,7 +5183,8 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
                 raise ValueError("not an object")
             ids = raw.get("ids")
             named = [store.decision_id(x) for x in ids] if isinstance(ids, list) else []
-            named += [store.decision_id(raw["by"])] if raw.get("by") else []
+            if raw.get("by") and raw.get("kind") != "shorten":
+                named.append(store.decision_id(raw["by"]))
             dupes = [x for x in named if x in gone]
             if dupes and raw.get("kind") in ("remove", "merge") and set(named) - set(dupes) <= {gone[x] for x in dupes}:
                 skipped += dupes                          # what it asks for is done already
@@ -5220,6 +5221,30 @@ def decision_compact_sentences(conn: sqlite3.Connection, ctx: Ctx, sentences: An
         store.set_decision_proposal_change(conn, p["id"], p["after"], new[str(number)])
     out = {"changed": [int(n) for n in new]}
     return Result(out, None, {"reasons": old}, {"reasons": new})
+
+
+@action("decision.compact_by", "decision")
+def decision_compact_by(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
+    """Name what replaces the words open shortenings cut ({number: [D-nnn]}), all or none. Only what the card
+    shows changes (D-726), never what an approval would do."""
+    if not isinstance(by, dict) or not by:
+        raise ValueError('give an object {"number": ["D-nnn"]}')
+    waiting = {str(p["id"]): p for p in store.decision_proposals(conn, ("open",))}
+    old: dict[str, list[str]] = {}
+    new: dict[str, list[str]] = {}
+    for number, ids in by.items():
+        p = waiting.get(str(number))
+        if p is None or p["kind"] != "shorten":
+            raise Conflict(f"no open shortening #{number} (nothing was changed)")
+        try:
+            new[str(number)] = decision_compaction.check_by(conn, ids, decision_compaction.changed_ids(p)[0])
+        except ValueError as e:
+            raise ValueError(f"#{number}: {e} (nothing was changed)") from None
+        old[str(number)] = p["after"].get("replaced_by", [])
+        store.set_decision_proposal_change(conn, p["id"], {**p["after"], "replaced_by": new[str(number)]},
+                                           p["reason"])
+    out = {"changed": [int(n) for n in new]}
+    return Result(out, None, {"replaced_by": old}, {"replaced_by": new})
 
 
 @action("decision.compact_close", "decision")
@@ -5284,7 +5309,7 @@ def _apply_proposal(conn: sqlite3.Connection, ctx: Ctx, p: Mapping[str, Any]) ->
     if p["kind"] in ("shorten", "categories", "merge"):
         did = into or ids[0]
         cur = _decision_row(conn, did)
-        changes = {k: v for k, v in after.items() if k != "into"}
+        changes = {k: v for k, v in after.items() if k not in ("into", "replaced_by")}
         if p["kind"] == "merge":
             members = [_decision_row(conn, i) for i in ids]
             for field, have in (("topics", "topics"), ("keywords", "effective_keywords")):

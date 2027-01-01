@@ -508,7 +508,7 @@ class Dropped(Env):
         c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
                        "after": {"words": "keep the Export button small!\nMake the export button green"}})
         self.assertEqual(self.gone(c), {"yours": ["Go and search for it."]})
-        self.assertEqual((c["sentence"], c["repeats"]), ("one point", []))
+        self.assertEqual(c["sentence"], "one point")
 
     def test_single_words_found_elsewhere_are_in_doubt_and_shown(self):
         parts = dc.dropped_pieces("never on the weekend", [dc._norm("the button on the left, weekend or not never")])
@@ -526,28 +526,82 @@ class Dropped(Env):
                        "after": {"words": "make the export button green\nkeep it small"}})
         self.assertEqual((c["dropped"], c["repeats"]), ([], []))       # a replaced title is not dropped
 
-    def test_a_summary_that_repeats_is_one_line_and_else_it_stands_there(self):
-        a = self.add(summary="A colour rule for exporting.")
-        b = self.add("Export button twice", "keep it small", summary="Small it stays.", date="2026-02-01",
-                     judged={a: "fits"})
-        c = self.card({"kind": "shorten", "ids": [a], "after": {"summary": None},
-                       "reason": "Claude's summary goes: it only repeats what you wrote."})
-        self.assertEqual((c["dropped"], c["repeats"]), ([], ["Claude's summary goes, it repeats your words."]))
-        self.assertIn("A colour rule", c["full"][0]["text"])
-        c = self.card({"kind": "shorten", "ids": [b], "reason": "Claude's summary goes.",
-                       "after": {"summary": None}})
-        self.assertEqual((self.gone(c), c["repeats"]), ({"claude": ["Small it stays."]}, []))
+    def held(self, card):
+        return [(r["kind"], r["title"], r["pieces"]) for r in card["replaced_by"]]
 
-    def test_remove_keeps_what_the_entry_holding_now_says(self):
+    def test_claudes_text_never_stands_open(self):
+        a = self.add(summary="A colour rule for exporting.")
+        c = self.card({"kind": "shorten", "ids": [a], "after": {"summary": None}, "reason": "Claude's summary goes."})
+        self.assertEqual((c["dropped"], c["repeats"], c["replaced_by"]), ([], [], []))
+        self.assertIn("A colour rule", c["full"][0]["text"])
+
+    def test_a_remove_shows_what_takes_its_place(self):
         a = self.add(words="keep the export button small", summary="A tiny button.", date="2026-01-01")
         b = self.add("Again", "I said: keep the export button small", date="2026-02-01", judged={a: "fits"})
-        self.assertEqual(self.gone(self.card(remove(a, b))), {"claude": ["A tiny button."]})
+        c = self.card(remove(a, b))
+        self.assertEqual(c["dropped"], [])
+        self.assertEqual(self.held(c), [("already", "Again", ["I said: keep the export button small"])])
 
-    def test_a_one_off_that_is_over_drops_everything(self):
-        a = self.add(words=LONG)
-        c = self.card({"kind": "remove", "ids": [a], "over": True, "reason": "done"})
-        self.assertEqual(self.gone(c), {"yours": [LONG]})
-        self.assertIsNone(c["global_note"])                          # it goes away
+    def test_a_newer_rule_replaces_with_only_the_passage_that_matters(self):
+        filler = " ".join(f"Sentence number {i} is about something else entirely." for i in range(8))
+        a = self.add(words="the export button is green", date="2026-01-01")
+        b = self.add("Colour", f"{filler} From now on the export button is always blue, never another colour. {filler}",
+                     date="2026-02-01", judged={a: "fits"})
+        (kind, title, pieces), = self.held(self.card(remove(a, b)))
+        self.assertEqual((kind, title, len(pieces)), ("replaced", "Colour", 1))
+        self.assertIn("export button is always blue", pieces[0])
+        self.assertLess(len(pieces[0]), dc.PASSAGE_WHOLE)
+        self.assertTrue(pieces[0].startswith("... ") and pieces[0].endswith(" ..."))
+
+    def test_a_merge_shows_the_words_of_the_one_entry_that_is_left(self):
+        a = self.add(words="make the export button green", date="2026-01-01")
+        b = self.add("Second title", "keep it small", date="2026-02-01", judged={a: "refines"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                       "after": {"title": "Green and small", "words": "make the export button green\nkeep it small"}})
+        self.assertEqual(self.held(c), [("already", "Green and small", ["make the export button green\nkeep it small"])])
+
+    def test_a_shortened_entry_names_each_other_entry_that_holds_what_it_loses(self):
+        one, two = "the list is sorted by date", "the search field stays on top"
+        a = self.add(words=f"make it green. {one}. {two}.")
+        s = self.add("Sorting", one, date="2026-02-01", judged={a: "fits"}, keywords=["sorting"])
+        self.add("Search", two, date="2026-02-02", judged={a: "fits", s: "fits"}, keywords=["search"])
+        c = self.card(shorten(a, words="make it green."))
+        self.assertEqual([(k, t) for k, t, _ in self.held(c)], [("already", "Sorting"), ("already", "Search")])
+        self.assertEqual(dc.page(self.conn)["open"][-1]["replaced_by"], c["replaced_by"])
+
+    def test_a_shortening_names_what_replaces_its_cut(self):
+        a = self.add(words="make it green. the list is sorted by date.")
+        b = self.add("Sorting", "order everything by name", date="2026-02-01", judged={a: "fits"},
+                     keywords=["sorting"])
+        for bad in ([a], ["D-999"], [], "x"):
+            with self.assertRaises(ValueError):
+                self.propose({**shorten(a, words="make it green."), "by": bad})
+        n = self.propose(shorten(a, words="make it green."))[0]
+        self.assertEqual(dc.page(self.conn)["open"][0]["replaced_by"], [])
+        before = store.decision_proposals(self.conn)[0]
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.compact_by", by={str(n): [b]}, **AGENT)
+        for bad_by in ({str(n): [a]}, {"999": [b]}, {}):
+            with self.assertRaises((ValueError, actions.Conflict)):
+                self.do("decision.compact_by", by=bad_by, **OWNER)
+        self.do("decision.compact_by", by={str(n): [b]}, **OWNER)
+        self.assertEqual(store.decision_proposals(self.conn)[0],
+                         {**before, "after": {**before["after"], "replaced_by": [b]}})
+        self.assertEqual(self.held(dc.page(self.conn)["open"][0]),
+                         [("replaced", "Sorting", ["order everything by name"])])
+        self.approve(n)
+        self.assertEqual(self.get(a)["words"], "make it green.")
+
+    def test_a_passage_with_nothing_shared_is_the_start_of_the_words_cut(self):
+        (cut,), = [dc._passage(LONG, ["nothing alike here"])]
+        self.assertTrue(LONG.startswith(cut[:-4]) and cut.endswith(" ...") and len(cut) <= dc.PASSAGE_WHOLE + 4)
+
+    def test_no_holder_no_line(self):
+        a = self.add(words="make it green. the list is sorted by date.")
+        self.assertEqual(self.card(shorten(a, words="make it green."))["replaced_by"], [])
+        b = self.add("Done once", LONG, judged={a: "fits"}, keywords=["once"])
+        c = self.card({"kind": "remove", "ids": [b], "over": True, "reason": "done"})
+        self.assertEqual(c["replaced_by"], [])
 
     def test_categories_drop_no_text_and_global_is_said_where_one_stays(self):
         a = self.add(project=None)

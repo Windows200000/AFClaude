@@ -1190,6 +1190,10 @@ def decision_compact(conn, args):
         with open(args.file, encoding="utf-8") as fh:
             r = act(conn, "decision.compact_sentences", sentences=json.load(fh))
         return print(f"replaced the sentence of {len(r['changed'])} open proposal(s)")
+    if args.compact_cmd == "by":
+        with open(args.file, encoding="utf-8") as fh:
+            r = act(conn, "decision.compact_by", by=json.load(fh))
+        return print(f"named what replaces the cut words of {len(r['changed'])} open proposal(s)")
     if args.compact_cmd == "duplicates":
         if args.dry_run:
             found = decision_compaction.duplicates(conn)
@@ -2347,6 +2351,8 @@ def parser():
     c.add_argument("file")
     c = cps.add_parser("sentences", help="replace the sentences of open proposals (D-722): the task-manager")
     c.add_argument("file", help='JSON {"proposal number": "sentence"}')
+    c = cps.add_parser("by", help="name what replaces the words open shortenings cut (D-726): the task-manager")
+    c.add_argument("file", help='JSON {"proposal number": ["D-nnn"]}')
     c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, without asking "
                                           "(D-713, D-715)")
     c.add_argument("--dry-run", action="store_true", help="only list them")
