@@ -23,8 +23,9 @@ the manifest's files):
     (null in every other bundle; the key exists from format 3 on);
   - db/afclaude.db: a consistent snapshot of the database. It is taken with SQLite's online backup
     API in one step (one read transaction) from a read-only connection, so `create` never writes to
-    the source; the copy is then checked (integrity_check), VACUUMed and switched to a rollback
-    journal, so the member is one self-contained file. (Not VACUUM INTO: the host's SQLite is 3.26.)
+    the source; the copy is then checked (integrity_check), VACUUMed when over a tenth of it is free and
+    switched to a rollback journal, so the member is one self-contained file. (Not VACUUM INTO: the host's
+    SQLite is 3.26.) Every copy is written in small steps (WRITE_STEP), so that the live writers go on.
 
 Fail fast (D-235): every check that fails raises BackupError and leaves nothing behind that looks
 complete: `create` writes <name>.partial, verifies it like a restore would and only then renames it;
@@ -86,6 +87,7 @@ import hashlib
 import hmac
 import io
 import json
+import mmap
 import os
 import pathlib
 import re
@@ -94,6 +96,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from typing import IO, Any, Callable, Iterator, Optional
 
@@ -137,6 +140,13 @@ DB_NAME = "afclaude.db"
 MANIFEST_MAX = 16 * 1024 * 1024     # bytes: it lists every file: ~250 per WAL archive file, thousands of them after a few days (R1, 5e E5)
                                     # and per file of the Claude part; create refuses to write what a restore would not read
 CHUNK = 1024 * 1024
+# The copies go to the disk in steps of WRITE_STEP bytes with a rest of WRITE_REST times the step's own time. Forced out as a
+# whole (hundreds of MB; a block volume may take 25 MB/s), they fill the disk's queue, and every commit on the live database
+# waits behind them with the write lock held: on 1.1.2027 commits took up to 8 s beside a backup and the dispatcher
+# gave up (store.BUSY_TIMEOUT); in steps 0.3 s, measured on a copy of 384 MB
+WRITE_STEP = 4 * 1024 * 1024
+WRITE_REST = 1.0
+VACUUM_FREE = 0.1           # the snapshot is VACUUMed (written twice more) only when more of its pages than this are free
 MANIFEST_KEYS = ("format", "format_version", "install_id", "install_epoch", "app_version", "schema_version",
                  "created_at", "kind", "row_counts", "files", "master_key", "wal_archive")
 
@@ -210,10 +220,42 @@ def _meta(conn: sqlite3.Connection, key: str) -> str | None:
     return store.get_meta(conn, key)
 
 
+def _step(write: Callable[[], None]) -> None:
+    """One WRITE_STEP forced to the disk by `write`, then a rest of WRITE_REST times as long as it took."""
+    t = time.monotonic()
+    write()
+    time.sleep((time.monotonic() - t) * WRITE_REST)
+
+
+class _SteppedFile(io.FileIO):
+    """A new file written to the disk every WRITE_STEP bytes (WRITE_STEP)."""
+    _unwritten = 0
+
+    def write(self, b: Any, /) -> int:
+        n = super().write(b)
+        self._unwritten += n
+        if self._unwritten >= WRITE_STEP:
+            _step(lambda: os.fdatasync(self.fileno()))
+            self._unwritten = 0
+        return n
+
+
+def _write_out(path: str) -> None:
+    """Force the file to the disk, WRITE_STEP bytes at a time."""
+    with open(path, "rb+") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        with mmap.mmap(fh.fileno(), size) as m:
+            for at in range(0, size, WRITE_STEP):
+                _step(lambda: m.flush(at, min(WRITE_STEP, size - at)))
+        os.fsync(fh.fileno())
+
+
 def snapshot(src: str, dst: str) -> None:
     """Copy the database at src into the new file dst: one online-backup step from a read-only
-    connection (consistent, never writes to src), then integrity-checked, VACUUMed and switched to a
-    rollback journal (one file)."""
+    connection (consistent, never writes to src), then integrity-checked and switched to a
+    rollback journal (one file); VACUUMed only when that saves something (VACUUM_FREE). dst is forced to the
+    disk once, at the end and in steps (WRITE_STEP), not by SQLite at each stage; VACUUM needs no journal: dst is
+    worthless until this returns."""
     if not os.path.isfile(src):
         raise BackupError(f"no database at {src}")
     if os.path.exists(dst):
@@ -223,10 +265,15 @@ def snapshot(src: str, dst: str) -> None:
     try:
         d = sqlite3.connect(dst)
         try:
+            d.execute("PRAGMA synchronous=OFF")
             s.backup(d)
             _check_integrity(d, "the snapshot")
             d.execute("PRAGMA journal_mode=DELETE")
-            d.execute("VACUUM")
+            d.execute("PRAGMA journal_mode=OFF")
+            free, pages = (int(d.execute(f"PRAGMA {p}").fetchone()[0]) for p in ("freelist_count", "page_count"))
+            if free > pages * VACUUM_FREE:
+                d.execute("VACUUM")
+            _write_out(dst)            # before the close: XFS writes a file that was truncated as a whole there
         finally:
             d.close()
     finally:
@@ -244,7 +291,7 @@ def _tarinfo(name: str, size: int, mtime: float) -> tarfile.TarInfo:
 
 def _open_private(path: str) -> IO[bytes]:
     """A new file only its owner can read (the bundle holds the whole database); never an existing one."""
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+    return io.BufferedWriter(_SteppedFile(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"))
 
 
 def _copy_archive(src: str, dst: str) -> None:
