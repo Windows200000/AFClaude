@@ -26,26 +26,44 @@ export const KIND_SIGNS: Readonly<Record<TidyKind, string>> = {
   remove: "✕", merge: "⇉", shorten: "✂", categories: "#",
 };
 
-/** A run of text and whether it differs from the other side. */
-export type Piece = readonly [boolean, string];
+/** A run of one text showing both: kept, crossed out, new, or a long unchanged stretch with its word count. */
+export type Part = readonly ["same" | "del" | "ins", string] | readonly ["fold", string, number];
 
-export interface Suggestion {
-  readonly id: number;
+/** One thing a card shows: only what changes (decision_compaction.card works it out, for both dashboards). */
+export type Row =
+  | { readonly type: "diff"; readonly label: string; readonly parts: readonly Part[] }
+  | { readonly type: "gone"; readonly label: string; readonly text: string }
+  /** A merged text: each piece with the numbers it comes from, or "new". */
+  | { readonly type: "from"; readonly label: string; readonly pieces: readonly (readonly [string, string])[] }
+  | { readonly type: "lost"; readonly label: string; readonly texts: readonly string[] }
+  | { readonly type: "note"; readonly text: string }
+  | { readonly type: "list"; readonly label: string; readonly added: readonly string[];
+    readonly removed: readonly string[] }
+  | { readonly type: "entry"; readonly label: string; readonly title: string; readonly what: string;
+    readonly text: string; readonly more: string };
+
+/** What the server says about one suggestion. */
+export interface CardData {
   readonly kind: TidyKind;
-  /** What it does, in one sentence. */
+  readonly heading: string;
+  /** Which entries, in one sentence. */
   readonly what: string;
+  /** What changes, in plain words; the first is always about the owner's words. */
+  readonly lines: readonly string[];
   readonly reason: string;
   /** Set when it changes a decision that holds for every project. */
   readonly globalNote: string | null;
-  readonly fields: readonly { readonly label: string; readonly before: readonly Piece[];
-    readonly after: readonly Piece[] }[];
+  readonly rows: readonly Row[];
+  /** The whole old and new texts. */
+  readonly full: readonly { readonly title: string; readonly text: string }[];
   /** Characters the entries get shorter by. */
   readonly saved: number;
-  readonly status: "open" | "stale" | "approved" | "rejected";
   readonly staleWhy: string | null;
-  /** The entries as they read in full, before. */
-  readonly entries: readonly { readonly id: string; readonly title: string; readonly full: string;
-    readonly overtakes: boolean }[];
+}
+
+export interface Suggestion extends CardData {
+  readonly id: number;
+  readonly status: "open" | "stale" | "approved" | "rejected";
   readonly decidedAt: string | null;
 }
 

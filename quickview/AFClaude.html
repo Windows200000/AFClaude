@@ -226,19 +226,25 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
 .tidy-views button[aria-pressed="true"] { border-color: #7e22ce; background: #3b0764; }
 .tidy { border-left: 3px solid #7e22ce; padding: 4px 0 8px 12px; margin: 14px 0; overflow-wrap: anywhere; }
 .tidy.stale { border-left-color: #f59e0b; }
-.tidy .what { font-weight: 600; }
+.tidy .what { font-size: 14px; line-height: 1.35; }
+.tidy .what div:first-child { font-weight: 600; font-size: 16px; }
 .tidy .warn { color: #f59e0b; font-size: 13px; }
 .tidy .lbl { color: #9ca3af; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-top: 8px; }
 .tidy .txt { background: #161616; border-radius: 8px; padding: 6px 10px; margin-top: 3px; white-space: pre-wrap; font-size: 14px; }
-.tidy .txt b { font-weight: 400; color: #9ca3af; font-size: 11px; margin-right: 6px; }
-.tidy del { background: rgba(239,68,68,.25); color: #fecaca; }
-.tidy ins { background: rgba(34,197,94,.25); color: #bbf7d0; text-decoration: none; }
+.tidy del { background: rgba(239,68,68,.25); color: #fecaca; text-decoration: line-through; }
+.tidy ins { background: rgba(34,197,94,.25); color: #bbf7d0; text-decoration: underline; text-underline-offset: 3px; }
+.tidy button.fold { background: none; border: 0; padding: 4px 6px; color: #a855f7; font-size: 13px; }
+.tidy .src { color: #c084fc; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .tidy details { margin-top: 6px; }
-.tidy summary { cursor: pointer; font-size: 13px; color: #a855f7; }
+.tidy summary { cursor: pointer; font-size: 13px; color: #a855f7; padding: 4px 0; }
 .tidy pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: #161616; border-radius: 8px; padding: 8px 10px; margin-top: 4px; }
-.tidy-acts { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
-.tidy-acts button { min-height: 40px; padding: 6px 20px; }
-.tidy-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tidy-acts { display: flex; gap: 10px; padding: 8px 0; position: sticky; bottom: 0; background: #1e1e1e; }
+.tidy-acts button { min-height: 44px; padding: 6px 20px; flex: 1; }
+/* one at a time: the card is one screen, its text scrolls and Approve / Reject stand at its foot */
+.tidy.one { display: flex; flex-direction: column; height: calc(100vh - 110px); height: calc(100dvh - 110px); min-height: 360px; }
+.tidy.one .tidy-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.tidy.one .tidy-acts { position: static; }
+.tidy-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; scroll-margin-top: 8px; }
 .tidy-kind { font-size: 15px; margin-top: 16px; }
 [data-tip] { position: relative; }
 [data-tip]::after { content: attr(data-tip); position: absolute; right: 0; bottom: calc(100% + 6px); width: max-content; max-width: 260px;
@@ -1554,25 +1560,40 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   // approved in the last week can still be undone
   var tidy = null, tidyList = false, tidyAt = 0, tidyBusy = false;
   function tidyApi(path, body) { return api(path, body, BASE + "api/decisions/tidy"); }
-  function tidyMarked(parts, tag) {
-    return parts.map(function (p) { return p[0] ? "<" + tag + ">" + esc(p[1]) + "</" + tag + ">" : esc(p[1]); }).join("");
+  function tidyParts(parts) {
+    return parts.map(function (p) {
+      if (p[0] === "same") return esc(p[1]);
+      if (p[0] === "fold") return '<button type="button" class="fold" aria-expanded="false">… ' + p[2] +
+        ' words unchanged …</button><span hidden>' + esc(p[1]) + "</span>";
+      return "<" + p[0] + ">" + esc(p[1]) + "</" + p[0] + ">";
+    }).join("");
   }
-  function tidyCard(c, done) {
-    var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + '" data-n="' + c.id + '"><div class="lbl">' + esc(c.heading) +
-      '</div><div class="what">' + esc(c.what) + '</div><div class="mut">' + esc(c.reason) + "</div>";
-    if (c.global_note) h += '<div class="warn">' + esc(c.global_note) + "</div>";
+  function tidyRow(r, id) {
+    var lbl = '<div class="lbl">' + esc(r.label) + "</div>";
+    if (r.type === "diff") return lbl + '<div class="txt">' + tidyParts(r.parts) + "</div>";
+    if (r.type === "gone") return '<details data-k="' + id + esc(r.label) + '"><summary>' + esc(r.label) + '</summary><div class="txt"><del>' +
+      esc(r.text) + "</del></div></details>";
+    if (r.type === "from") return lbl + '<div class="txt">' + r.pieces.map(function (p) {
+      return '<span class="src">[' + esc(p[0]) + "]</span> " + (p[0] === "new" ? "<ins>" + esc(p[1].trim()) + "</ins>" : esc(p[1].trim()));
+    }).join(" ") + "</div>";
+    if (r.type === "lost") return lbl + '<div class="txt">' + r.texts.map(function (t) { return "<del>" + esc(t) + "</del>"; }).join(" … ") + "</div>";
+    if (r.type === "note") return "<div>" + esc(r.text) + "</div>";
+    if (r.type === "list") return lbl + '<div class="txt">' + r.removed.map(function (t) { return "<del>" + esc(t) + "</del>"; })
+      .concat(r.added.map(function (t) { return "<ins>" + esc(t) + "</ins>"; })).join(", ") + "</div>";
+    return lbl + "<div>" + esc(r.title) + '</div><div class="txt"><span class="src">' + esc(r.what) + ":</span> " + esc(r.text) +
+      (r.more ? '<button type="button" class="fold" aria-expanded="false">… more …</button><span hidden>' + esc(r.more) + "</span>" : "") + "</div>";
+  }
+  function tidyCard(c, done, one) {
+    var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + (one ? " one" : "") + '" data-n="' + c.id +
+      '"><div class="tidy-body"><div class="lbl">' + esc(c.heading) + '</div><div class="what">' +
+      c.lines.map(function (l) { return "<div>" + esc(l) + "</div>"; }).join("") + '</div><div class="mut">' + esc(c.what) + "</div>";
     if (c.status === "stale") h += '<div class="warn">Out of date: ' + esc(c.stale_why) + ". It can only be rejected.</div>";
-    if (!done) {
-      h += c.fields.map(function (f) {
-        return '<div class="lbl">' + esc(f.label) + '</div><div class="txt"><b>Before</b>' + (tidyMarked(f.before, "del") || "(empty)") +
-          '</div><div class="txt"><b>After</b>' + (tidyMarked(f.after, "ins") || "(empty)") + "</div>";
-      }).join("");
-      h += c.entries.map(function (e) {
-        return "<details><summary>" + esc(e.id) + (e.overtakes ? " (says what holds now)" : "") + ": " + esc(e.title) +
-          "</summary><pre>" + esc(e.full) + "</pre></details>";
-      }).join("");
-    }
-    h += '<div class="tidy-acts">';
+    if (!done) h += c.rows.map(function (r) { return tidyRow(r, c.id); }).join("");
+    h += '<div class="lbl">Why</div><div class="mut">' + esc(c.reason) + "</div>";
+    if (c.global_note) h += '<div class="warn">' + esc(c.global_note) + "</div>";
+    h += '<details data-k="' + c.id + 'full"><summary>Show both in full</summary>' + c.full.map(function (f) {
+      return '<div class="lbl">' + esc(f.title) + "</div><pre>" + esc(f.text) + "</pre>";
+    }).join("") + '</details></div><div class="tidy-acts">';
     if (done) h += '<button type="button" data-tidy="undo">Undo</button>';
     else h += (c.status === "open" ? '<button type="button" data-tidy="approve">Approve</button>' : "") +
       '<button type="button" data-tidy="reject">Reject</button>';
@@ -1590,7 +1611,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     $("tidy-one").setAttribute("aria-pressed", String(!tidyList));
     $("tidy-list").setAttribute("aria-pressed", String(tidyList));
     var open = {};
-    [].forEach.call($("tidy").querySelectorAll("details[open]"), function (d) { open[d.querySelector("summary").textContent] = 1; });
+    [].forEach.call($("tidy").querySelectorAll("details[open]"), function (d) { open[d.getAttribute("data-k")] = 1; });
     var h = "";
     if (!n) h = '<p class="mut">Nothing is waiting.</p>';
     else if (tidyList) {
@@ -1603,14 +1624,15 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       tidyAt = Math.max(0, Math.min(tidyAt, n - 1));
       h = '<div class="tidy-nav"><button type="button" data-step="-1"' + (tidyAt ? "" : " disabled") + '>Previous</button><span class="mut">' +
         (tidyAt + 1) + " of " + n + '</span><button type="button" data-step="1"' + (tidyAt < n - 1 ? "" : " disabled") + ">Next</button></div>" +
-        tidyCard(tidy.open[tidyAt]);
+        tidyCard(tidy.open[tidyAt], false, true);
     }
     $("tidy").innerHTML = h;
-    [].forEach.call($("tidy").querySelectorAll("details"), function (d) { d.open = !!open[d.querySelector("summary").textContent]; });
+    [].forEach.call($("tidy").querySelectorAll("details"), function (d) { d.open = !!open[d.getAttribute("data-k")]; });
     var wasOpen = $("tidy-done").querySelector("details[open]");
     $("tidy-done").innerHTML = tidy.approved.length ? "<details" + (wasOpen ? " open" : "") + "><summary>Approved last (" +
       tidy.approved.length + "), with Undo</summary>" + tidy.approved.map(function (c) { return tidyCard(c, true); }).join("") + "</details>" : "";
   }
+  function tidyTop() { var nav = $("tidy").querySelector(".tidy-nav"); if (nav) nav.scrollIntoView(); }
   function tidyFail(msg) { $("tidy-error").textContent = msg; $("tidy-error").hidden = !msg; }
   function loadTidy() {
     return tidyApi("").then(function (j) { tidy = j; tidyFail(""); paintTidy(); })
@@ -1619,8 +1641,9 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   $("s-tidy").addEventListener("click", function (ev) {
     var b = ev.target.closest("button");
     if (!b) return;
+    if (b.classList.contains("fold")) { b.nextElementSibling.hidden = false; b.remove(); return; }
     if (b.id === "tidy-one" || b.id === "tidy-list") { tidyList = b.id === "tidy-list"; paintTidy(); return; }
-    if (b.hasAttribute("data-step")) { tidyAt += Number(b.getAttribute("data-step")); paintTidy(); return; }
+    if (b.hasAttribute("data-step")) { tidyAt += Number(b.getAttribute("data-step")); paintTidy(); tidyTop(); return; }
     var verb = b.getAttribute("data-tidy");
     if (!verb || tidyBusy) return;
     tidyBusy = true;
@@ -1629,6 +1652,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       tidy = j.page;
       tidyFail("");
       paintTidy();
+      if (!tidyList) tidyTop();                                 // the next card starts at its top
     }).catch(function (e) {
       return loadTidy().then(function () { tidyFail(e.message); });
     }).then(function () { tidyBusy = false; });

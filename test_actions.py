@@ -1375,7 +1375,7 @@ class EveryAction(Base):
                                                  "goal.moved",        # excluded: needs the stored goal's time (test_week_goal)
                                                  "decision.judge",    # excluded: needs two entries (test_decisions_conflicts)
                                                  # excluded: a proposal and the owner's click (test_decision_compaction)
-                                                 "decision.compact_add", "decision.compact_close",
+                                                 "decision.compact_add", "decision.compact_close", "decision.compact_duplicates",
                                                  "decision.compact_approve", "decision.compact_reject",
                                                  "decision.compact_undo",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
