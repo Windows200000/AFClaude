@@ -1184,6 +1184,130 @@
     "title": "Hit",
     "type": "object"
    },
+   "HomeProject": {
+    "additionalProperties": false,
+    "properties": {
+     "can_write": {
+      "title": "Can Write",
+      "type": "boolean"
+     },
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "current": {
+      "title": "Current",
+      "type": "boolean"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "highlighted",
+     "current",
+     "can_write"
+    ],
+    "title": "HomeProject",
+    "type": "object"
+   },
+   "HomeResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/home.",
+    "properties": {
+     "paused": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PausedOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "problems": {
+      "items": {
+       "$ref": "#/components/schemas/ProblemOut"
+      },
+      "title": "Problems",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/HomeProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "runner": {
+      "enum": [
+       "working",
+       "idle",
+       "problem"
+      ],
+      "title": "Runner",
+      "type": "string"
+     },
+     "unread": {
+      "items": {
+       "enum": [
+        "login",
+        "holds",
+        "paused_reason"
+       ],
+       "type": "string"
+      },
+      "title": "Unread",
+      "type": "array"
+     }
+    },
+    "required": [
+     "paused",
+     "runner",
+     "problems",
+     "projects",
+     "unread"
+    ],
+    "title": "HomeResponse",
+    "type": "object"
+   },
+   "ItemParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 50,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "ItemParams",
+    "type": "object"
+   },
    "JsonValue": {},
    "LatelyResponse": {
     "additionalProperties": false,
@@ -1520,9 +1644,31 @@
       "title": "At",
       "type": "string"
      },
+     "by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "By"
+     },
      "failed": {
       "title": "Failed",
       "type": "boolean"
+     },
+     "held_until": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Held Until"
      },
      "mine": {
       "title": "Mine",
@@ -1531,6 +1677,13 @@
      "noted": {
       "title": "Noted",
       "type": "boolean"
+     },
+     "pictures": {
+      "items": {
+       "$ref": "#/components/schemas/PictureOut"
+      },
+      "title": "Pictures",
+      "type": "array"
      },
      "sorting": {
       "title": "Sorting",
@@ -1555,9 +1708,99 @@
      "failed",
      "noted",
      "sorting",
-     "suggestions"
+     "suggestions",
+     "held_until",
+     "by",
+     "pictures"
     ],
     "title": "MessageOut",
+    "type": "object"
+   },
+   "NoticeOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "pictures": {
+      "items": {
+       "$ref": "#/components/schemas/PictureOut"
+      },
+      "title": "Pictures",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "replies": {
+      "items": {
+       "$ref": "#/components/schemas/MessageOut"
+      },
+      "title": "Replies",
+      "type": "array"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "title",
+     "text",
+     "at",
+     "pictures",
+     "replies"
+    ],
+    "title": "NoticeOut",
+    "type": "object"
+   },
+   "NoticesResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/home/notices: the notices that are up, newest first. Putting one away for oneself (D-635) has no\nstorage yet, so none is left out for that.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/NoticeOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     }
+    },
+    "required": [
+     "items",
+     "next_before"
+    ],
+    "title": "NoticesResponse",
     "type": "object"
    },
    "OidcBeginRequest": {
@@ -1920,6 +2163,25 @@
      "problem"
     ],
     "title": "OidcTestResponse",
+    "type": "object"
+   },
+   "OptionOut": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "text"
+    ],
+    "title": "OptionOut",
     "type": "object"
    },
    "PasskeyAssertion": {
@@ -2486,6 +2748,128 @@
     "title": "PasswordChangeRequest",
     "type": "object"
    },
+   "PastOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "more": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "More"
+     },
+     "outcome": {
+      "title": "Outcome",
+      "type": "string"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "replies": {
+      "items": {
+       "$ref": "#/components/schemas/MessageOut"
+      },
+      "title": "Replies",
+      "type": "array"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "text",
+     "outcome",
+     "at",
+     "more",
+     "replies"
+    ],
+    "title": "PastOut",
+    "type": "object"
+   },
+   "PastResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/past: what is settled, newest first.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/PastOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     }
+    },
+    "required": [
+     "items",
+     "next_before"
+    ],
+    "title": "PastResponse",
+    "type": "object"
+   },
+   "PausedOut": {
+    "additionalProperties": false,
+    "properties": {
+     "by_error": {
+      "title": "By Error",
+      "type": "boolean"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Since"
+     }
+    },
+    "required": [
+     "since",
+     "reason",
+     "by_error"
+    ],
+    "title": "PausedOut",
+    "type": "object"
+   },
    "PhaseOut": {
     "additionalProperties": false,
     "properties": {
@@ -2537,6 +2921,35 @@
     "title": "PhaseOut",
     "type": "object"
    },
+   "PictureOut": {
+    "additionalProperties": false,
+    "properties": {
+     "height": {
+      "title": "Height",
+      "type": "integer"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "width": {
+      "title": "Width",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "label",
+     "width",
+     "height"
+    ],
+    "title": "PictureOut",
+    "type": "object"
+   },
    "PictureParams": {
     "additionalProperties": false,
     "properties": {
@@ -2551,6 +2964,41 @@
      "id"
     ],
     "title": "PictureParams",
+    "type": "object"
+   },
+   "ProblemOut": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "login",
+       "backup"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "since": {
+      "title": "Since",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "kind",
+     "since",
+     "text"
+    ],
+    "title": "ProblemOut",
     "type": "object"
    },
    "ProjectCard": {
@@ -2737,7 +3185,8 @@
       "items": {
        "enum": [
         "running",
-        "eta"
+        "eta",
+        "holds"
        ],
        "type": "string"
       },
@@ -2750,6 +3199,99 @@
      "unread"
     ],
     "title": "ProjectsResponse",
+    "type": "object"
+   },
+   "QuestionOut": {
+    "additionalProperties": false,
+    "description": "A question, or (`proposal`) a change to one of the owner's decisions that waits for their yes or no.",
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "blocking": {
+      "title": "Blocking",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "options": {
+      "items": {
+       "$ref": "#/components/schemas/OptionOut"
+      },
+      "title": "Options",
+      "type": "array"
+     },
+     "pictures": {
+      "items": {
+       "$ref": "#/components/schemas/PictureOut"
+      },
+      "title": "Pictures",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "proposal": {
+      "title": "Proposal",
+      "type": "boolean"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "proposal",
+     "text",
+     "options",
+     "pictures",
+     "blocking",
+     "at"
+    ],
+    "title": "QuestionOut",
+    "type": "object"
+   },
+   "QuestionsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/home/questions: what waits for an answer, newest first.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/QuestionOut"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     }
+    },
+    "required": [
+     "items",
+     "next_before"
+    ],
+    "title": "QuestionsResponse",
     "type": "object"
    },
    "RecoveryCodesBeginResponse": {
@@ -3503,11 +4045,24 @@
       },
       "title": "Threads",
       "type": "array"
+     },
+     "unread": {
+      "items": {
+       "enum": [
+        "running",
+        "eta",
+        "holds"
+       ],
+       "type": "string"
+      },
+      "title": "Unread",
+      "type": "array"
      }
     },
     "required": [
      "threads",
-     "next_before"
+     "next_before",
+     "unread"
     ],
     "title": "ThreadsResponse",
     "type": "object"
@@ -5137,6 +5692,162 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/home": {
+   "get": {
+    "operationId": "home",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HomeResponse"
+        }
+       }
+      },
+      "description": "The top of Home: the pause, problems and the reader's projects."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The top of Home: the pause, problems and the reader's projects.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/home/notices": {
+   "get": {
+    "operationId": "home_notices",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NoticesResponse"
+        }
+       }
+      },
+      "description": "The notices up, with their replies, newest first, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The notices up, with their replies, newest first, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ItemParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/home/questions": {
+   "get": {
+    "operationId": "home_questions",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/QuestionsResponse"
+        }
+       }
+      },
+      "description": "The questions and proposals that wait and the reader may see, newest first, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The questions and proposals that wait and the reader may see, newest first, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ItemParams"
+    },
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/machines/register": {
    "post": {
     "operationId": "machines_register",
@@ -5203,6 +5914,69 @@
     },
     "summary": "The signed-in user (null when nobody is), this session's CSRF token (send it as X-CSRF-Token on every write; keep it in memory only) and the display time zone. Starts a pre-session for an anonymous browser.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/past": {
+   "get": {
+    "operationId": "past",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PastResponse"
+        }
+       }
+      },
+      "description": "What is settled (D-365): notices put away, answered questions, closed conversations and the owner's decisions, newest first, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What is settled (D-365): notices put away, answered questions, closed conversations and the owner's decisions, newest first, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ItemParams"
+    },
+    "x-role": "viewer"
    }
   },
   "/api/v1/pictures/{id}": {

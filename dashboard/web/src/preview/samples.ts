@@ -437,6 +437,7 @@ const FIRST: HomeData = { ...EDITOR, notices: [], post: [], past: [] };
 const GUEST: HomeData = {
   ...EDITOR,
   role: "viewer",
+  notices: [],
   // past notices are not for someone who may only look
   past: EDITOR.past.filter((item) => item.more === undefined),
   projects: EDITOR.projects.map((project) => ({ ...project, canWrite: false, threads: [] })),

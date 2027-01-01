@@ -20,7 +20,7 @@ from dashboard.api_types import Model, PageParams, Params
 from dashboard.routes import Call, Endpoint, Reply, page
 
 Activity = Literal["working", "you", "turn", "idle"]
-Unread = Literal["running", "eta"]          # a part of the status snapshot that can't be used now (D-235)
+Unread = Literal["running", "eta", "holds"]          # a part of the status snapshot that can't be used now (D-235)
 THREADS_BYTES = 200 * 1024                  # a page of conversations stays below routes.RESPONSE_MAX
 THREADS_LIMIT_DEFAULT = 20
 
@@ -109,6 +109,13 @@ class LatelyResponse(Model):
     next_before: int | None
 
 
+class PictureOut(Model):
+    id: int
+    label: str
+    width: int
+    height: int
+
+
 class MessageOut(Model):
     mine: bool
     text: str
@@ -117,6 +124,9 @@ class MessageOut(Model):
     noted: bool
     sorting: bool
     suggestions: tuple[str, ...]
+    held_until: str | None
+    by: str | None                  # another person's name; null: the reader's own or AFClaude's
+    pictures: tuple[PictureOut, ...]
 
 
 class ThreadOut(Model):
@@ -130,6 +140,7 @@ class ThreadsResponse(Model):
     """GET /api/v1/projects/{project}/threads: the conversations, newest first."""
     threads: tuple[ThreadOut, ...]
     next_before: int | None
+    unread: tuple[Unread, ...]
 
 
 # ---- the state rule (plan §4.4) -----------------------------------------------------------------
@@ -245,11 +256,19 @@ def build_lately(conn: sqlite3.Connection, reader: read_views.Reader, params: Pr
                                       for r in shown), next_before=next_before)
 
 
-def thread_out(conn: sqlite3.Connection, thread: read_views.Thread, now: datetime) -> ThreadOut:
+def pictures_out(found: Sequence[read_views.PictureRef]) -> tuple[PictureOut, ...]:
+    return tuple(PictureOut(id=p.id, label=p.label, width=p.width, height=p.height) for p in found)
+
+
+def message_out(m: read_views.Message) -> MessageOut:
+    return MessageOut(mine=m.mine, text=m.text, at=m.at, failed=m.failed, noted=m.noted, sorting=m.sorting,
+                      suggestions=m.suggestions, held_until=m.held_until, by=m.by, pictures=pictures_out(m.pictures))
+
+
+def thread_out(conn: sqlite3.Connection, thread: read_views.Thread, now: datetime,
+               extra: read_views.Extras) -> ThreadOut:
     return ThreadOut(id=thread.root_id, needs_you=thread.needs_you, quiet=read_views.quiet(conn, thread, now),
-                     messages=tuple(MessageOut(mine=m.mine, text=m.text, at=m.at, failed=m.failed, noted=m.noted,
-                                               sorting=m.sorting, suggestions=m.suggestions)
-                                    for m in read_views.messages(thread)))
+                     messages=tuple(message_out(m) for m in read_views.messages(conn, thread, extra)))
 
 
 def build_threads(conn: sqlite3.Connection, reader: read_views.Reader, params: ThreadPageParams,
@@ -258,15 +277,17 @@ def build_threads(conn: sqlite3.Connection, reader: read_views.Reader, params: T
     found: Sequence[read_views.Thread] = [
         t for t in reversed(read_views.threads(conn, reader))        # newest first
         if t.project_id == params.project and (params.before is None or t.root_id < params.before)]
+    extra = read_views.extras(conn, reader, now, found)
     shown: list[ThreadOut] = []
     size = 0
     for thread in found[:params.limit]:
-        out = thread_out(conn, thread, now)
+        out = thread_out(conn, thread, now, extra)
         size += len(out.model_dump_json().encode())
         if shown and size > THREADS_BYTES:
             break
         shown.append(out)
-    return ThreadsResponse(threads=tuple(shown), next_before=shown[-1].id if shown and len(shown) < len(found) else None)
+    return ThreadsResponse(threads=tuple(shown), next_before=shown[-1].id if shown and len(shown) < len(found) else None,
+                           unread=("holds",) if extra.holds_unread else ())
 
 
 # ---- the endpoints ------------------------------------------------------------------------------

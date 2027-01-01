@@ -38,10 +38,10 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
   // a thread shows once: one that asks the reader something sits in the inbox instead (D-324), and one
   // only kept for the next run sits in the list at the message box (D-250); a message just sent is only
   // the loading mark at the box until it is sorted (D-246)
-  const mine = project.canWrite
-    ? newestFirst(project.threads.filter((thread) => !thread.needsYou), threadTimes) : [];
-  const threads = mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0);
-  const queued = mine.filter(isQueued);
+  // someone who may only read sees the conversations too (D-196), and as cards all of them: there is no box
+  const mine = newestFirst(project.threads.filter((thread) => !(project.canWrite && thread.needsYou)), threadTimes);
+  const threads = mine.filter((thread) => !(project.canWrite && isQueued(thread)) && settled(thread).length > 0);
+  const queued = project.canWrite ? mine.filter(isQueued) : [];
   return note("article", project.canWrite ? "" : "You can read along here; writing is for those who run it.",
     themed(`project${paintedClass(project)}`, project), [
     paintedLine(project),
@@ -193,7 +193,8 @@ export function Home(props: { readonly data: HomeData; readonly actions: HomeAct
       h(Inbox, { data, actions }),
       h(Notices, { data, actions }),
     ]),
-    h(Overview, { data }),
+    data.overviewUnbuilt === undefined ? h(Overview, { data })
+      : h("p", { className: "unbuilt", role: "status" }, data.overviewUnbuilt),
     h("div", { className: "home-rest" }, [h(Projects, { data, actions }), h(Past, { data })]),
   ]);
 }

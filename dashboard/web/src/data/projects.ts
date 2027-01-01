@@ -4,7 +4,7 @@
 import { Fragment, h, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
-import type { LatelyResponse, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
+import type { LatelyResponse, MessageOut, PictureOut, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
   ThreadsResponse } from "../api/types.gen.ts";
 import { DEFAULT_PALETTE, type Colors } from "../palette.ts";
 import { href } from "../router.ts";
@@ -12,9 +12,9 @@ import { LoadState } from "../views/loadState.ts";
 import { Projects, NEW_PATH } from "../views/projects.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
-import type { Project, Role, Thread } from "../views/types.ts";
+import type { Message, Picture, Project, Role, Thread } from "../views/types.ts";
 import { useLoaded, type Loaded } from "./load.ts";
-import type { Screen, ScreenContext } from "./screen.ts";
+import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
 
 export const UNBUILT = "This isn't built yet. Nothing was changed.";
 export const NOT_KEPT = "Your own colours aren't kept yet: they are gone when you leave this page.";
@@ -22,6 +22,7 @@ export const NO_DOCUMENTS = "Opening documents isn't built yet.";
 const UNREAD: Readonly<Record<ProjectsResponse["unread"][number], string>> = {
   running: "What is being worked on right now could not be read.",
   eta: "Finish estimates could not be read or are out of date, so none are shown.",
+  holds: "Until when a held message waits could not be read.",
 };
 
 /** What only an opened project's page reads. */
@@ -29,15 +30,29 @@ export interface Detail {
   readonly project: ProjectResponse;
   readonly lately: LatelyResponse["items"];
   readonly threads: readonly ThreadOut[];
+  readonly unread: ThreadsResponse["unread"];
+}
+
+export function pictures(found: readonly PictureOut[]): readonly Picture[] {
+  return found.map((picture) => ({ label: picture.label, src: pictureSrc(picture.id),
+    alt: picture.label === "" ? "Picture" : `Picture ${picture.label}`,
+    width: picture.width, height: picture.height }));
+}
+
+export function message(item: MessageOut): Message {
+  const other = item.mine && item.by !== null;
+  return {
+    from: other ? "other" : item.mine ? "you" : "assistant", ...(other ? { by: item.by! } : {}),
+    text: item.text, at: item.at,
+    ...(item.failed ? { failed: true } : {}), ...(item.noted ? { noted: true } : {}),
+    ...(item.sorting ? { sorting: true } : {}), ...(item.held_until === null ? {} : { heldUntil: item.held_until }),
+    ...(item.pictures.length === 0 ? {} : { pictures: pictures(item.pictures) }),
+    ...(item.suggestions.length === 0 ? {} : { suggestions: item.suggestions }),
+  };
 }
 
 export function thread(item: ThreadOut): Thread {
-  return { id: String(item.id), needsYou: item.needs_you, quiet: item.quiet,
-    messages: item.messages.map((message) => ({
-      from: message.mine ? "you" as const : "assistant" as const, text: message.text, at: message.at,
-      ...(message.failed ? { failed: true } : {}), ...(message.noted ? { noted: true } : {}),
-      ...(message.sorting ? { sorting: true } : {}),
-      ...(message.suggestions.length === 0 ? {} : { suggestions: message.suggestions }) })) };
+  return { id: String(item.id), needsYou: item.needs_you, quiet: item.quiet, messages: item.messages.map(message) };
 }
 
 export function projectInfo(card: ProjectCard, detail?: Detail): ProjectInfo {
@@ -84,15 +99,19 @@ export async function readDetail(api: Client["api"], id: number): Promise<ApiRes
   const lately = await readAll<LatelyResponse>((before) => api.project_lately(null, { project: id, before }),
     (page) => page.items);
   if (!lately.ok) return lately;
+  const unread = new Set<ThreadsResponse["unread"][number]>();
   const threads = await readAll<ThreadsResponse>((before) => api.project_threads(null, { project: id, before }),
-    (page) => page.threads);
+    (page) => {
+      for (const part of page.unread) unread.add(part);
+      return page.threads;
+    });
   if (!threads.ok) return threads;
   return { ok: true, value: { project: project.value, lately: lately.value as LatelyResponse["items"],
-    threads: threads.value as ThreadOut[] } };
+    threads: threads.value as ThreadOut[], unread: [...unread] } };
 }
 
 /** Lines said above a page, brought into view when a press added one. */
-function Notes(props: { readonly lines: readonly string[]; readonly said: string | null }) {
+export function Notes(props: { readonly lines: readonly string[]; readonly said: string | null }) {
   const said = useRef<HTMLParagraphElement>(null);
   useEffect(() => said.current?.scrollIntoView?.({ block: "nearest" }), [props.said]);
   return h(Fragment, null, [
@@ -101,7 +120,7 @@ function Notes(props: { readonly lines: readonly string[]; readonly said: string
   ]);
 }
 
-const unbuilt = (typed?: string): string => typed === undefined ? UNBUILT : `${UNBUILT} What you wrote: “${typed}”`;
+export const unbuilt = (typed?: string): string => typed === undefined ? UNBUILT : `${UNBUILT} What you wrote: “${typed}”`;
 
 function actionsFor(say: (words: string) => void): ProjectsActions {
   const no = (): void => say(unbuilt());
@@ -127,7 +146,8 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
   const [said, setSaid] = useState<string | null>(null);
   const shown = props.detail === null || open === null ? null : { id: Number(open), detail: props.detail };
   return h(Fragment, null, [
-    h(Notes, { key: "notes", lines: list.unread.map((part) => UNREAD[part]), said }),
+    h(Notes, { key: "notes", said,
+      lines: [...new Set([...list.unread, ...(props.detail?.unread ?? [])])].map((part) => UNREAD[part]) }),
     h(Projects, { key: "projects",
       data: projectsData(list, shown, ctx.role, ctx.timeZone, new Date(ctx.live.now()).toISOString()), open,
       link: (to) => ctx.link(to === null ? href("queue") : `${href("queue")}/${to}`),

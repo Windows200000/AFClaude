@@ -44,6 +44,40 @@ def sniff(data: bytes) -> str:
     raise PictureError("not a png, jpeg or webp picture (checked by content)")
 
 
+def dimensions(data: bytes) -> tuple[int, int] | None:
+    """(width, height) as a stored picture is shown (a jpeg's EXIF turn applied), from its own header; `data` may
+    be only its beginning. None: not in there."""
+    if data.startswith(PNG_SIG):
+        if len(data) < 24:
+            return None
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data.startswith(b"\xff\xd8\xff"):
+        at, turned = 2, False
+        while at + 9 <= len(data) and data[at] == 0xff:
+            marker = data[at + 1]
+            end = at + 2 + int.from_bytes(data[at + 2:at + 4], "big")
+            if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+                height, width = int.from_bytes(data[at + 5:at + 7], "big"), int.from_bytes(data[at + 7:at + 9], "big")
+                return (height, width) if turned else (width, height)
+            if marker == 0xe1 and data[at + 4:at + 10] == b"Exif\0\0":
+                turned = _orientation(data[at + 4:end]) >= 5
+            at = end
+        return None
+    at = 12
+    while data[:4] == b"RIFF" and at + 18 <= len(data):
+        kind, n = data[at:at + 4], int.from_bytes(data[at + 4:at + 8], "little")
+        body = data[at + 8:at + 18]
+        if kind == b"VP8X":
+            return 1 + int.from_bytes(body[4:7], "little"), 1 + int.from_bytes(body[7:10], "little")
+        if kind == b"VP8 ":
+            return int.from_bytes(body[6:8], "little") & 0x3fff, int.from_bytes(body[8:10], "little") & 0x3fff
+        if kind == b"VP8L":
+            bits = int.from_bytes(body[1:5], "little")
+            return 1 + (bits & 0x3fff), 1 + (bits >> 14 & 0x3fff)
+        at += 8 + n + n % 2
+    return None
+
+
 def _size(width: int, height: int) -> None:
     """The picture's size as its own header says it."""
     if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE and width * height <= MAX_PIXELS):
