@@ -601,7 +601,7 @@ def deliver(result):
 MACHINE_FILE = os.environ.get("AFCLAUDE_MACHINE_FILE", os.path.expanduser("~/.config/afclaude/machine.json"))
 
 
-def secure_token_dir(d):
+def secure_token_dir(d: str) -> None:
     """The token's directory must not be writable by others and must be the user's own (identity.read_token and the
     host wrapper ignore a token in any other): an existing one of this user's with group/world write (a umask 002
     host) gets go-w now, with a note; one of another user is refused, with the reason. The current directory (a
@@ -633,7 +633,7 @@ def secure_token_dir(d):
         print(f"note: {d} could be written by others; made it go-w (a token in it would be ignored otherwise)")
 
 
-def machine_file_free(path, force):
+def machine_file_free(path: str, force: bool) -> None:
     """Refuse before registering when the token file can't be written (the code would be spent and the
     token lost)."""
     if os.path.lexists(path) and not force:
@@ -648,7 +648,7 @@ def machine_file_free(path, force):
         raise ValueError(f"{path} is not writable")
 
 
-def write_machine_file(path, rec, replace=True):
+def write_machine_file(path: str, rec: dict, replace: bool = True) -> None:
     """The token file: a temp file (0600, O_EXCL) renamed into place. `replace=False` never overwrites a file that
     is there (a concurrent run's token stays): FileExistsError."""
     tmp = f"{path}.{os.getpid()}.tmp"

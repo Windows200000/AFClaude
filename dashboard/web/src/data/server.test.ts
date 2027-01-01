@@ -6,7 +6,7 @@ import { FIXTURES } from "../preview/fixtures.ts";
 import { render } from "preact-render-to-string";
 import { problems } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions } from "../views/server.ts";
-import { GUIDE_PATH } from "../views/computerGuide.ts";
+import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
 import type { Client } from "../api/client.ts";
 import { askRenew, doubtOf, NOT_ASKED, NOT_BUILT, screen, serverState } from "./server.ts";
 import type { ScreenContext } from "./screen.ts";
@@ -63,14 +63,21 @@ test("the background work that never reported is not running", () => {
   assert.equal(problems(serverState({ ...FIXTURES.server, heartbeat_at: null }, "UTC").facts)[0]!.id, "stopped");
 });
 
-test("the guide's address shows the steps with this dashboard's own command, and reads nothing", () => {
+test("the guide's address shows one button and what happens then, and reads nothing", () => {
   const ctx = { path: GUIDE_PATH, link: (to: string) => ({ href: to, onClick: () => {} }) } as unknown as ScreenContext;
   const html = render(h(screen!, { ctx }));
-  assert.equal((html.match(/<li/g) ?? []).length, 6);
-  for (const shown of ["Set up a computer", "Get a code", "python3 afclaude.py machine register ", "claude mcp list",
-    "isn&#39;t built yet", "href=\"/host\""]) {
-    assert.ok(html.includes(shown) || html.includes(shown.replace("&#39;", "'")), shown);
-  }
+  assert.ok(!html.includes("<li") && !html.includes("connect.py"), "no steps, and no line before there is a code");
+  for (const shown of ["Set up a computer", "Get a code", "paste it in a terminal", "Connected", "built yet",
+    "href=\"/host\""]) assert.ok(html.includes(shown), shown);
+});
+
+test("with a code the guide is one line to copy that holds it (D-730)", () => {
+  const html = render(h(ComputerGuide, { address: "https://afc.example.test", code: "ABCDE-FGHJK", said: null,
+    manages: true, onCode: () => {}, back: { href: "/host", onClick: () => {} } }));
+  assert.ok(html.includes("curl -fsSL https://afc.example.test/connect.py | python3 - https://afc.example.test "
+    + "ABCDE-FGHJK"));
+  assert.equal((html.match(/<code/g) ?? []).length, 1);
+  assert.ok(html.includes("Works once, for 15 minutes."));
 });
 
 const onServer = (part: Partial<ServerResponse["host"]["part"]>, more: Partial<ServerResponse["host"]> = {},

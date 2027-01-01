@@ -79,6 +79,9 @@ PUBLIC_ALLOWED = frozenset({"health", "me", "auth_login", "auth_factor", "setup_
                             "auth_passkey_login_finish", "auth_passkey_factor_begin", "auth_passkey_factor_finish",
                             "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm",
                             "auth_oidc_info", "auth_oidc_begin"})
+# Files outside /api that anyone may GET, no session and no write, each with why (D-730).
+PUBLIC_FILES = {"/connect.py": "a computer that is being set up has no sign-in yet; the file holds no secret, no "
+                               "address and nothing of this install (connect_script.py)"}
 # The least a session endpoint needs: "signed_in" = any signed-in person, a grant or not (the "no
 # access yet" view, sign out); then 5a's roles, each including the ones before it.
 MinRole = Literal["signed_in", "viewer", "editor", "manager", "owner"]
