@@ -164,6 +164,10 @@ class Base(unittest.TestCase):
                       "dp": (dp.DATA_DIR, dp.STATE_FILE, dp.LOG_FILE, dp.LOCK_FILE, dp.CONFIG_FILE),
                       "own": stalled.OWN_LIST, "alert": ka.alert}
         self.alerts, self.logs = [], []
+        # the owner's folders lie in the temp dir: one under a path named like AFClaude's own must not make them its own
+        own = mock.patch.object(stalled, "OWN_CWD_MARKERS", tuple(m for m in stalled.OWN_CWD_MARKERS if m not in d))
+        own.start()
+        self.addCleanup(own.stop)
         self.saved["log"] = dp.log
         dp.log = self.logs.append                                    # quiet; tests read self.logs
         ka.alert = lambda subject, body="": self.alerts.append(subject)   # never ALERTS.md / a push
@@ -1113,7 +1117,8 @@ class RcThreads(HolderBase):
         self.assertEqual(self.st["handled"][self.stall_key()]["result"], "rc-send-error")
 
     def test_a_sender_that_cannot_log_in_is_the_plain_login_error(self):
-        """D-320: an expired Claude login is reported as that, one alert and pause, not as a thread problem."""
+        """D-320/D-685: an expired Claude login is told as that, once and without a pause; the stall stays open, no further
+        sender runs while it lasts, and the pass after the sign-in delivers the message."""
         import claude_auth
         self.addCleanup(claude_auth.record_ok, "test", ka.USAGE_STATE_FILE)
         self.register()
@@ -1121,9 +1126,17 @@ class RcThreads(HolderBase):
                "result": "Failed to authenticate: OAuth session expired and could not be refreshed"}
         with self.sender(lambda n, t: subprocess.CompletedProcess(["claude"], 1, json.dumps(bad) + "\n", "")):
             self.run_pass()
-        self.assertEqual(self.alerts, ["AFClaude STOPPED: " + claude_auth.SUBJECT])
-        self.assertEqual(self.st["handled"][self.stall_key()]["result"], "rc-send-error")
+            rep = self.run_pass()
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(any(claude_auth.WAITS in s for s in rep["skip"]), rep["skip"])
+        self.assertEqual(self.alerts, [claude_auth.SUBJECT])
+        self.assertFalse(dp.failstop.paused()["paused"])
+        self.assertNotIn(self.stall_key(), self.st["handled"])
         self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+        claude_auth.record_ok("test", ka.USAGE_STATE_FILE)
+        with self.sender(lambda n, t: sender_out(n, text=t)):
+            self.run_pass()
+        self.assertEqual(len(self.sent), 2)
 
     def test_held_message_is_an_error(self):
         """The thread's mode changed to bypass since it started: the message is held, so the thread's

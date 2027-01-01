@@ -47,6 +47,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+import claude_auth  # noqa: E402
 import store
 
 FAMILIES = ("opus", "sonnet", "haiku")
@@ -280,6 +281,8 @@ def check(conn: sqlite3.Connection, now: Optional[datetime] = None, *, force: bo
     state, base = _state(conn)
     if not force and not _due(state, now):
         return "models: no check due"
+    if claude_auth.is_expired():
+        return f"models: {claude_auth.WAITS}"        # D-685: no call can answer, and that says nothing about a model
     end = clock() + CHECK_BUDGET
     last = state.get("check") or {}
     turn, pos = int(last.get("n") or 0), dict(last.get("pos") or {})

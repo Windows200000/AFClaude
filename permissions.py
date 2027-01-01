@@ -679,6 +679,7 @@ MATRIX: dict[str, Perm] = {
     "inbox.triage": INTERNAL,
     "inbox.triage_hold": INTERNAL,
     "inbox.hold": INTERNAL,
+    "inbox.redeliver": INTERNAL,
     "inbox.deliver": INTERNAL,
     "inbox.include": INTERNAL,
     "inbox.fail": INTERNAL,

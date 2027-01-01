@@ -2846,3 +2846,114 @@ tests = [
 ]
 commit = "d63ad231"
 decisions = ["D-692"]
+
+[[fix]]
+id = "RF-184"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "A probe that failed for another reason than the login kept AFClaude waiting for a sign-in that worked."
+protects = "A usage limit's answer and a session's newer answer end the expiry; three probes failing for something else are told."
+places = [
+  {file = "keepalive.py", symbol = "poke_auth"},
+  {file = "keepalive.py", symbol = "session_shows_login"},
+  {file = "keepalive.py", symbol = "login_probe_failed"},
+  {file = "hostcheck.py", symbol = "own_login_works"},
+]
+tests = [
+  "test_login_state.py::Probe.test_a_usage_limits_answer_is_signed_in",
+  "test_login_state.py::Probe.test_a_session_that_answers_is_signed_in",
+  "test_login_state.py::Probe.test_probes_that_fail_for_something_else_are_told_once",
+]
+commit = "44c16dd"
+decisions = ["D-685"]
+
+[[fix]]
+id = "RF-185"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "An expired login in the hand-off and /clear flow paused, and a refused message after the /clear used up the hand-off."
+protects = "The flow waits for the sign-in; only an answer uses up the hand-off."
+places = [
+  {file = "keepalive.py", symbol = "_compaction_waits_login"},
+  {file = "keepalive.py", symbol = "_after_clear_waits"},
+  {file = "keepalive.py", symbol = "_after_clear_answered"},
+]
+tests = [
+  "test_login_state.py::HandOff.test_a_refused_save_prompt_waits",
+  "test_login_state.py::HandOff.test_a_refused_message_after_the_clear_goes_in_again_with_the_hand_off",
+]
+commit = "44c16dd"
+decisions = ["D-685"]
+
+[[fix]]
+id = "RF-186"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "Messages sent along with a refused start were lost, and one the session had begun to work on was given to it twice."
+protects = "Messages nobody read go in again; one already worked on is not given again, the session is told to go on."
+places = [
+  {file = "keepalive.py", symbol = "_refused_start_keeps"},
+  {file = "inbox_worker.py", symbol = "after_seen"},
+  {file = "keepalive.py", symbol = "turn_work"},
+]
+tests = [
+  "test_login_state.py::Start.test_what_went_along_with_a_refused_start_goes_with_the_repeated_one",
+  "test_login_state.py::Messages.test_a_message_already_worked_on_is_not_given_again",
+]
+commit = "44c16dd"
+decisions = ["D-685", "D-355"]
+
+[[fix]]
+id = "RF-187"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "A session that kept its old sign-in was waited for and told to the owner without end."
+protects = "Refused in three expiries in a row without an answer in between is an ordinary failure, with one message."
+places = [
+  {file = "keepalive.py", symbol = "session_login_expired"},
+  {file = "claude_auth.py", symbol = "note_refused"},
+  {file = "claude_auth.py", symbol = "REFUSED_ROUNDS"},
+]
+tests = [
+  "test_login_state.py::Rounds.test_told_once",
+  "test_login_state.py::Rounds.test_then_an_ordinary_failure",
+  "test_login_state.py::Rounds.test_the_same_refusal_is_reported_once",
+]
+commit = "44c16dd"
+decisions = ["D-685", "D-282"]
+
+[[fix]]
+id = "RF-188"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "Two processes reading the usage in the same second: the second one took an expired login for a failed reading and paused."
+protects = "A token-refresh request another process is making is waited for, so its verdict counts."
+places = [
+  {file = "keepalive.py", symbol = "_await_poke"},
+  {file = "keepalive.py", symbol = "_poke_done"},
+]
+tests = [
+  "test_login_state.py::Probe.test_a_request_another_process_is_making_is_waited_for",
+]
+commit = "44c16dd"
+decisions = ["D-685"]
+
+[[fix]]
+id = "RF-189"
+review = "review: expired login"
+date = "2027-01-01"
+wrong = "A run or a continue the expired login cut off did not go on after the sign-in."
+protects = "A cut-off run goes on once while its session window is open; a stall whose continue was refused stays open."
+places = [
+  {file = "keepalive.py", symbol = "note_login_cut"},
+  {file = "keepalive.py", symbol = "login_cut_due"},
+  {file = "keepalive.py", symbol = "login_cut_act"},
+  {file = "dispatcher.py", symbol = "Pass.reopen"},
+]
+tests = [
+  "test_login_state.py::RunGoesOn.test_resumed_once",
+  "test_login_state.py::RunGoesOn.test_not_after_its_window",
+  "test_login_state.py::StallContinue.test_the_stall_stays_open_and_is_continued_after_the_sign_in",
+]
+commit = "44c16dd"
+decisions = ["D-685", "D-417", "D-202"]

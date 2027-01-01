@@ -20,11 +20,17 @@ window-start ping), plus the state the dashboard shows:
   login_commands()                     for each place whose login expired: plain words and the command that signs it
                                        in (D-676); what the owner's texts show (owner_text.login_text)
 
+The state is a handled one (D-685), no failure: failstop.fail(SUBJECT) tells the owner once per expiry (note_told)
+instead of pausing, and while it is set nothing that needs Claude is started (WAITS: what every gate answers). The
+runner's `run_readings` job looks for the new sign-in (keepalive.login_probe_tick); then everything goes on by itself.
+A call turned away by a usage limit was signed in, and so was a session that answered after the expiry. Probes that fail
+for something else say so after PROBE_FAILS_MAX; a session still refused after REFUSED_ROUNDS is an ordinary failure.
+
 A place is the Claude folder the failed call ran in: "default" (the host user's, every plain `claude -p` call) or
 "own" (AFClaude's own, separate mode: the push notification's session). Each is cleared only by a success there.
 
-A caller that finds an auth failure still fails fast and pauses (D-235/D-282), with SUBJECT as the failure's
-subject: the pause reason and the alert then say plainly what to do. It is never a retry or a fallback.
+A caller that finds an auth failure still fails fast (D-235), with SUBJECT as the failure's subject: the alert then
+says plainly what to do. It is never a retry or a fallback.
 
 What counts (the strings the Claude CLI 2.1.x prints, found in its binary): "Failed to authenticate: OAuth
 session expired and could not be refreshed" (`-p`), "Not logged in · Please run /login", "API Error: 401
@@ -40,7 +46,7 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -50,10 +56,15 @@ sys.path.insert(0, HERE)
 FIX = "run `claude` in a terminal on the host, then type /login and sign in again (not possible over Remote Control)"
 SHORT = "Claude login expired"
 SUBJECT = f"{SHORT}: {FIX}"   # failstop's subject: stable, and the pause reason says what to do
+WAITS = "waiting for your Claude sign-in"     # why a start, a message or a request is held while a login is expired (D-685)
 COMPONENT = "keepalive.usage_refresh"   # the runner state the "auth" key lives in (no new component)
 KEY = "auth"
+REFUSED = "refused"                     # the key next to it: how often each session was refused again (note_refused)
+REFUSED_KEPT = 20
 FOUND_MAX = 300
 DEFAULT, OWN, UNKNOWN = "default", "own", "unknown"   # places (module doc); unknown: a state stored without its place
+PROBE_FAILS_MAX = 3            # this many probes in a row that say nothing about the login: the owner hears what fails (note_probed)
+REFUSED_ROUNDS = 3             # a session refused in this many expiries, though the sign-in worked in between: a failure (note_refused)
 OWN_PUSH_RETRY = timedelta(minutes=15)                # after this a push tries AFClaude's own folder again (see blocks_push)
 WORDS_OWN = "AFClaude's own Claude folder, which its work sessions use"
 WORDS_DEFAULT = "Your own Claude folder on the server, which AFClaude uses to read your usage and sort your messages"
@@ -154,8 +165,8 @@ def failure_detail(found: str) -> str:
     lines = "; ".join(f"{words}: `{cmd}`" for words, cmd in login_commands() if cmd)
     tell = f" Commands for the owner (each in a terminal on the server): {lines}." if lines else ""
     return (f"The Claude CLI answered: {found!r}. The login of the host user's Claude account has expired (or is "
-            f"invalid), so no `claude -p` call works until you log in again: {FIX}. AFClaude clears this by itself "
-            "with its next successful Claude call, then `python3 tasks.py automation resume` lifts the pause."
+            f"invalid), so no `claude -p` call works until you log in again: {FIX}. AFClaude notices the new sign-in by "
+            "itself (its next successful Claude call)."
             f"{tell}")
 
 
@@ -209,26 +220,127 @@ def blocks_push(place: str, path: Optional[str] = None, now: Optional[datetime] 
         return False
 
 
-def _doc_state(got: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """The stored state of these expired places: the latest failure's source and message, the oldest `since`."""
+def cleared_at(path: Optional[str] = None, place: Optional[str] = None) -> Optional[datetime]:
+    """When a Claude call last ended an expiry (of `place`; None: of any), or None: none did. An older login error, or a
+    hold from before it, is over."""
+    got = state(path).get("cleared")
+    times = [str(v) for k, v in got.items() if place in (None, k)] if isinstance(got, dict) else []
+    try:
+        return max((datetime.fromisoformat(t) for t in times), default=None)
+    except ValueError:
+        return None
+
+
+def untold(path: Optional[str] = None) -> list[str]:
+    """The expired places the owner has not been told of in this expiry."""
+    return [k for k, v in places(state(path)).items() if not v.get("told")]
+
+
+def _note(which: list[str], path: Optional[str], now: Optional[datetime], key: str) -> bool:
+    import runner_state
+    doc = runner_state.load(COMPONENT, path)
+    old = doc.get(KEY)
+    old = old if isinstance(old, dict) else {}
+    got = places(old)
+    for k in which:
+        if k in got:
+            got[k][key] = (now or _now()).isoformat()
+    if got:
+        doc[KEY] = _doc_state(got, old)
+    return bool(runner_state.save(COMPONENT, doc, path))
+
+
+def note_told(which: list[str], path: Optional[str] = None, now: Optional[datetime] = None) -> bool:
+    """The owner was told of these places' expiry: once per expiry (D-685). -> stored."""
+    return _note(which, path, now, "told")
+
+
+def probe_due(place: str, every: timedelta, path: Optional[str] = None, now: Optional[datetime] = None) -> bool:
+    """`place`'s login is expired, and its last failed call or probe is at least `every` ago."""
+    rec = places(state(path)).get(place)
+    if rec is None:
+        return False
+    try:
+        last = max(datetime.fromisoformat(str(rec[k])) for k in ("last", "probed") if rec.get(k))
+    except (ValueError, TypeError):
+        return True
+    return (now or _now()) - last >= every
+
+
+def note_probed(place: str, path: Optional[str] = None, now: Optional[datetime] = None) -> int:
+    """A probe of `place` failed for something else than the login: it proves nothing. -> how many in a row by now (a
+    refusal for the login begins anew: record_expired), 0: `place` is not expired."""
+    import runner_state
+    doc = runner_state.load(COMPONENT, path)
+    old = doc.get(KEY)
+    old = old if isinstance(old, dict) else {}
+    got = places(old)
+    rec = got.get(place) or got.get(UNKNOWN)
+    if rec is None:
+        return 0
+    rec.update(probed=(now or _now()).isoformat(), fails=int(rec.get("fails") or 0) + 1)
+    doc[KEY] = _doc_state(got, old)
+    runner_state.save(COMPONENT, doc, path)
+    return int(rec["fails"])
+
+
+def note_refused(who: str, at: datetime, answered: Callable[[datetime], bool], path: Optional[str] = None,
+                 place: str = DEFAULT) -> tuple[int, bool]:
+    """The session `who` was refused for its login at `at`. -> (in how many expiries in a row by now, whether this refusal
+    is a new one). The next one counts when `place` was found signed in since the last one and the session gave no
+    answer in between (`answered(since)`): it goes on with an old sign-in that no new one replaces."""
+    import runner_state
+    doc = runner_state.load(COMPONENT, path)
+    got = doc.get(REFUSED)
+    got = dict(got) if isinstance(got, dict) else {}
+    was, n = got.get(who), 1
+    if isinstance(was, dict):
+        last = datetime.fromisoformat(str(was["at"]))
+        if at <= last:
+            return int(was["n"]), False
+        if not answered(last):
+            ended = cleared_at(path, place)
+            n = int(was["n"]) + (1 if ended is not None and last < ended else 0)
+    got[who] = {"at": at.isoformat(), "n": n}
+    doc[REFUSED] = {k: got[k] for k in sorted(got, key=lambda k: str(got[k]["at"]))[-REFUSED_KEPT:]}
+    runner_state.save(COMPONENT, doc, path)
+    return n, True
+
+
+def sessions_place() -> str:
+    """The place AFClaude's own work sessions sign in with: its own folder in separate mode, else the default one."""
+    return OWN if _install()[0] else DEFAULT
+
+
+def _doc_state(got: dict[str, dict[str, Any]], old: dict[str, Any]) -> dict[str, Any]:
+    """The stored state of these expired places: the latest failure's source and message, the oldest `since`; the
+    times an expiry ended are kept from `old`."""
     newest = max(got.values(), key=lambda r: str(r.get("last")))
     return {"expired": True, "since": min(str(r.get("since")) for r in got.values()), "last": newest.get("last"),
-            "source": newest.get("source"), "found": newest.get("found"), "places": got}
+            "source": newest.get("source"), "found": newest.get("found"), "places": got,
+            "cleared": dict(old.get("cleared") or {})}
 
 
 def record_expired(source: str, found: str, path: Optional[str] = None, now: Optional[datetime] = None,
-                   place: str = DEFAULT) -> dict[str, Any]:
+                   place: str = DEFAULT, again: bool = False) -> dict[str, Any]:
     """Store "login expired" for `place` (its `since` is kept while it stays expired). -> the state. A state that
-    can't be stored is logged by runner_state (the failure itself is reported by the caller's fail-stop)."""
+    can't be stored is logged by runner_state (the failure itself is reported by the caller's fail-stop).
+    again: a session refused once more right after a sign-in that worked (note_refused): the owner was told of it
+    already and is not told again, unless another call is refused too (then it is a new expiry)."""
     import runner_state
     now = now or _now()
     doc = runner_state.load(COMPONENT, path)
     old = doc.get(KEY)
-    got = places(old if isinstance(old, dict) else {})
-    since = (got.get(place) or {}).get("since") or now.isoformat()
+    old = old if isinstance(old, dict) else {}
+    got = places(old)
+    was = got.get(place) or {}
     got.pop(UNKNOWN, None)
-    got[place] = {"since": since, "last": now.isoformat(), "source": source, "found": found[:FOUND_MAX]}
-    doc[KEY] = st = _doc_state(got)
+    told = was.get("told") if again or not was.get("again") else None
+    got[place] = {"since": was.get("since") or now.isoformat(), "last": now.isoformat(), "source": source,
+                  "found": found[:FOUND_MAX], **({"told": told} if told else {})}
+    if again and (not was or was.get("again")):
+        got[place].update(again=True, told=told or now.isoformat())
+    doc[KEY] = st = _doc_state(got, old)
     runner_state.save(COMPONENT, doc, path)
     return st
 
@@ -242,10 +354,12 @@ def record_ok(source: str, path: Optional[str] = None, now: Optional[datetime] =
     now = now or _now()
     doc = runner_state.load(COMPONENT, path)
     old = doc.get(KEY)
-    got = places(old if isinstance(old, dict) else {})
+    old = old if isinstance(old, dict) else {}
+    got = places(old)
     got.pop(place, None)
     got.pop(UNKNOWN, None)
-    doc[KEY] = _doc_state(got) if got else {"expired": False, "cleared_at": now.isoformat(), "source": source}
+    old = {"cleared": {**(old.get("cleared") or {}), place: now.isoformat()}}
+    doc[KEY] = _doc_state(got, old) if got else {"expired": False, "cleared_at": now.isoformat(), "source": source, **old}
     runner_state.save(COMPONENT, doc, path)
     return not got
 

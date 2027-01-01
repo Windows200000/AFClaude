@@ -29,7 +29,7 @@ HAND = "AFClaude was paused by hand."
 
 # D-676: the expired login says what to paste. login_text adds one command block per place (claude_auth.login_commands),
 # the only commands in an owner text; notice_unreadable leaves blocks (outside_blocks) alone.
-LOGIN = "Your Claude login on the server has expired, so AFClaude can't use Claude."
+LOGIN = "Your Claude login on the server has expired. AFClaude waits for you to sign in and then goes on by itself."
 LOGIN_ONE = "Paste this into a terminal on the server (Remote Control can't do it):"
 LOGIN_MORE = "Paste each of these into a terminal on the server (Remote Control can't do it):"
 LOGIN_AFTER = ("The command prints a web link: open it, sign in, and if the page shows a code, paste it back into the "
@@ -45,8 +45,9 @@ LOGIN_NONE = ("No sign-in is recorded as expired now. The pause stays until the 
 # A block to copy (D-680, docs/dashboard_design/15_ui_guidelines.md): lines of three backticks around it.
 BLOCK = re.compile(r"^[ \t]{0,3}```[\w+-]*[ \t]*\r?\n(?:.*?\r?\n)??[ \t]{0,3}```[ \t]*\r?$", re.M | re.S)
 # The quickview's login card (export_quickview.auth_block, D-320/D-347): same facts as LOGIN, more room.
-LOGIN_CARD_TITLE = "Your Claude login has expired"
-LOGIN_CARD_END = "This notice goes away by itself once AFClaude has used Claude successfully again."
+LOGIN_CARD_TITLE = "AFClaude waits for your Claude sign-in"
+LOGIN_CARD_END = ("Nothing is lost: your messages, the runs you asked for and a missed start follow after the sign-in. This notice "
+                  "goes away by itself once AFClaude has used Claude successfully again, usually within a few minutes.")
 LOGIN_UNKNOWN_TITLE = "AFClaude can't tell if your Claude login still works"
 LOGIN_UNKNOWN = ("Its saved login status could not be read. If automatic runs stop working, check that you are still "
                  "signed in to Claude on the server. The task-manager has the technical details.")
@@ -120,7 +121,7 @@ def login_text(commands: list[tuple[str, str]]) -> str:
 def login_push(head: str) -> str:
     """The phone push of an expired login: the commands when they fit whole, never a cut one."""
     ready = [c for _, c in claude_auth.login_commands() if c]
-    text = f"{head}Claude login expired. In a terminal on the server run: " + " and also: ".join(ready)
+    text = f"{head}Claude login expired, work waits for it. In a terminal on the server run: " + " and also: ".join(ready)
     if ready and len(text) <= PUSH_MAX:
         return text
     return f"{head}Claude login on the server expired. {LOGIN_ELSEWHERE}"
@@ -137,6 +138,12 @@ def backup_banner(kind: str, cause: str) -> dict[str, str]:
 RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) for p, t in (
     # the Claude login (claude_auth.SUBJECT, host check logged_in)
     (r"^Claude login expired|^host check logged_in failed", LOGIN),
+    (r"^session \S+ is refused for its Claude login, although the sign-in works",
+     "A Claude session still uses its old sign-in, although the new one works. It has to be ended and started again."),
+    (r"^AFClaude can't tell whether the Claude login works again",
+     "AFClaude can't tell whether your Claude login works again: its test call fails for another reason. It keeps trying, and "
+     "what needs Claude waits."),
+    (r"did not go on after the sign-in$", "A Claude session did not go on with its work after you signed in again."),
     # records that could not be written (run_log rows, hand-offs and notes not marked)
     (r"could not be written to run_log|its \w+ row could not be written|not marked (?:consumed|included)", RECORD),
     # the usage reading and the budget model
