@@ -292,7 +292,7 @@ Sizes are worker turns. Every step: its page test, the TS tests, `test_dashboard
 
 `shell.ts` is touched by S3, S9 and S14: not at the same time. `store.py` by S1 and S2: S2 starts after S1. No dashboard deploy before 8b; only the live steps reach the running system.
 
-State: S7 built (branch `6c-projects`, 1.1.2027): `projects`, `projects/{project}` and its `lately` and `threads`; documents listed by title only (S7b).
+State: S7 built (branch `6c-projects`, 1.1.2027): `projects`, `projects/{project}` and its `lately` and `threads`; documents listed by title only (S7b). S8 built (branch `6c-prio`, 1.1.2027): `priority`, `chats` with `chats/finished`, and `requests/{id}`, reading only; no storage for marks, the one list, repeating projects or a session's Claude link.
 
 Tests per page, beside the contract test: each role of §3.6 including "viewer on A, manager on B"; a response without the fields the role may not see; empty data; a failed snapshot section; paging where there is any.
 
