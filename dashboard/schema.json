@@ -2387,6 +2387,91 @@
     "title": "MeUser",
     "type": "object"
    },
+   "MemberGrantOut": {
+    "additionalProperties": false,
+    "properties": {
+     "group": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Group"
+     },
+     "project": {
+      "title": "Project",
+      "type": "integer"
+     },
+     "role": {
+      "enum": [
+       "viewer",
+       "editor",
+       "manager"
+      ],
+      "title": "Role",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "role",
+     "group"
+    ],
+    "title": "MemberGrantOut",
+    "type": "object"
+   },
+   "MemberOut": {
+    "additionalProperties": false,
+    "properties": {
+     "grants": {
+      "items": {
+       "$ref": "#/components/schemas/MemberGrantOut"
+      },
+      "title": "Grants",
+      "type": "array"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "owner": {
+      "title": "Owner",
+      "type": "boolean"
+     },
+     "owner_group": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Owner Group"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "owner",
+     "owner_group",
+     "grants",
+     "version"
+    ],
+    "title": "MemberOut",
+    "type": "object"
+   },
    "MessageOut": {
     "additionalProperties": false,
     "properties": {
@@ -3849,6 +3934,105 @@
     "title": "PausedOut",
     "type": "object"
    },
+   "PeopleParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 100,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "PeopleParams",
+    "type": "object"
+   },
+   "PeopleProjectOut": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "highlighted"
+    ],
+    "title": "PeopleProjectOut",
+    "type": "object"
+   },
+   "PeopleResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/people: a page of people, latest added first, with the projects their rights are shown in.",
+    "properties": {
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "people": {
+      "items": {
+       "$ref": "#/components/schemas/MemberOut"
+      },
+      "title": "People",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/PeopleProjectOut"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "you": {
+      "title": "You",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "you",
+     "people",
+     "projects",
+     "next_before"
+    ],
+    "title": "PeopleResponse",
+    "type": "object"
+   },
    "PhaseOut": {
     "additionalProperties": false,
     "properties": {
@@ -5032,6 +5216,115 @@
      "handoff"
     ],
     "title": "SessionOut",
+    "type": "object"
+   },
+   "SettingOut": {
+    "additionalProperties": false,
+    "properties": {
+     "by_you": {
+      "title": "By You",
+      "type": "boolean"
+     },
+     "choices": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Choices"
+     },
+     "default": {
+      "$ref": "#/components/schemas/JsonValue"
+     },
+     "doc": {
+      "title": "Doc",
+      "type": "string"
+     },
+     "important": {
+      "title": "Important",
+      "type": "boolean"
+     },
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "max": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max"
+     },
+     "min": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min"
+     },
+     "readonly": {
+      "title": "Readonly",
+      "type": "boolean"
+     },
+     "section": {
+      "title": "Section",
+      "type": "string"
+     },
+     "type": {
+      "title": "Type",
+      "type": "string"
+     },
+     "value": {
+      "$ref": "#/components/schemas/JsonValue"
+     }
+    },
+    "required": [
+     "key",
+     "section",
+     "type",
+     "important",
+     "doc",
+     "value",
+     "default",
+     "min",
+     "max",
+     "choices",
+     "readonly",
+     "by_you"
+    ],
+    "title": "SettingOut",
+    "type": "object"
+   },
+   "SettingsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/settings: every setting of the registry, in its order.",
+    "properties": {
+     "settings": {
+      "items": {
+       "$ref": "#/components/schemas/SettingOut"
+      },
+      "title": "Settings",
+      "type": "array"
+     }
+    },
+    "required": [
+     "settings"
+    ],
+    "title": "SettingsResponse",
     "type": "object"
    },
    "SetupBeginRequest": {
@@ -8164,6 +8457,71 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/people": {
+   "get": {
+    "operationId": "people",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 100,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PeopleResponse"
+        }
+       }
+      },
+      "description": "Who has which right: everyone for an owner, a manager's own projects' people for a manager."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Who has which right: everyone for an owner, a manager's own projects' people for a manager.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/PeopleParams"
+    },
+    "x-role": "manager"
+   }
+  },
   "/api/v1/pictures/{id}": {
    "get": {
     "operationId": "picture",
@@ -8658,6 +9016,36 @@
     "summary": "This API's OpenAPI 3.1 document.",
     "x-access": "session",
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/settings": {
+   "get": {
+    "operationId": "settings",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SettingsResponse"
+        }
+       }
+      },
+      "description": "Every setting with its value, default and bounds; secrets only as set or not. Owners only."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Every setting with its value, default and bounds; secrets only as set or not. Owners only.",
+    "x-access": "session",
+    "x-role": "owner"
    }
   },
   "/api/v1/setup/begin": {

@@ -527,6 +527,21 @@ export interface MeUser {
   readonly time_zone_moves_run_hours: boolean;
 }
 
+export interface MemberGrantOut {
+  readonly project: number;
+  readonly role: "viewer" | "editor" | "manager";
+  readonly group: string | null;
+}
+
+export interface MemberOut {
+  readonly id: number;
+  readonly name: string;
+  readonly owner: boolean;
+  readonly owner_group: string | null;
+  readonly grants: readonly MemberGrantOut[];
+  readonly version: number;
+}
+
 export interface MessageOut {
   readonly mine: boolean;
   readonly text: string;
@@ -839,6 +854,28 @@ export interface PausedOut {
   readonly by_error: boolean;
 }
 
+export interface PeopleParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
+export interface PeopleProjectOut {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+}
+
+/**
+ * GET /api/v1/people: a page of people, latest added first, with the projects their rights are shown in.
+ */
+export interface PeopleResponse {
+  readonly you: number;
+  readonly people: readonly MemberOut[];
+  readonly projects: readonly PeopleProjectOut[];
+  readonly next_before: number | null;
+}
+
 export interface PhaseOut {
   readonly id: string;
   readonly name: string;
@@ -1103,6 +1140,28 @@ export interface SessionOut {
   readonly last_at: string;
   readonly url: string | null;
   readonly handoff: HandoffOut | null;
+}
+
+export interface SettingOut {
+  readonly key: string;
+  readonly section: string;
+  readonly type: string;
+  readonly important: boolean;
+  readonly doc: string;
+  readonly value: JsonValue;
+  readonly default: JsonValue;
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly choices: readonly string[] | null;
+  readonly readonly: boolean;
+  readonly by_you: boolean;
+}
+
+/**
+ * GET /api/v1/settings: every setting of the registry, in its order.
+ */
+export interface SettingsResponse {
+  readonly settings: readonly SettingOut[];
 }
 
 /**
@@ -1410,6 +1469,7 @@ export const ENDPOINTS = {
   home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
   past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
   hours: { method: "GET", path: "/api/v1/hours", access: "session", role: "owner", idempotent: false },
+  people: { method: "GET", path: "/api/v1/people", access: "session", role: "manager", idempotent: false },
   postbox: { method: "GET", path: "/api/v1/postbox", access: "session", role: "viewer", idempotent: false },
   postbox_put_away: { method: "POST", path: "/api/v1/postbox/put-away", access: "session", role: "viewer", idempotent: false },
   notice_put_away: { method: "POST", path: "/api/v1/home/notices/put-away", access: "session", role: "viewer", idempotent: false },
@@ -1418,6 +1478,7 @@ export const ENDPOINTS = {
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
   project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
+  settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -1480,6 +1541,7 @@ export interface EndpointTypes {
   readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
   readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
   readonly hours: { readonly params: null; readonly request: null; readonly response: HoursResponse };
+  readonly people: { readonly params: PeopleParams; readonly request: null; readonly response: PeopleResponse };
   readonly postbox: { readonly params: PostboxParams; readonly request: null; readonly response: PostboxResponse };
   readonly postbox_put_away: { readonly params: null; readonly request: PostboxPutAwayRequest; readonly response: PutAwayResponse };
   readonly notice_put_away: { readonly params: null; readonly request: NoticePutAwayRequest; readonly response: PutAwayResponse };
@@ -1488,5 +1550,6 @@ export interface EndpointTypes {
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
   readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
+  readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }
