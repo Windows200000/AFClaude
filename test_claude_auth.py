@@ -355,7 +355,8 @@ class UsageRead(StateBase):
         self.assertEqual(ka.usage_failure_subject(r), ka.USAGE_FAILED)
 
     def test_a_throttled_poke_after_the_state_was_cleared_is_generic(self):
-        ka._save_usage_state({"poke_at": self.now.isoformat()})        # a poke just ran; the state is not expired
+        at = self.now.isoformat()
+        ka._save_usage_state({"poke_at": at, "poke_done": at})         # a poke just ran; the state is not expired
         r = ka.refresh_usage_checked(now=self.now + timedelta(minutes=1))
         self.assertIn("skipped", r["poke"])
         self.assertIsNone(r["auth"])
