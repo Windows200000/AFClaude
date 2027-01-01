@@ -233,6 +233,9 @@ export interface CacheStatus {
   readonly freshSession: number;
   readonly freshWeek: number;
   readonly freshEstimated: boolean;
+  /** From which re-read cost it is amber and red, from the chat's clearing point (D-618, D-684). */
+  readonly rereadAmber?: number;
+  readonly rereadRed?: number;
 }
 
 export interface HostIssue {
@@ -267,6 +270,8 @@ export interface OwnerStatus {
   /** This week's usage in weekly percent points; null until there are enough readings. */
   readonly split: { readonly afclaudePoints: number; readonly ownPoints: number } | null;
   readonly review: { readonly at: string; readonly label: string } | null;
+  /** Parts that could not be read just now: their tile says so (D-235). */
+  readonly unread?: readonly ("split" | "review")[];
 }
 
 export interface Problem {
@@ -302,8 +307,6 @@ export interface HomeData {
   readonly lastRun: LastRun | null;
   readonly projects: readonly Project[];
   readonly past: readonly PastItem[];
-  /** Said where the usage tiles, the plan and the last run would be, while they aren't built (no made-up ones). */
-  readonly overviewUnbuilt?: string;
 }
 
 /** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */

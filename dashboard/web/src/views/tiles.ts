@@ -34,9 +34,9 @@ export function cacheMinutes(cache: CacheStatus, now: string): number {
   return Math.max(0, Math.ceil((new Date(cache.expiresAt).getTime() - new Date(now).getTime()) / MINUTE_MS));
 }
 
-export function rereadLevel(percent: number): StatusLevel {
-  if (percent >= REREAD_ERROR) return "error";
-  return percent >= REREAD_WARN ? "warn" : "ok";
+export function rereadLevel(percent: number, warn = REREAD_WARN, error = REREAD_ERROR): StatusLevel {
+  if (percent >= error) return "error";
+  return percent >= warn ? "warn" : "ok";
 }
 
 export function freshLevel(percent: number): StatusLevel {
@@ -44,10 +44,10 @@ export function freshLevel(percent: number): StatusLevel {
   return percent >= FRESH_WARN ? "warn" : "ok";
 }
 
-/** Red at the threshold, amber from 5/6 of it (125k of 150k). Whole numbers, so the edge is exact. */
+/** Red at the chat's own clearing point, amber from 25,000 before it (D-618). */
 export function contextLevel(context: ContextStatus): StatusLevel {
   if (context.tokens >= context.threshold) return "error";
-  return context.tokens * 6 >= context.threshold * 5 ? "warn" : "ok";
+  return context.tokens >= context.threshold - 25_000 ? "warn" : "ok";
 }
 
 const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
@@ -307,7 +307,7 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
     name: "reread",
     caption: "Next message",
     value: percentText(cache.rereadSession),
-    paint: rereadLevel(cache.rereadSession),
+    paint: rereadLevel(cache.rereadSession, cache.rereadAmber, cache.rereadRed),
     className: "tile--long",
     tip: lines(
       say`So a break brings no surprise: what the first message now takes extra, as the ${kw("cache", "cache")} is cold.`,
@@ -381,6 +381,9 @@ function HostChecks(props: { readonly host: HostStatus | null; readonly clock: C
   });
 }
 
+/** What a tile with no value shows: "?" when it could not be read, else a dash. */
+const unreadMark = (owner: OwnerStatus, part: "split" | "review"): string => owner.unread?.includes(part) ? "?" : "–";
+
 /** AFClaude's share of this week's usage as a ring, the rest the owner's. D-297 allows no charts beyond
  * the two usage lines; this one is the owner's exception, so the figures stay in the tooltip and label. */
 function Donut(props: { readonly share: number }) {
@@ -411,10 +414,10 @@ function Split(props: { readonly owner: OwnerStatus }) {
     name: "split",
     caption: "AFClaude / you",
     paint: "purple",
-    value: share === null ? "–" : h(Donut, { share }),
+    value: share === null ? unreadMark(props.owner, "split") : h(Donut, { share }),
     tip: lines(
       "Shows who used your weekly limit, so you see that AFClaude stays out of your way.",
-      split === null ? "Not enough readings yet."
+      split === null ? props.owner.unread?.includes("split") ? "Could not be read." : "Not enough readings yet."
         : share === null ? null : `AFClaude ${share}%, you ${100 - share}% so far.`,
       split === null ? null : "Its work and design chats count as its own, all else as yours, other devices included.",
     ),
@@ -429,10 +432,10 @@ function Review(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
     name: "review",
     caption: "Usage review",
     paint: "purple",
-    value: review === null ? "–" : left <= 0 ? "due" : formatDuration(left),
+    value: review === null ? unreadMark(props.owner, "review") : left <= 0 ? "due" : formatDuration(left),
     tip: lines(
       say`Helps AFClaude learn how you use Claude, so it never gets in your way: the ${kw("review", "usage review")}.`,
-      review === null ? "None planned." : `${review.label}: ${formatFull(review.at, clock.timeZone)}.`,
+      review === null ? props.owner.unread?.includes("review") ? "Could not be read." : "None planned." : `${review.label}: ${formatFull(review.at, clock.timeZone)}.`,
     ),
   });
 }

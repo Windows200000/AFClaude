@@ -1,6 +1,5 @@
 // Home (docs/phase6c_plan.md §4.1, §5 S4): views/home.ts over `home`, `home_questions`, `home_notices` and each
-// project's `project_threads`, read every REFRESH_MS, and `past`, read when the page opens. Usage, "Holding
-// until", the owner tiles, the plan and the last run are S5: a line says they aren't shown yet. Reading only:
+// project's `project_threads`, read every REFRESH_MS, and `past`, read when the page opens. Reading only:
 // every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b).
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
@@ -8,12 +7,11 @@ import type { ApiResult, Client } from "../api/client.ts";
 import type { HomeResponse, NoticeOut, NoticesResponse, PastOut, PastResponse, QuestionOut, QuestionsResponse,
   ThreadOut, ThreadsResponse } from "../api/types.gen.ts";
 import { Home } from "../views/home.ts";
-import type { HomeActions, HomeData, PastItem, Role } from "../views/types.ts";
+import type { Holding, HomeActions, HomeData, Meter, OwnerStatus, PastItem, Role } from "../views/types.ts";
 import { REFRESH_MS, useLoaded, type Loaded } from "./load.ts";
 import { message, Notes, pictures, readAll, thread, unbuilt } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
 
-export const OVERVIEW_UNBUILT = "Usage, when work goes on, the plan and the last run aren't shown here yet.";
 export const NO_PAST = "The past items could not be read.";
 export const UNREAD: Readonly<Record<HomeResponse["unread"][number] | ThreadsResponse["unread"][number], string>> = {
   login: "The sign-in instructions could not be read.",
@@ -21,6 +19,14 @@ export const UNREAD: Readonly<Record<HomeResponse["unread"][number] | ThreadsRes
   paused_reason: "Why AFClaude stopped itself could not be read.",
   running: "What is being worked on right now could not be read.",
   eta: "Finish estimates could not be read or are out of date, so none are shown.",
+  usage: "How much is used could not be read or is out of date, so it isn't shown.",
+  next_run: "When work goes on could not be read or is out of date.",
+  last_run: "What the last run did could not be read.",
+  fill: "How runs fill a session could not be read.",
+  threshold: "The forecast for the week could not be read.",
+  context: "How heavy the task-manager's chat is could not be read.",
+  split: "Who used how much of the week could not be read.",
+  review: "When the next usage review is could not be read.",
 };
 
 /** What is read every minute. */
@@ -70,13 +76,46 @@ export function pastItem(item: PastOut): PastItem {
       : { more: { text: item.more ?? "", replies: item.replies.map(message) } }) };
 }
 
+/** What only the owner gets; null for anyone else, as the server sends it. */
+function ownerStatus(home: HomeResponse): OwnerStatus | null {
+  const { owner } = home;
+  if (owner === null) return null;
+  const { fill, forecast, cache, context, host, split, review } = owner;
+  return {
+    fill: fill === null ? null : { toFullMs: fill.to_full_ms, topUpAt: fill.top_up_at,
+      lastRun: fill.last_run === null ? null
+        : { at: fill.last_run.at, from: fill.last_run.start_pct, to: fill.last_run.end_pct } },
+    forecast: forecast === null ? null : { weekEnd: forecast.week_end, threshold: forecast.threshold },
+    expectedStart: owner.expected_start,
+    context: context === null ? null : { tokens: context.tokens, estimated: context.estimated,
+      threshold: context.threshold, breakEven: context.break_even },
+    cache: cache === null ? null : { expiresAt: cache.expires_at, rereadSession: cache.reread_session,
+      rereadWeek: cache.reread_week, freshSession: cache.fresh_session, freshWeek: cache.fresh_week,
+      freshEstimated: cache.fresh_estimated,
+      ...(cache.reread_amber === null || cache.reread_red === null ? {}
+        : { rereadAmber: cache.reread_amber, rereadRed: cache.reread_red }) },
+    host: host === null ? null : { ranAt: host.ran_at, total: host.total, issues: host.issues },
+    split: split === null ? null : { afclaudePoints: split.afclaude_points, ownPoints: split.own_points },
+    review,
+    unread: (["split", "review"] as const).filter((part) => home.unread.includes(part)),
+  };
+}
+
+const meter = (found: HomeResponse["usage"]["session"]): Meter | null =>
+  found === null ? null : { percent: found.percent, resetsAt: found.resets_at };
+
+function holding(found: HomeResponse["holding"]): Holding {
+  if (found.kind !== "until") return { kind: found.kind };
+  return found.at === null ? { kind: "unknown" } : { kind: "until", at: found.at };
+}
+
 const EMPTY = { paused: null, runner: "idle", problems: [], questions: [], proposals: [], notices: [],
   usage: { session: null, week: null, readAt: null }, holding: { kind: "unknown" }, owner: null, phases: null,
   lineup: [], lastRun: null, projects: [], past: [] } as const;
 
 export function homeData(loaded: Loaded<Current>, past: readonly PastOut[], role: Role, timeZone: string,
     now: string): HomeData {
-  const base = { ...EMPTY, now, timeZone, role, overviewUnbuilt: OVERVIEW_UNBUILT };
+  const base = { ...EMPTY, now, timeZone, role };
   if (loaded.load !== "ok") return { ...base, load: loaded.load === "loading" ? "loading" : "unreachable" };
   const { home, questions, notices, threads } = loaded.value;
   const oldestFirst = [...questions].sort((a, b) => a.id - b.id);
@@ -86,6 +125,15 @@ export function homeData(loaded: Loaded<Current>, past: readonly PastOut[], role
     paused: home.paused === null ? null
       : { since: home.paused.since ?? now, reason: home.paused.reason, byError: home.paused.by_error },
     runner: home.runner,
+    usage: { session: meter(home.usage.session), week: meter(home.usage.week), readAt: home.usage.read_at },
+    holding: holding(home.holding),
+    owner: ownerStatus(home),
+    phases: home.plan === null ? null : { project: String(home.plan.project), steps: home.plan.steps.map((step) => ({
+      id: step.id, name: step.name, state: step.state, etaMs: step.eta_ms, subtasks: step.subtasks })) },
+    lineup: home.lineup.map((item) => ({ project: projectId(item.project), stage: item.stage, etaMs: item.eta_ms })),
+    lastRun: home.last_run === null ? null : { from: home.last_run.started_at, to: home.last_run.ended_at,
+      projects: home.last_run.projects.map((item) => ({ project: String(item.project), done: item.done,
+        stuck: item.stuck })) },
     problems: home.problems.map((problem) => ({ kind: problem.kind, since: problem.since,
       ...(problem.text === null ? {} : { text: problem.text }) })),
     questions: oldestFirst.filter((item) => !item.proposal).map((item) => ({ id: String(item.id),

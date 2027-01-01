@@ -305,7 +305,8 @@ class Problems(Data):
 # and the dashboard's own frame. A page step that needs more adds it here, after checking it brings no writer,
 # runner, keep-alive or model code.
 ALLOWED = {"store", "permissions", "roles", "pictures", "dashboard", "dashboard.api_types", "dashboard.errors",
-           "dashboard.login", "dashboard.routes", "dashboard.read_views", "dashboard.markdown", "dashboard.pages"}
+           "dashboard.login", "dashboard.routes", "dashboard.read_views", "dashboard.markdown", "dashboard.pages",
+           "dashboard.snapshot_models"}
 # never loaded by reading (design §4)
 FORBIDDEN = {"actions", "keepalive", "runner", "dispatcher", "status_snapshot", "export_quickview", "inbox",
              "inbox_worker", "pacing", "limit_ratio", "stage_eta", "compact_timing", "run_metrics", "fillup",

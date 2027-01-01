@@ -76,6 +76,7 @@ class Start(Section_):
     kind: str | None
     label: str | None
     reason: str | None
+    predicted_end: float | None = None      # expected weekly % at the reset, from that start
 
 
 class NextRun(Start):
@@ -125,6 +126,7 @@ class Runner(Section_):
 
 class LastFill(Section_):
     start: str | None = None
+    end: str | None = None
     session_start_pct: float | None
     session_end_pct: float | None
 
@@ -157,6 +159,11 @@ class Live(Section_):
     warm: bool = False
     reread_cost: float | None = None        # percent of a session
     reread_weekly: float | None = None      # percent of the week
+    amber_cost: float | None = None         # reread_cost from which it is amber, red (D-618, D-684)
+    red_cost: float | None = None
+    fresh_cost: float | None = None         # percent of a session a start after a clear costs (D-700)
+    fresh_weekly: float | None = None
+    fresh_estimated: bool = False
 
 
 class Context(Section_):

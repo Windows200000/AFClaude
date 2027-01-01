@@ -65,9 +65,15 @@ class Endpoints(Data):
             self.assertEqual((self.get("nobody", path).status_code, self.get("no grant", path).status_code),
                              (401, 403), path)
 
+    def unread(self, body):
+        """The parts named as unreadable, without S5's (those tests build no usage sections)."""
+        return [part for part in body["unread"] if part not in self.OWNER_PARTS]
+
     def test_an_empty_store(self):
         body = self.get("owner").json()
-        self.assertEqual((body["paused"], body["problems"], body["unread"]), (None, [], []))
+        self.assertEqual((body["paused"], body["problems"], self.unread(body)), (None, [], []))
+        # no section was ever written: nothing is shown as a value, and each part is named (D-235)
+        self.assertEqual(set(body["unread"]), self.OWNER_PARTS)
         for path in ("home/questions", "home/notices", "past"):
             self.assertEqual(self.get("owner", path).json(), {"items": [], "next_before": None}, path)
 
@@ -173,13 +179,13 @@ class Endpoints(Data):
         self.login_expired()
         self.snapshot("login", error="boom")
         body = self.get("owner").json()
-        self.assertEqual((body["problems"][0]["text"], body["unread"]), (None, ["login"]))
-        self.assertEqual(self.get("editor a").json()["unread"], [])
+        self.assertEqual((body["problems"][0]["text"], self.unread(body)), (None, ["login"]))
+        self.assertEqual(self.unread(self.get("editor a").json()), [])
 
     def test_a_stop_after_an_error_says_why_in_plain_words(self):
         self.row("INSERT INTO settings(key, value, updated_at, updated_by) VALUES ('automation_paused', 'true', ?, "
                  "'runner:x')", store.now_iso())
-        self.assertEqual(self.get("owner").json()["unread"], ["paused_reason"])
+        self.assertEqual(self.unread(self.get("owner").json()), ["paused_reason"])
         self.snapshot("runner", {"automation": {"owner": ["Something broke."]}})
         paused = self.get("editor a").json()["paused"]
         self.assertEqual((paused["by_error"], paused["reason"]), (True, "Something broke."))
@@ -191,6 +197,132 @@ class Endpoints(Data):
         self.snapshot("holds", {"held": [{"id": message, "until": AFTER}]})
         replies = self.items("owner", "home/notices")[0]["replies"]
         self.assertEqual(replies[0]["held_until"], AFTER)
+
+    # ---- usage, Holding until, the owner tiles, the plan and the last run (S5) ----------------
+
+    OWNER_PARTS = {"usage", "next_run", "eta", "last_run", "fill", "threshold", "context", "split", "review"}
+
+    def sections(self, kind="window", age=timedelta()):
+        """Every section Home reads, as status_snapshot writes them."""
+        start, end = store.iso_ms(self.now - timedelta(hours=2)), store.iso_ms(self.now + timedelta(hours=1))
+        meter = {"percent": 42.0, "resets_at": AFTER}
+        expected = {"at": AFTER, "kind": "window", "label": "l", "reason": "r", "predicted_end": 80.0}
+        for name, payload in {
+                "usage": {"age_minutes": 2.0, "session": meter, "weekly": dict(meter, percent=61),
+                          "budget": {"mode": "night", "go": True, "reason": "r"}},
+                "next_run": {"at": AFTER, "kind": kind, "label": "l", "reason": "r", "predicted_end": 70.0,
+                             "expected": expected},
+                "threshold": {"ratio": {"value": 0.1}, "full_session_cost": {"value": 10.0},
+                              "threshold": {"active": 94.0, "dynamic_default": 94.0, "override": None}},
+                "fill": {"fill": {"n": 1, "busy_full_min": 120.0, "last": {"start": start, "end": end,
+                                  "session_start_pct": 3, "session_end_pct": 96.0}},
+                         "fillup": {"planned": True, "at": AFTER}, "expected_start": expected},
+                "context": {"live": {"context": 80000, "estimated": False, "threshold": 120000, "break_even": 90000,
+                                     "cache_expires_at": AFTER, "reread_cost": 2.1, "reread_weekly": 0.2,
+                                     "amber_cost": 1.9, "red_cost": 2.4, "fresh_cost": 0.7, "fresh_weekly": 0.11,
+                                     "fresh_estimated": True}},
+                "split": {"split": {"status": "ok", "method": "pacing", "afclaude_pct_week": 23.0,
+                                    "owner_pct_week": 38.0, "as_of": None}},
+                "review": {"at": AFTER, "which": "monthly", "label": None},
+                "eta": {"status": "ok", "reason": None, "text": "t", "sessions_per_day": 1.0,
+                        "gate_sessions_per_week": 7.0, "stages": []}}.items():
+            self.snapshot(name, payload, age=age)
+
+    def work(self):
+        """A run of the last two hours: work done and stuck in alpha, beta and AFClaude; alpha's turn is next."""
+        during = store.iso_ms(self.now - timedelta(hours=1))
+        for project, name in ((self.a, "alpha"), (self.b, "beta"), (self.own, "own")):
+            self.task(f"{name} next", project, seq=2, priority="high" if project == self.a else "low")
+            self.task(f"{name} built", project, "done", seq=1, done_at=during, result_summary=f"{name} stands\nmore")
+        self.task("alpha stuck", self.a, "blocked", seq=3, blocked_question="Which seeds?", updated_at=during)
+        self.task("alpha old", self.a, "done", seq=4, done_at=BEFORE)
+
+    def test_the_status_for_everyone_and_the_tiles_for_owners_only(self):
+        self.heartbeat()
+        self.sections()
+        self.row("INSERT INTO host_checks(name, status, detail, fix, ran_at, since) VALUES "
+                 "('disk', 'warn', 'Little room', '', ?, ?), ('e2e', 'skip', '', '', ?, ?), "
+                 "('db', 'ok', '', '', ?, ?)", *[AFTER] * 6)
+        for who in self.WHO:
+            body = self.get(who).json()
+            self.assertEqual((body["usage"]["session"]["percent"], body["usage"]["week"]["percent"],
+                              body["holding"], body["unread"]), (42, 61, {"kind": "until", "at": AFTER}, []), who)
+            self.assertIsNotNone(body["usage"]["read_at"])
+            if who != "owner":
+                self.assertIsNone(body["owner"], who)
+                for hidden in ("break_even", "afclaude_points", "Little room", "week_end", "fresh_session"):
+                    self.assertNotIn(hidden, self.get(who).text, who)
+        owner = self.get("owner").json()["owner"]
+        self.assertEqual((owner["fill"]["to_full_ms"], owner["fill"]["last_run"]["end_pct"], owner["fill"]["top_up_at"]),
+                         (7_200_000, 96, AFTER))
+        self.assertEqual((owner["forecast"], owner["expected_start"]), ({"week_end": 80, "threshold": 94}, AFTER))
+        self.assertEqual((owner["context"]["threshold"], owner["cache"]["reread_amber"],
+                          owner["cache"]["fresh_session"], owner["cache"]["fresh_estimated"]), (120000, 1.9, 0.7, True))
+        self.assertEqual((owner["host"]["total"], [i["name"] for i in owner["host"]["issues"]],
+                          owner["host"]["issues"][0]["fix"]), (2, ["disk"], None))
+        self.assertEqual((owner["split"], owner["review"]["label"]),
+                         ({"afclaude_points": 23, "own_points": 38}, "Monthly usage review"))
+
+    def test_holding_until_says_what_the_runner_does(self):
+        self.heartbeat()
+        self.sections(kind="now")
+        self.assertEqual(self.get("editor a").json()["holding"], {"kind": "now", "at": None})
+        self.login_expired()
+        self.assertEqual(self.get("editor a").json()["holding"], {"kind": "unknown", "at": None})
+        self.row("INSERT INTO settings(key, value, updated_at, updated_by) VALUES ('automation_paused', 'true', ?, "
+                 "'u')", store.now_iso())
+        self.assertEqual(self.get("editor a").json()["holding"], {"kind": "paused", "at": None})
+
+    def test_old_and_failed_sections_give_no_number_and_are_named(self):
+        self.heartbeat()
+        self.sections(age=timedelta(days=1))
+        body = self.get("owner").json()
+        self.assertEqual(set(body["unread"]), self.OWNER_PARTS)
+        self.assertEqual((body["usage"], body["holding"]["kind"], body["last_run"]),
+                         ({"session": None, "week": None, "read_at": None}, "unknown", None))
+        self.assertEqual([k for k, v in body["owner"].items() if v is not None], [])
+        self.sections()
+        self.snapshot("usage", error="boom")
+        self.snapshot("split", {"split": "nonsense"})
+        body = self.get("owner").json()
+        self.assertEqual((sorted(body["unread"]), body["usage"]["session"], body["owner"]["split"]),
+                         (["split", "usage"], None, None))
+        # anyone else hears of what they would have seen, nothing of the owner's parts
+        self.assertEqual(self.get("editor a").json()["unread"], ["usage"])
+
+    def test_the_plan_lineup_and_last_run_name_the_readers_projects_only(self):
+        self.heartbeat()
+        self.sections()
+        self.work()
+        got = {who: self.get(who).json() for who in self.WHO}
+        self.assertEqual([got[w]["plan"]["project"] for w in self.WHO], [self.a] * 3)
+        self.assertIn("alpha next", [s["name"] for s in got["editor a"]["plan"]["steps"]])
+        self.assertEqual({p["project"] for p in got["editor a"]["lineup"]}, {self.a})
+        self.assertEqual({p["project"] for p in got["viewer a, manager b"]["lineup"]}, {self.a, self.b})
+        self.assertEqual({p["project"] for p in got["owner"]["lineup"]}, {self.a, self.b, self.own})
+        alpha = {"project": self.a, "done": ["alpha stands"], "stuck": "Which seeds?"}
+        self.assertEqual(got["editor a"]["last_run"]["projects"], [alpha])
+        self.assertEqual([p["project"] for p in got["viewer a, manager b"]["last_run"]["projects"]], [self.a, self.b])
+        self.assertEqual([p["project"] for p in got["owner"]["last_run"]["projects"]], [self.own, self.a, self.b])
+        for hidden in ("beta", "own"):
+            self.assertNotIn(f"{hidden} ", self.get("editor a").text)
+
+    def test_a_plan_the_reader_may_not_see_leaves_no_trace(self):
+        self.task("beta secret", self.b)
+        body = self.get("editor a").json()
+        self.assertEqual((body["plan"], body["lineup"]), (None, []))
+
+    def test_the_status_of_an_empty_store(self):
+        body = self.get("owner").json()
+        self.assertEqual((body["plan"], body["lineup"], body["last_run"], body["owner"]["host"]), (None, [], None, None))
+
+    def test_a_large_plan_stays_under_the_response_cap(self):
+        self.sections()
+        for n in range(300):
+            self.task(f"Dashboard {n // 10}{'abcdefghij'[n % 10]}: " + "x" * 200, self.a, seq=n)
+        answer = self.get("owner")
+        self.assertEqual(answer.status_code, 200)
+        self.assertLess(len(answer.content), routes.RESPONSE_MAX)
 
     def test_a_failed_read_is_503(self):
         for n, path in enumerate(("home", "home/questions", "home/notices", "past")):
