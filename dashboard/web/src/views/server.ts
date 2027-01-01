@@ -32,6 +32,8 @@ export interface ServerActions {
   rollback(at: string): Promise<boolean>;
   makeMove(choices: MoveChoices): void;
   download(): void;
+  /** The short set-up guide for another computer (D-574). */
+  guide?(): void;
   reload(): void;
 }
 
@@ -88,7 +90,7 @@ export function checked(facts: HealthFacts, found: readonly Problem[]): readonly
     ...(fix("moved") === undefined ? [] : [row("moved", "This server", "Whether AFClaude still works here.")]),
     ...facts.checks.map((check) => row(check.name, CHECK_WORDS[check.name].name,
       check.name === "disk" ? `${CHECK_WORDS.disk.what} ${disks}.` : CHECK_WORDS[check.name].what,
-      check.status === "skip")),
+      check.status === "skip" || facts.checksOld === true)),
     row("stopped", "Background work", running(facts)
       ? "Does everything while you are away. It reports every few seconds." : "Does everything while you are away."),
     // a part named like a check is that check: one row for the two
@@ -128,12 +130,14 @@ function Verdict(props: { readonly data: ServerState; readonly actions: ServerAc
   const again = h(BlockButton, { label: data.checking ? "Checking…" : "Check again", spot: "check", disabled: data.checking,
     tip: "Runs the server checks now, for right after you fixed something.",
     onPress: actions.check });
-  const tip = `Whether AFClaude is all right. Checked ${ago(facts.checkedAt, facts.now)}. Press for every check.`;
+  const tip = `Whether AFClaude is all right. Checked ${facts.checkedAt === null ? "never"
+    : ago(facts.checkedAt, facts.now)}. Press for every check.`;
   return h("div", { className: "sv-verdicts" }, [
     data.checkFailed ? note("p", "The new check gave no answer, so this page still shows the older one.",
       { className: "sv-alert", role: "alert" }, "The check did not finish. What you see is from before.") : null,
     found.length === 0 ? h(Block, { key: "fine", project: null, tone: "ok", size: "large", className: "sv-verdict sv-verdict--fine",
-      name: "All fine", tip, onOpen: toggle, open, num: `checked ${formatAge(facts.checkedAt, facts.now)} ago` })
+      name: "All fine", tip, onOpen: toggle, open,
+      ...(facts.checkedAt === null ? {} : { num: `checked ${formatAge(facts.checkedAt, facts.now)} ago` }) })
     : found.map((problem, at) => h(Block, { key: problem.id, project: null, tone: TONES[problem.level],
       size: "large", className: "sv-verdict", name: problem.title, tip, onOpen: toggle, open,
       line: `${problem.means} ${problem.todo}`,
@@ -249,7 +253,10 @@ function Back(props: { readonly data: ServerState; readonly actions: ServerActio
   if (away) return null;
   return h("section", { className: "sv-part" }, [
     h("h2", null, "Go back in time"),
-    bar === null ? note("p", "Until there is a copy, a mistake can't be undone.", { className: "sv-moment" }, "No copy yet")
+    data.historyNote === undefined ? null : note("p", "So nobody counts on a moment that may not be there.",
+      { className: "sv-alert", role: "status" }, data.historyNote),
+    bar === null ? (data.historyNote !== undefined ? null
+      : note("p", "Until there is a copy, a mistake can't be undone.", { className: "sv-moment" }, "No copy yet"))
     : note("p", "The moment the knob below is on, in your time zone.", { className: "sv-moment", "aria-live": "polite" }, [
       h("strong", null, [`${words.day}, ${words.hour}`, h("sup", null, words.minutes)]),
       h("span", null, moved ? ago(new Date(at).toISOString(), facts.now) : "now"),
@@ -283,14 +290,15 @@ function Tiles(props: { readonly data: ServerState }) {
   const { data } = props;
   const { facts } = data;
   const [open, setOpen] = useState(false);
-  const disk = facts.disks.find((one) => one.place === "data")?.freeBytes ?? 0;
+  const disk = facts.disks.find((one) => one.place === "data")?.freeBytes;
+  const size = (bytes: number | null | undefined): string => bytes === null || bytes === undefined ? "not known" : sizeWords(bytes);
   const copied = data.copies.reduce((sum, copy) => sum + copy.bytes, 0);
   // no state colour here: what is wrong is said once, by the verdict
   const tile = (caption: string, value: string, tip: Text) => note("div", tip, { className: "tile sv-tile" }, [
     h("span", { className: "tile-caption" }, caption), h("span", { className: "tile-value" }, value)]);
   return h("div", { className: "sv-server" }, [
     h("div", { className: "sv-tiles" }, [
-      tile("Free", sizeWords(disk), `So the server doesn't run full: the room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
+      tile("Free", size(disk), `So the server doesn't run full: the room left where AFClaude's data is. The copies take ${sizeWords(copied)}.`),
       tile("Last copy", facts.backup.at === null ? "none" : formatAge(facts.backup.at, facts.now),
         facts.backup.at === null ? "No daily copy has been made yet." : `So your data can come back: the last good daily copy, ${
           formatFull(facts.backup.at, facts.timeZone)}. ${facts.backup.kept} are kept; you set how many in Config.`),
@@ -300,8 +308,26 @@ function Tiles(props: { readonly data: ServerState }) {
           h("span", { className: "tile-value" }, data.version)]) }),
     ]),
     open ? h("dl", { className: "sv-facts" }, ([["Name", data.name], ["Projects", data.projectsFolder],
-      ["Data", data.dataFolder], ["Database", sizeWords(facts.databaseBytes)]] as const).map(([name, value]) =>
+      ["Data", data.dataFolder], ["Database", size(facts.databaseBytes)]] as const).map(([name, value]) =>
       h(Fragment, { key: name }, [h("dt", null, name), h("dd", null, value)]))) : null,
+  ]);
+}
+
+// ---- other computers ----------------------------------------------------------
+
+/** The computers that may use AFClaude besides this server (D-574): what can be set up, and the list if any. */
+function Computers(props: { readonly data: ServerState; readonly actions: ServerActions }) {
+  const { data, actions } = props;
+  const computers = data.computers ?? [];
+  return h("section", { className: "sv-part" }, [
+    h("h2", null, "Computers"),
+    note("p", "Each computer has its own rights, set by an owner.", { className: "sv-muted" },
+      "Claude Code on another computer of yours can add tasks to AFClaude and see what waits for you."),
+    computers.length === 0 ? null : h("dl", { className: "sv-facts" }, computers.map((computer) =>
+      h(Fragment, { key: computer.id }, [h("dt", null, computer.name), h("dd", null, computer.lastSeen === null
+        ? "not seen yet" : `last seen ${ago(computer.lastSeen, data.facts.now)}`)]))),
+    h("div", { className: "sv-buttons" }, h(Button, { text: "How to set one up",
+      tip: "Opens the short guide for connecting another computer.", onClick: () => actions.guide?.() })),
   ]);
 }
 
@@ -439,6 +465,7 @@ export function ServerPage(props: { readonly data: ServerData; readonly actions:
     h(Verdict, { data, actions }),
     h(Back, { data, actions }),
     h(Tiles, { data }),
+    data.computers === undefined ? null : h(Computers, { data, actions }),
     h(MoveSteps, { data, actions }),
   ]);
 }

@@ -212,6 +212,32 @@ def pick(directory: str, at: datetime, restores: Sequence[MoveRestore] = ()) -> 
     raise RollbackError(f"no WAL archive covers {wal_archive._iso(at)}: " + ("; ".join(seen) or f"none in {directory}"))
 
 
+TRAILING_GAP = timedelta(minutes=10)    # an archive that has written nothing for longer has stopped: nothing to go back to
+
+
+def ranges(directory: str, now: datetime) -> dict[str, Any]:
+    """What the archives can restore, for the Server page: {oldest, newest (the moments, None with no archive),
+    gaps: [(from, to)] between the windows (a gap over a server move is one, D-388; `to` None: until now),
+    unreadable: how many archives could not be read}. The windows are pick()'s own (wal_archive.window)."""
+    windows: list[tuple[datetime, datetime]] = []
+    unreadable = 0
+    for d in lineages(directory):
+        try:
+            windows.append(wal_archive.window(d))
+        except wal_archive.WalArchiveError:
+            unreadable += 1
+    gaps: list[tuple[datetime, Optional[datetime]]] = []
+    windows.sort()
+    end: Optional[datetime] = None
+    for lo, hi in windows:
+        if end is not None and lo > end + timedelta(seconds=1):
+            gaps.append((end, lo))
+        end = hi if end is None else max(end, hi)
+    if end is not None and now - end > TRAILING_GAP:
+        gaps.append((end, None))
+    return {"oldest": windows[0][0] if windows else None, "newest": end, "gaps": gaps, "unreadable": unreadable}
+
+
 def inside_service() -> bool:
     """Is this process in a service container (runner, web or mcp: PID 1 is `tini -- afclaude-entrypoint ...`) and
     not that process? The service exits on the fence and ends the container, and this process with it."""

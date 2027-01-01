@@ -235,6 +235,19 @@ class Host(Section_):
     claude_version: str | None
 
 
+class HistoryGap(Section_):
+    start: str
+    end: str | None                 # None: until now
+
+
+class History(Section_):
+    """What the WAL archives can restore (rollback.ranges)."""
+    oldest: str | None
+    newest: str | None
+    unreadable: int
+    gaps: list[HistoryGap]
+
+
 # ---- login, holds: what Home's signed-out card and a held message say
 
 class Login(Section_):
@@ -253,7 +266,7 @@ class Holds(Section_):
 MODELS: dict[str, type[Section_]] = {
     "usage": Usage, "next_run": NextRun, "threshold": Threshold, "runner": Runner, "eta": Eta, "fill": FillSection,
     "context": Context, "review": Review, "limits": Limits, "split": Split, "usual": Usual, "runtime": Runtime,
-    "host": Host, "login": Login, "holds": Holds}
+    "host": Host, "history": History, "login": Login, "holds": Holds}
 
 
 @dataclass(frozen=True)

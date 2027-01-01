@@ -62,6 +62,7 @@ const READ: BoardRead = {
     { id: 1, at: "2026-12-31T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" }, project: null,
       action: "setting.set", target_type: "setting" }] },
   settings: SENT,
+  server: FIXTURES.server,
   people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], people: [
     { id: 2, name: "Kim", owner: false, owner_group: null, version: 0,
       grants: [{ project: 1, role: "viewer", group: null }] },

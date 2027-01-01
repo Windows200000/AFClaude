@@ -4,17 +4,20 @@
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
-import type { AccountResponse, HistoryResponse, PasskeyView, ProjectsResponse, SettingsResponse } from "../api/types.gen.ts";
+import type { AccountResponse, HistoryResponse, PasskeyView, ProjectsResponse, ServerResponse,
+  SettingsResponse } from "../api/types.gen.ts";
 import { accountTiles, type AccountData } from "../views/account.ts";
 import { GeneralSettings, type GeneralActions, type GeneralData } from "../views/general.ts";
 import { changedByYou, onPage, type Held, type Setting } from "../views/generalModel.ts";
 import { LoadState } from "../views/loadState.ts";
+import { problems } from "../views/healthModel.ts";
 import { visiblePeople } from "../views/peopleModel.ts";
 import { SettingsBoard, type BoardData, type BoardPage, type TileName } from "../views/settingsBoard.ts";
 import type { Role } from "../views/types.ts";
 import { useLoaded } from "./load.ts";
 import { peopleState, readPeople, type Read as PeopleRead } from "./people.ts";
 import { UNBUILT } from "./projects.ts";
+import { serverState } from "./server.ts";
 import type { BoardScreen, Screen, ScreenContext } from "./screen.ts";
 
 export const BOARD_UNREAD = "What the tiles show could not be read.";
@@ -61,23 +64,28 @@ export interface BoardRead {
   readonly settings: SettingsResponse | null;
   /** Null: the reader has no People tile. */
   readonly people: PeopleRead | null;
+  /** Null: the reader has no Server tile. */
+  readonly server: ServerResponse | null;
 }
 
 const OF_SETTINGS: ReadonlySet<TileName> = new Set(["general", "signin"]);
 
 /** Reads what the reader's tiles show, and nothing for a tile they don't have. */
 export async function readBoard(api: Client["api"], tiles: readonly TileName[]): Promise<ApiResult<BoardRead>> {
-  const [projects, history, account, passkeys, settings, people] = await Promise.all([
+  const [projects, history, account, passkeys, settings, people, server] = await Promise.all([
     api.projects(null), api.history(null, { limit: AUDIT_READ }), api.account_overview(null), api.account_passkeys(null),
     tiles.some((name) => OF_SETTINGS.has(name)) ? api.settings(null) : null,
-    tiles.includes("people") ? readPeople(api) : null]);
+    tiles.includes("people") ? readPeople(api) : null,
+    tiles.includes("host") ? api.server(null) : null]);
   if (!projects.ok) return projects;
   if (!history.ok) return history;
   if (!account.ok) return account;
   if (!passkeys.ok) return passkeys;
   if (settings !== null && !settings.ok) return settings;
   if (people !== null && !people.ok) return people;
-  return { ok: true, value: { people: people === null ? null : people.value, projects: projects.value, history: history.value, account: account.value,
+  if (server !== null && !server.ok) return server;
+  return { ok: true, value: { server: server === null ? null : server.value,
+    people: people === null ? null : people.value, projects: projects.value, history: history.value, account: account.value,
     passkeys: passkeys.value.passkeys, settings: settings === null ? null : settings.value } };
 }
 
@@ -136,6 +144,14 @@ function peopleTile(read: PeopleRead): NonNullable<BoardData["people"]> {
       : person.grants.map((grant) => ({ color: colors.get(grant.project) ?? null, looks: grant.role === "viewer" })) }));
 }
 
+/** The Server page's verdict in a few words. */
+function hostTile(read: ServerResponse, timeZone: string): NonNullable<BoardData["host"]> {
+  const found = problems(serverState(read, timeZone).facts);
+  const first = found[0];
+  return { ok: first === undefined,
+    state: first === undefined ? "All fine" : found.length === 1 ? first.title : `${found.length} things to look at` };
+}
+
 export function boardData(read: BoardRead, role: Role, now: string, timeZone: string): BoardData {
   const settings = read.settings === null ? null : read.settings.settings.map(settingOf);
   return {
@@ -143,6 +159,7 @@ export function boardData(read: BoardRead, role: Role, now: string, timeZone: st
     audit: auditTile(read, now, timeZone),
     account: accountTile(read, role, now, timeZone),
     ...(read.people === null ? {} : { people: peopleTile(read.people) }),
+    ...(read.server === null ? {} : { host: hostTile(read.server, timeZone) }),
     ...(settings === null ? {} : { signin: signinTile(settings), general: configTile(settings) }),
   };
 }

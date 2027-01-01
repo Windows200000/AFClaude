@@ -305,6 +305,77 @@
     "title": "AssertionCredential",
     "type": "object"
    },
+   "BackupOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
+     "bytes": {
+      "title": "Bytes",
+      "type": "integer"
+     },
+     "kept": {
+      "title": "Kept",
+      "type": "integer"
+     },
+     "verified_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Verified At"
+     }
+    },
+    "required": [
+     "at",
+     "verified_at",
+     "bytes",
+     "kept"
+    ],
+    "title": "BackupOut",
+    "type": "object"
+   },
+   "BackupProblemOut": {
+    "additionalProperties": false,
+    "properties": {
+     "cause": {
+      "enum": [
+       "disk",
+       "other"
+      ],
+      "title": "Cause",
+      "type": "string"
+     },
+     "failures": {
+      "title": "Failures",
+      "type": "integer"
+     },
+     "since": {
+      "title": "Since",
+      "type": "string"
+     }
+    },
+    "required": [
+     "since",
+     "failures",
+     "cause"
+    ],
+    "title": "BackupProblemOut",
+    "type": "object"
+   },
    "CacheOut": {
     "additionalProperties": false,
     "properties": {
@@ -430,6 +501,79 @@
     "title": "ChatsResponse",
     "type": "object"
    },
+   "CheckOut": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "enum": [
+       "bridge",
+       "kit",
+       "tmux",
+       "claude",
+       "logged_in",
+       "mcp",
+       "claude_version",
+       "doctor",
+       "usage",
+       "disk",
+       "clock",
+       "owner_login",
+       "machine",
+       "working_root",
+       "claude_config"
+      ],
+      "title": "Name",
+      "type": "string"
+     },
+     "status": {
+      "enum": [
+       "ok",
+       "warn",
+       "fail",
+       "skip"
+      ],
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "status"
+    ],
+    "title": "CheckOut",
+    "type": "object"
+   },
+   "ComputerOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "last_seen_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Seen At"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "last_seen_at"
+    ],
+    "title": "ComputerOut",
+    "type": "object"
+   },
    "ContextOut": {
     "additionalProperties": false,
     "properties": {
@@ -457,6 +601,40 @@
      "break_even"
     ],
     "title": "ContextOut",
+    "type": "object"
+   },
+   "CopyOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "bytes": {
+      "title": "Bytes",
+      "type": "integer"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "tier": {
+      "enum": [
+       "daily",
+       "weekly",
+       "manual"
+      ],
+      "title": "Tier",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "tier",
+     "bytes"
+    ],
+    "title": "CopyOut",
     "type": "object"
    },
    "CreationOptions": {
@@ -961,6 +1139,68 @@
     "title": "DecisionsResponse",
     "type": "object"
    },
+   "DiskOut": {
+    "additionalProperties": false,
+    "properties": {
+     "free_bytes": {
+      "title": "Free Bytes",
+      "type": "integer"
+     },
+     "place": {
+      "enum": [
+       "data",
+       "claude",
+       "projects"
+      ],
+      "title": "Place",
+      "type": "string"
+     }
+    },
+    "required": [
+     "place",
+     "free_bytes"
+    ],
+    "title": "DiskOut",
+    "type": "object"
+   },
+   "DoubtOut": {
+    "additionalProperties": false,
+    "description": "A part that can't be counted as fine: never run, old, or not readable.",
+    "properties": {
+     "kind": {
+      "enum": [
+       "checks_never",
+       "checks_old",
+       "checks_skipped",
+       "backup_none",
+       "backup_old",
+       "continuous_unchecked",
+       "history_unread",
+       "history_unknown",
+       "disk_unknown"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "since": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Since"
+     }
+    },
+    "required": [
+     "kind",
+     "since"
+    ],
+    "title": "DoubtOut",
+    "type": "object"
+   },
    "ErrorBody": {
     "additionalProperties": false,
     "properties": {
@@ -1169,6 +1409,32 @@
      "threshold"
     ],
     "title": "ForecastOut",
+    "type": "object"
+   },
+   "GapOut": {
+    "additionalProperties": false,
+    "properties": {
+     "end": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "End"
+     },
+     "start": {
+      "title": "Start",
+      "type": "string"
+     }
+    },
+    "required": [
+     "start",
+     "end"
+    ],
+    "title": "GapOut",
     "type": "object"
    },
    "GoalOut": {
@@ -1729,6 +1995,49 @@
      "issues"
     ],
     "title": "HostOut",
+    "type": "object"
+   },
+   "JobOut": {
+    "additionalProperties": false,
+    "properties": {
+     "fails": {
+      "title": "Fails",
+      "type": "integer"
+     },
+     "last_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last At"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "next_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next At"
+     }
+    },
+    "required": [
+     "name",
+     "last_at",
+     "next_at",
+     "fails"
+    ],
+    "title": "JobOut",
     "type": "object"
    },
    "JsonValue": {},
@@ -4740,6 +5049,226 @@
     "title": "SanitizedHtml",
     "type": "string",
     "x-brand": "SanitizedHtml"
+   },
+   "ServerResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/server.",
+    "properties": {
+     "backup": {
+      "$ref": "#/components/schemas/BackupOut"
+     },
+     "backup_problem": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/BackupProblemOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checked_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Checked At"
+     },
+     "checks": {
+      "items": {
+       "$ref": "#/components/schemas/CheckOut"
+      },
+      "title": "Checks",
+      "type": "array"
+     },
+     "claude_version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Claude Version"
+     },
+     "computers": {
+      "items": {
+       "$ref": "#/components/schemas/ComputerOut"
+      },
+      "title": "Computers",
+      "type": "array"
+     },
+     "copies": {
+      "items": {
+       "$ref": "#/components/schemas/CopyOut"
+      },
+      "title": "Copies",
+      "type": "array"
+     },
+     "copying": {
+      "title": "Copying",
+      "type": "boolean"
+     },
+     "data_folder": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Data Folder"
+     },
+     "database_bytes": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Database Bytes"
+     },
+     "disk_fail_bytes": {
+      "title": "Disk Fail Bytes",
+      "type": "integer"
+     },
+     "disk_warn_bytes": {
+      "title": "Disk Warn Bytes",
+      "type": "integer"
+     },
+     "disks": {
+      "items": {
+       "$ref": "#/components/schemas/DiskOut"
+      },
+      "title": "Disks",
+      "type": "array"
+     },
+     "doubts": {
+      "items": {
+       "$ref": "#/components/schemas/DoubtOut"
+      },
+      "title": "Doubts",
+      "type": "array"
+     },
+     "gaps": {
+      "items": {
+       "$ref": "#/components/schemas/GapOut"
+      },
+      "title": "Gaps",
+      "type": "array"
+     },
+     "heartbeat_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Heartbeat At"
+     },
+     "history_from": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "History From"
+     },
+     "jobs": {
+      "items": {
+       "$ref": "#/components/schemas/JobOut"
+      },
+      "title": "Jobs",
+      "type": "array"
+     },
+     "now": {
+      "title": "Now",
+      "type": "string"
+     },
+     "projects_folder": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Projects Folder"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
+     },
+     "wal_checked_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Wal Checked At"
+     },
+     "wal_problem": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/BackupProblemOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "now",
+     "checked_at",
+     "checks",
+     "disks",
+     "disk_warn_bytes",
+     "disk_fail_bytes",
+     "heartbeat_at",
+     "jobs",
+     "backup",
+     "backup_problem",
+     "wal_problem",
+     "wal_checked_at",
+     "database_bytes",
+     "version",
+     "claude_version",
+     "projects_folder",
+     "data_folder",
+     "copies",
+     "copying",
+     "history_from",
+     "gaps",
+     "doubts",
+     "computers"
+    ],
+    "title": "ServerResponse",
+    "type": "object"
    },
    "SessionOut": {
     "additionalProperties": false,
@@ -8428,6 +8957,36 @@
     "summary": "This API's OpenAPI 3.1 document.",
     "x-access": "session",
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/server": {
+   "get": {
+    "operationId": "server",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ServerResponse"
+        }
+       }
+      },
+      "description": "How the server stands: checks, safety copies, the moments one can go back to, computers. Owners only."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "How the server stands: checks, safety copies, the moments one can go back to, computers. Owners only.",
+    "x-access": "session",
+    "x-role": "owner"
    }
   },
   "/api/v1/settings": {
