@@ -2957,3 +2957,107 @@ tests = [
 ]
 commit = "44c16dd"
 decisions = ["D-685", "D-417", "D-202"]
+
+[[fix]]
+id = "RF-190"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "The host check crashed without a database as soon as the installed kit was older."
+protects = "The kit and memory checks answer without a database."
+places = [
+  {file = "hostcheck.py", symbol = "_kit_words"},
+  {file = "host_renew.py", symbol = "memory_state"},
+]
+tests = [
+  "test_host_renew.py::Words.test_the_host_check_works_without_a_database",
+  "test_host_kit_transition.py::OldKitNewCode.test_the_host_check_warns_and_does_not_fail",
+]
+commit = "84557e5f"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-191"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "Between the look for a quiet moment and the ask, a run or a deploy could begin; a deploy lifts its drain with the new runner and renews at the same time; a session no row names was not seen."
+protects = "The renewal is asked only at a quiet moment: looked at again in the claim, not in the 15 minutes after a runner start, not while the guard sees a session."
+places = [
+  {file = "actions.py", symbol = "host_renew_claim"},
+  {file = "host_renew.py", symbol = "busy"},
+  {file = "host_renew.py", symbol = "_just_started"},
+]
+tests = [
+  "test_host_renew.py::Asks.test_what_begins_between_the_look_and_the_ask_wins",
+  "test_host_renew.py::Asks.test_not_right_after_a_runner_start",
+  "test_host_renew.py::Asks.test_not_while_the_guard_sees_a_session",
+]
+commit = "a1407bba"
+decisions = ["D-692", "D-718"]
+
+[[fix]]
+id = "RF-192"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "A way back that failed too neither alerted nor paused when that version had been alerted before or the link stayed on the new version, and the line shown did not repair it."
+protects = "A failed way back always alerts and pauses, with the line that repairs it."
+places = [
+  {file = "host_renew.py", symbol = "_failed"},
+  {file = "host_renew.py", symbol = "repair_line"},
+  {file = "host_renew.py", symbol = "step"},
+]
+tests = [
+  "test_host_renew.py::Failures.test_going_back_failed_too_pauses",
+  "test_host_renew.py::Failures.test_a_failed_way_back_pauses_also_after_an_earlier_alert",
+  "test_host_renew.py::Failures.test_a_failed_way_back_that_left_the_new_version_in_place",
+]
+commit = "a1407bba"
+decisions = ["D-235", "D-345"]
+
+[[fix]]
+id = "RF-193"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "A version somebody took back on the server with --undo would have been installed again by the runner within a minute."
+protects = "What was taken back on the server is installed again only by a person or a deploy."
+places = [
+  {file = "host_renew.py", symbol = "_taken_back"},
+  {file = "host_renew.py", symbol = "step"},
+]
+tests = [
+  "test_host_renew.py::Asks.test_a_version_somebody_took_back_is_not_installed_again_by_itself",
+]
+commit = "a1407bba"
+decisions = ["D-718"]
+
+[[fix]]
+id = "RF-194"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "A connection that broke off during the ask counted as a failed update although the renewal could still begin; a press right after a failure replaced its reason."
+protects = "Only a refusal is a failure at once, and the real reason of a failure stays."
+places = [
+  {file = "host_renew.py", symbol = "_ask"},
+  {file = "host_renew.py", symbol = "step"},
+]
+tests = [
+  "test_host_renew.py::Failures.test_an_ssh_call_that_broke_off_is_no_refusal",
+  "test_host_renew.py::Failures.test_a_press_right_after_a_failure_keeps_its_reason",
+  "test_host_renew.py::Failures.test_a_kit_that_is_gone_or_cannot_say_ends_as_a_failure",
+]
+commit = "a1407bba"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-195"
+review = "review: host part asks for its renewal"
+date = "2027-01-01"
+wrong = "`afclaude host renew` runs in the container without the bridge: with an open session it ended in a traceback, and the runner's answer was shown nowhere."
+protects = "The command works without the bridge and prints the runner's answer."
+places = [
+  {file = "host_renew.py", symbol = "main"},
+]
+tests = [
+  "test_host_renew.py::Button.test_the_command_without_the_bridge_waits_for_the_runners_answer",
+]
+commit = "a1407bba"
+decisions = ["D-235", "D-718"]
