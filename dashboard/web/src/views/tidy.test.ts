@@ -76,10 +76,10 @@ test("approved ones are offered with Undo for a week only", () => {
 test("checking goes one at a time at the next open one, or all by kind", async () => {
   const data = held("tidy-waiting").data;
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
-  assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry"));
-  assert.ok(!view.text().includes("Search words: +2"), "one at a time");
+  assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry."));
+  assert.ok(!view.text().includes("Looking for the Latin name"), "one at a time");
   await view.press(view.button("All by kind"));
-  assert.ok(view.text().includes("Search words: +2, -1"));
+  assert.ok(view.text().includes("Looking for the Latin name"));
   assert.ok(view.text().includes("Merge (1)") && view.text().includes("Shorten (2)"));
 });
 
@@ -201,14 +201,62 @@ async function review(one: Suggestion) {
 const titled = (title: string): Suggestion =>
   every()[[...GARDEN_CARDS, ...COMMON_CARDS].findIndex((spec) => spec.titles[0] === title)]!;
 
+/** The same, with the closed line pressed. */
+async function opened(one: Suggestion) {
+  const made = await review(one);
+  await made.view.press(made.view.button("Whole text before and after"));
+  return made;
+}
+
 test("every case says first what happens to the owner's words", () => {
   for (const one of every()) assert.match(one.lines[0]!, /words|sentence/i, one.lines[0]);
   const types = new Set(every().flatMap((one) => one.rows.map((row) => row.type)));
   assert.deepEqual([...types].sort(), ["diff", "entry", "from", "gone", "list", "lost", "note"]);
 });
 
-test("a summary that goes stands there, open (D-716)", async () => {
-  const { view, tags } = await review(titled("Nothing loud before nine"));
+test("open are the sentence, what is dropped and the buttons; the rest is behind one closed line (D-722)", async () => {
+  const one = titled("Water in the morning");
+  const { view, all, tags } = await review(one);
+  const text = view.text();
+  assert.ok(text.indexOf(one.sentence) < text.indexOf("Your words, dropped"));
+  assert.ok(text.indexOf("Written by Claude, dropped") < text.indexOf("Approve"));
+  assert.ok(text.indexOf("Reject") < text.indexOf("Whole text before and after"));
+  assert.deepEqual(tags("del"), ["Please", "Go and look up how others do it.", "Water early."]);
+  assert.ok(text.includes("Please water in the morning"), "a piece stands whole");
+  assert.ok(!text.includes(one.lines[0]!) && !text.includes("[D-025]") && !text.includes("after approval"));
+  assert.equal(all().filter((node) => node.localName === "pre").length, 0);
+  assert.equal(all().filter((node) => node.localName === "article").length, 1);
+});
+
+test("nothing dropped says so, unless the sentence says a text only repeats", async () => {
+  const merge = await review(titled("A copy before every import"));
+  assert.ok(merge.view.text().includes("Nothing is dropped.") && merge.tags("del").length === 0);
+  const category = await review(titled("Plants by their common names"));
+  assert.ok(category.view.text().includes("Nothing is dropped."));
+  const repeated = await review(titled("Nothing loud before nine"));
+  assert.ok(!repeated.view.text().includes("dropped"), repeated.view.text());
+  assert.ok(repeated.view.text().includes("it will use context") || repeated.view.text().includes("holds for all"));
+});
+
+test("a stale one says in one line that it can only be rejected", async () => {
+  const one: Suggestion = { ...titled("Dates as day and month"), status: "stale", staleWhy: "it has changed" };
+  const { view } = await review(one);
+  assert.ok(view.text().includes("Out of date, it can only be rejected.") && !view.text().includes("it has changed"));
+  assert.throws(() => view.button("Approve"));
+  await view.press(view.button("Whole text before and after"));
+  assert.ok(view.text().includes("Out of date: it has changed."));
+});
+
+test("the closed line holds what stood there: lines, rows, why and the whole texts", async () => {
+  const one = titled("Water in the morning");
+  const { view } = await opened(one);
+  for (const word of [one.lines[0]!, one.what, "[D-025]", "[D-026]", one.reason, "D-025 after approval"]) {
+    assert.ok(view.text().includes(word), word);
+  }
+});
+
+test("a summary that goes stands behind the closed line", async () => {
+  const { view, tags } = await opened(titled("Nothing loud before nine"));
   assert.deepEqual(tags("li").slice(0, 2), ["Your words stay exactly as they are",
     "Claude's summary goes, it repeats your words"]);
   assert.ok(view.text().includes("Claude's summary goes (48 characters)"));
@@ -216,26 +264,30 @@ test("a summary that goes stands there, open (D-716)", async () => {
 });
 
 test("a long unchanged stretch is folded and opens; what goes is crossed out", async () => {
-  const { view, tags } = await review(titled("Nothing that costs money"));
+  const { view, tags } = await opened(titled("Nothing that costs money"));
   assert.ok(tags("del").some((text) => text.includes("I think I mentioned this before somewhere.")));
   const fold = view.root.all().find((node) => node.localName === "button" && /words unchanged/.test(node.textContent))!;
-  assert.ok(!view.text().includes("I had one of those"));
+  // the whole texts below hold it anyway: look at the change alone
+  const change = () => view.root.all().filter((node) => node.className === "tidy-text").map((node) => node.textContent);
+  assert.ok(!change().join("").includes("I had one of those"));
   await view.press(fold);
-  assert.ok(view.text().includes("I had one of those"));
+  assert.ok(change().join("").includes("I had one of those"));
 });
 
 test("a merge marks each piece with its number and shows what is lost", async () => {
-  const { view, tags } = await review(titled("Water in the morning"));
+  const { view, tags } = await opened(titled("Water in the morning"));
   assert.ok(view.text().includes("[D-025]") && view.text().includes("[D-026]"));
   assert.ok(tags("del").some((text) => text.includes("Go and look up how others do it.")));
-  const kept = await review(titled("A copy before every import"));
+  const kept = await opened(titled("A copy before every import"));
   assert.ok(kept.view.text().includes("Nothing of your words is lost."));
 });
 
 test("markup in a text is shown as text", async () => {
-  const one: Suggestion = { ...titled("Nothing loud before nine"),
+  const one: Suggestion = { ...titled("Nothing loud before nine"), sentence: "<i>say</i>",
+    dropped: [{ who: "yours", pieces: [[["<u>x</u>", true]]] }],
     rows: [{ type: "diff", label: "Your words", parts: [["same", "<b>bold</b>"], ["ins", "<img src=x>"]] }] };
-  const { view, all } = await review(one);
+  const { view, all } = await opened(one);
+  assert.ok(view.text().includes("<i>say</i>") && view.text().includes("<u>x</u>"));
   assert.ok(view.text().includes("<b>bold</b><img src=x>"));
   assert.ok(!all().some((node) => node.localName === "img"));
 });

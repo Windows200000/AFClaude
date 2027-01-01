@@ -44,6 +44,15 @@ export type Row =
     /** Of the one that goes: Claude's other texts, each with its name. */
     readonly also: readonly (readonly [string, string])[] };
 
+/** A piece of an old text: its runs, each with whether it goes. */
+export type Piece = readonly (readonly [string, boolean])[];
+
+/** What is in the old entries and in none afterwards (D-722), of the owner's words or of Claude's. */
+export interface Dropped {
+  readonly who: "yours" | "claude";
+  readonly pieces: readonly Piece[];
+}
+
 /** What the server says about one suggestion. */
 export interface CardData {
   readonly kind: TidyKind;
@@ -53,6 +62,13 @@ export interface CardData {
   /** What changes, in plain words; the first is always about the owner's words. */
   readonly lines: readonly string[];
   readonly reason: string;
+  /** What the suggestion does, in one short sentence (D-723). It, `dropped` and `globalNote` stand open; the
+   * rest is behind one closed line. */
+  readonly sentence: string;
+  readonly dropped: readonly Dropped[];
+  /** A line for each text of Claude's that is not in `dropped` because the sentence says it only repeats the
+   * owner's words. */
+  readonly repeats: readonly string[];
   /** Set when it changes a decision that holds for every project. */
   readonly globalNote: string | null;
   readonly rows: readonly Row[];
