@@ -1,17 +1,15 @@
 // People (docs/phase6c_plan.md §4.11, §5 S12): views/people.ts over the pages of `people`. Reading only: every
 // change says that it isn't built (phase 7b). The server decides who and what is in them; invites and pictures
-// are stored nowhere, and computers are the Server page's (D-574).
+// are stored nowhere, and computers are on the Server page (D-574).
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
 import type { MemberOut, PeopleResponse } from "../api/types.gen.ts";
 import { PeoplePage, type Job, type PeopleActions } from "../views/people.ts";
-import { readerOf, type Member, type PeopleState } from "../views/peopleModel.ts";
+import type { Member, PeopleState } from "../views/peopleModel.ts";
 import { useLoaded } from "./load.ts";
 import { UNBUILT } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
-
-export const NO_COMPUTERS = "Computers are not shown here: they move to the Server page, which doesn't list them yet.";
 
 export interface Read {
   readonly you: number;
@@ -56,12 +54,8 @@ function View(props: { readonly ctx: ScreenContext; readonly read: Read; readonl
   const state = peopleState(read);
   const actions: PeopleActions = { act: (change) => setJob({ change, state: "failed", why: UNBUILT }),
     dismiss: () => setJob(null), reload };
-  return h(Fragment, null, [
-    readerOf(state).kind === "owner"
-      ? h("p", { key: "computers", className: "unbuilt", role: "status" }, NO_COMPUTERS) : null,
-    h(PeoplePage, { key: "people", data: { load: "ok", job, ...state }, actions,
-      clock: { now: new Date(ctx.live.now()).toISOString(), timeZone: ctx.timeZone } }),
-  ]);
+  return h(PeoplePage, { data: { load: "ok", job, ...state }, actions,
+    clock: { now: new Date(ctx.live.now()).toISOString(), timeZone: ctx.timeZone } });
 }
 
 function PeopleScreen(props: { readonly ctx: ScreenContext }): VNode | null {

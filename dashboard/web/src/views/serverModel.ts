@@ -58,6 +58,16 @@ export interface ServerState {
   /** The new server fetches these again. */
   readonly repositories: readonly string[];
   readonly claudeVersion: string;
+  /** What can't be told about the moments one can go back to. */
+  readonly historyNote?: string;
+  /** Other computers with access (D-574); left out: the page has no part for them. */
+  readonly computers?: readonly Computer[];
+}
+
+export interface Computer {
+  readonly id: string;
+  readonly name: string;
+  readonly lastSeen: string | null;
 }
 
 // ---- the bar of copies -------------------------------------------------------

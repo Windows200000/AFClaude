@@ -29,13 +29,15 @@ export interface Job {
 export interface HealthFacts {
   readonly now: string;
   readonly timeZone: string;
-  readonly checkedAt: string;
+  /** Null: the checks never ran. */
+  readonly checkedAt: string | null;
   readonly checks: readonly HostCheck[];
   readonly disks: readonly Disk[];
   /** The settings host_disk_warn_gb and host_disk_fail_gb, in bytes. */
   readonly diskWarnBytes: number;
   readonly diskFailBytes: number;
-  readonly heartbeatAt: string;
+  /** Null: the background work never reported. */
+  readonly heartbeatAt: string | null;
   readonly jobs: readonly Job[];
   readonly backup: { readonly at: string | null; readonly verifiedAt: string | null; readonly bytes: number;
     readonly kept: number };
@@ -44,7 +46,12 @@ export interface HealthFacts {
   /** Source "wal_archive": only set after several failures in a row (D-366). */
   readonly walProblem: { readonly since: string; readonly failures: number } | null;
   readonly walCheckedAt: string | null;
-  readonly databaseBytes: number;
+  /** Null: not known. */
+  readonly databaseBytes: number | null;
+  /** Parts that were never looked at, are old or can't be read: none of them counts as fine (D-235). */
+  readonly doubts?: readonly Problem[];
+  /** The stored check results are too old to stand as fine. */
+  readonly checksOld?: boolean;
 }
 
 /** The runner beats every few seconds; this long without one and it is not running. */
@@ -53,7 +60,7 @@ export const HEARTBEAT_LIMIT_MS = 5 * 60_000;
 export const FAILS_LIMIT = 3;
 
 export function running(facts: HealthFacts): boolean {
-  return Date.parse(facts.now) - Date.parse(facts.heartbeatAt) < HEARTBEAT_LIMIT_MS;
+  return facts.heartbeatAt !== null && Date.parse(facts.now) - Date.parse(facts.heartbeatAt) < HEARTBEAT_LIMIT_MS;
 }
 
 export function sizeWords(bytes: number): string {
@@ -190,7 +197,8 @@ export function problems(facts: HealthFacts): readonly Problem[] {
   const found: Problem[] = [];
   if (!running(facts)) {
     found.push({ id: "stopped", level: "error", title: "AFClaude's background work is not running",
-      means: `Nothing starts or is watched. Last sign of life ${ago(facts.heartbeatAt, facts.now)}.`,
+      means: `Nothing starts or is watched. ${facts.heartbeatAt === null ? "It has never reported."
+        : `Last sign of life ${ago(facts.heartbeatAt, facts.now)}.`}`,
       todo: "Restart AFClaude on the server. Your data stays." });
   }
   for (const check of facts.checks) {
@@ -222,5 +230,7 @@ export function problems(facts: HealthFacts): readonly Problem[] {
       means: `It failed ${facts.walProblem.failures} times in a row. Until it works, only the daily copy protects you.`,
       todo: "Restart AFClaude on the server. Work goes on meanwhile." });
   }
+  // what is already said as a problem is not said a second time as unknown
+  found.push(...(facts.doubts ?? []).filter((doubt) => !found.some((problem) => problem.id === doubt.id)));
   return found.sort((a, b) => place(a) - place(b));
 }

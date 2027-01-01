@@ -106,6 +106,19 @@ export interface AssertionCredential {
   readonly authenticatorAttachment?: string | null;
 }
 
+export interface BackupOut {
+  readonly at: string | null;
+  readonly verified_at: string | null;
+  readonly bytes: number;
+  readonly kept: number;
+}
+
+export interface BackupProblemOut {
+  readonly since: string;
+  readonly failures: number;
+  readonly cause: "disk" | "other";
+}
+
 export interface CacheOut {
   readonly expires_at: string;
   readonly reread_session: number;
@@ -132,11 +145,29 @@ export interface ChatsResponse {
   readonly unread: readonly "running"[];
 }
 
+export interface CheckOut {
+  readonly name: "bridge" | "kit" | "tmux" | "claude" | "logged_in" | "mcp" | "claude_version" | "doctor" | "usage" | "disk" | "clock" | "owner_login" | "machine" | "working_root" | "claude_config";
+  readonly status: "ok" | "warn" | "fail" | "skip";
+}
+
+export interface ComputerOut {
+  readonly id: number;
+  readonly name: string;
+  readonly last_seen_at: string | null;
+}
+
 export interface ContextOut {
   readonly tokens: number;
   readonly estimated: boolean;
   readonly threshold: number;
   readonly break_even: number;
+}
+
+export interface CopyOut {
+  readonly id: string;
+  readonly at: string;
+  readonly tier: "daily" | "weekly" | "manual";
+  readonly bytes: number;
 }
 
 export interface CreationOptions {
@@ -226,6 +257,19 @@ export interface DecisionsResponse {
   readonly next_before: string | null;
 }
 
+export interface DiskOut {
+  readonly place: "data" | "claude" | "projects";
+  readonly free_bytes: number;
+}
+
+/**
+ * A part that can't be counted as fine: never run, old, or not readable.
+ */
+export interface DoubtOut {
+  readonly kind: "checks_never" | "checks_old" | "checks_skipped" | "backup_none" | "backup_old" | "continuous_unchecked" | "history_unread" | "history_unknown" | "disk_unknown";
+  readonly since: string | null;
+}
+
 export interface ErrorBody {
   readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "last_way_in" | "passkey_limit" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
@@ -288,6 +332,11 @@ export interface ForbiddenDetails {
 export interface ForecastOut {
   readonly week_end: number;
   readonly threshold: number;
+}
+
+export interface GapOut {
+  readonly start: string;
+  readonly end: string | null;
 }
 
 export interface GoalOut {
@@ -418,6 +467,13 @@ export interface HoursResponse {
   readonly nights: readonly NightOut[];
   readonly past: readonly NightDidOut[];
   readonly unread: readonly ("usage" | "threshold" | "usual")[];
+}
+
+export interface JobOut {
+  readonly name: string;
+  readonly last_at: string | null;
+  readonly next_at: string | null;
+  readonly fails: number;
 }
 
 export interface LastFillOut {
@@ -1129,6 +1185,35 @@ export interface RuleOut {
  */
 export type SanitizedHtml = string & { readonly __brand: "SanitizedHtml" };
 
+/**
+ * GET /api/v1/server.
+ */
+export interface ServerResponse {
+  readonly now: string;
+  readonly checked_at: string | null;
+  readonly checks: readonly CheckOut[];
+  readonly disks: readonly DiskOut[];
+  readonly disk_warn_bytes: number;
+  readonly disk_fail_bytes: number;
+  readonly heartbeat_at: string | null;
+  readonly jobs: readonly JobOut[];
+  readonly backup: BackupOut;
+  readonly backup_problem: BackupProblemOut | null;
+  readonly wal_problem: BackupProblemOut | null;
+  readonly wal_checked_at: string | null;
+  readonly database_bytes: number | null;
+  readonly version: string | null;
+  readonly claude_version: string | null;
+  readonly projects_folder: string | null;
+  readonly data_folder: string | null;
+  readonly copies: readonly CopyOut[];
+  readonly copying: boolean;
+  readonly history_from: string | null;
+  readonly gaps: readonly GapOut[];
+  readonly doubts: readonly DoubtOut[];
+  readonly computers: readonly ComputerOut[];
+}
+
 export interface SessionOut {
   readonly id: string;
   readonly name: string;
@@ -1478,6 +1563,7 @@ export const ENDPOINTS = {
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
   project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
+  server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
@@ -1550,6 +1636,7 @@ export interface EndpointTypes {
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
   readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
+  readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }

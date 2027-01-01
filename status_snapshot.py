@@ -45,7 +45,7 @@ import store
 
 BUILDER = 1                         # the payload format's version (status_snapshot.builder)
 SECTIONS = ("usage", "next_run", "threshold", "runner", "eta", "fill", "context", "review", "limits", "split",
-            "usual", "runtime", "host",
+            "usual", "runtime", "host", "history",
             "login", "holds")
 ACTOR = "runner:status_snapshot"
 SELF_JOB = "status_snapshot"        # runner.JOBS name: its own running row is not "a run going"
@@ -238,6 +238,19 @@ def _host(conn):
                         "claude_version": claude}}
 
 
+def _history(conn, now):
+    """The moments the WAL archives can restore (rollback.ranges, the restoring code's own windows)."""
+    import rollback
+    main = next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
+    got = rollback.ranges(os.path.dirname(os.path.abspath(main)), now)
+
+    def iso(at):
+        return None if at is None else at.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {"payload": {"oldest": iso(got["oldest"]), "newest": iso(got["newest"]), "unreadable": got["unreadable"],
+                        "gaps": [{"start": iso(a), "end": iso(b)} for a, b in got["gaps"]]}}
+
+
 def _login(qv):
     """The signed-out card's words (owner_text.login_text), which depend on the host's own folders."""
     import claude_auth
@@ -305,6 +318,7 @@ def build(conn, now):
     section("usual", lambda: _usual(now))
     section("runtime", lambda: _runtime(conn))
     section("host", lambda: _host(conn))
+    section("history", lambda: _history(conn, now))
     section("login", lambda: _login(qv))
     section("holds", lambda: _holds(conn, now))
     for name, sec in list(out.items()):      # the cap: an oversized payload is an error row too

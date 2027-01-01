@@ -698,6 +698,20 @@ class PickAcrossMove(Base):
             rollback.main(["rollback", "--at", "2026-12-05T00:00:00Z"])
             self.assertFalse(rb.call_args.kwargs["across_move"])
 
+    # ranges: what the Server page is told can be gone back to, from the same windows
+    def test_ranges_gaps_between_the_windows_a_move_and_an_archive_that_stopped(self):
+        self.server_moved()
+        self.broken("wal-archive.restored-20261201T000000Z")
+        got = rollback.ranges(self.tmp, self.at(14, 0, 5))
+        self.assertEqual((got["oldest"], got["newest"], got["unreadable"]), (self.at(1), self.at(14), 1))
+        self.assertEqual(got["gaps"], [(self.at(10, 11, 59), self.at(10, 12, 30)), (self.at(12), self.at(12, 0, 1))])
+        self.assertEqual(rollback.ranges(self.tmp, self.at(15))["gaps"][-1], (self.at(14), None))
+
+    def test_ranges_with_no_archive_at_all(self):
+        self.assertEqual(rollback.ranges(self.tmp, self.at(1)),
+                         {"oldest": None, "newest": None, "gaps": [], "unreadable": 0})
+
+
 
 class RePending(Base):
     def test_rows_handled_after_the_moment_are_pending_again_in_the_restored_database(self):

@@ -825,7 +825,7 @@ BEGIN UPDATE status_snapshot SET version = OLD.version + 1 WHERE section = NEW.s
 # Seconds between two builds of a section (status_snapshot.py; the job itself runs every minute). A section not
 # listed is built every time. A reader calls a section older than three times its cadence stale.
 SNAPSHOT_DEFAULT_CADENCE = 60
-SNAPSHOT_CADENCE: dict[str, int] = {"eta": 300, "host": 600, "usual": 3600}
+SNAPSHOT_CADENCE: dict[str, int] = {"eta": 300, "host": 600, "history": 600, "usual": 3600}
 FIRST_PROMPT_MAX = 200     # sessions.first_prompt (D-299)
 
 # ---- the resident runner (phase 3a, docs/phase3a_plan.md §3.3; runner.py, written only through
