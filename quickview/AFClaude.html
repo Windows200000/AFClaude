@@ -1542,7 +1542,6 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       '"><div class="tidy-body"><div class="say">' + esc(c.sentence) + "</div>";
     if (c.status === "stale") h += '<div class="warn">Out of date, it can only be rejected.</div>';
     h += tidyDropped(c);
-    if (c.global_note) h += '<div class="warn">' + esc(c.global_note) + "</div>";
     h += '</div><div class="tidy-acts">';
     if (done) h += '<button type="button" data-tidy="undo">Undo</button>';
     else h += (c.status === "open" ? '<button type="button" data-tidy="approve">Approve</button>' : "") +
