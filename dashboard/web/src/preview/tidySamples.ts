@@ -1,4 +1,6 @@
-// Made-up tidy-up runs, popups and a waiting global decision for the owner preview (D-706 to D-711).
+// Made-up tidy-up runs, popups and a waiting global decision for the owner preview (D-706 to D-711). The made-up
+// suggestions keep to the rules Claude has for real ones (prompts/decision_compaction.md): the owner's own words
+// shortened, purpose and conditions kept, nothing new; only what is overtaken or over is removed.
 import { BARE, numberOf, type Decision, type DecisionsData } from "../views/decisionModel.ts";
 import type { Piece, Suggestion, Tidy, TidyKind } from "../views/tidyModel.ts";
 import { diffWords } from "../views/typoModel.ts";
@@ -9,7 +11,7 @@ const DAY = 86_400_000;
 export interface Effect {
   readonly gone: readonly number[];
   readonly change?: { readonly id: number; readonly title?: string; readonly words?: string;
-    readonly topics?: readonly string[] };
+    readonly topics?: readonly string[]; readonly keywords?: readonly string[] };
 }
 
 export type Effects = Readonly<Record<number, Effect>>;
@@ -39,8 +41,8 @@ interface Spec {
   readonly titles: readonly string[];
   readonly what: (numbers: readonly string[]) => string;
   readonly reason: string;
-  /** The new text of the first entry's field; "topics" as a comma list. */
-  readonly field?: "words" | "topics";
+  /** The new text of the first entry's field; search words as a comma list. */
+  readonly field?: "words" | "keywords";
   readonly next?: string;
   readonly global?: boolean;
   readonly stale?: string;
@@ -49,25 +51,28 @@ interface Spec {
 const GARDEN: readonly Spec[] = [
   { kind: "merge", titles: ["Water in the morning", "No watering in the heat"],
     what: (n) => `${n[0]} and ${n[1]} become one entry, ${n[0]}.`,
-    reason: "Both say when to water. One entry is enough.", field: "words",
-    next: "Water in the morning, never in the midday heat: leaves burn and most of it is lost." },
+    reason: "Both say when to water. Your two sentences become one entry; only \"Please\" and filler go.",
+    field: "words",
+    next: "Water in the morning before we leave the house.\nNo watering when hot at midday, the leaves burn." },
   { kind: "shorten", titles: ["Frost warnings by evening"], what: (n) => `${n[0]}: shorter text.`,
-    reason: "The same in fewer words; why it matters stays.", field: "words",
-    next: "Warn of frost the evening before, not the morning: too late then." },
-  { kind: "remove", titles: ["Beds are rectangles"],
+    reason: "Your words, shorter, with the typos fixed; that the morning is too late stays.", field: "words",
+    next: "Frost: tell me the evening before, not on the morning when it's too late." },
+  { kind: "remove", titles: ["Bed plan for Saturday"],
     what: (n) => `${n[0]} goes away: it was a one-off that is over.`,
-    reason: "The drawing of the beds is finished and nothing else uses this." },
-  { kind: "categories", titles: ["Plants by their common names"], what: (n) => `${n[0]}: other topics or search words.`,
-    reason: "It is about names, not only about the look.", field: "topics", next: "look, names" },
+    reason: "A single request that was carried out: the plan was printed. It sets no rule." },
+  { kind: "categories", titles: ["Plants by their common names"], what: (n) => `${n[0]}: more search words.`,
+    reason: "Someone looking for the Latin name now finds it. What was decided stays.", field: "keywords",
+    next: "latin name, plant names" },
   { kind: "shorten", titles: ["Dates as day and month"], what: (n) => `${n[0]}: shorter text.`,
-    reason: "The example says it all.", field: "words", next: "Dates as 3 April, never 04/03: half of us misread it.",
+    reason: "Only \"Write\" and \"as\" go; the reason stays.", field: "words",
+    next: "Dates as 3 April, never 04/03. Half of us read that the wrong way round.",
     stale: "it has changed since this was proposed" },
 ];
 
 const COMMON: readonly Spec[] = [
   { kind: "shorten", titles: ["Short answers first"], what: (n) => `${n[0]}: shorter text.`,
-    reason: "Loaded in every project, so shorter helps everywhere.", field: "words",
-    next: "Answer in 2-3 lines; longer only if asked.", global: true },
+    reason: "Read in every project, so shorter helps everywhere; only \"me\" and filler go.", field: "words",
+    next: "Answer in 2-3 lines. If I want the long version I'll ask.", global: true },
 ];
 
 function suggest(specs: readonly Spec[], decisions: readonly Decision[], from: number):
@@ -80,32 +85,34 @@ function suggest(specs: readonly Spec[], decisions: readonly Decision[], from: n
     if (entries.length !== spec.titles.length) continue;
     const id = from + index;
     const first = entries[0]!;
-    const old = spec.field === "topics" ? first.topics.join(", ")
+    const old = spec.field === "keywords" ? first.keywords.join(", ")
       : spec.kind === "merge" ? entries.map((one) => `${numberOf(one.id)}: ${one.words}`).join("\n") : first.words;
     const next = spec.next ?? "";
     const saved = spec.kind === "remove" ? first.words.length + first.title.length
-      : spec.field === "topics" ? 0 : Math.max(0, entries.reduce((sum, one) => sum + one.words.length, 0) - next.length);
+      : spec.field === "keywords" ? 0 : Math.max(0, entries.reduce((sum, one) => sum + one.words.length, 0) - next.length);
     list.push({ id, kind: spec.kind, what: spec.what(entries.map((one) => numberOf(one.id))), reason: spec.reason,
       globalNote: spec.global === true
         ? "This decision holds for all projects: it uses context in every project." : null,
       fields: spec.field === undefined ? []
-        : [{ label: spec.field === "topics" ? "Topics" : "Your words", ...pieces(old, next) }],
+        : [{ label: spec.field === "keywords" ? "Search words" : "Your words", ...pieces(old, next) }],
       saved, status: spec.stale === undefined ? "open" : "stale", staleWhy: spec.stale ?? null,
       entries: entries.map((one) => ({ id: numberOf(one.id), title: one.title, full: full(one), overtakes: false })),
       decidedAt: null });
     effects[id] = { gone: spec.kind === "remove" ? [first.id] : spec.kind === "merge" ? entries.slice(1).map((one) => one.id) : [],
       ...(spec.field === "words" ? { change: { id: first.id, words: next } }
-        : spec.field === "topics" ? { change: { id: first.id, topics: next.split(", ") } } : {}) };
+        : spec.field === "keywords" ? { change: { id: first.id, keywords: next.split(", ") } } : {}) };
   }
   return { list, effects };
 }
 
-/** Two entries that say one matter twice, there only while a tidy-up is shown. */
+/** Entries for the suggestions (two that say one matter twice, and a one-off), there only while a tidy-up is
+ * shown. */
 export function doubles(now: string, from: number): readonly Decision[] {
   const entry = (id: number, title: string, words: string): Decision => ({ ...BARE, id, title, words,
     by: { name: "You", you: true }, project: "garden", topics: ["care"], at: new Date(Date.parse(now) - 20 * DAY).toISOString() });
   return [entry(from, "Water in the morning", "Please water in the morning before we leave the house."),
-    entry(from + 1, "No watering in the heat", "No watering when it is hot at midday, the leaves burn.")];
+    entry(from + 1, "No watering in the heat", "No watering when it is hot at midday, the leaves burn."),
+    entry(from + 2, "Bed plan for Saturday", "Print me the bed plan for this Saturday's planting, just this once.")];
 }
 
 export function tidyOf(data: DecisionsData, how: "waiting" | "done"): {

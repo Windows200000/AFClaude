@@ -1,14 +1,16 @@
 // "Tidy up decisions" on the Decisions page (D-706, D-707, D-709, D-711): the state of a run, the suggestions
-// checked one at a time or all by kind, and the popup that offers one. Nothing changes without an approval.
+// checked one at a time or all by kind, and the popup that offers one. Nothing changes without an approval: of
+// who may write the project's decisions (D-192), of owners only where they hold for all (D-708).
 // Made for doing a few on the phone and going on later: what was decided leaves, so it opens at the next one.
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { useCalmMoment } from "../components/calm.ts";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { formatFull } from "../format.ts";
 import { kw, say } from "../glossary.ts";
-import { Button } from "./decisionEntry.ts";
-import type { DecisionsActions, DecisionsData } from "./decisionModel.ts";
+import { Button, projectOf } from "./decisionEntry.ts";
+import { FOR_ALL, mayAdd, type DecisionsActions, type DecisionsData } from "./decisionModel.ts";
 import { note } from "./explain.ts";
 import {
   approvedOnes, count, KIND_SIGNS, KIND_WORDS, lastDecided, NO_TIDY, openOnes, savedBy, suggestions, TIDY_KINDS,
@@ -183,13 +185,14 @@ export function TidyPanel(props: { readonly data: DecisionsData; readonly action
   ]);
 }
 
-/** The popup that offers a tidy-up (D-711); when it comes is the server's job (tidyModel.ts). */
-export function TidyOffer(props: { readonly offer: Offer; readonly name: string;
+function TidyOffer(props: { readonly offer: Offer;
+  /** "of Garden planner", or "for all projects". */
+  readonly whose: string;
   readonly onAnswer: (start: boolean) => void }) {
   const { offer } = props;
   const why = offer.occasion === "limit"
-    ? `The decisions of ${props.name} have grown so much that Claude no longer gets all your exact words at a start.`
-    : `It has been a while since the last tidy-up, and the decisions of ${props.name} have grown by `
+    ? `The decisions ${props.whose} have grown so much that Claude no longer gets all your exact words at a start.`
+    : `It has been a while since the last tidy-up, and the decisions ${props.whose} have grown by `
       + `${offer.grown ?? 0}% since.`;
   return h(Dialog, { title: "Tidy up your decisions?", onClose: () => props.onAnswer(false), children: [
     h("p", { key: "why" }, why),
@@ -202,4 +205,26 @@ export function TidyOffer(props: { readonly offer: Offer; readonly name: string;
         onClick: () => props.onAnswer(false) }),
     ]),
   ] });
+}
+
+/** The popup that offers a tidy-up (D-711), on whatever page is open: one, once after the page has loaded, and
+ * never onto typing, another dialog or the hint guide (it waits). When it comes is the server's job
+ * (tidyModel.ts). */
+export function TidyOfferPopup(props: { readonly data: DecisionsData;
+  /** Loaded, and not at sign-in or set-up. */
+  readonly ready: boolean;
+  readonly onAnswer: (project: string, start: boolean) => void }) {
+  const { data } = props;
+  // a second one that is due waits for the next time the page is loaded
+  const [answered, setAnswered] = useState(false);
+  const offer = !props.ready || answered ? undefined
+    : data.offers?.find((one) => mayAdd(data, one.project === FOR_ALL ? null : one.project));
+  const calm = useCalmMoment(offer?.project ?? null);
+  if (offer === undefined || calm === null) return null;
+  const project = projectOf(data, offer.project === FOR_ALL ? null : offer.project);
+  const whose = project === null ? "for all projects" : `of ${project.name}`;
+  return h(TidyOffer, { offer, whose, onAnswer: (start: boolean) => {
+    setAnswered(true);
+    props.onAnswer(offer.project, start);
+  } });
 }

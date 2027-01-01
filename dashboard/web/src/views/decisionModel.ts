@@ -133,9 +133,10 @@ export interface DecisionsData {
   /** Fixes dismissed (`dismissKey`): they are not proposed again for the same words. */
   readonly dismissed?: readonly string[];
   readonly done: Done | null;
-  /** Tidying up, per project (`keyOf`), and the popup offering it while there is one (D-706, D-711). */
+  /** Tidying up, per project (`keyOf`), and the projects a popup offers it for, while there are any (D-706,
+   * D-711). The popup is the app's, not this page's (tidy.ts). */
   readonly tidy?: Readonly<Record<string, Tidy>>;
-  readonly offer?: Offer | null;
+  readonly offers?: readonly Offer[];
 }
 
 export interface DecisionsActions {
@@ -163,7 +164,7 @@ export interface DecisionsActions {
   tidyDecide(project: string, suggestion: number, accept: boolean): void;
   tidyUndo(project: string, suggestion: number): void;
   /** The popup's answer; the server keeps that it was answered. */
-  offerAnswer(start: boolean): void;
+  offerAnswer(project: string, start: boolean): void;
   /** An owner's yes or no to a global decision. */
   global(id: number, accept: boolean): void;
 }

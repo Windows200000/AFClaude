@@ -3,7 +3,8 @@
 // data.
 //
 // When the popup offers a tidy-up is the SERVER'S job (the task-manager's rules, D-711); this page only shows
-// `DecisionsData.offer` while it is there, and tells the server the answer. Expected from the server:
+// `DecisionsData.offers` while they are there, and tells the server the answer. The popup opens on whatever page
+// is open, so the server has to hand the offers over with what every page loads. Expected from the server:
 //   - at the first time the decisions are over the limit (the point where Claude no longer gets all the owner's
 //     exact words at a start);
 //   - again only after they were at least 10% below the limit in between and then went over it again;
@@ -11,6 +12,9 @@
 //     15% since;
 //   - never twice within 14 days;
 //   - once per person and occasion: one that was answered does not come back for that occasion.
+//
+// Who approves (also the server's job): who may write a project's decisions approves its suggestions and may
+// start a tidy-up (D-192); what holds for all projects, only owners (D-708).
 
 export type TidyKind = "remove" | "merge" | "shorten" | "categories";
 export const TIDY_KINDS: readonly TidyKind[] = ["remove", "merge", "shorten", "categories"];

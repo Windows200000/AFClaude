@@ -4,7 +4,11 @@ import { h, type VNode } from "preact";
 import render from "preact-render-to-string";
 import { decisionSample, withTidy, type DecisionState } from "../preview/recordSamples.ts";
 import { applyRecord, type Held, type RecordAction } from "../preview/recordsDemo.ts";
-import { mount } from "../testing/mount.ts";
+import type { FakeElement } from "../testing/dom.ts";
+import { browser, mount } from "../testing/mount.ts";
+import { CALM_MS } from "../components/calm.ts";
+import { PreviewApp } from "../preview/previewApp.ts";
+import { TidyOfferPopup } from "./tidy.ts";
 import { FOR_ALL, waitingGlobal, type DecisionsActions, type DecisionsData } from "./decisionModel.ts";
 import { Decisions } from "./decisions.ts";
 import { byTopic } from "./globalDecisions.ts";
@@ -72,24 +76,86 @@ test("checking goes one at a time at the next open one, or all by kind", async (
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
   await view.press(view.button("Check suggestions"));
   assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry"));
-  assert.ok(!view.text().includes("other topics or search words"), "one at a time");
+  assert.ok(!view.text().includes("more search words"), "one at a time");
   await view.press(view.button("All by kind"));
-  assert.ok(view.text().includes("other topics or search words"));
+  assert.ok(view.text().includes("more search words"));
   assert.ok(view.text().includes("Merge (1)") && view.text().includes("Shorten (2)"));
 });
 
-test("the popup says why it is there, and Start or Not now end it", () => {
-  for (const [state, why] of [["offer-limit", "no longer gets all your exact words"],
-    ["offer-reminder", "grown by 18% since"]] as const) {
-    const start = held(state);
-    const html = drawn(start.data);
-    assert.ok(html.includes("Tidy up your decisions?") && html.includes(why), state);
-    assert.ok(html.includes("Nothing changes without your approval."));
-    const no = after(start, { kind: "offer", start: false });
-    assert.equal(no.data.offer, null);
-    assert.equal(tidyState(garden(no.data)), "idle");
-    assert.equal(tidyState(garden(after(start, { kind: "offer", start: true }).data)), "reading");
-  }
+/** The preview at `path`, with its popup state chosen in the list of states and a calm moment gone by. */
+async function offered(path: string, state: string, before: (all: () => FakeElement[]) => void = () => {}) {
+  const at = browser(path);
+  const view = mount(h(PreviewApp, { env: at.env }));
+  const all = () => view.root.all();
+  await new Promise((later) => setTimeout(later, 20));
+  before(all);
+  const list = all().find((node) => node.localName === "select" && node.getAttribute("aria-label") === null)!;
+  list.value = state;
+  list.dispatch("change");
+  await new Promise((later) => setTimeout(later, CALM_MS + 150));
+  return { view, all, path: at.path, dialogs: () => all().filter((node) => node.localName === "dialog") };
+}
+
+test("the popup shows on Home, one alone though two are due, and \"Not now\" moves nothing", async () => {
+  const { view, path, dialogs } = await offered("/", "offer-limit");
+  assert.equal(dialogs().length, 1);
+  assert.ok(view.text().includes("The decisions of Garden planner have grown so much")
+    && view.text().includes("no longer gets all your exact words"));
+  assert.ok(view.text().includes("Nothing changes without your approval."));
+  await view.press(view.button("Not now"));
+  await new Promise((later) => setTimeout(later, CALM_MS + 150));
+  assert.equal(dialogs().length, 0, "the second one waits for the next load");
+  assert.equal(path(), "/");
+});
+
+test("\"Start\" leads to the project on the Decisions page, where Claude is reading", async () => {
+  const { view, path, dialogs } = await offered("/", "offer-reminder");
+  assert.ok(view.text().includes("grown by 18% since"));
+  await view.press(view.button("Start"));
+  await new Promise((later) => setTimeout(later, 20));
+  assert.equal(dialogs().length, 0);
+  assert.equal(path(), "/decisions/garden");
+  assert.ok(view.text().includes("Claude is reading:"));
+});
+
+test("it comes on whatever page is open", async () => {
+  const { path, dialogs, all, view } = await offered("/", "offer-limit", () => {});
+  await view.press(view.button("Not now"));
+  assert.equal(dialogs().length, 0);
+  // chosen again, and another page opened before the calm moment is there
+  const list = all().find((node) => node.localName === "select" && node.getAttribute("aria-label") === null)!;
+  list.value = "offer-reminder";
+  list.dispatch("change");
+  await view.press(all().find((node) => node.localName === "a" && node.textContent === "Projects"
+    && node.className !== "preview-link")!);
+  await new Promise((later) => setTimeout(later, CALM_MS + 150));
+  assert.equal(path(), "/queue");
+  assert.equal(dialogs().length, 1);
+});
+
+test("it waits while someone types, and comes when that is over", async () => {
+  let field: FakeElement | undefined;
+  const { view, dialogs } = await offered("/", "offer-limit", (all) => {
+    field = all().find((node) => node.localName === "textarea")!;
+    field.focus();
+  });
+  assert.equal(dialogs().length, 0);
+  view.document.activeElement = null;
+  await new Promise((later) => setTimeout(later, CALM_MS + 150));
+  assert.equal(dialogs().length, 1);
+});
+
+test("it never comes at sign-in or set-up, nor for someone who may not write", () => {
+  const data = held("offer-limit").data;
+  const shown = (ready: boolean, role: DecisionsData["role"]) => {
+    const view = mount(h(TidyOfferPopup, { data: { ...data, role }, ready, onAnswer: nothing }));
+    return view;
+  };
+  const views = [shown(false, "owner"), shown(true, "viewer")];
+  return new Promise<void>((done) => setTimeout(() => {
+    for (const view of views) assert.ok(!view.root.all().some((node) => node.localName === "dialog"));
+    done();
+  }, CALM_MS + 150));
 });
 
 test("a global decision waits as a card, holds for its project until approved, by owners only", () => {

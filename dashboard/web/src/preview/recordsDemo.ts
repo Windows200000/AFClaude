@@ -35,7 +35,7 @@ export type RecordAction =
   | { readonly kind: "tidyFound"; readonly project: string }
   | { readonly kind: "tidyDecide"; readonly project: string; readonly suggestion: number; readonly accept: boolean }
   | { readonly kind: "tidyUndo"; readonly project: string; readonly suggestion: number }
-  | { readonly kind: "offer"; readonly start: boolean }
+  | { readonly kind: "offer"; readonly project: string; readonly start: boolean }
   | { readonly kind: "global"; readonly id: number; readonly accept: boolean }
   | { readonly kind: "undo" };
 
@@ -122,9 +122,9 @@ function tidied(held: Held, action: Extract<RecordAction,
   const put = (project: string, tidy: Tidy, more: Partial<DecisionsData> = {}): Held =>
     ({ ...held, data: { ...data, ...more, tidy: { ...data.tidy, [project]: tidy } } });
   if (action.kind === "offer") {
-    const key = data.offer?.project;
-    const next = { ...held, data: { ...data, offer: null } };
-    return !action.start || key === undefined ? next : tidied(next, { kind: "tidyStart", project: key });
+    const next = { ...held, data: { ...data,
+      offers: (data.offers ?? []).filter((one) => one.project !== action.project) } };
+    return !action.start ? next : tidied(next, { kind: "tidyStart", project: action.project });
   }
   if (action.kind === "global") {
     if (data.role !== "owner") return held;
@@ -278,19 +278,25 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   }
 }
 
-export function DecisionsDemo(props: { readonly state: DecisionState;
-  readonly open?: string | null; readonly onShow?: (key: string | null) => void;
-  /** The Projects page's projects: those the sample of decisions doesn't know have none yet. */
-  readonly also?: readonly Project[];
-  readonly marked?: ReadonlySet<string> }) {
-  const [held, setHeld] = useState<Held>(() => {
+/** The made-up decisions. The app holds them, not the Decisions page: a tidy-up's popup and what it started
+ * show on every page (D-711), and Claude goes on reading while another is open. */
+export function useDecisionsDemo() {
+  const start = (state: DecisionState): Held =>
     // the guest's sample carries the waiting state already; the effects are what approving does
-    return { data: decisionSample(props.state), before: null,
-      effects: withTidy(decisionSample("normal"), props.state).effects };
-  });
+    ({ data: decisionSample(state), before: null, effects: withTidy(decisionSample("normal"), state).effects });
+  const [state, setState] = useState<DecisionState>("normal");
+  /** Counts the states shown: each starts the page afresh, its popup included. */
+  const [round, setRound] = useState(0);
+  const [held, setHeld] = useState<Held>(() => start("normal"));
   /** Runs started here end after a moment; the one that is shown as reading stays so. */
   const [started, setStarted] = useState<readonly string[]>([]);
   const act = (action: RecordAction): void => setHeld((current) => applyRecord(current, action));
+  const show = (next: DecisionState): void => {
+    setState(next);
+    setRound((count) => count + 1);
+    setHeld(start(next));
+    setStarted([]);
+  };
   const busy = running(held.data.run);
   useEffect(() => {
     if (!busy) return undefined;
@@ -329,15 +335,23 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
     },
     tidyDecide: (project, suggestion, accept) => act({ kind: "tidyDecide", project, suggestion, accept }),
     tidyUndo: (project, suggestion) => act({ kind: "tidyUndo", project, suggestion }),
-    offerAnswer: (start) => {
-      const project = held.data.offer?.project;
-      act({ kind: "offer", start });
-      if (start && project !== undefined) setStarted((all) => [...all, project]);
+    offerAnswer: (project, start) => {
+      act({ kind: "offer", project, start });
+      if (start) setStarted((all) => [...all, project]);
     },
     global: (id, accept) => act({ kind: "global", id, accept }),
   };
-  const listed = new Set(held.data.projects.map((project) => project.id));
-  const data = { ...held.data, projects: [...held.data.projects,
+  return { state, round, show, data: held.data, actions };
+}
+
+export function DecisionsDemo(props: { readonly demo: ReturnType<typeof useDecisionsDemo>;
+  readonly open?: string | null; readonly onShow?: (key: string | null) => void;
+  /** The Projects page's projects: those the sample of decisions doesn't know have none yet. */
+  readonly also?: readonly Project[];
+  readonly marked?: ReadonlySet<string> }) {
+  const { data: held, actions } = props.demo;
+  const listed = new Set(held.projects.map((project) => project.id));
+  const data = { ...held, projects: [...held.projects,
     ...(props.also ?? []).filter((project) => !listed.has(project.id))] };
   return h(Decisions, { data, actions,
     ...(props.onShow === undefined ? {} : { open: props.open ?? null, onShow: props.onShow }),

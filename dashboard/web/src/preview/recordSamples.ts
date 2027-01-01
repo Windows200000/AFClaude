@@ -4,6 +4,12 @@ import type { HomeData } from "../views/types.ts";
 import { sample } from "./samples.ts";
 import { doubles, tidyOf, waitingDecision, type Effects } from "./tidySamples.ts";
 
+/** The popup's two occasions: Home's list of states has them too (it comes on any page). */
+export const OFFER_STATES = [
+  { id: "offer-limit", label: "Popup: the decisions got too long" },
+  { id: "offer-reminder", label: "Popup: a while since the last tidy-up" },
+] as const;
+
 export const DECISION_STATES = [
   { id: "normal", label: "A normal day" },
   { id: "waiting", label: "One waiting for confirmation" },
@@ -13,8 +19,7 @@ export const DECISION_STATES = [
   { id: "tidy-reading", label: "Tidy up: Claude is reading" },
   { id: "tidy-waiting", label: "Tidy up: suggestions wait" },
   { id: "tidy-done", label: "Tidy up: all decided" },
-  { id: "offer-limit", label: "Popup: the decisions got too long" },
-  { id: "offer-reminder", label: "Popup: a while since the last tidy-up" },
+  ...OFFER_STATES,
   { id: "global", label: "A global decision waits" },
 ] as const;
 
@@ -236,14 +241,16 @@ export function decisionSample(state: DecisionState): DecisionsData {
 /** The tidy-up, popup and global states on top of a normal day; `effects`: what approving does to the sample. */
 export function withTidy(data: DecisionsData, state: DecisionState): { data: DecisionsData; effects: Effects } {
   const top = Math.max(0, ...data.decisions.map((item) => item.id));
-  const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 3)] : [];
+  const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 4)] : [];
   if (state === "tidy-reading") {
     return { data: { ...data, tidy: { garden: { run: { doing: "the second of three groups (data)" }, suggestions: [] } } },
       effects: {} };
   }
   if (state === "offer-limit" || state === "offer-reminder") {
-    return { data: { ...data, offer: state === "offer-limit" ? { project: "garden", occasion: "limit", grown: null }
-      : { project: "garden", occasion: "reminder", grown: 18 } }, effects: {} };
+    // two projects are due at "limit": one popup all the same
+    return { data: { ...data, offers: state === "offer-limit"
+      ? [{ project: "garden", occasion: "limit", grown: null }, { project: "recipes", occasion: "limit", grown: null }]
+      : [{ project: "garden", occasion: "reminder", grown: 18 }] }, effects: {} };
   }
   if (state === "tidy-waiting" || state === "tidy-done" || state === "guest") {
     const more = { ...data, decisions: [...data.decisions, ...doubles(data.now, top + 1), ...waits] };

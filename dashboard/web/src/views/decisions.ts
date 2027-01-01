@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Button, Entry, projectOf, Undone, type Listing } from "./decisionEntry.ts";
 import { Categories, GlobalCard } from "./globalDecisions.ts";
-import { TidyOffer, TidyPanel } from "./tidy.ts";
+import { TidyPanel } from "./tidy.ts";
 import { NO_TIDY, openOnes, suggestions } from "./tidyModel.ts";
 import {
   FOR_ALL, inScope, keyOf, listOf, mayAdd, progressOf, replacedOnes, running, search, typedWords,
@@ -257,14 +257,6 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     ]),
     data.done !== null && data.done.decision === null ? h(Undone, {
       words: data.done.what === "kept" ? "Not taken on." : "All taken.", onUndo: actions.undo }) : null,
-    !data.offer || !mayAdd(data, data.offer.project === FOR_ALL ? null : data.offer.project) ? null : h(TidyOffer, {
-      key: "offer", offer: data.offer,
-      name: projectName(projectOf(data, data.offer.project === FOR_ALL ? null : data.offer.project)),
-      onAnswer: (start: boolean) => {
-        const key = data.offer!.project;
-        actions.offerAnswer(start);
-        if (start) show(key);
-      } }),
     data.decisions.length > 0 ? list : h("div", { className: "dec-panel" }, [
       h("p", { className: "empty" }, "Nothing decided yet."),
       adding ? box(null) : null,
