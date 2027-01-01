@@ -7,10 +7,11 @@ import { render } from "preact-render-to-string";
 import { problems } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions } from "../views/server.ts";
 import { GUIDE_PATH } from "../views/computerGuide.ts";
-import { doubtOf, NOT_BUILT, screen, serverState } from "./server.ts";
+import type { Client } from "../api/client.ts";
+import { askRenew, doubtOf, NOT_ASKED, NOT_BUILT, screen, serverState } from "./server.ts";
 import type { ScreenContext } from "./screen.ts";
 
-const ACTIONS: ServerActions = { check: () => {}, copyNow: () => {}, look: async () => [], rollback: async () => false,
+const ACTIONS: ServerActions = { check: () => {}, copyNow: () => {}, install: () => {}, look: async () => [], rollback: async () => false,
   makeMove: () => {}, download: () => {}, reload: () => {} };
 const page = (read: ServerResponse): string =>
   render(h(ServerPage, { data: { load: "ok", ...serverState(read, "UTC") }, actions: ACTIONS }));
@@ -70,4 +71,51 @@ test("the guide's address shows the steps with this dashboard's own command, and
     "isn&#39;t built yet", "href=\"/host\""]) {
     assert.ok(html.includes(shown) || html.includes(shown.replace("&#39;", "'")), shown);
   }
+});
+
+const onServer = (part: Partial<ServerResponse["host"]["part"]>, more: Partial<ServerResponse["host"]> = {},
+    checks: ServerResponse["checks"] = []): ServerResponse => ({ ...FIXTURES.server, checks,
+  host: { ...FIXTURES.server.host, ...more, part: { ...FIXTURES.server.host.part, ...part } } });
+
+test("the part on the server is drawn from what the server says, with the button only where it may press", () => {
+  assert.ok(page(FIXTURES.server).includes("Claude&#39;s commands can use up to 12 GB together.")
+    || page(FIXTURES.server).includes("Claude's commands can use up to 12 GB together."));
+  assert.match(page(onServer({ state: "ready", installed: 18, press: true })), />Install now</);
+  const coolify = page(onServer({ state: "available", installed: 18, environment: "coolify",
+    command: "cd /srv/example && x" }, { platform: "coolify" }));
+  assert.ok(coolify.includes("Update available") && coolify.includes("in Coolify") && coolify.includes("cd /srv/example"));
+  assert.ok(!coolify.includes(">Install now<"));
+  const kube = page(onServer({ state: "available", installed: 18, environment: "kubernetes" }, { platform: "kubernetes" }));
+  assert.ok(kube.includes("It has to be updated in Kubernetes") && !kube.includes(">Install now<"));
+  const failed = page(onServer({ state: "failed", installed: 18, reason: "no room", press: true }));
+  assert.ok(failed.includes("no room. Version 18 is still running."));
+  assert.match(failed, />Try again</);
+  const asked = page(onServer({ state: "ready", installed: 18, press: true }, { asked: true }));
+  assert.ok(asked.includes("Asked for") && !asked.includes(">Install now<"));
+  assert.ok(page(onServer({ state: "ready", installed: 18 }, { said: "not now: a sprint is open" }))
+    .includes("not now: a sprint is open."));
+  assert.ok(page(onServer({ state: "unknown", installed: null })).includes("Not known"));
+});
+
+test("the cards of the helpers and the memory protection agree with the section", () => {
+  const failed = page(onServer({ state: "failed", installed: 18, reason: "x" }, {},
+    [{ name: "kit", status: "warn" }]));
+  assert.ok(failed.includes("The update on the server failed") && !failed.includes("All fine"));
+  const kube = page(onServer({ state: "unmanaged" }, { platform: "kubernetes" }, [{ name: "memory", status: "warn" }]));
+  assert.ok(kube.includes("The memory protection is not managed here"));
+});
+
+test("a press confirms who it is once, then says a refusal in the server's words", async () => {
+  const answers = [{ ok: false, code: "step_up_required" }, { ok: false, code: "conflict", message: "not now: busy" }];
+  const client = { api: { server_renew: async () => answers.shift() } } as unknown as Client;
+  let asked = 0;
+  const said = await askRenew(client, async () => {
+    asked += 1;
+    return true;
+  }, new AbortController().signal, () => {});
+  assert.deepEqual([asked, said, answers.length], [1, "not now: busy", 0]);
+  const off = { api: { server_renew: async () => ({ ok: false, code: "step_up_required" }) } } as unknown as Client;
+  assert.equal(await askRenew(off, async () => false, new AbortController().signal, () => {}), null);
+  const down = { api: { server_renew: async () => ({ ok: false, code: "unavailable", message: "x" }) } } as unknown as Client;
+  assert.equal(await askRenew(down, undefined, new AbortController().signal, () => {}), NOT_ASKED);
 });

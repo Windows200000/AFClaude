@@ -1,12 +1,16 @@
-// Server (docs/phase6c_plan.md §4.10, §5 S11): views/server.ts over `server`. Reading only: checking again,
-// copying, going back and moving say that they aren't built (phase 7b). What the server couldn't tell comes as
-// `doubts`; each is worded here and stands against "All fine" (D-235).
+// Server (docs/phase6c_plan.md §4.10, §5 S11): views/server.ts over `server`. Checking again, copying, going back
+// and moving say that they aren't built (phase 7b); "Install now" for the part on the server asks for the renewal
+// (`server_renew`). What the server couldn't tell comes as `doubts`; each is worded here and stands against
+// "All fine" (D-235).
 import { Fragment, h, type VNode } from "preact";
-import { useState } from "preact/hooks";
-import type { DoubtOut, ServerResponse } from "../api/types.gen.ts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { inServerWords, type Client } from "../api/client.ts";
+import type { DoubtOut, OnServerOut, ServerResponse } from "../api/types.gen.ts";
+import type { ConfirmStepUp } from "../accountPage.ts";
 import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
 import { ago } from "../views/explain.ts";
 import type { HealthFacts, Problem } from "../views/healthModel.ts";
+import type { GuardState, HostPart, PartState } from "../views/hostPartModel.ts";
 import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
 import type { ServerState } from "../views/serverModel.ts";
 import { useLoaded } from "./load.ts";
@@ -15,6 +19,9 @@ import type { Screen, ScreenContext } from "./screen.ts";
 
 export const NOT_KNOWN = "not known";
 export const NOT_BUILT = "Not built yet";
+export const NOT_ASKED = "That could not be asked for. Nothing was changed.";
+/** How often the page reads again while an install is asked for or running. */
+export const INSTALL_MS = 10_000;
 
 /** "3 hours ago", or "never". */
 const since = (at: string | null, now: string): string => at === null ? "never" : ago(at, now);
@@ -52,6 +59,64 @@ export function doubtOf(doubt: DoubtOut, now: string): Problem {
   }
 }
 
+function partState(part: OnServerOut["part"]): PartState {
+  const version = part.version ?? 0;
+  const installed = part.installed ?? 0;
+  const command = part.command === null ? {} : { command: part.command };
+  switch (part.state) {
+    case "current": return { state: "current", version };
+    case "ready": return { state: "ready", version, installed };
+    case "available":
+      return { state: "available", environment: part.environment ?? "other", version, installed, ...command };
+    case "installing": return { state: "installing", since: part.at };
+    case "failed":
+      return { state: "failed", at: part.at, reason: part.reason ?? NOT_KNOWN, installed, ...command,
+        // a repair line with no way to press: the old version is not running either
+        lost: part.command?.includes("ln -sfn") ?? false };
+    case "old": return { state: "old", ...command };
+    case "newer": return { state: "newer", command: part.command ?? "" };
+    case "silent": return { state: "silent", reason: part.reason ?? NOT_KNOWN, lastAt: part.at };
+    case "cannot": return { state: "cannot", reason: part.reason ?? NOT_KNOWN, command: part.command ?? "" };
+    case "broken": return { state: "broken" };
+    case "unknown": return { state: "unknown", lastAt: part.at };
+    case "unmanaged": return { state: "unmanaged" };
+  }
+}
+
+function guardState(guard: OnServerOut["guard"]): GuardState {
+  switch (guard.state) {
+    case "on":
+      return { state: "on", lastAt: guard.last_at ?? "", ...(guard.limit_mb === null ? {}
+        : { limitGb: Math.round(guard.limit_mb / 102.4) / 10 }) };
+    case "down": return { state: "down", reason: guard.reason ?? NOT_KNOWN };
+    case "idle": return { state: "idle" };
+    case "needsUpdate": return { state: "needsUpdate" };
+    case "unmanaged": return { state: "unmanaged" };
+    case "unknown": return { state: "unknown" };
+  }
+}
+
+export function hostPart(host: OnServerOut): HostPart {
+  return { platform: host.platform, part: partState(host.part), guard: guardState(host.guard),
+    asked: host.asked, ...(host.said === null ? {} : { said: host.said }) };
+}
+
+/** Ask for the renewal, confirming who you are when the server wants it. Null: done or called off; else what to say. */
+export async function askRenew(client: Client, confirm: ConfirmStepUp | undefined, signal: AbortSignal,
+    onSignedOut: () => void): Promise<string | null> {
+  let result = await client.api.server_renew(null);
+  if (!result.ok && result.code === "step_up_required" && confirm !== undefined) {
+    if (!await confirm(result, signal)) return null;
+    result = await client.api.server_renew(null);
+  }
+  if (result.ok) return null;
+  if (result.code === "unauthenticated") {
+    onSignedOut();
+    return null;
+  }
+  return result.code === "conflict" && inServerWords(result) ? result.message : NOT_ASKED;
+}
+
 export function serverState(read: ServerResponse, timeZone: string): ServerState {
   const doubts = read.doubts.map((doubt) => doubtOf(doubt, read.now));
   const note = doubts.find((doubt) => doubt.id === "history");
@@ -68,9 +133,10 @@ export function serverState(read: ServerResponse, timeZone: string): ServerState
       : { since: read.wal_problem.since, failures: read.wal_problem.failures },
     walCheckedAt: read.wal_checked_at, databaseBytes: read.database_bytes, doubts,
     checksOld: read.doubts.some((doubt) => doubt.kind === "checks_old"),
+    onServer: { platform: read.host.platform, part: read.host.part.state },
   };
   return {
-    facts, checking: false, checkFailed: false,
+    facts, checking: false, checkFailed: false, host: hostPart(read.host),
     // no table or setting holds a name for the server
     name: NOT_BUILT,
     version: read.version === null ? NOT_KNOWN : read.version.slice(0, 12),
@@ -93,7 +159,25 @@ function View(props: { readonly ctx: ScreenContext; readonly read: ServerRespons
   const { ctx, read, reload } = props;
   const [said, setSaid] = useState<string | null>(null);
   const no = (): void => setSaid(UNBUILT);
-  const actions: ServerActions = { check: no, copyNow: no, look: async () => [],
+  const sending = useRef(false);
+  const gone = useRef(new AbortController());
+  useEffect(() => () => gone.current.abort(), []);
+  const waiting = read.host.asked || read.host.part.state === "installing";
+  useEffect(() => waiting ? ctx.live.every(INSTALL_MS, () => {
+    if (ctx.live.visible()) reload();
+  }) : undefined, [waiting]);
+  const install = (): void => {
+    if (sending.current) return;
+    sending.current = true;
+    setSaid(null);
+    void askRenew(ctx.client, ctx.confirm, gone.current.signal, ctx.onSignedOut).then((problem) => {
+      sending.current = false;
+      if (gone.current.signal.aborted) return;
+      setSaid(problem);
+      reload();
+    });
+  };
+  const actions: ServerActions = { check: no, copyNow: no, install, look: async () => [],
     rollback: async () => {
       no();
       return false;
@@ -124,7 +208,8 @@ function ServerHealth(props: { readonly ctx: ScreenContext }): VNode | null {
   // the page draws its own loading and failed states
   const data: ServerData = { load: loaded.load };
   const idle = (): void => undefined;
-  return h(Fragment, null, h(ServerPage, { data, actions: { check: idle, copyNow: idle, look: async () => [],
+  return h(Fragment, null, h(ServerPage, { data, actions: { check: idle, copyNow: idle, install: idle,
+    look: async () => [],
     rollback: async () => false, makeMove: idle, download: idle, reload } }));
 }
 

@@ -3,7 +3,7 @@ import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { CheckName, CheckStatus, HealthFacts, Job } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
-import { UPDATE_LINE, type GuardState, type HostPart, type PartState } from "../views/hostPartModel.ts";
+import { type GuardState, type HostPart, type PartState } from "../views/hostPartModel.ts";
 import { MOVE_STEPS, type Copy, type Move, type Tier } from "../views/serverModel.ts";
 import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
 import { ComputerRows } from "../views/people.ts";
@@ -35,6 +35,7 @@ export const SERVER_STATES = [
   { id: "part-cannot", label: "server part: can't install here" },
   { id: "part-coolify", label: "server part: Coolify" },
   { id: "part-kubernetes", label: "server part: Kubernetes" },
+  { id: "part-available", label: "server part: update, Kubernetes" },
   { id: "guard-idle", label: "memory: waits for a session" },
   { id: "guard-down", label: "memory: not running" },
   { id: "guard-old", label: "memory: needs the update" },
@@ -82,11 +83,16 @@ export function healthFacts(state: ServerDemoState, now: string, timeZone: strin
   };
 }
 
+const UPDATE_LINE = "cd /srv/example/afclaude && docker/install_host_bridge.sh --renew 19 9c2a71e4";
+
 /** The part on the server and its memory protection in each state the page can show. */
 export function hostSample(state: ServerDemoState, now: string): HostPart {
   const ago = (seconds: number): string => new Date(Date.parse(now) - seconds * 1000).toISOString();
   const on: GuardState = { state: "on", lastAt: ago(3), limitGb: 12 };
-  const part: PartState = state === "part-ready" || state === "part-coolify" || state === "guard-old"
+  const part: PartState = state === "part-coolify" || state === "part-available"
+    ? { state: "available", environment: state === "part-coolify" ? "coolify" : "kubernetes", version: 19, installed: 18,
+      ...(state === "part-coolify" ? { command: UPDATE_LINE } : {}) }
+    : state === "part-ready" || state === "guard-old"
     ? { state: "ready", version: 19, installed: state === "guard-old" ? 15 : 18 }
     : state === "part-installing" ? { state: "installing", since: ago(90) }
     : state === "part-failed" ? { state: "failed", at: ago(600), reason: "not enough free disk space", installed: 18 }
@@ -100,8 +106,9 @@ export function hostSample(state: ServerDemoState, now: string): HostPart {
   const guard: GuardState = state === "guard-idle" ? { state: "idle" }
     : state === "guard-down" ? { state: "down", reason: "Its watcher stopped unexpectedly" }
     : state === "guard-old" ? { state: "needsUpdate" }
-    : state === "part-kubernetes" ? { state: "unmanaged" } : on;
-  const platform = state === "part-coolify" ? "coolify" : state === "part-kubernetes" ? "kubernetes" : "docker";
+    : state === "part-kubernetes" || state === "part-available" ? { state: "unmanaged" } : on;
+  const platform = state === "part-coolify" ? "coolify"
+    : state === "part-kubernetes" || state === "part-available" ? "kubernetes" : "docker";
   return { platform, part, guard };
 }
 

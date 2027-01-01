@@ -38,6 +38,7 @@ host: Any = _host                     # host.py is untyped legacy
 COMPONENT = "host_renew"
 ACTOR = "runner:host_renew"
 STATE, PRESS, BROKEN = "kit_renew", "kit_renew_press", "kit_renew_broken"
+SEEN = "kit_seen"                       # the last answer of the installed kit, for the Server page (the web container has no bridge)
 NEAR = timedelta(minutes=30)          # no ask this close to a window start or a planned act
 ASK_WAIT = timedelta(minutes=10)      # asked, and no word of how it ended: failed
 BROKEN_AGAIN = timedelta(hours=6)
@@ -96,6 +97,34 @@ def _hm(at: object) -> str:
     return when.astimezone(BERLIN).strftime("%H:%M") if when else "an unknown time"
 
 
+def part_state(info: Mapping[str, Any], rec: Optional[Mapping[str, Any]], plat: str = "") -> dict[str, Any]:
+    """How the installed part stands, from its kit-version answer `info` and this version's `kit_renew` entry `rec`: the one
+    decision tree behind `describe` and the Server page. `state`: newer|current|installing|failed|ready|cannot; `failed` with
+    `lost` (the old version) when the way back failed too; `paused` when the installed part is too old to start sessions."""
+    want = host.HOST_KIT_VERSION
+    have = str(info["kit_version"])
+    got: dict[str, Any] = {"installed": have, "version": want}
+    if host.kit_is_newer(have):
+        return {**got, "state": "newer"}
+    if have == want:
+        return {**got, "state": "current"}
+    renew = host.renewal_of(dict(info))
+    if renew is not None and renew["state"] == "running" or rec and rec.get("outcome") == "asked":
+        return {**got, "state": "installing", "since": (renew or {}).get("at") or (rec or {}).get("at")}
+    if rec and rec.get("outcome") == "failed":
+        lost = LOST.match(str(rec.get("reason")))
+        return {**got, "state": "failed", "at": rec.get("ended"), "reason": str(rec.get("reason")),
+                "lost": lost["old"] if lost else None}
+    got["paused"] = not host.is_old_kit(info)
+    if plat == "coolify":
+        return {**got, "state": "ready"}
+    if renew is None:
+        return {**got, "state": "cannot", "why": "unasked"}
+    if _taken_back(renew):
+        return {**got, "state": "cannot", "why": "taken_back"}
+    return {**got, "state": "ready"}
+
+
 def describe(info: Optional[Mapping[str, Any]], rec: Optional[Mapping[str, Any]], plat: str = "") -> str:
     """The state of the part on the server in the words of the plan's section 3. `info`: its kit-version answer (None: it did
     not answer), `rec`: this version's `kit_renew` entry."""
@@ -104,35 +133,43 @@ def describe(info: Optional[Mapping[str, Any]], rec: Optional[Mapping[str, Any]]
         return f"{NO_CHECKOUT_TEXT}: there is no server part in Kubernetes."
     if info is None:
         return "The server doesn't answer."
-    have = str(info["kit_version"])
-    if host.kit_is_newer(have):
+    part = part_state(info, rec, plat)
+    have, kind = part["installed"], part["state"]
+    if kind == "newer":
         return (f"Newer than this AFClaude. New sessions are paused. Update AFClaude on the server: "
                 f"cd {host.repo_dir()} && git pull && python3 tools/deploy.py")
-    if have == want:
+    if kind == "current":
         return f"Up to date (version {want})."
-    renew = host.renewal_of(dict(info))
-    if renew is not None and renew["state"] == "running" or rec and rec.get("outcome") == "asked":
-        return f"Being installed since {_hm((renew or {}).get('at') or (rec or {}).get('at'))}."
-    lost = LOST.match(str(rec.get("reason"))) if rec and rec.get("outcome") == "failed" else None
-    if rec and lost:
-        return (f"The update failed at {_hm(rec.get('ended'))} and the old version could not be put back: {rec.get('reason')}. "
-                f"To repair it: {repair_line(lost['old'])}")
-    if rec and rec.get("outcome") == "failed":
-        return (f"The update failed at {_hm(rec.get('ended'))}: {rec.get('reason')}. Version {have} is still running. "
+    if kind == "installing":
+        return f"Being installed since {_hm(part['since'])}."
+    if kind == "failed" and part["lost"]:
+        return (f"The update failed at {_hm(part['at'])} and the old version could not be put back: {part['reason']}. "
+                f"To repair it: {repair_line(part['lost'])}")
+    if kind == "failed":
+        return (f"The update failed at {_hm(part['at'])}: {part['reason']}. Version {have} is still running. "
                 f"To try again: {command_line()}")
-    paused = "" if host.is_old_kit(info) else "Too old for this AFClaude. New sessions are paused. "
+    paused = "Too old for this AFClaude. New sessions are paused. " if part["paused"] else ""
     if plat == "coolify":
         return f"{paused}An update is ready: version {want}, installed is {have}. Run this on the server: {command_line()}"
-    if renew is None:
+    if kind == "cannot" and part["why"] == "unasked":
         return (f"{paused}Can't be installed from here: the installed part (version {have}) can't be asked to renew itself. "
                 f"Run this on the server: {command_line()}")
-    if _taken_back(renew):
+    if kind == "cannot":
         return (f"{paused}Version {want} was taken back on the server, version {have} is running. To install it again: "
                 f"{command_line()}")
     if paused:
         return paused + "It is installed when no session is working."
     return (f"An update is ready: version {want}, installed is {have}. AFClaude keeps running and installs it when no "
             "session is working.")
+
+
+def note(conn: Any, info: Optional[Mapping[str, Any]], error: Optional[str] = None, now: Optional[datetime] = None) -> None:
+    """Keep what the installed kit last answered (or why it did not) for the Server page. `last_at`: its last answer."""
+    now = now or datetime.now(timezone.utc)
+    old = actions.runner_state_get(conn).get(SEEN)
+    got = None if info is None else {k: info[k] for k in ("kit_version", "files", "renew", "platform") if k in info}
+    last = store.iso(now) if info is not None else old.get("last_at") if isinstance(old, dict) else None
+    _put(conn, SEEN, {"at": store.iso(now), "info": got, "error": error[:600] if error else None, "last_at": last})
 
 
 def memory_state(conn: Any, info: Optional[Mapping[str, Any]], plat: str, now: Optional[datetime] = None) -> tuple[str, str]:
@@ -338,11 +375,13 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
         info = host.kit_info(timeout=15)
     except (host.HostKitError, subprocess.TimeoutExpired) as e:
         silent = f"the server doesn't answer: {_why(e)}"
+        note(conn, None, _why(e), now)
         return _failed(conn, rec, now, silent) if late else _answer(conn, press, silent[:300])
     if info is None:
         if late:
             return _failed(conn, rec, now, "no server part is installed any more")
         return _answer(conn, press, "no server part is installed")
+    note(conn, info, None, now)
     have = str(info["kit_version"])
     if have == host.HOST_KIT_VERSION or host.kit_is_newer(have):
         words = _answer(conn, press, describe(info, rec))

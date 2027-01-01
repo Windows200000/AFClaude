@@ -2,19 +2,24 @@
 sessions: owners only, the stored results and what is named as old or unknown, computers, nothing of a host, and a
 failed read."""
 import json
+import os
 import sqlite3
 import unittest
 from datetime import timedelta
 from typing import get_args
 from unittest import mock
 
-from test_dashboard import SKIP
+from test_dashboard import PUBLIC, SKIP
 from test_dashboard_page_priority import Api
 
 if not SKIP:
+    import actions
+    import host
+    import host_renew
+    import memory_watch
     import roles
     import store
-    from dashboard import routes
+    from dashboard import routes, sessions
     from dashboard.pages import server
 
 
@@ -59,7 +64,9 @@ class Server(Api):
         return [d["kind"] for d in self.get()["doubts"]]
 
     def test_the_endpoint_is_for_owners_alone(self):
-        self.assertEqual([(e.name, e.access, e.role) for e in server.ENDPOINTS], [("server", "session", "owner")])
+        self.assertEqual([(e.name, e.method, e.access, e.role, e.step_up) for e in server.ENDPOINTS],
+                         [("server", "GET", "session", "owner", False),
+                          ("server_renew", "POST", "session", "owner", True)])
         self.assertEqual([self.api(who, "server").status_code for who in
                           ("nobody", "no grant", "editor a", "viewer a, manager b")], [401, 403, 403, 403])
 
@@ -164,6 +171,190 @@ class Server(Api):
         with mock.patch.object(server, "build", side_effect=sqlite3.OperationalError("disk I/O error")):
             response = self.api("owner", "server")
         self.assertEqual((response.status_code, response.json()["error"]["code"]), (503, "unavailable"))
+
+
+
+@unittest.skipIf(bool(SKIP), SKIP)
+class PartOnServer(Api):
+    """The section "Part on the server" and its button (host part plan step 5): stored state only, never a bridge call."""
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"AFCLAUDE_HOST_REPO": "/srv/example/afclaude"})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("KUBERNETES_SERVICE_HOST", "COOLIFY_RESOURCE_UUID"):
+            os.environ.pop(name, None)
+        self.beat = {}
+        for target, attribute, value in ((memory_watch, "read_beat", lambda: self.beat),
+                                         (host, "run_on_host", mock.Mock(side_effect=AssertionError("a bridge call")))):
+            patch = mock.patch.object(target, attribute, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.old = next(v for v in host.OLD_KITS if int(v) >= host_renew.RENEW_KIT - 1)
+
+    def put(self, key, value):
+        actions.runner_state_put(self.conn, {key: value}, actor="cli", via="cli")
+
+    def seen(self, version=None, renew="idle", error=None, age=timedelta(minutes=5), known=True):
+        version = version or self.old
+        info = None if version == "none" else {
+            "kit_version": version, "files": host.OLD_KITS.get(version) if known else {"x": "y"},
+            **({"renew": {"state": renew}} if renew else {})}
+        at = store.iso(self.now - age)
+        self.put(host_renew.SEEN, {"at": at, "info": info, "error": error, "last_at": at})
+
+    def rec(self, outcome, reason=None):
+        at = store.iso(self.now - timedelta(minutes=1))
+        self.put(host_renew.STATE, {"version": host.HOST_KIT_VERSION, "outcome": outcome, "reason": reason,
+                                    "at": at, "ended": at if outcome != "asked" else None})
+
+    def check(self, name, status):
+        store.put_host_check(self.conn, name, status=status, detail="d", fix="f", ran_at=store.iso_ms(self.now),
+                             duration_ms=1, kit_version=self.old if name == "kit" else None, blocking=True)
+        self.conn.commit()
+
+    def get(self):
+        response = self.api("owner", "server")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def part(self):
+        return self.get()["host"]["part"]
+
+    def statuses(self):
+        return {c["name"]: c["status"] for c in self.get()["checks"]}
+
+    def press(self, who="owner", token=True):
+        client = self.clients[who]
+        headers = {"Origin": PUBLIC, "Content-Type": "application/json"}
+        if token and who != "nobody":
+            headers["X-CSRF-Token"] = sessions.csrf_token(client.cookies.get(sessions.COOKIE))
+        return client.post("/api/v1/server/renew", headers=headers)
+
+    def test_nothing_heard_yet_is_not_known(self):
+        on = self.get()["host"]
+        self.assertEqual((on["platform"], on["part"]["state"], on["guard"]["state"]), ("docker", "unknown", "unknown"))
+
+    def test_an_update_that_waits_has_the_button_and_is_no_fault(self):
+        self.seen()
+        self.check("kit", "warn")
+        part = self.part()
+        self.assertEqual((part["state"], part["press"], part["installed"]), ("ready", True, int(self.old)))
+        self.assertEqual(self.statuses()["kit"], "ok")
+
+    def test_up_to_date_installing_failed_too_old_newer_and_cannot(self):
+        self.check("kit", "ok")
+        self.seen(host.HOST_KIT_VERSION)
+        self.assertEqual(self.part()["state"], "current")
+        self.seen(host.HOST_KIT_VERSION, error="other files")
+        self.assertEqual((self.part()["state"], self.statuses()["kit"]), ("broken", "warn"))
+        self.seen()
+        self.rec("asked")
+        self.assertEqual((self.part()["state"], self.part()["press"]), ("installing", False))
+        self.rec("failed", "not enough free disk space in /home/someone/kit on 10.0.0.9")
+        part = self.part()
+        self.assertEqual((part["state"], part["press"], part["command"]), ("failed", True, None))
+        self.assertEqual(part["reason"], "not enough free disk space in … on …")
+        self.assertEqual(self.statuses()["kit"], "warn")
+        self.rec("done")
+        self.seen("3", known=False)
+        self.assertEqual((self.part()["state"], self.statuses()["kit"]), ("old", "fail"))
+        self.seen(str(int(host.HOST_KIT_VERSION) + 1))
+        self.assertEqual((self.part()["state"], self.statuses()["kit"]), ("newer", "fail"))
+        self.seen(renew=None)
+        part = self.part()
+        self.assertEqual((part["state"], part["press"]), ("cannot", False))
+        self.assertIn("--renew", part["command"])
+
+    def test_old_is_never_shown_as_new_and_a_silent_server_is_said(self):
+        self.seen(host.HOST_KIT_VERSION, age=timedelta(hours=4))
+        self.assertEqual(self.part()["state"], "unknown")
+        self.check("bridge", "ok")
+        self.seen("none", error="ssh: connect to host box.example.test port 22: Connection refused")
+        part = self.part()
+        self.assertEqual(part["state"], "silent")
+        self.assertNotIn("box.example", part["reason"])
+        self.assertEqual(self.statuses()["bridge"], "fail")
+
+    def test_where_afclaude_cant_update_itself_an_update_is_only_available(self):
+        self.seen()
+        self.check("kit", "warn")
+        with mock.patch.dict(os.environ, {"COOLIFY_RESOURCE_UUID": "x"}):
+            part = self.part()
+            self.assertEqual((part["state"], part["environment"], part["press"]), ("available", "coolify", False))
+            self.assertIn("--renew", part["command"])
+            self.assertEqual(self.statuses()["kit"], "ok")
+        with mock.patch.dict(os.environ, {"KUBERNETES_SERVICE_HOST": "x"}):
+            part = self.part()
+            self.assertEqual((part["state"], part["environment"], part["command"]), ("available", "kubernetes", None))
+            self.seen("none", error="no bridge")
+            on = self.get()["host"]
+            self.assertEqual((on["part"]["state"], on["guard"]["state"]), ("unmanaged", "unmanaged"))
+        self.seen()
+        self.rec("failed", "git rev-parse failed")
+        self.assertEqual((self.part()["state"], self.part()["environment"]), ("available", "other"))
+
+    def test_the_protection_and_its_card_say_the_same(self):
+        self.seen(host.HOST_KIT_VERSION)
+        self.check("memory", "warn")
+        self.beat = {"at": store.iso(self.now), "limits": {"total_mb": 12288}}
+        on = self.get()
+        self.assertEqual((on["host"]["guard"]["state"], on["host"]["guard"]["limit_mb"]), ("on", 12288))
+        self.assertEqual(self.statuses()["memory"], "ok")
+        self.beat = {}
+        self.job_doc({"guard": "down", "trouble": {"why": "it ended (see /home/someone/x.log)"}})
+        self.check("memory", "ok")
+        guard = self.get()["host"]["guard"]
+        self.assertEqual((guard["state"], guard["reason"]), ("down", "it ended (see …)"))
+        self.assertEqual(self.statuses()["memory"], "warn")
+        self.job_doc({"guard": "idle"})
+        self.assertEqual(self.get()["host"]["guard"]["state"], "unknown")       # the runner doesn't report
+        self.row("INSERT OR REPLACE INTO runner_jobs(name, last_ok_at, heartbeat_at, updated_at) VALUES "
+                 "('runner', ?, ?, ?)", store.iso_ms(self.now), store.iso_ms(self.now), store.now_iso())
+        self.assertEqual(self.get()["host"]["guard"]["state"], "idle")
+        self.seen("15", known=False)
+        self.assertEqual(self.get()["host"]["guard"]["state"], "needsUpdate")
+
+    def job_doc(self, doc):
+        actions.state_save(self.conn, "memory_watch", doc, base=store.state_rows(self.conn, "memory_watch"), actor="cli", via="cli")
+
+    def test_only_an_owner_with_a_fresh_sign_in_can_press(self):
+        self.seen()
+        self.assertEqual([self.press(who).status_code for who in
+                          ("nobody", "no grant", "editor a", "viewer a, manager b")], [401, 403, 403, 403])
+        self.assertEqual(self.press(token=False).status_code, 403)
+        self.row("UPDATE auth_sessions SET authenticated_at=?", "2026-01-01T00:00:00Z")
+        refused = self.press()
+        self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (403, "step_up_required"))
+        self.assertIsNone(actions.runner_state_get(self.conn).get(host_renew.PRESS))
+
+    def test_a_press_is_noted_with_its_audit_row_and_a_refusal_is_said(self):
+        self.seen()
+        self.assertEqual(self.press().json(), {"asked": True})
+        press = actions.runner_state_get(self.conn)[host_renew.PRESS]
+        self.assertEqual((press["actor"], press["answer"]), (f"user:{self.users['owner']}", None))
+        self.assertEqual(self.conn.execute("SELECT actor FROM audit_log WHERE action='host.renew'").fetchone()[0],
+                         f"user:{self.users['owner']}")
+        press = dict(press, at=store.iso(self.now))         # the store's clock stands still in tests
+        self.put(host_renew.PRESS, press)
+        self.assertTrue(self.get()["host"]["asked"])
+        self.put(host_renew.PRESS, dict(press, answer="not now: a deploy is under way"))
+        self.assertEqual(self.get()["host"]["said"], "not now: a deploy is under way")
+        self.rec("asked")
+        refused = self.press()
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("being installed", refused.json()["error"]["message"])
+
+    def test_the_kit_check_s_answer_is_kept_for_the_page(self):
+        import hostcheck
+        info = {"kit_version": self.old, "files": {}, "renew": {"state": "idle"}, "commands": ["x"]}
+        hostcheck.record(self.conn, [hostcheck.Outcome("kit", True, "warn", "d", "", 1, self.old, None, info)])
+        kept = actions.runner_state_get(self.conn)[host_renew.SEEN]
+        self.assertEqual((kept["info"]["kit_version"], "commands" in kept["info"], kept["error"]), (self.old, False, None))
+        hostcheck.record(self.conn, [hostcheck.Outcome("bridge", True, "fail", "no answer", "", 1, None)])
+        gone = actions.runner_state_get(self.conn)[host_renew.SEEN]
+        self.assertEqual((gone["info"], gone["error"], gone["last_at"] is not None), (None, "no answer", True))
 
 
 if __name__ == "__main__":
