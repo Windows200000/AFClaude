@@ -25,6 +25,7 @@ import schedule  # noqa: E402
 CHECK_HOST_KIT = deploy.check_host_kit      # KitGuardTest's; every other test runs main() without asking a kit
 CHECK_MACHINE_HOST = deploy.check_machine_host      # MachineHostTest's; main() elsewhere must never write the real docker/.env
 CHECK_WAY_BACK = deploy.check_way_back
+CHECK_QUICKVIEW_ENV = deploy.check_quickview_env    # its own test's; no other test reads this checkout's real quickview/.env
 CHECK_BUILD_MEMORY = deploy.check_build_memory      # BuildMemoryTest's; no other test depends on this host's free memory
 
 
@@ -38,6 +39,9 @@ def setUpModule():
     q = mock.patch.object(deploy, "check_machine_host", return_value=True)
     q.start()
     unittest.addModuleCleanup(q.stop)
+    v = mock.patch.object(deploy, "check_quickview_env", return_value=True)
+    v.start()
+    unittest.addModuleCleanup(v.stop)
 
 HEADER = "PID                 COMMAND"
 IDLE = [HEADER,
@@ -400,17 +404,17 @@ class ThreeServicesTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch("builtins.print") as out:
             qv = os.path.join(d, "qv.env")
-            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))            # no quickview here
+            self.assertTrue(CHECK_QUICKVIEW_ENV(qv, "/srv/data"))            # no quickview here
             with open(qv, "w") as fh:
                 fh.write("AFCLAUDE_QUICKVIEW_HOST=x\n")
-            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            self.assertFalse(CHECK_QUICKVIEW_ENV(qv, "/srv/data"))
             self.assertIn("not set", out.call_args[0][0])
             with open(qv, "w") as fh:
                 fh.write("AFCLAUDE_DATA=/srv/other\n")
-            self.assertFalse(deploy.check_quickview_env(qv, "/srv/data"))
+            self.assertFalse(CHECK_QUICKVIEW_ENV(qv, "/srv/data"))
             with open(qv, "w") as fh:
                 fh.write("AFCLAUDE_DATA=/srv/data/\n")
-            self.assertTrue(deploy.check_quickview_env(qv, "/srv/data"))
+            self.assertTrue(CHECK_QUICKVIEW_ENV(qv, "/srv/data"))
 
     def test_check_data_refuses_unset_and_a_directory_without_a_database(self):
         import tempfile
