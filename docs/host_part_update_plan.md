@@ -174,12 +174,17 @@ command. Step 2 brings it in, so nobody has to type the installer line for that 
 
 **Step 4 as built (`host_renew.py`), where it differs or adds.**
 - The runner looks inside its `memory_watch` job (every minute; no new job or setting). A failure of the look alerts and never pauses.
-- Quiet: no drain, no session-acting run, open run-now request or open sprint, no window start 30 minutes ahead or behind, no planned step or scheduled job within 30 minutes, no run going on (`keepalive.run_active`) and no live tmux session of AFClaude, an idle one too. When one of these can't be asked, nothing is.
+- Quiet: no drain, no session-acting run, open run-now request or open sprint, no window start 30 minutes ahead or behind, no planned step or scheduled job within 30 minutes, no run going on (`keepalive.run_active`) and no live tmux session of AFClaude, an idle one too. When one of these can't be asked, nothing is. Nor while the memory guard sees a
+  session no row names, nor in the first 15 minutes after a runner start (a deploy lifts its drain with it and then renews itself). The
+  database's part is asked again in the transaction that claims the ask.
 - A kit before 19 can't be asked at all: the renewal from 18 needs the deploy command or the line.
 - AFClaude's own task-manager may press (D-712; section 3 said no session may). It is refused while a session is open, its own included.
 - Under Coolify and Kubernetes nothing is asked; Coolify is known by `COOLIFY_RESOURCE_UUID`, which `compose.services.yml` now passes in.
-- The alert's line is `docker/install_host_bridge.sh --renew VERSION FINGERPRINT`, run in the checkout. Only a way back that failed too pauses.
-- `host.renew` from a process without the bridge is taken by the runner within a minute.
+- The alert's line is `docker/install_host_bridge.sh --renew VERSION FINGERPRINT`, run in the checkout. Only a way back that failed too pauses,
+  each time and with the line that repairs it (`repair_line`; the kit's own is cut at 500 characters).
+- A version somebody took back on the server (`--undo`, `--back`) is not installed again by itself, only by the button, a deploy or the line.
+- A call that broke off is no failure: `kit-version` tells within 10 minutes. A press within 10 minutes of a failure is answered, not asked.
+- `host.renew` from a process without the bridge is taken by the runner within a minute, and the command waits for its answer.
 
 **Kept from reviews (D-679):** no bridge command writes `host.json`; the kit trusts nothing in the data folder; the public key is derived; `from=` takes no
 wildcards. Each has a test in `docs/review_fixes.toml`, and steps 1 and 3 must leave those tests unchanged.

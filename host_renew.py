@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -37,6 +39,11 @@ STATE, PRESS, BROKEN = "kit_renew", "kit_renew_press", "kit_renew_broken"
 NEAR = timedelta(minutes=30)          # no ask this close to a window start or a planned act
 ASK_WAIT = timedelta(minutes=10)      # asked, and no word of how it ended: failed
 BROKEN_AGAIN = timedelta(hours=6)
+BOOT_QUIET = timedelta(minutes=15)    # after a runner start: a deploy lifts its drain with it and renews the part itself
+KIT_BACKOFF = timedelta(minutes=10)   # host_exec.py's RENEW_BACKOFF: so long after a failure the kit refuses the next
+ANSWER_WAIT = 90                      # seconds `host renew` waits for the runner's answer
+LOST = re.compile(r"(?P<why>.*?); and going back to kit (?P<old>\d+) failed too(?:: (?P<second>.*?))?(?:\. Repair with.*)?\Z", re.S)
+DENIED = re.compile(r"denied \(kit-renew: (.*?)\)?\Z", re.S)
 RENEW_KIT = 19                        # the first kit that knows `kit-renew`
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -61,6 +68,26 @@ def command_line() -> str:
             f"{host.kit_fingerprint()}")
 
 
+def repair_line(old: str) -> str:
+    """What the owner types when the way back failed too. Built here: the kit cuts its reason at 500 characters, and with it its
+    own line."""
+    return (f'cd "${{XDG_DATA_HOME:-$HOME/.local/share}}/afclaude/host-kit" && ln -sfn {old} current && '
+            f"python3 {old}/guard_start.py ensure")
+
+
+def _why(e: Exception) -> str:
+    """A failed bridge call in words for the owner: no ssh command, no "host_exec: denied (...)" around the kit's reason."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return f"no answer within {e.timeout:g} seconds"
+    denied = DENIED.search(str(e).strip())
+    return denied[1] if denied else str(e)
+
+
+def _taken_back(renew: Optional[Mapping[str, Any]]) -> bool:
+    """Somebody went back from this code's version on the server (`--undo`, `--back`): only a person installs it again."""
+    return renew is not None and renew.get("action") in ("undo", "back") and renew.get("from") == host.HOST_KIT_VERSION
+
+
 def _hm(at: object) -> str:
     when = store.parse_iso(at) if isinstance(at, str) else None
     return when.astimezone(BERLIN).strftime("%H:%M") if when else "an unknown time"
@@ -83,6 +110,10 @@ def describe(info: Optional[Mapping[str, Any]], rec: Optional[Mapping[str, Any]]
     renew = host.renewal_of(dict(info))
     if renew is not None and renew["state"] == "running" or rec and rec.get("outcome") == "asked":
         return f"Being installed since {_hm((renew or {}).get('at') or (rec or {}).get('at'))}."
+    lost = LOST.match(str(rec.get("reason"))) if rec and rec.get("outcome") == "failed" else None
+    if rec and lost:
+        return (f"The update failed at {_hm(rec.get('ended'))} and the old version could not be put back: {rec.get('reason')}. "
+                f"To repair it: {repair_line(lost['old'])}")
     if rec and rec.get("outcome") == "failed":
         return (f"The update failed at {_hm(rec.get('ended'))}: {rec.get('reason')}. Version {have} is still running. "
                 f"To try again: {command_line()}")
@@ -92,6 +123,9 @@ def describe(info: Optional[Mapping[str, Any]], rec: Optional[Mapping[str, Any]]
     if renew is None:
         return (f"{paused}Can't be installed from here: the installed part (version {have}) can't be asked to renew itself. "
                 f"Run this on the server: {command_line()}")
+    if _taken_back(renew):
+        return (f"{paused}Version {want} was taken back on the server, version {have} is running. To install it again: "
+                f"{command_line()}")
     if paused:
         return paused + "It is installed when no session is running."
     return (f"An update is ready: version {want}, installed is {have}. AFClaude keeps running and installs it when no "
@@ -152,7 +186,7 @@ def db_busy(conn: Any, now: datetime) -> Optional[str]:
                     return "a planned start or step of a session is due within 30 minutes"
     for row in store.list_jobs(conn, "pending"):
         at = store.parse_iso(str(row["run_at"]))
-        if at is not None and at - now <= NEAR:
+        if at is None or at - now <= NEAR:
             return "a scheduled job is due within 30 minutes"
     return None
 
@@ -170,6 +204,10 @@ def busy(conn: Any, now: datetime) -> Optional[str]:
     for row in store.driven_sessions(conn, include_ended=False):
         if row["tmux"] and driven.tmux_alive(str(row["tmux"])):
             return f"a session is open on the server ({row['tmux']})"
+    import memory_watch
+    beat = memory_watch.read_beat()                # the guard sees the processes: also a session no row names
+    if memory_watch.is_live(beat, now) and any(not s.get("ended") for s in beat.get("sessions") or []):
+        return "a session runs on the server"
     return None
 
 
@@ -203,14 +241,24 @@ def _entry(rec: Optional[Mapping[str, Any]], now: datetime, **new: Any) -> dict[
 
 
 def _failed(conn: Any, rec: Optional[Mapping[str, Any]], now: datetime, reason: str) -> str:
-    """Record the failure, and alert it once per version. A way back that failed too pauses (plan section 5)."""
-    reason = " ".join(reason.split())[:600].rstrip(".") or "no reason given"
+    """Record the failure, and alert it once per version. A way back that failed too pauses (plan section 5), whatever was
+    alerted before: then nobody knows what runs."""
+    reason = " ".join(reason.split())[:600]
+    lost = LOST.match(reason)
+    if lost:
+        reason = f"{lost['why']}; and going back to kit {lost['old']} failed too" + (f": {lost['second']}" if lost["second"] else "")
+    reason = reason.rstrip(".") or "no reason given"
     new = _entry(rec, now, outcome="failed", reason=reason, ended=store.iso(now))
-    if not new["alerted"]:
+    if lost:
+        line = repair_line(lost["old"])
+        failstop.fail(COMPONENT, f"the server part could not be updated nor put back. Line: {line} Reason: {reason}",
+                      f"{reason}\nTo repair it, on the server: {line}", pause=True)
+        new["alerted"] = True
+    elif not new["alerted"]:
         words = f"{NO_CHECKOUT_TEXT}: {reason}" if "git " in reason else reason
         failstop.fail(COMPONENT, f"the server part could not be updated. Line: {command_line()} Reason: {words}",
                       f"{words}\nTo try again: the button, a deploy, or on the server: {command_line()}",
-                      pause="failed too" in reason)
+                      pause=False)
         new["alerted"] = True
     _put(conn, STATE, new)
     return f"the host part's renewal failed: {reason}"
@@ -230,6 +278,12 @@ def _nothing_to_ask(conn: Any) -> bool:
     return (row["status"] == "ok" and seen == host.HOST_KIT_VERSION) or (seen.isdigit() and host.kit_is_newer(seen))
 
 
+def _just_started(conn: Any, now: datetime) -> bool:
+    boot = actions.runner_state_get(conn).get("boot")
+    at = store.parse_iso(str(boot.get("started_at"))) if isinstance(boot, dict) else None
+    return at is not None and now - at < BOOT_QUIET
+
+
 def step(conn: Any, now: Optional[datetime] = None) -> str:
     """One look (module doc). -> what happened, for the job's log line; "" for nothing."""
     now = now or datetime.now(timezone.utc)
@@ -237,25 +291,32 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
         return ""
     rec, press = state(conn)
     pending = rec is not None and rec.get("outcome") == "asked"
+    settled = rec is not None and rec.get("outcome") != "done"     # done, and yet an older kit: somebody went back to it
     if not pending and press is None:
-        if rec is not None or _nothing_to_ask(conn) or platform() or db_busy(conn, now):
+        if settled or _nothing_to_ask(conn) or platform() or _just_started(conn, now) or db_busy(conn, now):
             return ""
     asked = store.parse_iso(str(rec["at"])) if rec is not None else None
     late = pending and (asked is None or now - asked >= ASK_WAIT)
     try:
         info = host.kit_info(timeout=15)
     except (host.HostKitError, subprocess.TimeoutExpired) as e:
-        if late:
-            return _failed(conn, rec, now, f"the server doesn't answer: {e}")
-        return _answer(conn, press, f"the server doesn't answer: {e}"[:300])
+        silent = f"the server doesn't answer: {_why(e)}"
+        return _failed(conn, rec, now, silent) if late else _answer(conn, press, silent[:300])
     if info is None:
+        if late:
+            return _failed(conn, rec, now, "no server part is installed any more")
         return _answer(conn, press, "no server part is installed")
     have = str(info["kit_version"])
     if have == host.HOST_KIT_VERSION or host.kit_is_newer(have):
         words = _answer(conn, press, describe(info, rec))
+        ended = host.renewal_of(info) or {}
+        if pending and ended.get("state") == "failed" and LOST.match(str(ended.get("reason"))):
+            return _failed(conn, rec, now, str(ended["reason"]))       # the link stayed on the new version
         return _done(conn, rec, now) if pending and have == host.HOST_KIT_VERSION else words if press else ""
     renew = host.renewal_of(info)
     if renew is None:
+        if late:
+            return _failed(conn, rec, now, f"version {have} is running, and it can't say how the update ended")
         return _answer(conn, press, describe(info, rec))
     if renew["state"] == "running":
         return _answer(conn, press, "it is being installed already")
@@ -270,10 +331,16 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
             return _failed(conn, rec, now, "the server did not report how the update ended")
         return _answer(conn, press, "it is being installed already")
     if press is None:
-        if ours and rec is None:               # a deploy's or an earlier one: one alert, no ask
-            return _failed(conn, rec, now, str(renew.get("reason")))
-        if rec is not None:
+        if _taken_back(renew):
             return ""
+        if ours and not settled:               # a deploy's or an earlier one: one alert, no ask
+            return _failed(conn, rec, now, str(renew.get("reason")))
+        if settled:
+            return ""
+    failed_at = store.parse_iso(str(renew.get("at"))) if renew["state"] == "failed" else None
+    if failed_at is not None and now - failed_at < KIT_BACKOFF:        # the kit would refuse, and the real reason be lost
+        return _answer(conn, press, f"the last try failed at {_hm(renew['at'])}, the server takes the next one "
+                                    f"{KIT_BACKOFF.seconds // 60} minutes later")
     plat = platform()
     if plat:
         return _answer(conn, press, describe(info, rec, plat))
@@ -285,7 +352,8 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
 
 
 def _ask(conn: Any, now: datetime, press: Optional[Mapping[str, Any]]) -> str:
-    """Claim (one of two asks at once wins), then `kit-renew`."""
+    """Claim (one of two asks at once wins, and nothing began since `busy` looked), then `kit-renew`. Only a refusal is a failure
+    at once: after a call that broke off the renewal may still begin, and `kit-version` tells."""
     by = str(press["actor"]) if press else "runner"
     try:
         rec = actions.perform(conn, "host.renew_claim", {"by": by}, actor=ACTOR, via="runner")
@@ -295,13 +363,16 @@ def _ask(conn: Any, now: datetime, press: Optional[Mapping[str, Any]]) -> str:
     try:
         host.request_kit_renew(timeout=15)
     except (host.HostKitError, subprocess.TimeoutExpired) as e:
-        try:                                   # the call may break off after the renewal started
+        missing = f"the host part was asked to renew itself, the answer is missing: {_why(e)}"[:300]
+        if isinstance(e, subprocess.TimeoutExpired) or "(rc 255)" in str(e):
+            return missing
+        try:
             info = host.kit_info(timeout=15)
         except (host.HostKitError, subprocess.TimeoutExpired):
-            return f"the host part was asked to renew itself, the answer is missing: {e}"[:300]
+            return missing
         renew = host.renewal_of(info) if info else None
         if info and str(info["kit_version"]) != host.HOST_KIT_VERSION and (renew or {}).get("state") != "running":
-            return _failed(conn, rec, now, str(e))
+            return _failed(conn, rec, now, _why(e))
     return f"asked the host part to renew itself to version {host.HOST_KIT_VERSION}"
 
 
@@ -345,17 +416,24 @@ def press_refusal(conn: Any, now: datetime) -> Optional[str]:
     return f"not now: {why}" if why else None
 
 
-def main(conn: Any, press: Any) -> int:
+def main(conn: Any, press: Any, sleep: Callable[[float], object] = time.sleep) -> int:
     """`tasks.py host renew` / `afclaude host renew`. `press`: () -> runs the action host.renew as the caller. With a bridge
-    it asks at once, else the runner does within a minute."""
+    it asks at once, else (the `afclaude` command: the mcp container) the runner does within a minute, and its answer is waited for."""
     now = datetime.now(timezone.utc)
-    why = busy(conn, now)
+    bridge = host.in_container() and os.environ.get("AFCLAUDE_SERVICE") not in ("mcp", "web")
+    why = busy(conn, now) if bridge or not host.in_container() else db_busy(conn, now)
     if why:
         print(f"not now: {why}", file=sys.stderr)
         return 1
     press()
-    if host.in_container() and os.environ.get("AFCLAUDE_SERVICE") not in ("mcp", "web"):
+    if bridge:
         print(step(conn, now) or json.dumps(state(conn)[0]))
-    else:
-        print("noted: the runner asks the server part within a minute")
-    return 0
+        return 0
+    for _ in range(ANSWER_WAIT // 3):
+        sleep(3)
+        said = (actions.runner_state_get(conn).get(PRESS) or {}).get("answer")
+        if said is not None:
+            print(said, file=sys.stdout if said == "asked" else sys.stderr)
+            return 0 if said == "asked" else 1
+    print("noted, but the runner has not taken it yet: does it run?", file=sys.stderr)
+    return 1

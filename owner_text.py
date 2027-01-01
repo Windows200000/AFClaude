@@ -199,6 +199,9 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"^the server part could not be updated\. Line: (?P<line>.+?) Reason: (?P<why>.+)",
      "AFClaude could not update the part of itself that runs on the server: {why}. The old version keeps running. To try "
      "again, type this on the server: {line}"),
+    (r"^the server part could not be updated nor put back\. Line: (?P<line>.+?) Reason: (?P<why>.+)",
+     "AFClaude could not update the part of itself that runs on the server, and could not put the old version back either: "
+     "{why}. To repair it, type this on the server: {line}"),
     (r"^the look at the server part's update failed",
      "AFClaude could not check whether the part of itself that runs on the server needs an update. It keeps running."),
     # the memory guard (memory_watch.py)

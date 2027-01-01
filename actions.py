@@ -3241,7 +3241,8 @@ def host_renew_press(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 
 @action("host.renew_claim", "runner_state")
 def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
-    """Before `kit-renew`: write this version's `asked` entry, in one transaction, so that two asks at once give one call.
+    """Before `kit-renew`: write this version's `asked` entry, in one transaction, so that two asks at once give one call. What
+    the database says against it is asked again here: a run or a deploy may have begun since host_renew.busy looked.
     The runner's step, not for MCP callers."""
     _runner_only(ctx, "host.renew_claim")
     import host_renew
@@ -3250,6 +3251,9 @@ def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
     asked = store.parse_iso(str(rec["at"])) if rec and rec.get("outcome") == "asked" else None
     if asked is not None and now - asked < host_renew.ASK_WAIT:
         raise store.InvalidTransition("it is being installed already")
+    why = host_renew.db_busy(conn, now)
+    if why:
+        raise store.InvalidTransition(f"not now: {why}")
     new = host_renew._entry(rec, now, at=store.iso(now), by=_short(by, "by", 200), outcome="asked", reason=None, ended=None)
     store.state_set(conn, "runner", _state_json([host_renew.STATE]), _state_json(new), ctx.actor, ctx.via)
     return Result(new, None, rec, new)

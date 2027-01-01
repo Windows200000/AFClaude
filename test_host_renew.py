@@ -102,6 +102,11 @@ class Base(unittest.TestCase):
     def press(self, actor: str = "cli") -> Any:
         return actions.perform(self.conn, "host.renew", {}, actor=actor, via="cli")
 
+    def press_row(self) -> None:
+        """A press nobody checked first."""
+        actions.runner_state_put(self.conn, {"kit_renew_press": {"at": store.iso(NOW), "actor": "cli", "answer": None}},
+                                 actor="cli", via="cli")
+
 
 class Asks(Base):
     def test_once_per_version_and_done_is_read_from_kit_version(self) -> None:
@@ -168,6 +173,44 @@ class Asks(Base):
         with self.assertRaises(store.InvalidTransition):
             self.press()
 
+    def test_what_begins_between_the_look_and_the_ask_wins(self) -> None:
+        with mock.patch.object(hr, "busy", lambda conn, now: None):        # the look was before the drain
+            actions.runner_state_put(self.conn, {"drain": {"until": store.iso(NOW + timedelta(hours=1))}},
+                                     actor="cli", via="cli")
+            self.press_row()
+            hr.step(self.conn, NOW)
+        self.assertEqual((self.asks, self.rec()), (0, {}))
+        self.assertIn("deploy", actions.runner_state_get(self.conn)["kit_renew_press"]["answer"])
+
+    def test_not_right_after_a_runner_start(self) -> None:
+        actions.runner_state_put(self.conn, {"boot": {"boot_id": "b", "started_at": store.iso(NOW)}}, actor="cli", via="cli")
+        self.assertEqual(hr.step(self.conn, NOW + timedelta(minutes=14)), "")
+        self.assertEqual(self.asks, 0)
+        hr.step(self.conn, NOW + timedelta(minutes=15))
+        self.assertEqual(self.asks, 1)
+
+    def test_not_while_the_guard_sees_a_session(self) -> None:
+        beat = {"at": store.iso(NOW), "sessions": [{"pid": 7, "ended": True}]}
+        with mock.patch.object(memory_watch, "read_beat", lambda: beat):
+            self.assertIsNone(hr.busy(self.conn, NOW))
+            beat["sessions"] = [{"pid": 7, "ended": False}]
+            self.assertEqual(hr.busy(self.conn, NOW), "a session runs on the server")
+
+    def test_a_version_somebody_took_back_is_not_installed_again_by_itself(self) -> None:
+        self.kit["renew"] = {"state": "done", "action": "undo", "from": V, "version": OLD}
+        self.assertEqual(hr.step(self.conn, NOW), "")
+        self.assertIn("was taken back", hr.describe(self.kit, None))
+        self.assertEqual(self.asks, 0)
+        self.press()
+        hr.step(self.conn, NOW)
+        self.assertEqual(self.asks, 1)
+
+    def test_an_older_kit_after_a_finished_renewal_is_asked_again(self) -> None:
+        actions.runner_state_put(self.conn, {"kit_renew": {"version": V, "outcome": "done", "at": store.iso(NOW)}},
+                                 actor=hr.ACTOR, via="runner")
+        hr.step(self.conn, NOW)
+        self.assertEqual(self.asks, 1)
+
     def test_a_kit_that_renews_already_is_not_asked(self) -> None:
         self.ends("running")
         hr.step(self.conn, NOW)
@@ -224,8 +267,62 @@ class Failures(Base):
         hr.step(self.conn, NOW)
         self.ends("failed", reason="x; and going back to kit 18 failed too: y. Repair with: ln -sfn 18 current")
         hr.step(self.conn, NOW + timedelta(minutes=1))
-        self.failed_once()
+        self.put_back_failed(1)
+
+    def put_back_failed(self, alerts: int) -> None:
+        self.assertEqual((self.rec()["outcome"], len(self.alerts)), ("failed", alerts))
+        stopped = owner_text.STOPPED.match(self.alerts[-1])
+        said = owner_text.for_subject(stopped["subject"] if stopped else self.alerts[-1])
+        self.assertIn("could not put the old version back", said)
+        self.assertIn("ln -sfn 18 current && python3 18/guard_start.py ensure", said)
+        self.assertNotIn("keeps running", said)
         self.assertTrue(failstop.paused().get("paused"))
+
+    def test_a_failed_way_back_pauses_also_after_an_earlier_alert(self) -> None:
+        self.refuse = "no space left"
+        hr.step(self.conn, NOW)
+        self.refuse = None
+        self.press()
+        hr.step(self.conn, NOW + timedelta(minutes=1))
+        self.assertFalse(failstop.paused().get("paused"))
+        self.ends("failed", reason="x; and going back to kit 18 failed too: y")
+        hr.step(self.conn, NOW + timedelta(minutes=2))
+        self.put_back_failed(2)
+
+    def test_a_failed_way_back_that_left_the_new_version_in_place(self) -> None:
+        hr.step(self.conn, NOW)
+        self.ends("failed", reason="x; and going back to kit 18 failed too: y")
+        self.kit["kit_version"] = V
+        hr.step(self.conn, NOW + timedelta(minutes=1))
+        self.put_back_failed(1)
+
+    def test_the_reason_is_the_kits_own_words(self) -> None:
+        self.refuse = ("the host part did not start its renewal (rc 126): host_exec: denied (kit-renew: the checkout holds kit 3, "
+                       "not the kit 20 with this fingerprint: pull and build first)")
+        hr.step(self.conn, NOW)
+        self.assertEqual(self.rec()["reason"], "the checkout holds kit 3, not the kit 20 with this fingerprint: pull and build first")
+
+    def test_an_ssh_call_that_broke_off_is_no_refusal(self) -> None:
+        self.refuse = "the host part did not start its renewal (rc 255): connection closed"
+        hr.step(self.conn, NOW)
+        self.assertEqual((self.rec()["outcome"], self.alerts), ("asked", []))
+
+    def test_a_press_right_after_a_failure_keeps_its_reason(self) -> None:
+        hr.step(self.conn, NOW)
+        self.ends("failed", reason="the self-test failed")
+        hr.step(self.conn, NOW + timedelta(minutes=1))
+        self.press()
+        hr.step(self.conn, NOW + timedelta(minutes=2))
+        self.assertIn("10 minutes later", actions.runner_state_get(self.conn)["kit_renew_press"]["answer"])
+        self.assertEqual((self.asks, self.rec()["reason"]), (1, "the self-test failed"))
+
+    def test_a_kit_that_is_gone_or_cannot_say_ends_as_a_failure(self) -> None:
+        hr.step(self.conn, NOW)
+        self.kit = {"kit_version": "18", "commands": []}
+        hr.step(self.conn, NOW + timedelta(minutes=5))
+        self.assertEqual(self.rec()["outcome"], "asked")
+        hr.step(self.conn, NOW + timedelta(minutes=11))
+        self.assertIn("can't say how the update ended", self.failed_once())
 
     def test_a_restart_in_the_middle_reads_stopped_halfway(self) -> None:
         hr.step(self.conn, NOW)
@@ -290,6 +387,24 @@ class Button(Base):
     def test_the_command_asks_at_once(self) -> None:
         with mock.patch("builtins.print"):
             self.assertEqual(hr.main(self.conn, self.press), 0)
+        self.assertEqual(self.asks, 1)
+
+    def test_the_command_without_the_bridge_waits_for_the_runners_answer(self) -> None:
+        def no_bridge(name: str) -> bool:
+            raise RuntimeError("no bridge key here")
+        testenv.tmux_row(TM, "afc-t")
+
+        def runner(seconds: float) -> None:
+            with mock.patch.object(hr.driven, "tmux_alive", lambda name: self.alive):
+                hr.step(self.conn, NOW)
+        with mock.patch.dict(os.environ, {"AFCLAUDE_SERVICE": "mcp"}), mock.patch("builtins.print") as said, \
+                mock.patch.object(hr.driven, "tmux_alive", no_bridge):
+            self.alive = True
+            self.assertEqual(hr.main(self.conn, self.press, runner), 1)
+            self.assertIn("a session is open", said.call_args[0][0])
+            self.alive = False
+            self.assertEqual(hr.main(self.conn, self.press, runner), 0)
+            self.assertEqual(hr.main(self.conn, self.press_row, lambda seconds: None), 1)
         self.assertEqual(self.asks, 1)
 
     def test_a_press_in_a_busy_moment_is_answered_and_not_kept(self) -> None:
