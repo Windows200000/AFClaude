@@ -7265,6 +7265,46 @@ details[open] > summary .hi-say::after {
   gap: 0.8rem;
 }
 
+/* the part on the server: two lines, each its name with the state's patch, then the sentence */
+.sv-host {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sv-hostline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.sv-hosthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+}
+
+.sv-hosthead h3,
+.sv-hostline p {
+  margin: 0;
+}
+
+.sv-hosthead h3 {
+  font-size: 16px;
+}
+
+/* a state, not a choice: the patch without a choice's border */
+.sv-hosthead .chip {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+}
+
 .sv-moment {
   display: flex;
   flex-wrap: wrap;
