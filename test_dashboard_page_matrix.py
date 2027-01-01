@@ -162,8 +162,8 @@ class Matrix(Data):
                 "runtime": {"sessions": []}}.items():
             self.snapshot(name, payload)
         # an expired Claude login: every role is told, the owners alone get the instructions
-        self.row("INSERT INTO runner_state(component, path, payload, actor, via, updated_at) VALUES (?, '[\\"auth\\"]', "
-                 "?, 'test', 'test', ?)", claude_auth.COMPONENT, '{"expired": true, "since": "2027-01-01T00:00:00Z"}', now)
+        self.add("runner_state", component=claude_auth.COMPONENT, path='["auth"]', actor="test", via="test",
+                 updated_at=now, payload='{"expired": true, "since": "2027-01-01T00:00:00Z"}')
         # History: a change of each project's thing, of a setting and of a person
         for key, mark, project in places:
             store.add_audit(self.conn, "cli", "cli", "task.edit", "task", made[key]["task"],
