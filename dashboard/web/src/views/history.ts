@@ -21,11 +21,15 @@ export type HistoryData =
   | { readonly load: "ok"; readonly changes: readonly Change[];
     /** There are older ones to ask for, and whether they are on their way. */
     readonly older: boolean; readonly fetching: boolean;
+    /** The words the server was searched for, and whether it stopped before the oldest changes. */
+    readonly query?: string; readonly stopped?: boolean;
     readonly undoing: Readonly<Record<string, Undoing>> };
 
 export interface HistoryActions {
   reload(): void;
   older(): void;
+  /** Has the server search all changes; left out, only those here are narrowed down. */
+  search?(text: string): void;
   /** `overwrite`: the reader was told of a later change and takes it back all the same. */
   undo(id: string, overwrite: boolean): void;
 }
@@ -63,7 +67,7 @@ const sinceWords = (since: NonNullable<Change["since"]>, clock: Clock): string =
 /** The old value drained, the new one filled; taking it back runs the paint from the new into the old. */
 function Values(props: { readonly change: Change; readonly back: boolean }) {
   const { detail, project } = props.change;
-  if (detail.kind === "secret") return null;
+  if (detail.kind !== "values") return null;
   return h("span", { ...themed("hi-values", project), "data-one": true },
     ([["Before", detail.before, props.back], ["After", detail.after, !props.back]] as const).map(([word, value, on]) =>
       note("span", word === "Before" ? "How it was before, to compare." : "How it is since the change.", { key: word, className: "hi-value flow", "data-on": on ? "true" : "false" },
@@ -192,7 +196,7 @@ export function HistoryPage(props: { readonly data: HistoryData; readonly action
     ]));
   }
   const { changes } = data;
-  if (changes.length === 0 && !data.older) {
+  if (changes.length === 0 && !data.older && (data.query ?? "") === "") {
     return page(note("p", "Every change made here shows up in this list, with who made it and when.",
       { className: "hi-muted" }, "Nothing changed yet."));
   }
@@ -201,12 +205,18 @@ export function HistoryPage(props: { readonly data: HistoryData; readonly action
     h(Tooltip, { control: true, text: "Narrows the list to changes with these words in them: what, a value, a name or a project.",
       children: h("input", { type: "search", className: "hi-search", "aria-label": "Search the history",
         placeholder: "Search, a name or a project", list: "hi-offers", autocomplete: "off", value: text,
-        onInput: (event: Event) => setText((event.target as HTMLInputElement).value) }) }),
+        onInput: (event: Event) => {
+          const value = (event.target as HTMLInputElement).value;
+          setText(value);
+          actions.search?.(value);
+        } }) }),
     h("datalist", { id: "hi-offers" }, [...actorsOf(changes), ...projectsOf(changes).map((item) => item.name)]
       .map((name) => h("option", { key: name, value: name }))),
     found.length > 0 ? null : note("p", data.older
       ? "Only the changes loaded so far were searched. Older ones can be asked for below."
       : "Try fewer words.", { className: "hi-muted", role: "status" }, "Nothing found"),
+    data.stopped !== true || (data.query ?? "") === "" || found.length === 0 ? null
+      : h("p", { className: "hi-muted", role: "status" }, "Older changes have not been searched yet."),
     ...byDay(found, clock.now, clock.timeZone).map((group) => h("section", { key: group.day }, [
       h("h2", null, note("span", "The changes of this day, the latest first.", {}, group.day)),
       h("ul", { className: "hi-list" }, bursts(group.changes).map((run) => run.length === 1

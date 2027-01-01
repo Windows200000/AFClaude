@@ -67,9 +67,14 @@ class ProjectRef:
     can_write: bool
 
 
+def project_color(row: Mapping[str, Any]) -> str:
+    """The project's own colour, else the palette's one for it."""
+    return str(row["color"] or PALETTE[int(row["id"]) % len(PALETTE)])
+
+
 def _ref(row: Mapping[str, Any], reader: Reader) -> ProjectRef:
     pid = int(row["id"])
-    return ProjectRef(pid, str(row["name"]), row["color"] or PALETTE[pid % len(PALETTE)], False, can_write(reader, pid))
+    return ProjectRef(pid, str(row["name"]), project_color(row), False, can_write(reader, pid))
 
 
 def projects(conn: sqlite3.Connection, reader: Reader) -> list[ProjectRef]:

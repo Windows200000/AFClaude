@@ -54,13 +54,13 @@ test("a setting the page has no text, group or control for is shown, with the se
 
 const READ: BoardRead = {
   projects: FIXTURES.projects, account: FIXTURES.account_overview, passkeys: FIXTURES.account_passkeys.passkeys,
-  history: { next_before: null, items: [
+  history: { next_before: null, stopped: false, items: [
     { id: 3, at: "2027-01-01T11:00:00.000Z", actor: { kind: "person", name: "Sam" },
-      project: { id: 1, name: "Balcony" }, action: "task.finish", target_type: "task" },
-    { id: 2, at: "2027-01-01T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" }, project: null,
-      action: "setting.set", target_type: "setting" },
-    { id: 1, at: "2026-12-31T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" }, project: null,
-      action: "setting.set", target_type: "setting" }] },
+      project: { id: 1, name: "Balcony", color: "#19838f", highlighted: false }, say: "Something changed", before: null, after: null, secret: false },
+    { id: 2, at: "2027-01-01T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" },
+      project: null, say: "Something changed", before: null, after: null, secret: false },
+    { id: 1, at: "2026-12-31T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" },
+      project: null, say: "Something changed", before: null, after: null, secret: false }] },
   settings: SENT,
   people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], people: [
     { id: 2, name: "Kim", owner: false, owner_group: null, version: 0,

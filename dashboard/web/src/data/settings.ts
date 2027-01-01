@@ -87,7 +87,7 @@ function auditTile(read: BoardRead, now: string, timeZone: string): NonNullable<
   const found = read.history.items.filter((item) => day.format(new Date(item.at)) === today);
   const colors = new Map(read.projects.projects.map((project) => [project.id, project.color]));
   // every one read is of today and older ones wait: there may be more
-  const more = found.length === read.history.items.length && read.history.next_before !== null;
+  const more = found.length > 0 && found.length === read.history.items.length && read.history.next_before !== null;
   return { colors: found.map((item) => item.project === null ? null : colors.get(item.project.id) ?? null),
     state: `${found.length}${more ? "+" : ""} today` };
 }
