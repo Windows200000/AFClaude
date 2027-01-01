@@ -8,7 +8,10 @@ import { VARIABLES } from "./promptVariables.ts";
 const PROMPTS = new URL("../../../../prompts/", import.meta.url);
 
 test("D-615: every {placeholder} of every prompt says what it stands for and gives an example", () => {
-  const files = readdirSync(PROMPTS).filter((file) => file.endsWith(".md") && file !== "README.md");
+  // decision_compaction.md is a brief an agent reads as it is, no template (not in prompts.py's registry):
+  // its braces are JSON examples
+  const files = readdirSync(PROMPTS).filter((file) => file.endsWith(".md") && file !== "README.md"
+    && file !== "decision_compaction.md");
   assert.ok(files.length > 50, `${files.length} prompts read`);
   const seen = new Set<string>();
   for (const file of files) {

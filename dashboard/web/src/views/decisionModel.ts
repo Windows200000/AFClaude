@@ -2,6 +2,7 @@
 // data; 6c swaps it for the API's types. The store holds only what is in force (D-158): a change overwrites,
 // and `replaces` keeps the wording it had before. Nothing is edited by hand (D-513): one writes about a
 // decision, and it is changed for the writer.
+import type { Offer, Tidy } from "./tidyModel.ts";
 import type { Message, Project, Role } from "./types.ts";
 
 export interface Author {
@@ -52,6 +53,8 @@ export interface Decision {
   readonly supersedes: string | null;
   /** AFClaude's own entry, which counts only once a person confirms it (D-322). */
   readonly proposed: boolean;
+  /** Said in `project` to hold everywhere, and waiting for an owner's yes (D-708); until then it holds there. */
+  readonly global?: "waits";
   readonly confirmed: { readonly at: string; readonly by: string } | null;
   /** How it read before the last change. */
   readonly before: string | null;
@@ -130,6 +133,9 @@ export interface DecisionsData {
   /** Fixes dismissed (`dismissKey`): they are not proposed again for the same words. */
   readonly dismissed?: readonly string[];
   readonly done: Done | null;
+  /** Tidying up, per project (`keyOf`), and the popup offering it while there is one (D-706, D-711). */
+  readonly tidy?: Readonly<Record<string, Tidy>>;
+  readonly offer?: Offer | null;
 }
 
 export interface DecisionsActions {
@@ -153,6 +159,13 @@ export interface DecisionsActions {
   keep(id: number): void;
   takeAll(): void;
   undo(): void;
+  tidyStart(project: string): void;
+  tidyDecide(project: string, suggestion: number, accept: boolean): void;
+  tidyUndo(project: string, suggestion: number): void;
+  /** The popup's answer; the server keeps that it was answered. */
+  offerAnswer(start: boolean): void;
+  /** An owner's yes or no to a global decision. */
+  global(id: number, accept: boolean): void;
 }
 
 /** The key of the decisions that hold for every project, where a project's id names the others. */
@@ -320,6 +333,10 @@ export function sharing(data: DecisionsData, decision: Decision, tag: string): r
   return data.decisions.filter((item) => item !== decision
     && [...item.keywords, ...item.topics].some((other) => other.toLowerCase() === wanted));
 }
+
+/** The global decisions that wait for an owner (D-708). */
+export const waitingGlobal = (data: DecisionsData): readonly Decision[] =>
+  data.decisions.filter((decision) => decision.global === "waits");
 
 /** Waiting for a person's yes or no: a change to it, or AFClaude's own entry. */
 export const waitingIds = (data: DecisionsData): ReadonlySet<number> =>

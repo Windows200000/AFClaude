@@ -1,0 +1,132 @@
+// Made-up tidy-up runs, popups and a waiting global decision for the owner preview (D-706 to D-711).
+import { BARE, numberOf, type Decision, type DecisionsData } from "../views/decisionModel.ts";
+import type { Piece, Suggestion, Tidy, TidyKind } from "../views/tidyModel.ts";
+import { diffWords } from "../views/typoModel.ts";
+
+const DAY = 86_400_000;
+
+/** What approving a suggestion does to the sample: entries that go, and one that reads anew. */
+export interface Effect {
+  readonly gone: readonly number[];
+  readonly change?: { readonly id: number; readonly title?: string; readonly words?: string;
+    readonly topics?: readonly string[] };
+}
+
+export type Effects = Readonly<Record<number, Effect>>;
+
+/** Both sides of a change, the differing runs marked. */
+export function pieces(old: string, next: string): { readonly before: Piece[]; readonly after: Piece[] } {
+  const before: Piece[] = [];
+  const after: Piece[] = [];
+  for (const part of diffWords(old, next)) {
+    if (part.to === undefined) {
+      before.push([false, part.space + part.from]);
+      after.push([false, part.space + part.from]);
+      continue;
+    }
+    if (part.from !== "") before.push([false, part.space], [true, part.from]);
+    if (part.to !== "") after.push([false, part.space], [true, part.to]);
+  }
+  return { before, after };
+}
+
+const full = (decision: Decision): string => [`**${numberOf(decision.id)}: ${decision.title}**`,
+  `Words: "${decision.words}"`, ...(decision.reading === null ? [] : [`Reading: ${decision.reading}`]),
+  `Topics: ${decision.topics.join(", ")}`].join("\n");
+
+interface Spec {
+  readonly kind: TidyKind;
+  readonly titles: readonly string[];
+  readonly what: (numbers: readonly string[]) => string;
+  readonly reason: string;
+  /** The new text of the first entry's field; "topics" as a comma list. */
+  readonly field?: "words" | "topics";
+  readonly next?: string;
+  readonly global?: boolean;
+  readonly stale?: string;
+}
+
+const GARDEN: readonly Spec[] = [
+  { kind: "merge", titles: ["Water in the morning", "No watering in the heat"],
+    what: (n) => `${n[0]} and ${n[1]} become one entry, ${n[0]}.`,
+    reason: "Both say when to water. One entry is enough.", field: "words",
+    next: "Water in the morning, never in the midday heat: leaves burn and most of it is lost." },
+  { kind: "shorten", titles: ["Frost warnings by evening"], what: (n) => `${n[0]}: shorter text.`,
+    reason: "The same in fewer words; why it matters stays.", field: "words",
+    next: "Warn of frost the evening before, not the morning: too late then." },
+  { kind: "remove", titles: ["Beds are rectangles"],
+    what: (n) => `${n[0]} goes away: it was a one-off that is over.`,
+    reason: "The drawing of the beds is finished and nothing else uses this." },
+  { kind: "categories", titles: ["Plants by their common names"], what: (n) => `${n[0]}: other topics or search words.`,
+    reason: "It is about names, not only about the look.", field: "topics", next: "look, names" },
+  { kind: "shorten", titles: ["Dates as day and month"], what: (n) => `${n[0]}: shorter text.`,
+    reason: "The example says it all.", field: "words", next: "Dates as 3 April, never 04/03: half of us misread it.",
+    stale: "it has changed since this was proposed" },
+];
+
+const COMMON: readonly Spec[] = [
+  { kind: "shorten", titles: ["Short answers first"], what: (n) => `${n[0]}: shorter text.`,
+    reason: "Loaded in every project, so shorter helps everywhere.", field: "words",
+    next: "Answer in 2-3 lines; longer only if asked.", global: true },
+];
+
+function suggest(specs: readonly Spec[], decisions: readonly Decision[], from: number):
+  { readonly list: Suggestion[]; readonly effects: Record<number, Effect> } {
+  const list: Suggestion[] = [];
+  const effects: Record<number, Effect> = {};
+  for (const [index, spec] of specs.entries()) {
+    const entries = spec.titles.map((title) => decisions.find((one) => one.title === title))
+      .filter((one) => one !== undefined);
+    if (entries.length !== spec.titles.length) continue;
+    const id = from + index;
+    const first = entries[0]!;
+    const old = spec.field === "topics" ? first.topics.join(", ")
+      : spec.kind === "merge" ? entries.map((one) => `${numberOf(one.id)}: ${one.words}`).join("\n") : first.words;
+    const next = spec.next ?? "";
+    const saved = spec.kind === "remove" ? first.words.length + first.title.length
+      : spec.field === "topics" ? 0 : Math.max(0, entries.reduce((sum, one) => sum + one.words.length, 0) - next.length);
+    list.push({ id, kind: spec.kind, what: spec.what(entries.map((one) => numberOf(one.id))), reason: spec.reason,
+      globalNote: spec.global === true
+        ? "This decision holds for all projects: it uses context in every project." : null,
+      fields: spec.field === undefined ? []
+        : [{ label: spec.field === "topics" ? "Topics" : "Your words", ...pieces(old, next) }],
+      saved, status: spec.stale === undefined ? "open" : "stale", staleWhy: spec.stale ?? null,
+      entries: entries.map((one) => ({ id: numberOf(one.id), title: one.title, full: full(one), overtakes: false })),
+      decidedAt: null });
+    effects[id] = { gone: spec.kind === "remove" ? [first.id] : spec.kind === "merge" ? entries.slice(1).map((one) => one.id) : [],
+      ...(spec.field === "words" ? { change: { id: first.id, words: next } }
+        : spec.field === "topics" ? { change: { id: first.id, topics: next.split(", ") } } : {}) };
+  }
+  return { list, effects };
+}
+
+/** Two entries that say one matter twice, there only while a tidy-up is shown. */
+export function doubles(now: string, from: number): readonly Decision[] {
+  const entry = (id: number, title: string, words: string): Decision => ({ ...BARE, id, title, words,
+    by: { name: "You", you: true }, project: "garden", topics: ["care"], at: new Date(Date.parse(now) - 20 * DAY).toISOString() });
+  return [entry(from, "Water in the morning", "Please water in the morning before we leave the house."),
+    entry(from + 1, "No watering in the heat", "No watering when it is hot at midday, the leaves burn.")];
+}
+
+export function tidyOf(data: DecisionsData, how: "waiting" | "done"): {
+  readonly tidy: Record<string, Tidy>; readonly effects: Effects } {
+  const garden = suggest(GARDEN, data.decisions, 1);
+  const common = suggest(COMMON, data.decisions, 40);
+  const ago = (days: number): string => new Date(Date.parse(data.now) - days * DAY).toISOString();
+  const done = (list: readonly Suggestion[], status: (at: number) => "approved" | "rejected"): Suggestion[] =>
+    list.map((one, at) => ({ ...one, status: status(at), staleWhy: null, decidedAt: ago(2) }));
+  const earlier: Suggestion = { ...garden.list[1]!, id: 90, what: "An earlier one: shorter text.", saved: 210,
+    status: "approved", decidedAt: ago(1) };
+  return { tidy: how === "done"
+    ? { garden: { run: null, suggestions: done([...garden.list, earlier], (at) => at === 4 ? "rejected" : "approved") } }
+    : { garden: { run: null, suggestions: [earlier, ...garden.list] }, "": { run: null, suggestions: common.list } },
+  effects: { ...garden.effects, ...common.effects } };
+}
+
+/** A global decision that waits for an owner (D-708), said in the garden. */
+export function waitingDecision(now: string, id: number): Decision {
+  return { ...BARE, id, title: "Never delete without asking", project: "garden", global: "waits",
+    words: "Never delete anything I made without asking me first, in any project, not even drafts that look empty.",
+    by: { name: "You", you: true }, topics: ["safety"], source: "Said in Garden planner",
+    at: new Date(Date.parse(now) - 2 * 3_600_000).toISOString() };
+}

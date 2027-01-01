@@ -6,8 +6,12 @@ import { h, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { Button, Entry, projectOf, Undone, type Listing } from "./decisionEntry.ts";
+import { Categories, GlobalCard } from "./globalDecisions.ts";
+import { TidyOffer, TidyPanel } from "./tidy.ts";
+import { NO_TIDY, openOnes, suggestions } from "./tidyModel.ts";
 import {
-  FOR_ALL, inScope, keyOf, listOf, mayAdd, progressOf, replacedOnes, running, search, typedWords, waitingIds,
+  FOR_ALL, inScope, keyOf, listOf, mayAdd, progressOf, replacedOnes, running, search, typedWords,
+  waitingGlobal, waitingIds,
   type Decision, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Field, themed } from "./parts.ts";
@@ -63,6 +67,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const [trail, setTrail] = useState<readonly number[]>([]);
   /** The box for a new decision is open. */
   const [adding, setAdding] = useState(false);
+  /** The project whose tidy-up suggestions are being checked. */
+  const [reviewing, setReviewing] = useState<string | null>(null);
   const [sought, setSought] = useState<number | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   // one opened by the address (a link, Back, a reload) may stand below the fold: it is brought up
@@ -83,6 +89,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     put(null);
     setTrail([]);
     setAdding(false);
+    setReviewing(null);
     pressed.current = key;
     setProject(key);
     props.onShow?.(key);
@@ -130,7 +137,8 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     setAdding(!open);
   };
   const blocks: readonly { readonly key: string; readonly item: Project | null }[] = [
-    ...(data.role === "owner" || data.decisions.some((decision) => decision.project === null)
+    ...(data.role === "owner" || data.decisions.some((decision) => decision.project === null
+      || decision.global === "waits")
       ? [{ key: FOR_ALL, item: null }] : []),
     ...data.projects.map((item) => ({ key: item.id, item })),
   ];
@@ -148,12 +156,18 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     readonly beside?: ComponentChildren; readonly num: ComponentChildren; }) => {
     const name = projectName(item);
     const waiting = waitingIn.get(key) ?? 0;
+    const global = key === FOR_ALL ? waitingGlobal(data).length : 0;
+    const tidy = openOnes(data.tidy?.[key] ?? NO_TIDY).length;
+    // one state at most: what needs an answer first
+    const status = waiting > 0 ? h(Chip, { tone: "wait", children: `${waiting} to confirm` })
+      : global > 0 ? h(Chip, { tone: "wait", children: `${global} to approve` })
+      : tidy > 0 ? h(Chip, { tone: "plain", children: suggestions(tidy) }) : null;
     return h(Block, { key, project: item, name, bare: true, ...more,
       // the common ones are no project, so they are never highlighted
       ...(item === null ? {} : { marked: props.marked?.has(item.id) === true }),
       tip: more.open === true ? `${name}: its decisions are shown. Press to close them.`
         : `${name}: press for what was decided.`,
-      ...(waiting === 0 ? {} : { status: h(Chip, { tone: "wait", children: `${waiting} to confirm` }) }) });
+      ...(status === null ? {} : { status }) });
   };
   /** Where a new decision is said. */
   const box = (item: Project | null) => h(Field, { key: "box", placeholder: "What should hold now?",
@@ -170,10 +184,22 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const what = data.done?.what;
     const taken = what === "taken" || what === "written" || what === "dismissed" ? data.done?.decision?.id : undefined;
     const withFix = busy ? [] : all.filter((decision) => data.fixes[decision.id] !== undefined || decision.id === taken);
+    const may = mayAdd(data, item === null ? null : item.id);
+    const checking = reviewing === key && may && openOnes(data.tidy?.[key] ?? NO_TIDY).length > 0;
+    const global = item === null ? waitingGlobal(data) : [];
     return h("div", { key: "panel", ref: found === null ? opened : undefined, ...themed("dec-panel", item) }, [
-      adding && mayAdd(data, item === null ? null : item.id) ? box(item) : null,
-      all.length === 0 ? h("p", { key: "empty", className: "empty" }, "Nothing decided yet.") : null,
-      h(Entries, { ...listing, key: `list ${key}`, decisions: withFix.length > 0 ? withFix : all }),
+      adding && may ? box(item) : null,
+      ...global.map((decision) => h(GlobalCard, { key: `global ${decision.id}`, decision,
+        from: projectName(projectOf(data, decision.project)), owner: data.role === "owner",
+        onSettle: (accept: boolean) => actions.global(decision.id, accept) })),
+      h(TidyPanel, { key: `tidy ${key}`, data, actions, project: key, may, reviewing: checking,
+        onReview: (on: boolean) => setReviewing(on ? key : null) }),
+      // while suggestions are checked, the list steps aside
+      checking ? null : all.length === 0 && global.length === 0
+        ? h("p", { key: "empty", className: "empty" }, "Nothing decided yet.") : null,
+      checking ? null : item === null && withFix.length === 0
+        ? h(Categories, { ...listing, key: "cats", decisions: all })
+        : h(Entries, { ...listing, key: `list ${key}`, decisions: withFix.length > 0 ? withFix : all }),
     ]);
   };
   const found = text.trim() === "" ? null : search(data, text);
@@ -231,6 +257,14 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     ]),
     data.done !== null && data.done.decision === null ? h(Undone, {
       words: data.done.what === "kept" ? "Not taken on." : "All taken.", onUndo: actions.undo }) : null,
+    !data.offer || !mayAdd(data, data.offer.project === FOR_ALL ? null : data.offer.project) ? null : h(TidyOffer, {
+      key: "offer", offer: data.offer,
+      name: projectName(projectOf(data, data.offer.project === FOR_ALL ? null : data.offer.project)),
+      onAnswer: (start: boolean) => {
+        const key = data.offer!.project;
+        actions.offerAnswer(start);
+        if (start) show(key);
+      } }),
     data.decisions.length > 0 ? list : h("div", { className: "dec-panel" }, [
       h("p", { className: "empty" }, "Nothing decided yet."),
       adding ? box(null) : null,
