@@ -248,7 +248,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
 /** The tidy-up, popup and global states on top of a normal day; `effects`: what approving does to the sample. */
 export function withTidy(data: DecisionsData, state: DecisionState): { data: DecisionsData; effects: Effects } {
   const top = topNumber(data.decisions);
-  const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 4)] : [];
+  const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 5)] : [];
   if (state === "tidy-reading") {
     return { data: { ...data, tidy: { garden: { run: { doing: "the second of three groups (data)" }, suggestions: [] } } },
       effects: {} };

@@ -52,7 +52,7 @@ test("who may not write sees the state only", () => {
 test("each approval counts at once, can be undone, and a stale one can only be rejected", () => {
   const start = held("tidy-waiting");
   const open = openOnes(garden(start.data));
-  assert.deepEqual(open.map((one) => one.kind), ["merge", "shorten", "remove", "categories", "shorten"]);
+  assert.deepEqual(open.map((one) => one.kind), ["merge", "shorten", "remove", "shorten", "shorten"]);
   const merged = after(start, { kind: "tidyDecide", project: "garden", suggestion: open[0]!.id, accept: true });
   assert.equal(merged.data.decisions.length, start.data.decisions.length - 1);
   assert.equal(openOnes(garden(merged.data))[0]!.kind, "shorten", "the next open one comes first");
@@ -77,10 +77,10 @@ test("checking goes one at a time at the next open one, or all by kind", async (
   const data = held("tidy-waiting").data;
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
   assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry."));
-  assert.ok(!view.text().includes("Looking for the Latin name"), "one at a time");
+  assert.ok(!view.text().includes("Your bed plan wish"), "one at a time");
   await view.press(view.button("All by kind"));
-  assert.ok(view.text().includes("Looking for the Latin name"));
-  assert.ok(view.text().includes("Merge (1)") && view.text().includes("Shorten (2)"));
+  assert.ok(view.text().includes("Your bed plan wish"));
+  assert.ok(view.text().includes("Merge (1)") && view.text().includes("Shorten (3)"));
 });
 
 /** The preview at `path`, with its popup state chosen in the list of states and a calm moment gone by. */
@@ -214,28 +214,56 @@ test("every case says first what happens to the owner's words", () => {
   assert.deepEqual([...types].sort(), ["diff", "entry", "from", "gone", "list", "lost", "note"]);
 });
 
-test("open are the sentence, what is dropped and the buttons; the rest is behind one closed line (D-722)", async () => {
+test("open are the sentence, what is dropped, what replaces it and the buttons; the rest is closed (D-722)", async () => {
   const one = titled("Water in the morning");
   const { view, all, tags } = await review(one);
   const text = view.text();
   assert.ok(text.indexOf(one.sentence) < text.indexOf("Your words, dropped"));
-  assert.ok(text.indexOf("Written by Claude, dropped") < text.indexOf("Approve"));
+  assert.ok(text.indexOf("Your words, dropped") < text.indexOf("Replaced by"));
+  assert.ok(text.indexOf("Replaced by") < text.indexOf("Approve"));
   assert.ok(text.indexOf("Reject") < text.indexOf("Whole text before and after"));
-  assert.deepEqual(tags("del"), ["Please", "Go and look up how others do it.", "Water early."]);
+  assert.deepEqual(tags("del"), ["Please", "Go and look up how others do it."], "Claude's words never (D-725)");
   assert.ok(text.includes("Please water in the morning"), "a piece stands whole");
-  assert.ok(!text.includes(one.lines[0]!) && !text.includes("[D-025]") && !text.includes("after approval"));
+  assert.ok(text.includes(one.replacedBy[0]!.pieces[0]!));
+  assert.ok(!text.includes("Claude") && !text.includes(one.lines[0]!) && !text.includes("[D-025]")
+    && !text.includes("after approval"));
   assert.equal(all().filter((node) => node.localName === "pre").length, 0);
   assert.equal(all().filter((node) => node.localName === "article").length, 1);
 });
 
-test("nothing dropped says so, unless the sentence says a text only repeats", async () => {
-  const merge = await review(titled("A copy before every import"));
-  assert.ok(merge.view.text().includes("Nothing is dropped.") && merge.tags("del").length === 0);
-  const category = await review(titled("Plants by their common names"));
-  assert.ok(category.view.text().includes("Nothing is dropped."));
-  const repeated = await review(titled("Nothing loud before nine"));
-  assert.ok(!repeated.view.text().includes("dropped"), repeated.view.text());
-  assert.ok(repeated.view.text().includes("It applies to every project."));
+test("what holds the words already stands under its title, each holder, nothing crossed out in it (D-726)", async () => {
+  const one = titled("Printed bed plan");
+  const { view, tags } = await review(one);
+  const text = view.text();
+  assert.equal(text.split("Already in").length, 3);
+  for (const by of one.replacedBy) assert.ok(text.includes(by.title) && text.includes(by.pieces[0]!), by.title);
+  assert.deepEqual(tags("del"), ["Write dates as 3 April on it.", "Use centimetres everywhere on it."]);
+  const none = await review(titled("Bed plan for Saturday"));
+  assert.ok(!none.view.text().includes("Already in") && !none.view.text().includes("Replaced by"));
+});
+
+test("none of the owner's words dropped is said so", async () => {
+  for (const title of ["A copy before every import", "Plants by their common names", "Nothing loud before nine"]) {
+    const { view, tags } = await review(titled(title));
+    assert.ok(view.text().includes("None of your words are dropped.") && tags("del").length === 0, title);
+  }
+});
+
+test("those approve themselves and stand with the approved ones, with Undo (D-728)", () => {
+  const data = held("tidy-waiting").data;
+  const all = [...garden(data).suggestions, ...(data.tidy?.[""]?.suggestions ?? [])];
+  assert.ok(all.some((one) => one.dropped.length === 0));
+  for (const one of all) if (one.dropped.length === 0) assert.equal(one.status, "approved", one.sentence);
+  const itself = garden(data).suggestions.find((one) => one.kind === "categories")!;
+  assert.ok(approvedOnes(garden(data), data.now).includes(itself));
+});
+
+test("that it holds for every project is said only with more than one (D-727)", async () => {
+  const one = titled("Nothing loud before nine");
+  assert.ok((await review(one)).view.text().includes("It applies to every project."));
+  const start = held("tidy-waiting").data;
+  const data = { ...start, projects: start.projects.slice(0, 1), tidy: { garden: { run: null, suggestions: [one] } } };
+  assert.ok(!drawn(data, "garden").includes("It applies to every project."));
 });
 
 test("a stale one says in one line that it can only be rejected", async () => {
@@ -285,9 +313,11 @@ test("a merge marks each piece with its number and shows what is lost", async ()
 test("markup in a text is shown as text", async () => {
   const one: Suggestion = { ...titled("Nothing loud before nine"), sentence: "<i>say</i>",
     dropped: [{ who: "yours", pieces: [[["<u>x</u>", true]]] }],
+    replacedBy: [{ kind: "already", title: "<em>by</em>", pieces: ["<s>words</s>"] }],
     rows: [{ type: "diff", label: "Your words", parts: [["same", "<b>bold</b>"], ["ins", "<img src=x>"]] }] };
   const { view, all } = await opened(one);
   assert.ok(view.text().includes("<i>say</i>") && view.text().includes("<u>x</u>"));
+  assert.ok(view.text().includes("<em>by</em><s>words</s>"));
   assert.ok(view.text().includes("<b>bold</b><img src=x>"));
   assert.ok(!all().some((node) => node.localName === "img"));
 });
