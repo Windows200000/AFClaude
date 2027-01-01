@@ -102,7 +102,7 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
         : h(Files, { files: message.files, pictures: message.pictures }),
       h("span", { className: "bubble-meta" }, [
         open ? h(MessageState, { message, clock: props.clock }) : null,
-        open && message.failed === true && props.onRetry !== undefined
+        open && message.failed === true && props.onRetry !== undefined && props.canWrite !== false
           ? h(Tooltip, {
             text: "Sends the same message once more.",
             control: true,
@@ -352,14 +352,14 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     });
   }
   // in the inbox it stands on its own, so it carries its project's colour and line itself
-  return note("article", threadTip(thread, clock), { "data-part": "", ...props.showProject === true ? themed(`${className}${paintedClass(project)}`, project)
+  return note("article", threadTip(thread, clock, project.canWrite), { "data-part": "", ...props.showProject === true ? themed(`${className}${paintedClass(project)}`, project)
     : { className } }, [
     props.showProject === true || answered
       ? h("header", { className: "item-head" }, [
         props.showProject === true ? h(ProjectTag, { project }) : null,
         props.showProject === true ? paintedLine(project) : null,
         h("span", { className: "spacer" }),
-        answered
+        answered && project.canWrite
           ? h(Tooltip, {
             text: "Puts this conversation away, into Past at the bottom of the page. Nothing is deleted.",
             control: true,

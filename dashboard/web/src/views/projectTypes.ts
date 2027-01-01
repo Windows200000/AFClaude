@@ -81,6 +81,9 @@ export interface ProjectInfo extends Project {
   readonly newcomers?: readonly string[];
   /** AFClaude's own project, on every install: its name and purpose are fixed, and it can't be deleted. */
   readonly builtIn: boolean;
+  /** How much waits for the reader here, where the server counts it (open questions too); left out: the
+   * conversations in `threads` that do. */
+  readonly forYou?: number;
   readonly phases: readonly Phase[];
   /** Null: an ordinary project, worked through phase by phase. */
   readonly background: Background | null;
@@ -104,6 +107,8 @@ export interface ProjectsData {
   /** In today's order. */
   readonly projects: readonly ProjectInfo[];
   readonly places: Places;
+  /** Who can't write reads the conversations all the same, without a field (D-196). */
+  readonly viewersRead?: boolean;
 }
 
 export interface NewProject {

@@ -1,7 +1,72 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { screen, colors } from "./projects.ts";
+import { h } from "preact";
+import { render } from "preact-render-to-string";
+import type { ProjectsResponse, ThreadOut } from "../api/types.gen.ts";
+import { DEFAULT_PALETTE } from "../palette.ts";
+import { Projects } from "../views/projects.ts";
+import { colors, coloursProjects, NO_DOCUMENTS, openedIn, ownChange, projectInfo, projectsData, readAll, screen,
+  thread, type Detail } from "./projects.ts";
 
-test("not connected yet: nothing to render, so the shell says the page isn't ready", () => {
-  assert.deepEqual([screen, colors], [null, null]);
+const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
+  id: 3, name: "Garden planner", color: "#19838f", default_color: "#19838f", highlighted: false, can_write: false,
+  built_in: false, about: "Plan the beds.", activity: "you", paused: false, for_you: 2, decisions: 4,
+  phases: [{ id: "p3-1", name: "Dashboard 1", state: "doing", eta_ms: null,
+    subtasks: [{ id: "7", title: "Sow", state: "done" }, { id: "8", title: "Water", state: "pending" }] }],
+}] };
+const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, messages: [
+  { mine: true, text: "Which bed first?", at: "2027-01-01T10:00:00.000Z", failed: false, noted: false,
+    sorting: false, suggestions: [] },
+  { mine: false, text: "The north one.", at: "2027-01-01T10:01:00.000Z", failed: false, noted: false,
+    sorting: false, suggestions: ["Yes, sow the north bed"] }] };
+const DETAIL: Detail = { threads: [TALK], lately: [{ id: 2, at: "2027-01-01T09:00:00.000Z", text: "Dug the bed" }],
+  project: { goals: [{ id: "0", text: "Sow", state: "open" }], suggestions: [{ id: "1", text: "Add a bin" }],
+    reports: [{ id: "9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }] } };
+
+test("both pages are connected", () => assert.ok(screen !== null && colors !== null));
+
+test("the list is read into the view; only the opened project has its page's parts", () => {
+  const data = projectsData(LIST, { id: 3, detail: DETAIL }, "viewer", "UTC", "2027-01-01T12:00:00.000Z");
+  const project = data.projects[0]!;
+  assert.deepEqual([project.id, project.forYou, project.threads[0]?.id, project.reports[0]?.blocks, data.places.offered],
+    ["3", 2, "5", [{ text: NO_DOCUMENTS }], "server"]);
+  assert.deepEqual(projectInfo(LIST.projects[0]!).threads, []);
+  assert.deepEqual(coloursProjects(LIST)[0]?.color, "#19838f");
+});
+
+test("a message keeps only the marks it has", () => {
+  assert.deepEqual(thread(TALK).messages[0], { from: "you", text: "Which bed first?", at: "2027-01-01T10:00:00.000Z" });
+  assert.deepEqual(thread(TALK).messages[1]?.suggestions, ["Yes, sow the north bed"]);
+});
+
+const page = (open: string, data: ReturnType<typeof projectsData>) => render(h(Projects, { data, open,
+  link: () => ({ href: "#", onClick: () => undefined }), page: () => ({ href: "#", onClick: () => undefined }),
+  onCreated: () => undefined, actions: {} as never }));
+
+test("a viewer reads the conversation on the page, without a field or a way to put it away", () => {
+  const html = page("3", projectsData(LIST, { id: 3, detail: DETAIL }, "viewer", "UTC", "2027-01-01T12:00:00.000Z"));
+  assert.match(html, /Which bed first\?/);
+  assert.match(html, /You can look, not write\./);
+  assert.doesNotMatch(html, />Dismiss<|Dismiss moves|<textarea|Yes, sow the north bed/);
+});
+
+test("the address names the opened project", () => {
+  assert.deepEqual([openedIn("/queue/3"), openedIn("/queue"), openedIn("/queue/new")], ["3", null, "new"]);
+});
+
+test("every page of a list is read, and a refusal is the answer", async () => {
+  const pages = [{ items: [1], next_before: 5 }, { items: [2], next_before: null }];
+  const asked: (number | null)[] = [];
+  const all = await readAll<{ items: number[] }>(async (before) => {
+    asked.push(before);
+    return { ok: true, value: pages[asked.length - 1]! };
+  }, (p) => p.items);
+  assert.deepEqual([all, asked], [{ ok: true, value: [1, 2] }, [null, 5]]);
+  const refused = { ok: false, code: "unavailable" } as never;
+  assert.equal(await readAll<{ items: number[] }>(async () => refused, (p) => p.items), refused);
+});
+
+test("only what is the reader's own is taken on", () => {
+  assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, onlyMe: true }), true);
+  assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, shared: {} }), false);
 });

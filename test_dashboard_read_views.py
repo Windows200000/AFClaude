@@ -196,7 +196,7 @@ class Phases(Data):
         stage = self.task("x", self.a)
         for state, put in (("missing", None), ("failed", {"error": "boom"}),
                            ("stale", {"payload": {"stages": [{"id": stage, "eta_days": 1}]},
-                                      "age": timedelta(minutes=4)})):
+                                      "age": timedelta(minutes=16)})):
             if put:
                 self.snapshot("eta", **put)
             eta = read_views.etas(self.conn, self.now)

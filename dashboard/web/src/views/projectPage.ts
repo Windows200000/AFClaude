@@ -106,8 +106,12 @@ function Conversation(props: PageProps) {
   const threads = [...asking, ...mine.filter((thread) => !isQueued(thread) && settled(thread).length > 0)];
   const queued = mine.filter(isQueued);
   if (!project.canWrite) {
-    return note("p", "Writing here is for those who run the project.", { className: "empty" },
+    const said = note("p", "Writing here is for those who run the project.", { className: "empty" },
       "You can look, not write.");
+    if (data.viewersRead !== true || project.threads.length === 0) return said;
+    return h("section", { className: "pp-talk" }, [said, h("div", { className: "threads" },
+      newestFirst(project.threads, threadTimes).map((thread) =>
+        h(ThreadCard, { key: thread.id, project, thread, clock, actions })))]);
   }
   return h("section", { className: "pp-talk" }, [
     h("div", { className: "composer" }, [

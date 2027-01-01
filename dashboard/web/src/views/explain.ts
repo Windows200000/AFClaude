@@ -68,7 +68,7 @@ export function messageTip(messages: readonly Message[], index: number, clock: C
   return `${mine} It stays marked until AFClaude has answered.`;
 }
 
-export function threadTip(thread: Thread, clock: Clock): Text {
+export function threadTip(thread: Thread, clock: Clock, canWrite = true): Text {
   const last = thread.messages[thread.messages.length - 1];
   const count = thread.messages.length;
   let state = "Answered.";
@@ -79,5 +79,5 @@ export function threadTip(thread: Thread, clock: Clock): Text {
   const answered = thread.messages.some((message) => message.from === "assistant");
   return `One topic, kept together: ${count} message${count === 1 ? "" : "s"}, the last ${
     last === undefined ? "just now" : ago(last.at, clock.now)}. ${state}${
-    answered ? " Dismiss moves it to Past." : ""}`;
+    answered && canWrite ? " Dismiss moves it to Past." : ""}`;
 }

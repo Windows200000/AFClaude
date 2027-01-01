@@ -46,7 +46,7 @@ export function workingLine(project: ProjectInfo): string {
 
 /** How many conversations wait for the reader's answer. */
 export const forYou = (project: ProjectInfo): number =>
-  project.canWrite ? project.threads.filter((thread) => thread.needsYou).length : 0;
+  project.forYou ?? (project.canWrite ? project.threads.filter((thread) => thread.needsYou).length : 0);
 
 /** What a block's explanation says after its name: how it stands. */
 export function standing(project: ProjectInfo): Text {

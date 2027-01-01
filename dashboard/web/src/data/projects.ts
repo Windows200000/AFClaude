@@ -1,6 +1,210 @@
-// Projects and a project's page (S7): views/projects.ts; the Personalisation page (views/projectSettings.ts).
-// Not connected yet: null, so the shell says the page isn't ready; never made-up data.
-import type { Screen } from "./screen.ts";
+// Projects, a project's page and the Personalisation page (docs/phase6c_plan.md §4.2, §4.4, §5 S7):
+// views/projects.ts over `projects`, and for an opened one `project`, `project_lately` and `project_threads`.
+// Reading only: every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b).
+import { Fragment, h, type VNode } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { ApiResult, Client } from "../api/client.ts";
+import type { LatelyResponse, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
+  ThreadsResponse } from "../api/types.gen.ts";
+import { DEFAULT_PALETTE, type Colors } from "../palette.ts";
+import { href } from "../router.ts";
+import { LoadState } from "../views/loadState.ts";
+import { Projects, NEW_PATH } from "../views/projects.ts";
+import { ColoursPage } from "../views/projectSettings.ts";
+import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
+import type { Project, Role, Thread } from "../views/types.ts";
+import { useLoaded, type Loaded } from "./load.ts";
+import type { Screen, ScreenContext } from "./screen.ts";
 
-export const screen: Screen | null = null;
-export const colors: Screen | null = null;
+export const UNBUILT = "This isn't built yet. Nothing was changed.";
+export const NOT_KEPT = "Your own colours aren't kept yet: they are gone when you leave this page.";
+export const NO_DOCUMENTS = "Opening documents isn't built yet.";
+const UNREAD: Readonly<Record<ProjectsResponse["unread"][number], string>> = {
+  running: "What is being worked on right now could not be read.",
+  eta: "Finish estimates could not be read or are out of date, so none are shown.",
+};
+
+/** What only an opened project's page reads. */
+export interface Detail {
+  readonly project: ProjectResponse;
+  readonly lately: LatelyResponse["items"];
+  readonly threads: readonly ThreadOut[];
+}
+
+export function thread(item: ThreadOut): Thread {
+  return { id: String(item.id), needsYou: item.needs_you, quiet: item.quiet,
+    messages: item.messages.map((message) => ({
+      from: message.mine ? "you" as const : "assistant" as const, text: message.text, at: message.at,
+      ...(message.failed ? { failed: true } : {}), ...(message.noted ? { noted: true } : {}),
+      ...(message.sorting ? { sorting: true } : {}),
+      ...(message.suggestions.length === 0 ? {} : { suggestions: message.suggestions }) })) };
+}
+
+export function projectInfo(card: ProjectCard, detail?: Detail): ProjectInfo {
+  return {
+    id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write,
+    current: card.activity === "working", about: card.about, activity: card.activity, paused: card.paused,
+    forYou: card.for_you, builtIn: card.built_in, background: null, decisions: card.decisions,
+    phases: card.phases.map((phase) => ({ id: phase.id, name: phase.name, state: phase.state, etaMs: phase.eta_ms,
+      subtasks: phase.subtasks })),
+    threads: detail === undefined ? [] : detail.threads.map(thread),
+    lately: detail === undefined ? [] : detail.lately.map((done) => ({ id: String(done.id), at: done.at,
+      text: done.text })),
+    goals: detail?.project.goals ?? [],
+    reports: (detail?.project.reports ?? []).map((report) => ({ ...report, blocks: [{ text: NO_DOCUMENTS }] })),
+    suggestions: detail?.project.suggestions ?? [],
+  };
+}
+
+export function projectsData(list: ProjectsResponse, open: { readonly id: number; readonly detail: Detail } | null,
+    role: Role, timeZone: string, now: string): ProjectsData {
+  return { now, timeZone, role, viewersRead: true,
+    // chats run on the server until there are spaces of their own (#131): nothing to choose
+    places: { offered: "server", usual: "server" },
+    projects: list.projects.map((card) => projectInfo(card, card.id === open?.id ? open.detail : undefined)) };
+}
+
+/** Every page of a paged list; the first refusal is the answer. */
+export async function readAll<T>(read: (before: number | null) => Promise<ApiResult<{ next_before: number | null } & T>>,
+    of: (page: T) => readonly unknown[]): Promise<ApiResult<unknown[]>> {
+  const all: unknown[] = [];
+  let before: number | null = null;
+  do {
+    const result: ApiResult<{ next_before: number | null } & T> = await read(before);
+    if (!result.ok) return result;
+    all.push(...of(result.value));
+    before = result.value.next_before;
+  } while (before !== null);
+  return { ok: true, value: all };
+}
+
+export async function readDetail(api: Client["api"], id: number): Promise<ApiResult<Detail>> {
+  const project = await api.project(null, { project: id });
+  if (!project.ok) return project;
+  const lately = await readAll<LatelyResponse>((before) => api.project_lately(null, { project: id, before }),
+    (page) => page.items);
+  if (!lately.ok) return lately;
+  const threads = await readAll<ThreadsResponse>((before) => api.project_threads(null, { project: id, before }),
+    (page) => page.threads);
+  if (!threads.ok) return threads;
+  return { ok: true, value: { project: project.value, lately: lately.value as LatelyResponse["items"],
+    threads: threads.value as ThreadOut[] } };
+}
+
+/** Lines said above a page, brought into view when a press added one. */
+function Notes(props: { readonly lines: readonly string[]; readonly said: string | null }) {
+  const said = useRef<HTMLParagraphElement>(null);
+  useEffect(() => said.current?.scrollIntoView?.({ block: "nearest" }), [props.said]);
+  return h(Fragment, null, [
+    ...props.lines.map((line) => h("p", { key: line, className: "unbuilt", role: "status" }, line)),
+    props.said === null ? null : h("p", { key: "said", ref: said, className: "unbuilt", role: "status" }, props.said),
+  ]);
+}
+
+const unbuilt = (typed?: string): string => typed === undefined ? UNBUILT : `${UNBUILT} What you wrote: “${typed}”`;
+
+function actionsFor(say: (words: string) => void): ProjectsActions {
+  const no = (): void => say(unbuilt());
+  const typed = (text: string): void => say(unbuilt(text));
+  return {
+    send: (_project, text) => typed(text), followUp: (_project, _thread, text) => typed(text),
+    dismissThread: no, retry: no, rename: (_project, name) => typed(name), describe: (_project, about) => typed(about),
+    setPaused: no, setPlace: no, runNow: no, setSchedule: no, setSteps: no, decideSuggestion: no,
+    create: (made) => {
+      typed([made.name, made.about].filter((text) => text !== "").join(": "));
+      return "";
+    },
+  };
+}
+
+function page(ctx: ScreenContext, name: "colors" | "decisions" | "people", at?: string) {
+  return ctx.link(at === undefined ? href(name) : `${href(name)}/${at}`);
+}
+
+function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse; readonly open: string | null;
+  readonly detail: Detail | null }) {
+  const { ctx, list, open } = props;
+  const [said, setSaid] = useState<string | null>(null);
+  const shown = props.detail === null || open === null ? null : { id: Number(open), detail: props.detail };
+  return h(Fragment, null, [
+    h(Notes, { key: "notes", lines: list.unread.map((part) => UNREAD[part]), said }),
+    h(Projects, { key: "projects",
+      data: projectsData(list, shown, ctx.role, ctx.timeZone, new Date(ctx.live.now()).toISOString()), open,
+      link: (to) => ctx.link(to === null ? href("queue") : `${href("queue")}/${to}`),
+      page: (name, at) => page(ctx, name, at),
+      onCreated: () => undefined,
+      actions: actionsFor(setSaid) }),
+  ]);
+}
+
+function failedOr<T>(loaded: Loaded<T>, what: string, retry: () => void): VNode | null {
+  return loaded.load === "ok" ? null : h(Fragment, null, h(LoadState, { load: loaded.load, what, onRetry: retry }));
+}
+
+function Opened(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse; readonly id: number }) {
+  const { ctx, id } = props;
+  const [loaded, reload] = useLoaded(() => readDetail(ctx.client.api, id),
+    { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  return loaded.load === "ok"
+    ? h(View, { ctx, list: props.list, open: String(id), detail: loaded.value })
+    : failedOr(loaded, "The project", reload);
+}
+
+/** "/queue/3" → "3"; "/queue" → null. */
+export function openedIn(path: string): string | null {
+  const prefix = `${href("queue")}/`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) || null : null;
+}
+
+function ProjectsScreen(props: { readonly ctx: ScreenContext }): VNode | null {
+  const { ctx } = props;
+  const [loaded, reload] = useLoaded(() => ctx.client.api.projects(null),
+    { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  if (loaded.load !== "ok") return failedOr(loaded, "The projects", reload);
+  const open = openedIn(ctx.path);
+  // one the reader has no grant on, or none at all, shows the list
+  const known = loaded.value.projects.find((card) => String(card.id) === open);
+  if (known !== undefined) {
+    return h(Fragment, null, h(Opened, { key: known.id, ctx, list: loaded.value, id: known.id }));
+  }
+  return h(Fragment, null, h(View, { ctx, list: loaded.value, open: open === NEW_PATH ? open : null, detail: null }));
+}
+
+// ---- Personalisation ----------------------------------------------------------------------------
+
+export function coloursProjects(list: ProjectsResponse): readonly Project[] {
+  return list.projects.map((card) => ({ id: String(card.id), name: card.name, color: card.color,
+    highlighted: card.highlighted, canWrite: card.can_write, current: false, threads: [] }));
+}
+
+/** Only what is the reader's own is taken on; a change of what everyone sees is a write. */
+export function ownChange(before: Colors, next: Colors): boolean {
+  return next.shared === before.shared && next.checks === before.checks;
+}
+
+function Colours(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse }) {
+  const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
+  const [said, setSaid] = useState<string | null>(null);
+  const { list, ctx } = props;
+  const defaults = Object.fromEntries(list.projects.map((card) => [String(card.id), card.default_color]));
+  return h(Fragment, null, [
+    h(Notes, { key: "notes", lines: colors.onlyMe ? [NOT_KEPT] : [], said }),
+    h(ColoursPage, { key: "colours", projects: coloursProjects(list), colors, defaults, role: ctx.role,
+      onColors: (next: Colors) => {
+        if (ownChange(colors, next)) setColors(next);
+        else setSaid(UNBUILT);
+      },
+      onColor: () => setSaid(UNBUILT) }),
+  ]);
+}
+
+function ColoursScreen(props: { readonly ctx: ScreenContext }): VNode | null {
+  const { ctx } = props;
+  const [loaded, reload] = useLoaded(() => ctx.client.api.projects(null),
+    { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  return loaded.load === "ok" ? h(Fragment, null, h(Colours, { ctx, list: loaded.value }))
+    : failedOr(loaded, "The colours", reload);
+}
+
+export const screen: Screen | null = ProjectsScreen;
+export const colors: Screen | null = ColoursScreen;
