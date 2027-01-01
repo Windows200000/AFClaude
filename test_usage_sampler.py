@@ -302,6 +302,21 @@ class Main(unittest.TestCase):
         e.update(kw)
         return e
 
+    def test_the_context_sizes_are_remembered_across_partial_reads(self):
+        """The clearing point's cap: what the sampler reads anyway; a compaction whose model only the next read
+        shows is kept until then."""
+        testenv.fresh_db(self)
+        self._t0 = datetime.now(UTC)
+        rel, v = self.SA + "/subagents/agent-1.jsonl", {"version": "2.1.312"}
+        first = [self.entry_at(1, "system", subtype="compact_boundary", compactMetadata={"trigger": "auto", "preTokens": 166_000}, **v)]
+        self.write(rel, first, "/home/o/p")
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(us.compact_timing.context_sizes(), {})
+        self.write(rel, first + [dict(self.reply_at(2, 5, read=90_000), **v)], "/home/o/p")
+        self.assertEqual(us.main(["--no-haiku"]), 0)
+        self.assertEqual(us.compact_timing.context_sizes(), {"claude-opus-5-5 2.1.312": {"high": 90_001, "auto": 166_000}})
+        self.assertEqual(us.runner_state.load("sampler", us.STATE).get("sizes_open"), {})
+
     def prompt_at(self, sec, text):
         return self.entry_at(sec, "user", origin={"kind": "human"}, message={"role": "user", "content": text})
 

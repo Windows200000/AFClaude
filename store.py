@@ -5165,8 +5165,9 @@ def prune_runner_runs(conn: sqlite3.Connection, cutoff: str, *, batch_size: int 
 # the know-how used afterwards). Optional on write and read: older hand-offs lack them.
 # D-340: held_workers, the background workers held for the /clear ("<agent id>: <task>, branch <b>"
 # each); the session releases them right after it (`tasks.py worker go <agent id>`, worker_hold.py).
-HANDOFF_LISTS = ("done", "in_progress", "next_steps", "owner_messages", "in_flight", "held_workers", "lessons",
-                 "working_notes")
+# D-705: categories, the decision topics in work; the next start loads their decisions (start_list.py).
+HANDOFF_LISTS = ("done", "in_progress", "next_steps", "categories", "owner_messages", "in_flight", "held_workers",
+                 "lessons", "working_notes")
 HELD_WORKER_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}:\s")   # worker_hold.ID_RE, then ": "
 HANDOFF_KEYS = ("summary",) + HANDOFF_LISTS + ("open_question_ids", "notes")
 # Input only, never stored: the numbers (as in the hand-off message the session got back) of earlier
@@ -5226,7 +5227,7 @@ def _note_key(text: str) -> str:
 
 def handoff_body(value: object, carried: Sequence[str] = (), need_tests_note: bool = False) -> dict[str, Any]:
     """Validate + normalize a hand-off body (a dict or its JSON text): summary (required),
-    done / in_progress / next_steps / owner_messages (verbatim) / in_flight / held_workers (each
+    done / in_progress / next_steps / categories (add_handoff checks them) / owner_messages (verbatim) / in_flight / held_workers (each
     starting "<agent id>: ", D-340) / lessons / working_notes (lists of short strings; a single string is one item; missing = empty),
     open_question_ids (task ids), notes. Unknown keys and an oversized body are a ValueError.
     `carried`: the working notes of the hand-off the session was last given back; they go first
@@ -5299,6 +5300,29 @@ def _carry_notes(carried: Sequence[str], new: list[str], drop_raw: object) -> li
     return out
 
 
+def _gets_start_list(conn: sqlite3.Connection, project_id: int) -> bool:
+    """Only a session started in this checkout's root gets the start list (decisions.hook_output)."""
+    import host
+    r = conn.execute("SELECT path FROM projects WHERE id=?", (project_id,)).fetchone()
+    return bool(r and r["path"]) and os.path.realpath(r["path"]) == os.path.realpath(host.repo_dir())
+
+
+def _handoff_categories(conn: sqlite3.Connection, names: Sequence[str], project_id: int | None) -> list[str]:
+    """The hand-off's categories as the decisions spell them; one no decision has is a ValueError, and so is none
+    from the task-manager of a project that has current decisions of its own and whose sessions get the start list,
+    which loads them (D-705: at least one)."""
+    used = decision_topic_counts(conn)
+    out = list(dict.fromkeys(decision_topic(n) for n in names))
+    unknown = [n for n in out if n not in used]
+    if unknown:
+        raise ValueError(f"categories: no decision has the category {', '.join(unknown)} (in use: {', '.join(used)})")
+    if not out and project_id is not None and _gets_start_list(conn, project_id) and conn.execute(
+            "SELECT 1 FROM decisions WHERE project_id=? AND state IN ('active', 'partial') LIMIT 1", (project_id,)).fetchone():
+        raise ValueError("categories needs at least one: the decision categories you are working in, whose decisions "
+                         f"are loaded right after the /clear (in use: {', '.join(used)})")
+    return out
+
+
 def _handoff_dict(r: sqlite3.Row) -> Row:
     return dict(r, body=json.loads(r["body"]))
 
@@ -5321,6 +5345,7 @@ def add_handoff(conn: sqlite3.Connection, session_id: object, body: object, proj
     base = last_given_back_handoff(conn, sid, project_id)
     clean = handoff_body(body, carried=(base["body"].get("working_notes") or []) if base else [],
                          need_tests_note=project_id is not None)
+    clean["categories"] = _handoff_categories(conn, clean["categories"], project_id)
     with transaction(conn):
         cur = conn.execute("INSERT INTO handoffs(session_id, project_id, created_at, created_by, body) "
                            "VALUES (?, ?, ?, ?, ?)",
@@ -5385,61 +5410,38 @@ def consume_handoff(conn: sqlite3.Connection, handoff_id: object, start_key: obj
 HANDOFF_LABELS = (("owner_messages", "The owner's messages (verbatim)"), ("in_flight", "In flight"),
                   ("held_workers", "Held workers (waiting for your go)"),
                   ("done", "Done"), ("in_progress", "In progress"), ("next_steps", "Next steps"),
+                  ("categories", "Decision categories in work"),
                   ("lessons", "Lessons from this run"), ("working_notes", "Working notes"))
 
 
-HANDOFF_CUT_MARK = " [cut]"
-HANDOFF_CUT_FLOOR = 60      # characters: a free-text part is not cut below this
-HANDOFF_CUT_LAST = ("owner_messages", "lessons", "working_notes")   # the owner's words and the know-how: cut last
+def render_handoff(h: Mapping[str, Any]) -> str:
+    """A hand-off as one line of text (the continue message is typed with tmux send-keys), always whole. A field
+    an older hand-off lacks is left out."""
+    return _render_handoff(h, h.get("body") or {})
 
 
-def render_handoff(h: Mapping[str, Any], max_bytes: int | None = None, full_cmd: str | None = None) -> str:
-    """A hand-off as one line of text (the continue message is typed with tmux send-keys). A
-    field an older hand-off lacks is left out. max_bytes (the tmux line's room): when the full text
-    is longer, free-text parts (the summary, one item of a list, the notes) are cut, each at most once
-    and only if the cut makes it shorter, the longest first among the parts that are not the owner's
-    messages, lessons or working notes (those go last), until it fits. Each cut is marked and the text ends
-    with the order to run `full_cmd`, which prints the hand-off in full (D-235: nothing dropped unsaid).
-    ValueError when no part is left to cut and it still does not fit."""
-    b = h.get("body") or {}
-    text = _render_handoff(h, b)
-    if max_bytes is None or len(text.encode()) <= max_bytes:
-        return text
-    if not full_cmd:
-        raise ValueError("render_handoff: max_bytes needs full_cmd, the command that prints the hand-off in full")
-    pointer = f" Part of this hand-off was cut to fit: run `{full_cmd}` before going on."
-    # whitespace as the text joins it, so that a cut of n characters takes out at least n bytes
-    b = {k: ([" ".join(str(x).split()) for x in v] if isinstance(v, list) else v if k not in ("summary", "notes") or not v
-              else " ".join(str(v).split())) for k, v in b.items()}
-    slots: list[tuple[int, str, int | None]] = []       # (group: 0 first, 1 last; field; item index)
-    if b.get("summary"):
-        slots.append((0, "summary", None))
-    for k, _ in HANDOFF_LABELS:
-        slots += [(1 if k in HANDOFF_CUT_LAST else 0, k, i) for i in range(len(b.get(k) or []))]
-    if b.get("notes"):
-        slots.append((0, "notes", None))
-    minimum = HANDOFF_CUT_FLOOR + len(HANDOFF_CUT_MARK)      # a longer part is shorter once cut
-    while True:                                              # each pass cuts one part, once: it ends
-        text = _render_handoff(h, b) + pointer
-        excess = len(text.encode()) - max_bytes
-        if excess <= 0:
-            return text
-        def size_of(slot: tuple[int, str, int | None]) -> int:
-            _, k, i = slot
-            return len(str(b[k] if i is None else b[k][i]))
-        todo = [t for t in slots if size_of(t) > minimum]
-        if not todo:
-            raise ValueError(f"the hand-off does not fit {max_bytes} bytes even with every part cut to "
-                             f"{HANDOFF_CUT_FLOOR} characters")
-        slot = min(todo, key=lambda t: (t[0], -size_of(t)))
-        g, k, i = slot
-        size = size_of(slot)
-        keep = max(HANDOFF_CUT_FLOOR, size - excess - len(HANDOFF_CUT_MARK))
-        if i is None:
-            b[k] = str(b[k])[:keep].rstrip() + HANDOFF_CUT_MARK
-        else:
-            b[k][i] = str(b[k][i])[:keep].rstrip() + HANDOFF_CUT_MARK
-        slots.remove(slot)
+HANDOFF_FITS = 10_000       # bytes: what the save prompt asks for, used when no /clear measured the line's room
+
+
+def handoff_size(conn: sqlite3.Connection, h: Mapping[str, Any]) -> str:
+    """How long the saved hand-off is in the message after the /clear (the carried working notes included), and
+    whether it fits there: against the room the running /clear of its session measured (the keepalive state's
+    "compactions", keepalive.compaction_act), else HANDOFF_FITS."""
+    size = len(render_handoff(h).encode())
+    recs = [json.loads(v) for k, v in state_rows(conn, "keepalive").items() if json.loads(k)[0] == "compactions"]
+    now = [r for r in recs if r.get("session") == h["session_id"] and r.get("status") == "running" and r.get("room")]
+    room = int(max(now, key=lambda r: str(r.get("at")))["room"]) if now else HANDOFF_FITS
+    if size <= room:
+        return f"{size:,} characters, it fits the message after the /clear ({room:,})"
+    return (f"{size:,} characters, TOO LONG for the message after the /clear ({room:,}): you would have to load it with "
+            "a command. Write it again shorter, or drop old working notes (drop_working_notes)")
+
+
+def handoff_order(h: Mapping[str, Any], full_cmd: str) -> str:
+    """What the message after a /clear carries in place of a hand-off that does not fit its line: the order to
+    read it with `full_cmd`. No shortened copy: the session would read the same hand-off twice, once with gaps."""
+    return (f"Hand-off #{h.get('id')} (written {h.get('created_at')}) is too long for this line, so NOTHING of it is "
+            f"here: run `{full_cmd}` now, before anything else, and read all of it.")
 
 
 def _render_handoff(h: Mapping[str, Any], b: Mapping[str, Any]) -> str:
@@ -6192,9 +6194,10 @@ def decision_successor(conn: sqlite3.Connection, decision: object) -> Row | None
         if n is None:
             break
         new = n[0]
-    p = conn.execute("SELECT before FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
+    p = conn.execute("SELECT before, after FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
     words = json.loads(p[0]).get(did, {}).get("words") if p else None
-    return {"id": did, "new": new, "proposal": r[1], "words": words}
+    dup = bool(p and json.loads(p[1]).get("duplicate"))
+    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": dup}
 
 
 def snapshot_decisions(conn: sqlite3.Connection, ids: Sequence[str]) -> Row:

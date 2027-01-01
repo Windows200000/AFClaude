@@ -32,13 +32,13 @@ for the seeding, and builds what the task-manager reads:
   - keywords: the file's Keywords line, plus the task-manager's own additions and removals
     (`tasks.py decision keywords D-NNN add|remove KW...`, action decision.keywords, D-242). Those are
     kept apart from the file's list.
-  - the TLDR (D-242): every current decision (not done, expired or superseded) as one line, id + title
-    (+ the status when it isn't plain "active"). The repo's SessionStart hook injects it after a
-    compaction and in a brand-new conversation (sources compact, startup, clear; not resume, and so
-    not a run's continue), from the DB only:
+  - the start list (D-242, D-702, D-704, D-705; start_list.py): every current decision (not done, expired or
+    superseded) as one line: id, title (+ the status when it isn't plain "active"), keywords and, for part of
+    them, the exact words. The repo's SessionStart hook injects it after a compaction and in a brand-new
+    conversation (sources compact, startup, clear; not resume, and so not a run's continue), from the DB only:
         python3 decisions.py hook --part N --of M        (.claude/settings.json)
-    Claude Code caps a hook's additionalContext at 10,000 characters, so the TLDR is split over M
-    hook commands (parts); a TLDR that outgrows them says so in its last part (add a part).
+    Claude Code caps a hook's additionalContext at 10,000 characters, so it is split over M hook commands
+    (parts); a list that outgrows them says so in part 1. `tasks.py decision tldr` prints ids and titles only.
   - lookups: `tasks.py decision find KW...` (full entries, keyword or topic matches first, then
     full-text hits), `tasks.py decision show D-NNN`, MCP afclaude_decisions (find/show/propose; a
     find without full=true lists only id, title and topics, D-176/D-284: expand an entry before
@@ -67,22 +67,20 @@ import sqlite3
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from collections.abc import Sequence
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import host  # noqa: E402  (repo_dir: the host path of this checkout)
+import start_list  # noqa: E402  (what the SessionStart hook gives)
 import store  # noqa: E402  (reads)
 
 DEFAULT_SOURCE = os.environ.get("AFCLAUDE_DECISIONS_FILE") or os.path.join(HERE, "DECISIONS.md")   # the seeding only
 IMPORT_ACTOR = "runner:import"
 HOOK_SOURCES = ("startup", "compact", "clear")        # D-242: not resume (nor a run's continue)
 HOOK_CONTEXT_CAP = 10000                             # Claude Code's cap per hook's additionalContext
-HOOK_MARGIN = 200                                    # room for the part header's numbers
-# said once the second-last part is in use, while there is still a whole part of room (.claude/settings.json)
-NEARLY_FULL = ("TLDR NEARLY FULL: its last spare hook part is next. Add parts in .claude/settings.json now, before "
-               "titles get cut.")
 FIND_LIMIT = 10                                      # full entries a find prints by default
 
 ENTRY_RE = re.compile(r"^### ((?:D|M)-\d+)\b[ \t]*(.*?)\s*$")
@@ -397,20 +395,13 @@ def check_title(title: str) -> None:
                            f"call with a shorter title; nothing else changes and nothing is cut.\n{HOW_FULL}")
 
 
-def area_text(entries: list[dict[str, Any]], topics: list[str]) -> str:
-    """All current decisions of the topics in full (words and keywords), its length at the top (D-602).
-    `entries`: every entry the caller may see."""
-    of = [d for d in entries if set(d["topics"]) & set(topics)]
-    now = sorted((d for d in of if d["state"] in CURRENT), key=lambda d: d["id"])
-    blocks = ["\n".join([d["body"], f"- (keywords: {', '.join(d['effective_keywords'])})",
-                         *[f"- ({m})" for m in store.decision_marks(d)]]) for d in now]
-    text = "\n\n".join(blocks)
-    head = [f"Area {', '.join(topics)}: {len(now)} current decisions, {len(text)} characters (about "
-            f"{len(text) // 4} tokens). All of them follow."]
-    waiting = sorted(d["id"] for d in of if d["state"] == "proposed")
-    if waiting:
-        head.append(f"Not in force and not shown (proposed): {', '.join(waiting)}.")
-    return "\n".join(head) + "\n\n" + text
+def area_text(entries: list[dict[str, Any]], topics: list[str], page: int = 1, after: Optional[str] = None,
+              seen: Sequence[str] = ()) -> str:
+    """One page of the topics' current decisions, short (start_list.area_page). `entries`: every entry the caller may
+    see."""
+    now = [d for d in entries if d["state"] in CURRENT]
+    waiting = sorted(d["id"] for d in entries if d["state"] == "proposed" and set(d["topics"]) & set(topics))
+    return start_list.area_page(now, {d["id"]: tldr_line(d) for d in now}, topics, page, after, seen, waiting)
 
 
 # ---------------------------------------------------------------- judging a new entry (D-588, D-593)
@@ -821,43 +812,15 @@ def tldr_lines(conn: sqlite3.Connection) -> list[str]:
     return [tldr_line(r) for r in store.decision_titles(conn, CURRENT)]
 
 
-TLDR_HEAD = ("[AFClaude decisions TLDR (D-242){part}: every current decision as its id and title; all "
+TLDR_HEAD = ("[AFClaude decisions TLDR (D-242): every current decision as its id and title; all "
              "are active unless marked [partly superseded]. A title names the topic only: before acting on a "
              "decision or putting it in a brief, read it in full: `python3 tasks.py decision show D-NNN` "
              "or `tasks.py decision find KEYWORD...` (MCP afclaude_decisions; find also matches topics). Add or "
              "fix keywords when a lookup misses: `tasks.py decision keywords D-NNN add|remove KW`.]")
 
 
-def split_parts(lines: list[str], parts: int, cap: int = HOOK_CONTEXT_CAP) -> list[list[str]]:
-    """The TLDR lines over `parts` hook parts, each with its header under `cap` characters, in
-    order. Lines that don't fit the last part are dropped there and named in a closing line."""
-    room = cap - len(TLDR_HEAD) - HOOK_MARGIN
-    out: list[list[str]] = [[] for _ in range(parts)]
-    i, size = 0, 0
-    for n, line in enumerate(lines):
-        if size + len(line) + 1 > room:
-            i, size = i + 1, 0
-            if i >= parts:
-                rest = lines[n:]
-                last = out[parts - 1]
-                note = (f"TLDR CUT: {len(rest)} more decisions ({rest[0].split(' ', 1)[0]} .. "
-                        f"{rest[-1].split(' ', 1)[0]}) did not fit the {parts} hook parts: run "
-                        "`python3 tasks.py decision tldr` now, and add a part in .claude/settings.json.")
-                while last and sum(len(x) + 1 for x in last) + len(note) + 1 > room:
-                    rest.insert(0, last.pop())
-                    note = (f"TLDR CUT: {len(rest)} more decisions ({rest[0].split(' ', 1)[0]} .. "
-                            f"{rest[-1].split(' ', 1)[0]}) did not fit the {parts} hook parts: run "
-                            "`python3 tasks.py decision tldr` now, and add a part in .claude/settings.json.")
-                last.append(note)
-                return out
-        out[i].append(line)
-        size += len(line) + 1
-    return out
-
-
-def tldr_text(lines: list[str], part: Optional[int] = None, of: Optional[int] = None) -> str:
-    head = TLDR_HEAD.format(part=f", part {part} of {of}" if part is not None else "")
-    return "\n".join([head] + lines)
+def tldr_text(lines: list[str]) -> str:
+    return "\n".join([TLDR_HEAD] + lines)
 
 
 # ---------------------------------------------------------------- the SessionStart hook
@@ -870,11 +833,27 @@ def rules_hooked(cwd: str) -> bool:
         return False
 
 
+def start_list_now(conn: sqlite3.Connection, directory: str, of: int) -> start_list.StartList:
+    """The start list a session started now in `directory` gets over `of` hook parts."""
+    entries = store.list_decision_entries(conn, CURRENT)
+    work, why = start_list.categories_in_work(conn, directory)
+    return start_list.build(entries, {d["id"]: tldr_line(d) for d in entries}, work, of, why)
+
+
+def words_room(conn: sqlite3.Connection, directory: str, of: Optional[int] = None) -> dict[str, int]:
+    """How full the start list is, in characters of exact words (D-711: exact words dropping out, wanted > shown, is
+    the limit at which the tidy-up is offered): {"wanted": all it would carry, "shown": what it does, "limit": what
+    there is room for, "parts"}. `of`: the hook parts, by default the ones `directory` is set up with."""
+    of = start_list.hook_parts(directory) if of is None else of
+    got = start_list_now(conn, directory, of)
+    return {"wanted": got.wanted, "shown": got.words, "limit": got.limit, "parts": of}
+
+
 def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optional[str] = None,
                 project_dir: Optional[str] = None) -> Optional[dict[str, Any]]:
     """The SessionStart hook's JSON for part `part` of `of`, or None (nothing injected): another
-    source (resume), a session outside this repo's root, or an empty part. The TLDR is built from the DB
-    only (no import, Q5). A failure never fails the session start: the context then says what failed and
+    source (resume), a session outside this repo's root, or an empty part. The start list (start_list.py) is
+    built from the DB only (no import, Q5). A failure never fails the session start: the context then says what failed and
     what to do."""
     if hook_input.get("source") not in HOOK_SOURCES:
         return None
@@ -884,20 +863,16 @@ def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optiona
     try:
         conn = store.connect(db_path)
         try:
-            split = split_parts(tldr_lines(conn), of, HOOK_CONTEXT_CAP)
-            chunk = split[part - 1]
-            if part == of and of > 1 and split[of - 2]:
-                if len(tldr_text(chunk + [NEARLY_FULL], part, of)) < HOOK_CONTEXT_CAP:
-                    chunk = chunk + [NEARLY_FULL]
+            chunk = start_list_now(conn, str(cwd), of).parts[part - 1]
         finally:
             conn.close()
         if not chunk:
             return None
-        text = tldr_text(chunk, part, of)
+        text = start_list.text(chunk, part, of)
     except Exception as e:   # noqa: BLE001 - a hook must never fail the session start
         if part != 1:
             return None          # part 1 reports it (once, not per part)
-        what = f"[AFClaude decisions TLDR (D-242): could NOT be built ({type(e).__name__}: {e}). Tell the owner. "
+        what = f"[AFClaude decisions, start list (D-242): could NOT be built ({type(e).__name__}: {e}). Tell the owner. "
         text = what + ("Until it is fixed, look decisions up with `python3 tasks.py decision find "
                        "KEYWORD...` before design or planning work (the DB holds them).]")
         sys.stderr.write(f"decisions hook: {type(e).__name__}: {e}\n")
