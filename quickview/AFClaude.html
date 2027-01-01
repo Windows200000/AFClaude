@@ -634,7 +634,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
           (r.n != null ? " (" + r.n + " session windows)" : "") + "</div>",
         '<div class="mut">model error' + (m.status ? " (" + esc(m.status) + ")" : "") + ": " +
           (m.n ? "bias " + sgn(m.bias) + pmx(m.sd) + " weekly % (actual − predicted, n=" + m.n +
-            ", " + m.n_closed + " to the reset)" : esc(m.note || "no data yet")) + "</div>"];
+            ", " + m.n_closed + " to the reset, whole history)" : esc(m.note || "no data yet")) + "</div>"];
+      if (m.n && /^(stale|failed)$/.test(m.status)) lines.push('<div class="mut warn">' + esc(m.note) + "</div>");
       if (th.predicted_end_sd != null) lines.push('<div class="mut">predicted week end ± ' + th.predicted_end_sd + " weekly %</div>");
       var fw = th.forecast || {};
       if (fw.other_week != null) lines.push('<div class="mut">forecast per week: other use ' + fw.other_week +
@@ -853,13 +854,25 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return;
     }
     var l = c.live || {}, m = c.model || {};
-    out.push(tile("Context now", (l.estimated ? "~" : "") + kTok(l.context),
-      '<div class="mut">threshold ' + kTok(l.threshold) + (l.above ? ' · <span class="warn">hand-off + /clear at the next idle point</span>' : " · no reset needed") + "</div>"));
+    // D-618/D-684: size and cost turn amber and red at the same moment, and the words say what the colour means
+    var levelCls = l.level === "red" ? "bad" : l.level === "amber" ? "warn" : "";
+    var coloured = function (v) { return levelCls ? '<span class="' + levelCls + '">' + v + "</span>" : v; };
+    var pct = function (x) { return x != null ? x.toFixed(1) + "%" : "?"; };
+    var sizeWords = l.level === "red" ? "red: at or over the clearing point (" + kTok(l.red_tokens) + ")"
+      : l.level === "amber" ? "amber: close to the clearing point (red from " + kTok(l.red_tokens) + ")"
+      : "amber from " + kTok(l.amber_tokens) + ", red from " + kTok(l.red_tokens) + " (the clearing point)";
+    var costWords = l.level === "red" ? "red: as dear as a re-read at the clearing point (" + pct(l.red_cost) + ") or dearer"
+      : l.level === "amber" ? "amber: close to the cost of a re-read at the clearing point (red from " + pct(l.red_cost) + ")"
+      : "amber from " + pct(l.amber_cost) + ", red from " + pct(l.red_cost) + " (a re-read at the clearing point)";
+    out.push(tile("Context now", coloured((l.estimated ? "~" : "") + kTok(l.context)),
+      '<div class="mut">threshold ' + kTok(l.threshold) + (l.above ? ' · <span class="bad">hand-off + /clear at the next idle point</span>' : " · no reset needed") + "</div>" +
+      '<div class="mut">' + sizeWords + "</div>"));
     out.push(tile("Prompt cache", l.warm ? '<span class="ok">warm</span>' : '<span class="warn">expired</span>',
       '<div class="mut">' + (l.warm ? "expires " + esc(l.cache_expires_at_berlin || "?") + " (in " + Math.round(l.minutes_left || 0) + " min)"
         : "expired " + esc(l.cache_expires_at_berlin || "?")) + "</div>"));
-    out.push(tile("Next message after expiry", (l.reread_cost != null ? l.reread_cost.toFixed(1) : "?") + "% session",
-      '<div class="mut">re-reads ' + kTok(l.context) + " ≈ " + (l.reread_weekly != null ? l.reread_weekly.toFixed(2) : "?") + "% weekly</div>"));
+    out.push(tile("Next message after expiry", coloured((l.reread_cost != null ? l.reread_cost.toFixed(1) : "?") + "% session"),
+      '<div class="mut">re-reads ' + kTok(l.context) + " ≈ " + (l.reread_weekly != null ? l.reread_weekly.toFixed(2) : "?") + "% weekly</div>" +
+      '<div class="mut">' + costWords + "</div>"));
     out.push(tile("Cost model", kTok(m.break_even) + " break-even",
       '<div class="mut">' + esc(m.source || "?") + "</div>" + (m.fit && m.fit.r2 != null ? '<div class="mut">R² ' + m.fit.r2 + ", n=" + m.fit.n + "</div>" : "")));
     $("ctx").innerHTML = out.join("");

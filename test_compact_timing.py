@@ -360,10 +360,24 @@ class MidRunHold(unittest.TestCase):
         self.assertEqual(ct.prompt_kind(e, notice), "keepalive")                    # an agent's, not the owner's
         self.assertEqual(ct.prompt_kind(e, "a question"), "owner")
 
+    def test_colour_limits(self):
+        """D-618/D-684: the size and the next message's cost turn amber and red at the same sizes."""
+        m = ct.builtin()
+        lim = ct.context_limits(m, 150_000)
+        self.assertEqual((lim["amber_tokens"], lim["red_tokens"]), (125_000, 150_000))
+        self.assertAlmostEqual(lim["amber_cost"], ct.reread_cost(m, 125_000))
+        self.assertAlmostEqual(lim["red_cost"], ct.reread_cost(m, 150_000))
+        for tokens, level in ((124_999, "ok"), (125_000, "amber"), (149_999, "amber"), (150_000, "red")):
+            self.assertEqual(ct.context_level(tokens, lim), level, tokens)
+        self.assertEqual(ct.context_limits(m, 300_000)["amber_tokens"], 275_000)       # another clearing point
+        st = ct.context_state(ct.Scan(), m, T0, 200_000)
+        self.assertEqual((st["level"], st["amber_tokens"], st["red_tokens"]), (None, 175_000, 200_000))
+
     def test_context_state_threshold(self):
         m = ct.builtin()
         s = self.scan([(T0, 160_000)])
         st = ct.context_state(s, m, T0, 150_000)
+        self.assertEqual((st["level"], st["red_tokens"]), ("red", 150_000))
         self.assertEqual((st["threshold"], st["above"], st["break_even"]), (150_000, True, ct.break_even(m)))
         s = self.scan([(T0, 100_000)])
         st = ct.context_state(s, m, T0)                                            # no threshold: the break-even
