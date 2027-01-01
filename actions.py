@@ -3989,14 +3989,17 @@ NOTICE_JARGON = (
 )
 
 
+LINK_RE = re.compile(r"\bhttps?://[^\s<>()\[\]]+", re.I)        # a full address the owner can press (D-428)
+
+
 def notice_unreadable(title: object, text: object) -> list[str]:
     """What in an owner notice the owner can't read or act on (D-345/D-347): one line per finding,
-    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) is
-    not checked."""
+    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) and
+    a full https address (D-428) are not checked."""
     import owner_text
     out = []
     for where, value in (("title", title), ("text", text)):
-        s = owner_text.outside_blocks(str(value))
+        s = LINK_RE.sub(" ", owner_text.outside_blocks(str(value)))
         for rx, what in NOTICE_JARGON:
             m = rx.search(s)
             if m:

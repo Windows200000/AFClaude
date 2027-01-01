@@ -452,6 +452,14 @@ class ReviewNotices(Env):
         self.assertEqual(self.notices(), [])
         self.assertEqual(self.progress(), "")
 
+    def test_a_full_address_may_end_in_a_file_name(self):
+        """D-428: links are written as full addresses; a file name beside one is still refused."""
+        link = "https://example.org/private/a_b/AFClaude-preview/index.html"
+        for text in (f"Open it here: {link}", f"[Open the preview]({link})", f"{link}\n\nReply here."):
+            self.assertEqual(actions.notice_unreadable("The preview is ready", text), [])
+        for text in (f"{link} and index.html", "example.org/index.html", f"{link} [keepalive.py]"):
+            self.assertEqual(len(actions.notice_unreadable("The preview is ready", text)), 1, text)
+
     def test_unreadable_owner_part_becomes_a_fixed_sentence(self):
         """The generated text gets notice_unreadable's check: no refusal (a runner must not crash), the
         original goes to the progress doc, never to the page."""
