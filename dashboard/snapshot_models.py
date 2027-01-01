@@ -228,10 +228,25 @@ class Host(Section_):
     claude_version: str | None
 
 
+# ---- login, holds: what Home's signed-out card and a held message say
+
+class Login(Section_):
+    text: str | None                # None: the login isn't expired
+
+
+class Held(Section_):
+    id: int
+    until: str
+
+
+class Holds(Section_):
+    held: list[Held]
+
+
 MODELS: dict[str, type[Section_]] = {
     "usage": Usage, "next_run": NextRun, "threshold": Threshold, "runner": Runner, "eta": Eta, "fill": FillSection,
     "context": Context, "review": Review, "limits": Limits, "split": Split, "usual": Usual, "runtime": Runtime,
-    "host": Host}
+    "host": Host, "login": Login, "holds": Holds}
 
 
 @dataclass(frozen=True)

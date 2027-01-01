@@ -164,7 +164,7 @@ export function Inbox(props: { readonly data: HomeData; readonly actions: HomeAc
 }
 
 function NoticeCard(props: { readonly notice: Notice; readonly project: Project | null; readonly clock: Clock;
-  readonly actions: HomeActions }) {
+  readonly canReply: boolean; readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
   return note("article", `News for you from AFClaude, ${ago(notice.at, props.clock.now)}. Nothing waits on it; dismiss it once seen.`,
@@ -185,7 +185,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
     notice.pictures === undefined && notice.files === undefined ? null
       : h(Files, { files: notice.files, pictures: notice.pictures }),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock,
-      onSuggest: (text) => actions.replyNotice(notice.id, text) }),
+      ...(props.canReply ? { onSuggest: (text: string) => actions.replyNotice(notice.id, text) } : {}) }),
     replying
       ? h(Field, { placeholder: "Reply", button: "Send",
         tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => {
@@ -197,7 +197,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
         } })
       : null,
     h("div", { className: "actions actions--quiet" }, [
-      h(Tooltip, {
+      !props.canReply ? null : h(Tooltip, {
         text: say`Want something done? Opens a box whose text goes to the ${kw("taskManager", "task-manager")}.`,
         control: true,
         children: h("button", { type: "button", className: "link-button", "aria-expanded": replying ? "true" : "false",
@@ -216,7 +216,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
 export function Notices(props: { readonly data: HomeData; readonly actions: HomeActions }) {
   const { data, actions } = props;
   const shown = data.notices.filter(noticeShows);
-  if (data.role === "viewer" || shown.length === 0) return null;
+  if (shown.length === 0) return null;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("section", { className: "notices" }, [
     h(Heading, {
@@ -228,6 +228,8 @@ export function Notices(props: { readonly data: HomeData; readonly actions: Home
       .map((notice) => h(NoticeCard, {
       key: notice.id, notice, clock, actions,
       project: projectOf(data, notice.project),
+      // one who may only read a project sees its notices, without a box (D-196, D-635)
+      canReply: notice.project === null || mayAnswer(data, notice.project),
     })),
   ]);
 }

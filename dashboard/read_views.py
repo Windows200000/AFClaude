@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import permissions
+import pictures
 import roles
 import store
 from dashboard.errors import ApiError
@@ -201,9 +202,31 @@ class Message:
     noted: bool = False     # kept for the next message into the chat
     sorting: bool = False   # not yet decided whether it is answered now (D-246)
     suggestions: tuple[str, ...] = ()   # D-440: still offered, on the newest reply only
+    held_until: str | None = None       # kept back until then: the task-manager can't take it sooner
+    by: str | None = None               # another person's name, as this reader sees it (D-636)
+    pictures: tuple[PictureRef, ...] = ()
 
 
-def messages(thread: Thread) -> list[Message]:
+OWNER_NAME = "The owner"        # until phase 7a lets others write, every person's message is the owner's
+
+
+@dataclass(frozen=True)
+class Extras:
+    """What the bubbles need beside their rows, for one reader."""
+    held: Mapping[int, str]             # message id -> until when, from the snapshot's `holds`
+    holds_unread: bool                  # a message is held and that section can't be used now (D-235)
+    by: str | None                      # what a person's message is signed with; None: the reader wrote it
+
+
+def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Iterable[Thread]) -> Extras:
+    waiting = any(m["hold"] and m["status"] == "pending" for t in found for m in t.messages)
+    holds = section(conn, "holds", now)
+    items = holds.payload.get("held") if holds.payload is not None else None
+    held = {int(i["id"]): str(i["until"]) for i in items} if isinstance(items, list) else {}
+    return Extras(held, waiting and not isinstance(items, list), None if is_owner(reader) else OWNER_NAME)
+
+
+def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Message]:
     """The thread's messages and replies, oldest first (inbox.message_view's states; a test compares)."""
     rows = thread.messages
     covered = {m["id"] for m in rows if m["status"] not in ("answered", "error")   # D-377
@@ -211,11 +234,14 @@ def messages(thread: Thread) -> list[Message]:
     out: list[Message] = []
     for m in rows:
         waits = m["id"] not in covered and m["status"] != "answered"
+        held = extra.held.get(int(m["id"])) if waits and m["status"] == "pending" and m["hold"] else None
         out.append(Message(True, str(m["text"]), str(m["created_at"]),
                            failed=waits and m["status"] == "error",
                            noted=waits and m["status"] in ("noted", "included"),
-                           sorting=waits and m["status"] == "pending" and m["verdict"] is None))
-        out += [Message(False, r["text"], str(r["at"])) for r in store.inbox_replies(m)]
+                           sorting=waits and m["status"] == "pending" and m["verdict"] is None,
+                           held_until=held, by=extra.by, pictures=pictures_of(conn, "inbox", m["id"])))
+        out += [Message(False, r["text"], str(r["at"]), pictures=pictures_of(conn, "inbox", m["id"], i))
+                for i, r in enumerate(store.inbox_replies(m))]
     out.sort(key=lambda msg: msg.at)
     if thread.needs_you:
         last = max((m for m in rows if m["answered_at"]), key=lambda m: str(m["answered_at"]))
@@ -237,6 +263,40 @@ def quiet(conn: sqlite3.Connection, thread: Thread, now: datetime) -> bool:
               for k in ("created_at", "triaged_at", "delivered_at", "included_at", "answered_at", "error_at"))
     last = max(t for s in stamps if s and (t := store.parse_iso(s)) is not None)
     return now - last > timedelta(hours=hours)
+
+
+# ---- pictures (D-428) ---------------------------------------------------------------------------
+
+PICTURE_HEAD = 256 * 1024       # what is read of a picture to find its size; more only if it isn't in there
+
+
+@dataclass(frozen=True)
+class PictureRef:
+    id: int
+    label: str          # its caption ("A"), "" without one
+    width: int
+    height: int
+
+
+def pictures_of(conn: sqlite3.Connection, kind: Literal["task", "notice", "inbox"], owner_id: int,
+                reply: int | None = None) -> tuple[PictureRef, ...]:
+    """The pictures of one question, notice or message (`reply`: the task-manager's reply of that number, None:
+    the message's own), in the order they were attached. Who may see them is the item's rule, checked by the
+    caller, and again by the `picture` endpoint."""
+    column = {"task": "task_id", "notice": "notice_id", "inbox": "inbox_id"}[kind]
+    rows = conn.execute(f"SELECT id, caption, substr(data, 1, ?) AS head FROM pictures WHERE {column}=? AND reply IS ? "
+                        "ORDER BY id", (PICTURE_HEAD, owner_id, reply)).fetchall()
+    out: list[PictureRef] = []
+    for row in rows:
+        size = pictures.dimensions(bytes(row["head"]))
+        if size is None:
+            full = store.get_picture(conn, int(row["id"]))
+            size = pictures.dimensions(full[1]) if full else None
+        if size is None:        # prepare() checked it when it came in, so this is a bug
+            log.error("picture %s: its size can't be read", row["id"])
+            continue
+        out.append(PictureRef(int(row["id"]), str(row["caption"] or ""), *size))
+    return tuple(out)
 
 
 # ---- goals (D-298: a project's goals document) ---------------------------------------------------

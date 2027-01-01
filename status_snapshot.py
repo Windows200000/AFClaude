@@ -23,6 +23,8 @@ phase 6c R1 can build status.json from the same values):
   usual      the hours the owner usually uses Claude
   runtime    each driven session: alive and state
   host       disk space, database size, versions
+  login      while the Claude login is expired, the words with the commands to copy (D-676)
+  holds      until when each held message of the dashboard's box waits
 eta, usual and host are built less often (store.SNAPSHOT_CADENCE). The web side reads them through
 dashboard/snapshot_models.py.
 
@@ -43,7 +45,8 @@ import store
 
 BUILDER = 1                         # the payload format's version (status_snapshot.builder)
 SECTIONS = ("usage", "next_run", "threshold", "runner", "eta", "fill", "context", "review", "limits", "split",
-            "usual", "runtime", "host")
+            "usual", "runtime", "host",
+            "login", "holds")
 ACTOR = "runner:status_snapshot"
 SELF_JOB = "status_snapshot"        # runner.JOBS name: its own running row is not "a run going"
 
@@ -234,6 +237,27 @@ def _host(conn):
                         "claude_version": claude}}
 
 
+def _login(qv):
+    """The signed-out card's words (owner_text.login_text), which depend on the host's own folders."""
+    import claude_auth
+    import owner_text
+    if not claude_auth.state(qv.ka.USAGE_STATE_FILE).get("expired"):
+        return {"payload": {"text": None}}
+    commands = claude_auth.login_commands(qv.ka.USAGE_STATE_FILE)
+    return {"payload": {"text": owner_text.login_text(commands) + "\n\n" + owner_text.LOGIN_CARD_END}}
+
+
+def _holds(conn, now):
+    """inbox.hold_until of every held message: it needs the schedule, sprints and the keep-alive's plan."""
+    import inbox
+    held = []
+    for m in store.list_inbox(conn, "pending", limit=200):
+        until = inbox.hold_until(m, None, now) if m["hold"] else None
+        if until is not None:
+            held.append({"id": m["id"], "until": until.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    return {"payload": {"held": held}}
+
+
 def _due(rows, name, now):
     """A section with its own longer cadence (store.SNAPSHOT_CADENCE) is rebuilt when that has passed, or after
     a failure."""
@@ -280,6 +304,8 @@ def build(conn, now):
     section("usual", lambda: _usual(now))
     section("runtime", lambda: _runtime(conn))
     section("host", lambda: _host(conn))
+    section("login", lambda: _login(qv))
+    section("holds", lambda: _holds(conn, now))
     for name, sec in list(out.items()):      # the cap: an oversized payload is an error row too
         if "payload" in sec:
             n = len(json.dumps(sec["payload"], ensure_ascii=False, default=str).encode("utf-8"))

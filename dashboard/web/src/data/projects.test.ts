@@ -16,10 +16,10 @@ const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
 }] };
 const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, messages: [
   { mine: true, text: "Which bed first?", at: "2027-01-01T10:00:00.000Z", failed: false, noted: false,
-    sorting: false, suggestions: [] },
+    sorting: false, suggestions: [], held_until: null, by: null, pictures: [] },
   { mine: false, text: "The north one.", at: "2027-01-01T10:01:00.000Z", failed: false, noted: false,
-    sorting: false, suggestions: ["Yes, sow the north bed"] }] };
-const DETAIL: Detail = { threads: [TALK], lately: [{ id: 2, at: "2027-01-01T09:00:00.000Z", text: "Dug the bed" }],
+    sorting: false, suggestions: ["Yes, sow the north bed"], held_until: null, by: null, pictures: [] }] };
+const DETAIL: Detail = { unread: [], threads: [TALK], lately: [{ id: 2, at: "2027-01-01T09:00:00.000Z", text: "Dug the bed" }],
   project: { goals: [{ id: "0", text: "Sow", state: "open" }], suggestions: [{ id: "1", text: "Add a bin" }],
     reports: [{ id: "9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }] } };
 
@@ -42,6 +42,14 @@ test("a message keeps only the marks it has", () => {
 const page = (open: string, data: ReturnType<typeof projectsData>) => render(h(Projects, { data, open,
   link: () => ({ href: "#", onClick: () => undefined }), page: () => ({ href: "#", onClick: () => undefined }),
   onCreated: () => undefined, actions: {} as never }));
+
+test("another's message is named, with what came with it", () => {
+  const sent = { ...TALK.messages[0]!, by: "The owner", held_until: "2027-01-01T11:00:00Z",
+    pictures: [{ id: 4, label: "A", width: 2, height: 3 }] };
+  const got = thread({ ...TALK, messages: [sent] }).messages[0]!;
+  assert.deepEqual([got.from, got.by, got.heldUntil, got.pictures?.[0]?.src, got.pictures?.[0]?.alt],
+    ["other", "The owner", "2027-01-01T11:00:00Z", "/api/v1/pictures/4", "Picture A"]);
+});
 
 test("a viewer reads the conversation on the page, without a field or a way to put it away", () => {
   const html = page("3", projectsData(LIST, { id: 3, detail: DETAIL }, "viewer", "UTC", "2027-01-01T12:00:00.000Z"));

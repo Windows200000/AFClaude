@@ -276,6 +276,31 @@ export interface Hit {
   readonly text: string;
 }
 
+export interface HomeListParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
+export interface HomeProject {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+  readonly current: boolean;
+  readonly can_write: boolean;
+}
+
+/**
+ * GET /api/v1/home.
+ */
+export interface HomeResponse {
+  readonly paused: PausedOut | null;
+  readonly runner: "working" | "idle" | "problem";
+  readonly problems: readonly ProblemOut[];
+  readonly projects: readonly HomeProject[];
+  readonly unread: readonly ("login" | "holds" | "paused_reason")[];
+}
+
 /**
  * GET /api/v1/projects/{project}/lately: what was done, newest first.
  */
@@ -373,6 +398,28 @@ export interface MessageOut {
   readonly noted: boolean;
   readonly sorting: boolean;
   readonly suggestions: readonly string[];
+  readonly held_until: string | null;
+  readonly by: string | null;
+  readonly pictures: readonly PictureOut[];
+}
+
+export interface NoticeOut {
+  readonly id: number;
+  readonly project: number | null;
+  readonly title: string;
+  readonly text: string;
+  readonly at: string;
+  readonly pictures: readonly PictureOut[];
+  readonly replies: readonly MessageOut[];
+}
+
+/**
+ * GET /api/v1/home/notices: the notices that are up, newest first. Putting one away for oneself (D-635) has no
+ * storage yet, so none is left out for that.
+ */
+export interface NoticesResponse {
+  readonly items: readonly NoticeOut[];
+  readonly next_before: number | null;
 }
 
 export interface OidcBeginRequest {
@@ -452,6 +499,11 @@ export interface OidcTestRequest {
 export interface OidcTestResponse {
   readonly ok: boolean;
   readonly problem: string | null;
+}
+
+export interface OptionOut {
+  readonly key: string;
+  readonly text: string;
 }
 
 export interface PasskeyAssertion {
@@ -578,6 +630,30 @@ export interface PasswordChangeRequest {
   readonly new_password: string;
 }
 
+export interface PastOut {
+  readonly id: string;
+  readonly project: number | null;
+  readonly text: string;
+  readonly outcome: string;
+  readonly at: string;
+  readonly more: string | null;
+  readonly replies: readonly MessageOut[];
+}
+
+/**
+ * GET /api/v1/past: what is settled, newest first.
+ */
+export interface PastResponse {
+  readonly items: readonly PastOut[];
+  readonly next_before: number | null;
+}
+
+export interface PausedOut {
+  readonly since: string | null;
+  readonly reason: string;
+  readonly by_error: boolean;
+}
+
 export interface PhaseOut {
   readonly id: string;
   readonly name: string;
@@ -586,8 +662,21 @@ export interface PhaseOut {
   readonly subtasks: readonly SubtaskOut[];
 }
 
+export interface PictureOut {
+  readonly id: number;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface PictureParams {
   readonly id: number;
+}
+
+export interface ProblemOut {
+  readonly kind: "login" | "backup";
+  readonly since: string;
+  readonly text: string | null;
 }
 
 export interface ProjectCard {
@@ -630,7 +719,29 @@ export interface ProjectResponse {
  */
 export interface ProjectsResponse {
   readonly projects: readonly ProjectCard[];
-  readonly unread: readonly ("running" | "eta")[];
+  readonly unread: readonly ("running" | "eta" | "holds")[];
+}
+
+/**
+ * A question, or (`proposal`) a change to one of the owner's decisions that waits for their yes or no.
+ */
+export interface QuestionOut {
+  readonly id: number;
+  readonly project: number | null;
+  readonly proposal: boolean;
+  readonly text: string;
+  readonly options: readonly OptionOut[];
+  readonly pictures: readonly PictureOut[];
+  readonly blocking: boolean;
+  readonly at: string;
+}
+
+/**
+ * GET /api/v1/home/questions: what waits for an answer, newest first.
+ */
+export interface QuestionsResponse {
+  readonly items: readonly QuestionOut[];
+  readonly next_before: number | null;
 }
 
 /**
@@ -831,6 +942,7 @@ export interface ThreadPageParams {
 export interface ThreadsResponse {
   readonly threads: readonly ThreadOut[];
   readonly next_before: number | null;
+  readonly unread: readonly ("running" | "eta" | "holds")[];
 }
 
 /**
@@ -913,6 +1025,10 @@ export const ENDPOINTS = {
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
+  home: { method: "GET", path: "/api/v1/home", access: "session", role: "viewer", idempotent: false },
+  home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
+  home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
+  past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
   projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
@@ -971,6 +1087,10 @@ export interface EndpointTypes {
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
+  readonly home: { readonly params: null; readonly request: null; readonly response: HomeResponse };
+  readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
+  readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
+  readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
