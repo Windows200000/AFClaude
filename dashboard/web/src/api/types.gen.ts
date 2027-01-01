@@ -146,7 +146,7 @@ export interface ChatsResponse {
 }
 
 export interface CheckOut {
-  readonly name: "bridge" | "kit" | "tmux" | "claude" | "logged_in" | "mcp" | "claude_version" | "doctor" | "usage" | "disk" | "clock" | "owner_login" | "machine" | "working_root" | "claude_config";
+  readonly name: "bridge" | "kit" | "tmux" | "claude" | "logged_in" | "mcp" | "claude_version" | "doctor" | "usage" | "disk" | "clock" | "owner_login" | "machine" | "working_root" | "claude_config" | "memory";
   readonly status: "ok" | "warn" | "fail" | "skip";
 }
 
