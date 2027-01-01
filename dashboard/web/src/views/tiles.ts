@@ -20,6 +20,10 @@ const CACHE_SOON_MIN = 10;
  * review sets the final limits. */
 const REREAD_WARN = 2.5;
 const REREAD_ERROR = 4;
+/** The same for a fresh start after a clear, which is usually about 0.7%: amber from about twice
+ * that, red where it is as heavy as the chats that get cleared (150k, about 2.3%). */
+const FRESH_WARN = 1.5;
+const FRESH_ERROR = 2.5;
 /** The host checks run hourly; older results no longer say how the server is now. */
 const HOST_STALE_MS = 150 * MINUTE_MS;
 /** Usage is read every few minutes; an older reading no longer says what is used now. */
@@ -33,6 +37,11 @@ export function cacheMinutes(cache: CacheStatus, now: string): number {
 export function rereadLevel(percent: number): StatusLevel {
   if (percent >= REREAD_ERROR) return "error";
   return percent >= REREAD_WARN ? "warn" : "ok";
+}
+
+export function freshLevel(percent: number): StatusLevel {
+  if (percent >= FRESH_ERROR) return "error";
+  return percent >= FRESH_WARN ? "warn" : "ok";
 }
 
 /** Red at the threshold, amber from 5/6 of it (125k of 150k). Whole numbers, so the edge is exact. */
@@ -289,20 +298,39 @@ function Cache(props: { readonly cache: CacheStatus | null; readonly clock: Cloc
   });
 }
 
-/** What a message costs extra once the cache is cold (D-237). The caption says when that is now. */
+/** While the chat is warm, what its first message after a clear costs (D-700); once it is cold, what
+ * the next message costs extra (D-237). */
 function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
-  const { cache, context } = props.owner;
-  const cold = cache !== null && cacheMinutes(cache, props.clock.now) === 0;
+  const { cache } = props.owner;
+  if (cache === null || cacheMinutes(cache, props.clock.now) > 0) return h(Fresh, { cache });
   return h(Tile, {
     name: "reread",
-    caption: cold ? "Next message" : "Cost after a long break",
-    value: cache === null ? "?" : percentText(cache.rereadSession),
-    paint: cache === null ? "neutral" : rereadLevel(cache.rereadSession),
+    caption: "Next message",
+    value: percentText(cache.rereadSession),
+    paint: rereadLevel(cache.rereadSession),
     className: "tile--long",
-    tip: cache === null ? "What a message costs once the chat is cold could not be read." : lines(
-      say`So a break brings no surprise: what the first message ${cold ? "now takes" : "then takes"} extra, as the ${
-        kw("cache", "cache")} is cold.`,
+    tip: lines(
+      say`So a break brings no surprise: what the first message now takes extra, as the ${kw("cache", "cache")} is cold.`,
       `Once, and about ${cache.rereadWeek.toFixed(2)}% of the week.`,
+    ),
+  });
+}
+
+function Fresh(props: { readonly cache: CacheStatus | null }) {
+  const { cache } = props;
+  const level = cache === null ? null : freshLevel(cache.freshSession);
+  return h(Tile, {
+    name: "reread",
+    caption: "Cost after clear",
+    value: cache === null ? "?" : `${cache.freshEstimated ? "~" : ""}${percentText(cache.freshSession)}`,
+    paint: level ?? "neutral",
+    className: "tile--long",
+    tip: cache === null ? "What a cleared chat costs to start could not be read." : lines(
+      "So you know what a clear costs: the first message of the emptied chat.",
+      // the colour's meaning in words
+      level === "ok" ? null : level === "warn" ? "That is more than usual." : "That is so much that clearing saves little.",
+      `About ${cache.freshWeek.toFixed(2)}% of the week.`,
+      cache.freshEstimated ? "A guess until the first clear." : null,
     ),
   });
 }

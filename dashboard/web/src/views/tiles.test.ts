@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { sample, type Scenario } from "../preview/samples.ts";
-import { cacheMinutes, contextLevel, paintOutline, rereadLevel, UsageTiles } from "./tiles.ts";
+import { cacheMinutes, contextLevel, paintOutline, freshLevel, rereadLevel, UsageTiles } from "./tiles.ts";
 import type { HomeData } from "./types.ts";
 
 /** Without the marks around words explained further. */
@@ -34,7 +34,7 @@ test("a tile's paint is its own, the same every time, and stays inside the tile"
 });
 
 test("the owner gets every tile, anyone else the two usage lines and the next start (D-298)", () => {
-  assert.deepEqual(captions(of("typical")), ["Holding until", "Session", "Week", "Context", "Cache", "Cost after a long break",
+  assert.deepEqual(captions(of("typical")), ["Holding until", "Session", "Week", "Context", "Cache", "Cost after clear",
     "Server checks", "AFClaude / you", "Usage review"]);
   assert.deepEqual(captions(of("guest")), ["Holding until", "Session", "Week"]);
   assert.ok(!of("guest").includes('class="donut"'));
@@ -46,7 +46,7 @@ test("the owner gets every tile, anyone else the two usage lines and the next st
 test("a warm cache shows the minutes left, a cold one says so and marks the next message", () => {
   const warm = of("typical");
   assert.ok(is(tile(warm, "Cache"), "ok") && tile(warm, "Cache").includes(">60m<"));
-  assert.ok(is(tile(warm, "Cost after a long break"), "ok") && tile(warm, "Cost after a long break").includes(">2.1%<"));
+  assert.ok(is(tile(warm, "Cost after clear"), "ok") && tile(warm, "Cost after clear").includes(">0.7%<"));
   assert.ok(is(tile(of("quiet"), "Cache"), "warn") && tile(of("quiet"), "Cache").includes(">8m<"));
   const cold = of("problem");
   assert.ok(is(tile(cold, "Cache"), "info") && tile(cold, "Cache").includes(">cold<"));
@@ -124,7 +124,7 @@ test("a figure that could not be read shows as unknown, its tile stays", () => {
     owner: { ...data.owner, context: null, cache: null, host: null, split: null, review: null },
   });
   assert.equal(captions(html).length, 9);
-  for (const caption of ["Session", "Week", "Context", "Cache", "Cost after a long break", "Server checks"]) {
+  for (const caption of ["Session", "Week", "Context", "Cache", "Cost after clear", "Server checks"]) {
     assert.ok(tile(html, caption).includes(">?<"), `${caption} must say it is unknown`);
   }
 });
@@ -164,10 +164,25 @@ test("old host check results are not shown as fine", () => {
 });
 
 test("minutes left and the price colour", () => {
-  const cache = { expiresAt: "2027-03-17T16:00:00+01:00", rereadSession: 2, rereadWeek: 0.2 };
+  const cache = { expiresAt: "2027-03-17T16:00:00+01:00", rereadSession: 2, rereadWeek: 0.2,
+    freshSession: 0.7, freshWeek: 0.11, freshEstimated: false };
   assert.equal(cacheMinutes(cache, "2027-03-17T15:59:10+01:00"), 1);
   assert.equal(cacheMinutes(cache, "2027-03-17T16:05:00+01:00"), 0);
   assert.deepEqual([2.1, 2.4, 2.5, 3.9, 4].map(rereadLevel), ["ok", "ok", "warn", "warn", "error"]);
+});
+
+test("a warm chat shows the cost after a clear, marked when it is a guess and said in words when high (D-700)", () => {
+  const data = sample("typical");
+  assert.ok(data.owner !== null && data.owner.cache !== null);
+  const cache = data.owner.cache;
+  const at = (freshSession: number, freshEstimated = false): string => tile(tiles({
+    ...data, owner: { ...data.owner!, cache: { ...cache, freshSession, freshEstimated } },
+  }), "Cost after clear");
+  assert.ok(is(at(0.7), "ok") && at(0.7).includes(">0.7%<") && !at(0.7).includes("more than usual"));
+  assert.ok(at(0.7, true).includes(">~0.7%<") && at(0.7, true).includes("A guess until the first clear."));
+  assert.ok(is(at(1.5), "warn") && at(1.5).includes("That is more than usual."));
+  assert.ok(is(at(2.5), "error") && at(2.5).includes("clearing saves little"));
+  assert.deepEqual([1.4, 1.5, 2.4, 2.5].map(freshLevel), ["ok", "warn", "warn", "error"]);
 });
 
 test("the context is amber from 5/6 of the threshold and red from it, whatever the threshold", () => {
