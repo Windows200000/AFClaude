@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The dashboard's "Tidy up decisions" at 412 px with touch, in a real headless browser (D-714, D-716).
+"""The dashboards' "Tidy up decisions" at 412 px with touch, in a real headless browser (D-714, D-716).
 
 The host has no browser; this runs inside the Playwright image (throwaway container):
 
   docker run --rm --memory 1g -v "$PWD":/w -v DIR:/d -w /w mcr.microsoft.com/playwright/python:v1.48.0-jammy \\
     sh -c 'pip install -q playwright==1.48.0 && python3 tools/tidy_render_check.py --tidy /d/tidy.json --frames /d'
 
-tidy.json is decision_compaction.page() of a COPY of a database. Fails (exit 1) when a box in the section
+tidy.json is decision_compaction.page() of a COPY of a database. --web: a preview built with those cards as the
+"garden" project's in dashboard/web/src/preview/tidyCards.ts (a temporary edit, never committed). Fails (exit 1) when a box in the section
 scrolls by itself, a text that changes or goes is not visible, the section is not open after a refresh or a
 decision, Approve is not at hand, or a finger on a card does not move the page. Writes phone frames.
 """
@@ -51,11 +52,91 @@ def texts(card):
     return [" ".join(t.split()) for t in out if t.strip()]
 
 
+def check_web(pw, dist, data, frames):
+    """The new dashboard's preview, built with the same cards in its made-up "garden" project."""
+    errors = []
+    b = pw.chromium.launch()
+    ctx = b.new_context(viewport={"width": 412, "height": 780}, device_scale_factor=2, is_mobile=True,
+                        has_touch=True, color_scheme="dark", reduced_motion="reduce")
+    pg = ctx.new_page()
+    pg.on("pageerror", lambda e: errors.append(f"web: page error: {e}"))
+    pg.set_default_timeout(15000)
+
+    def route(r):
+        path = r.request.url.split("?")[0]
+        if "/assets/" in path:
+            with open(os.path.join(dist, "assets", os.path.basename(path)), "rb") as fh:
+                return r.fulfill(body=fh.read(), content_type="text/css" if path.endswith(".css") else "text/javascript")
+        with open(os.path.join(dist, "index.html"), "rb") as fh:
+            return r.fulfill(body=fh.read(), content_type="text/html")
+
+    pg.route("**/*", route)
+    pg.goto("http://preview.test/#/decisions/garden")          # the preview's addresses are behind the "#"
+    pg.locator("select:not([aria-label])").select_option("tidy-waiting")
+    pg.wait_for_selector(".tidy-item")
+    pg.get_by_role("button", name="All by kind").click()
+    pg.wait_for_timeout(600)
+    for n, c in enumerate(data["open"]):
+        shown = " ".join(pg.inner_text(f".tidy-item[data-suggestion='{n + 1}']").split())
+        errors.extend(f"web #{c['id']}: not visible: {t[:80]!r}" for t in texts(c) if t not in shown)
+    scrollers = SCROLLERS.replace("#s-tidy, #s-tidy *", ".tidy-panel, .tidy-panel *").replace(
+        "document.getElementById('s-tidy')", "document.querySelector('.tidy-panel')")
+    errors.extend(f"web: scrolls by itself: {x}" for x in pg.evaluate(scrollers))
+    cdp = ctx.new_cdp_session(pg)
+    for n, c in enumerate(data["open"]):
+        if c["id"] not in FRAMES:
+            continue
+        card = pg.locator(f".tidy-item[data-suggestion='{n + 1}']")
+        card.evaluate("e => e.scrollIntoView()")
+        pg.wait_for_timeout(300)
+        if frames:
+            pg.screenshot(path=os.path.join(frames, f"web-{c['id']}-top.png"))
+        before = pg.evaluate("scrollY")
+        drag(pg, cdp)
+        pg.wait_for_timeout(600)
+        if pg.evaluate("scrollY") - before < 100:
+            errors.append(f"web #{c['id']}: a finger on the card did not move the page")
+        if frames:
+            pg.screenshot(path=os.path.join(frames, f"web-{c['id']}-scrolled.png"))
+        box = card.bounding_box()
+        if box["y"] + box["height"] > 780 > box["y"] + 200:       # the card goes on below the screen
+            hit = card.locator(".tidy-acts button").first.evaluate(
+                "e => { const r = e.getBoundingClientRect();"
+                "  return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }")
+            if not hit:
+                errors.append(f"web #{c['id']}: Approve / Reject not at hand")
+    for view, key in (("All by kind", 2), ("One at a time", None)):
+        pg.get_by_role("button", name=view).click()
+        pg.wait_for_timeout(600)
+        cards = pg.locator(".tidy-item")
+        at = key or 0
+        following = cards.nth(at + 1).get_attribute("data-suggestion") if key else None
+        cards.nth(at).locator("button", has_text="Reject").click()
+        pg.wait_for_timeout(1500)
+        if not pg.locator(".tidy-item").count():
+            errors.append(f"web {view}: the section is not open after a decision")
+            continue
+        top = pg.locator(f".tidy-item[data-suggestion='{following}']" if following else ".tidy-one").bounding_box()["y"]
+        if not -2 <= top <= 100:
+            errors.append(f"web {view}: after a decision the next card starts at {top}, not at the top")
+    b.close()
+    return errors
+
+
+def drag(pg, cdp):
+    """A finger put down in the middle of the screen, moved up."""
+    for kind, y in (("touchStart", 500), *(("touchMove", 500 - 25 * k) for k in range(1, 13)), ("touchEnd", 0)):
+        cdp.send("Input.dispatchTouchEvent",
+                 {"type": kind, "touchPoints": [] if kind == "touchEnd" else [{"x": 200, "y": y}]})
+        pg.wait_for_timeout(16)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--page", default=os.path.join(HERE, "quickview", "AFClaude.html"))
     ap.add_argument("--tidy", required=True)
     ap.add_argument("--frames", default="")
+    ap.add_argument("--web", default="", help="a built preview (dist-preview) whose garden cards are tidy.json's")
     a = ap.parse_args()
     try:
         from playwright.sync_api import sync_playwright
@@ -114,10 +195,7 @@ def main():
                 pg.screenshot(path=os.path.join(a.frames, f"{n}-top.png"))
             # a finger on the card moves the page, and Approve is on the screen while the card is read
             before = pg.evaluate("scrollY")
-            for kind, y in (("touchStart", 500), *(("touchMove", 500 - 25 * k) for k in range(1, 13)), ("touchEnd", 0)):
-                cdp.send("Input.dispatchTouchEvent",
-                         {"type": kind, "touchPoints": [] if kind == "touchEnd" else [{"x": 200, "y": y}]})
-                pg.wait_for_timeout(16)
+            drag(pg, cdp)
             pg.wait_for_timeout(300)
             if pg.evaluate("scrollY") - before < 100:
                 errors.append(f"#{n}: a finger on the card did not move the page")
@@ -147,6 +225,8 @@ def main():
             if not -2 <= top <= 40:
                 errors.append(f"{view}: after a decision the next card starts at {top}, not at the top")
         b.close()
+        if a.web:
+            errors.extend(check_web(pw, a.web, data, a.frames))
     for e in errors[:30]:
         print(e)
     print(f"{len(data['open'])} cards, {len(errors)} problem(s)")
