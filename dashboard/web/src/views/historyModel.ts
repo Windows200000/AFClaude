@@ -19,7 +19,9 @@ export interface Actor {
 
 export type Detail =
   | { readonly kind: "values"; readonly before: string; readonly after: string }
-  | { readonly kind: "secret" };
+  | { readonly kind: "secret" }
+  /** The change has no old and new value to show. */
+  | { readonly kind: "none" };
 
 export type Undo =
   /** `does`: what undoing it will do, in one sentence. */

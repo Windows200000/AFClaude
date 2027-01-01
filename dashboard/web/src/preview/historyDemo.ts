@@ -117,7 +117,7 @@ export function undone(changes: readonly Change[], id: string, now: string): Cha
   if (found === undefined || !found.undo.can) return [...changes];
   const { detail } = found;
   const own: Change = { ...found, id: `undo-${id}`, at: now, actor: YOU, say: `Undone: ${found.say}`,
-    detail: detail.kind === "secret" ? detail
+    detail: detail.kind !== "values" ? detail
       : { kind: "values", before: found.since?.value ?? detail.after, after: detail.before },
     undo: { can: false, why: "Make the change again where it is set." }, undone: null, since: null };
   return [own, ...changes.map((change) => change.id === id ? { ...change, since: null,

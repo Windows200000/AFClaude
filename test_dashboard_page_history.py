@@ -5,6 +5,7 @@ import json
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_dashboard import SKIP
 from test_dashboard_sessions import DbCase, KEY, PUBLIC, _dist
@@ -18,7 +19,7 @@ if not SKIP:
     from dashboard import sessions
     from dashboard.access import Access
     from dashboard.app import create_app
-    from dashboard.pages import history
+    from dashboard.pages import history, history_words
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("owner", "manager", "editor", "viewer", "other project")
@@ -103,7 +104,8 @@ class History(DbCase):
                 page = self.seen(who, limit=200, before=next_before)
                 got |= {i["id"] for i in page["items"]}
                 next_before = page["next_before"]
-            wrong = [(a, t) for rid, (a, t) in ids.items() if (rid in got) != (who in EXPECTED[t])]
+            wrong = [(a, t) for rid, (a, t) in ids.items()
+                     if (rid in got) != (history_words.shown(a) and who in EXPECTED[t])]
             self.assertEqual(wrong, [], who)
 
     def test_no_role_is_refused(self):
@@ -192,8 +194,110 @@ class History(DbCase):
         last = self.seen("viewer", limit=2, before=first["next_before"])
         self.assertEqual(([i["id"] for i in last["items"]], last["next_before"]), ([mine[0]], None))
         for q in ("setting", "beta", "secret_name"):
-            self.assertEqual(self.seen("viewer", q=q), {"items": [], "next_before": None}, q)
+            self.assertEqual(self.seen("viewer", q=q), {"items": [], "next_before": None, "stopped": False}, q)
         self.assertEqual(len(self.seen("viewer", q="FINISH alpha")["items"]), 3)
+
+    def test_every_action_is_worded_or_hidden(self):
+        names = {action for action, _ in every_kind()}
+        self.assertEqual(sorted(names - set(history_words.WORDS) - history_words.HIDDEN), [])
+        self.assertEqual(sorted(set(history_words.WORDS) & history_words.HIDDEN), [])
+        self.assertEqual(sorted((set(history_words.WORDS) | history_words.HIDDEN) - names), [])
+        for extra in (history_words.VALUES, history_words.SECRET):
+            self.assertEqual(sorted(set(extra) - set(history_words.WORDS)), [])
+
+    def test_settings_are_named_as_the_config_page_names_them(self):
+        source = (HERE / "dashboard/web/src/views/generalTexts.ts").read_text(encoding="utf-8")
+        names = dict(re.findall(r'^  ([a-z_]+): \{ name: "([^"]*)"', source, re.M))
+        self.assertEqual(dict(history_words.SETTING_NAMES), names)
+
+    def test_sentences_are_plain_words(self):
+        for action in sorted(history_words.WORDS):
+            for before, after in (({}, {"title": "Beds", "name": "Beds"}), ({}, {}), ({}, {"user_id": 1})):
+                say = history_words.word(action, "7", before, after, lambda _: "Sam").say
+                self.assertTrue(say and say[0].isupper(), action)
+                self.assertNotIn(action, say)
+                self.assertNotRegex(say, r"[a-z]_[a-z]|\b\d+\b", action)
+
+    def test_values_only_for_the_actions_that_allow_them(self):
+        def said(action, before, after, target="7"):
+            w = history_words.word(action, target, before, after, lambda _: "Sam")
+            return w.say, w.before, w.after, w.secret
+
+        self.assertEqual(said("task.priority", {"priority": "low", "title": "Beds"}, {"priority": "high",
+                              "title": "Beds"}),
+                         ("The task “Beds” was given another priority", "Low", "High", False))
+        self.assertEqual(said("task.edit", {"title": "A", "priority": "low", "description": "x"},
+                              {"title": "B", "priority": "high", "description": "y"})[1:3],
+                         ("Title: A; Priority: Low", "Title: B; Priority: High"))
+        self.assertEqual(said("grant.set", {}, {"user_id": 1, "level": "editor"}),
+                         ("Sam was given access", "No access", "Editor", False))
+        self.assertEqual(said("setting.set", {"value": 95}, {"value": 98}, "session_stop_pct")[1:3], ("95", "98"))
+        self.assertIn("“", said("setting.set", {"value": 95}, {"value": 98}, "session_stop_pct")[0])
+        self.assertEqual(said("setting.set", {"value": None}, {"value": True}, "window_ping")[1:3], ("Standard", "On"))
+        for value in ("https://example.com", "/srv/x", "hunter2", {"a": 1}, ["x"]):
+            self.assertEqual(said("setting.set", {"value": None}, {"value": value})[1:3], (None, None), value)
+        # no entry for the action: the sentence alone, whatever the row holds
+        self.assertEqual(said("window.set", {"value": 1}, {"value": 2})[1:3], (None, None))
+        self.assertEqual(said("task.add", {}, {"title": "A", "status": "pending"})[1:3], (None, None))
+        self.assertEqual(said("auth.set_password", {"version": 1}, {"version": 2})[1:], (None, None, True))
+        # a refused write says nothing of what was tried
+        self.assertEqual(said("task.edit", {}, {"refused": "no rights for agent:abc", "title": "t"})[1:3], (None, None))
+
+    def test_links_addresses_and_keys_are_cut_out(self):
+        for private in ("https://example.com/x?key=1", "kim@example.com", "192.0.2.7", "2001:db8::1",
+                        "host.example.com", "0123456789abcdef" * 2, "sk-ant-abcdefgh12345",
+                        "123e4567-e89b-12d3-a456-426614174000", "Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg"):
+            said = history_words.clean(f"Call {private} today")
+            self.assertEqual(said, "Call (hidden) today", private)
+        for plain in ("Fix store.py, step 2.1", "Beds: 10/20 done at 23:00", "D-620 and the e.g. case"):
+            self.assertEqual(history_words.clean(plain), plain)
+        self.add("task.edit", "task", 999, {"project_id": self.a, "title": "see https://example.com"},
+                 {"project_id": self.a, "title": "see kim@example.com"})
+        sent = json.dumps(self.seen("owner"))
+        self.assertNotIn("example.com", sent)
+
+    def test_a_viewer_on_one_project_and_manager_of_another(self):
+        uid = self.users["no grant"]
+        store.add_grant(self.conn, uid, "project", self.a, "viewer", "manual", "test")
+        store.add_grant(self.conn, uid, "project", self.b, "manager", "manual", "test")
+        gamma = store.add_project(self.conn, "gamma")["id"]
+        self.clock.advance(seconds=1)
+        role_a = self.add("grant.set", "grant", 999999, {"project_id": self.a, "user_id": self.users["editor"],
+                                                         "level": "editor"})
+        role_b = self.add("grant.set", "grant", 999999, {"project_id": self.b, "user_id": self.users["editor"],
+                                                         "level": "editor"})
+        on_a = self.add("task.finish", "task", 999999, {"project_id": self.a, "title": "in alpha"})
+        on_b = self.add("task.finish", "task", 999999, {"project_id": self.b, "title": "in beta"})
+        hidden = self.add("task.finish", "task", 999999, {"project_id": gamma, "title": "in gamma"})
+        moved = self.add("decision.move", "decision", "D-999", {"project_id": gamma, "project": "gamma"},
+                         {"project_id": self.a, "project": "alpha"})
+        got = {i["id"]: i for i in self.seen("no grant")["items"]}
+        self.assertEqual(set(got) & {role_a, role_b, on_a, on_b, hidden, moved}, {role_b, on_a, on_b})
+        self.assertEqual(got[on_a]["project"]["name"], "alpha")
+        for q in ("gamma", "in gamma"):
+            self.assertEqual(self.seen("no grant", q=q)["items"], [], q)
+
+    def test_search_finds_the_sentence_the_values_and_the_names(self):
+        rid = self.add("task.priority", "task", 999, {"project_id": self.a, "title": "Beds", "priority": "high"},
+                       {"project_id": self.a, "title": "Beds", "priority": "low"})
+        for q in ("beds", "another priority", "low high alpha", "terminal" if False else "server"):
+            self.assertEqual([i["id"] for i in self.seen("viewer", q=q)["items"]], [rid], q)
+        self.assertEqual(self.seen("viewer", q="task.priority")["items"], [])
+
+    def test_a_request_looks_at_so_many_rows_and_says_where_it_stopped(self):
+        old = self.add("task.finish", "task", 1, {"project_id": self.a, "title": "needle"})
+        for n in range(10):
+            self.add("task.finish", "task", 2, {"project_id": self.b})
+        with mock.patch.object(history, "LOOK", 5), mock.patch.object(history, "SCAN", 2):
+            answer = self.seen("viewer", q="needle")
+            self.assertEqual((answer["items"], answer["stopped"]), ([], True))
+            seen_ids = []
+            while answer["next_before"] is not None:
+                answer = self.seen("viewer", q="needle", before=answer["next_before"])
+                seen_ids += [i["id"] for i in answer["items"]]
+            self.assertEqual((seen_ids, answer["stopped"]), ([old], False))
+            # where it stops is a matter of rows, not of what the reader may see
+            self.assertEqual(self.seen("viewer")["next_before"], self.seen("owner", q="zzz")["next_before"])
 
     def test_no_values_are_sent(self):
         self.add("auth.set_totp", "user", self.users["owner"], {"sealed": "topsecret"})

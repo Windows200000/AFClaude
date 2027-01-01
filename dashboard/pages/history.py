@@ -12,9 +12,12 @@ person's own (GET /account) or the owner's, a role grant is its project's manage
 owner's, and an install-wide decision is readable by everyone with a role (actions.read_filter, public_global).
 Which project a row touches is resolved by the permission matrix's own resolvers (permissions.SCOPES). A target
 type without a rule here is the owner's (and test_dashboard_page_history fails on it). A refused write is not a
-change: the owner's. Values (before/after) are not sent: the page's wording and undo come with S13.
+change: the owner's. What a visible row says, and its old and new value, is history_words.py's (an allow-list);
+machinery rows are hidden from everyone. Undo comes with phase 7b.
 
-Paging and search run over the visible items only, so neither a count, a cursor nor a match tells of a hidden one.
+Paging and search run over the visible items only, so neither a count nor a match tells of a hidden one. A request
+looks at no more than LOOK rows, visible or not (so where it stops says nothing about them) and says when it stopped
+early; the next request goes on from there.
 """
 from __future__ import annotations
 
@@ -28,6 +31,8 @@ from starlette.concurrency import run_in_threadpool
 import permissions
 import roles
 import store
+from dashboard import read_views
+from dashboard.pages import history_words
 from dashboard.api_types import Model, PageParams
 from dashboard.routes import Call, Endpoint, Reply, Visibility, role_allows
 
@@ -46,6 +51,7 @@ READERS: Final[dict[str, Reader]] = {
         "picture", "runner_runs", "scheduled_job", "runner_state")},
 }
 SCAN = 500                                        # rows read at a time while filling a page
+LOOK = 20_000                                     # rows one request looks at, at most
 
 
 class HistoryParams(PageParams):
@@ -60,6 +66,8 @@ class HistoryActor(Model):
 class HistoryProject(Model):
     id: int
     name: str
+    color: str
+    highlighted: bool                               # D-503; nothing stores a mark before 7a
 
 
 class HistoryItem(Model):
@@ -67,13 +75,16 @@ class HistoryItem(Model):
     at: str
     actor: HistoryActor
     project: HistoryProject | None
-    action: str                                     # actions.ACTIONS name, e.g. task.answer
-    target_type: str | None
+    say: str                                        # one plain sentence (history_words.py)
+    before: str | None                              # the old and the new value, both or neither
+    after: str | None
+    secret: bool                                    # the change is of a secret: only that it happened
 
 
 class HistoryResponse(Model):
     items: list[HistoryItem]
     next_before: int | None
+    stopped: bool                                   # looked at LOOK rows: older ones were not searched yet
 
 
 def _by_then(since: str | None, row: store.Row) -> bool:
@@ -87,6 +98,10 @@ class _Judge:
     def __init__(self, conn: sqlite3.Connection, user_id: int, visibility: Visibility) -> None:
         self.conn, self.user_id, self.visibility = conn, user_id, visibility
         self._names: dict[str, HistoryActor] = {}
+        self._labels: dict[int, str] = {}
+        self._projects: dict[int, HistoryProject | None] = {}
+        self._now: dict[tuple[str, str], list[int | None] | None] = {}
+        self.cut: int | None = None                  # where items() stopped early
         self._grants = store.list_grants(conn, user_id)
         self._managed: dict[int, str | None] = {}
 
@@ -148,11 +163,19 @@ class _Judge:
             return []
         found: list[int | None] = [d["project_id"] for d in (before, after) if "project_id" in d]
         target, ttype = str(row["target_id"]), str(row["target_type"])
-        try:
-            found += self._current(ttype, target, after or before)
-        except (permissions.Unresolved, store.NotFound, ValueError):
-            pass                                    # gone or unreadable: only what the row itself says
+        found += self._where(ttype, target, after or before)
         return list(dict.fromkeys(found))
+
+    def _where(self, ttype: str, target: str, doc: dict[str, Any]) -> list[int | None]:
+        """_current, once for each thing (a request's answer depends on the row, so not that one)."""
+        key = (ttype, target)
+        if ttype == "request" or key not in self._now:
+            try:
+                now: list[int | None] | None = self._current(ttype, target, doc)
+            except (permissions.Unresolved, store.NotFound, ValueError):
+                now = None                          # gone or unreadable: only what the row itself says
+            self._now[key] = now
+        return self._now[key] or []
 
     def _current(self, ttype: str, target: str, doc: dict[str, Any]) -> list[int | None]:
         """Where the changed thing is now, by the permission matrix's resolvers."""
@@ -188,8 +211,11 @@ class _Judge:
         return []
 
     def _project(self, project_id: int) -> HistoryProject | None:
-        row = store.get_project(self.conn, project_id)
-        return None if row is None else HistoryProject(id=project_id, name=str(row["name"]))
+        if project_id not in self._projects:
+            row = store.get_project(self.conn, project_id)
+            self._projects[project_id] = None if row is None else HistoryProject(
+                id=project_id, name=str(row["name"]), color=read_views.project_color(row), highlighted=False)
+        return self._projects[project_id]
 
     def _account_of(self, row: store.Row, before: dict[str, Any], after: dict[str, Any]) -> int | None:
         """The user an account row belongs to; None = not known (owner only)."""
@@ -204,13 +230,18 @@ class _Judge:
         return store.row_user_id(self.conn, "passkeys" if row["target_type"] == "passkey" else "auth_sessions",
                                  int(target))
 
+    def label(self, user_id: int) -> str:
+        if user_id not in self._labels:
+            user = store.get_user(self.conn, user_id)
+            self._labels[user_id] = f"user {user_id}" if user is None else str(user["label"])
+        return self._labels[user_id]
+
     def actor(self, actor: str) -> HistoryActor:
         if actor not in self._names:
             who = roles.parse_actor(actor)
             if who.user_id is not None:
-                user = store.get_user(self.conn, who.user_id)
-                name = f"user {who.user_id}" if user is None else str(user["label"])
-                self._names[actor] = HistoryActor(kind="person" if who.kind == "user" else "chat", name=name)
+                self._names[actor] = HistoryActor(kind="person" if who.kind == "user" else "chat",
+                                                  name=history_words.clean(self.label(who.user_id), 60))
             elif who.kind in ("task-manager", "agent"):
                 self._names[actor] = HistoryActor(
                     kind="chat", name="Task-manager chat" if who.kind == "task-manager" else "Claude chat")
@@ -221,33 +252,54 @@ class _Judge:
         return self._names[actor]
 
     def items(self, before: int | None, q: str | None) -> Iterator[HistoryItem]:
-        """The visible items that match, newest first."""
+        """The visible items that match, newest first; `cut` is set when older rows were left unlooked at."""
         words = (q or "").lower().split()
+        looked = 0
         while True:
-            rows = store.audit_before(self.conn, before, SCAN)
+            rows = store.audit_before(self.conn, before, min(SCAN, LOOK - looked))
             for row in rows:
-                seen, project = self.project_of(row)
-                if not seen:
+                item = self.item(row)
+                if item is None:
                     continue
-                item = HistoryItem(id=row["id"], at=row["ts"], actor=self.actor(str(row["actor"])), project=project,
-                                   action=row["action"], target_type=row["target_type"])
-                text = " ".join((item.action.replace(".", " ").replace("_", " "), item.action, item.actor.name,
-                                 project.name if project else "")).lower()
+                text = " ".join((item.say, item.actor.name, item.project.name if item.project else "",
+                                 item.before or "", item.after or "")).lower()
                 if all(word in text for word in words):
                     yield item
-            if len(rows) < SCAN:
+            looked += len(rows)
+            if not rows:
                 return
             before = rows[-1]["id"]
+            if looked >= LOOK:
+                if store.audit_before(self.conn, before, 1):
+                    self.cut = before
+                return
+
+    def item(self, row: store.Row) -> HistoryItem | None:
+        """The row as the caller reads it; None: hidden from everyone, or not theirs to see."""
+        action = str(row["action"])
+        if not history_words.shown(action):
+            return None
+        seen, project = self.project_of(row)
+        if not seen:
+            return None
+        before = row["before"] if isinstance(row["before"], dict) else {}
+        after = row["after"] if isinstance(row["after"], dict) else {}
+        said = history_words.word(action, str(row["target_id"]), before, after, self.label)
+        return HistoryItem(id=row["id"], at=row["ts"], actor=self.actor(str(row["actor"])), project=project,
+                           say=said.say, before=said.before, after=said.after, secret=said.secret)
 
 
 def read_history(conn: sqlite3.Connection, user_id: int, visibility: Visibility, params: HistoryParams) -> HistoryResponse:
+    judge = _Judge(conn, user_id, visibility)
     found: list[HistoryItem] = []
-    for item in _Judge(conn, user_id, visibility).items(params.before, params.q):
+    for item in judge.items(params.before, params.q):
         found.append(item)
         if len(found) > params.limit:               # one more: there is a next page
             break
     shown = found[:params.limit]
-    return HistoryResponse(items=shown, next_before=shown[-1].id if len(found) > params.limit else None)
+    if len(found) > params.limit:
+        return HistoryResponse(items=shown, next_before=shown[-1].id, stopped=False)
+    return HistoryResponse(items=shown, next_before=judge.cut, stopped=judge.cut is not None)
 
 
 async def history(call: Call) -> Reply:
