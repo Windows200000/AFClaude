@@ -58,7 +58,7 @@ own, web.py): in the services layout (AFCLAUDE_LAYOUT=services) SUPERVISED is em
 
 Watcher passes (S6, WATCHER_PASSES; keepalive.runner_pass in the child): the ticks `watch`,
 `run_readings` and `compaction_check` only read and plan; the acts `last_stretch`, `deferred_start`,
-`fillup`, `sprint` (D-403) and `compaction` are `planned` jobs: a keyed run at the time the pass's plan step stored in
+`fillup`, `sprint` (D-403), `pace` (D-698) and `compaction` are `planned` jobs: a keyed run at the time the pass's plan step stored in
 the keep-alive's runner state (PLANS_COMPONENT, acts.<job>:<sid8> = {key, at, run, session}; planned_act),
 one plan per task-manager of the registry (phase 3b S3: store.manager_sessions, rank order; the ticks run
 over all of them, the earliest due act of a job runs, one at a time), under its run key once (a run row
@@ -131,6 +131,7 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import claude_auth  # noqa: E402
 import failstop  # noqa: E402
 import identity  # noqa: E402  (the drain commands act as this process's principal)
 import service  # noqa: E402  (the start check: the master key, K4)
@@ -163,7 +164,7 @@ TINY = timedelta(microseconds=1)
 SUPERVISE_DELAY = 5.0                     # S7: a supervised child that exited is started again after this long
 # The keep-alive watcher's passes (S6; the watcher itself is gone since S9).
 WATCHER_PASSES = frozenset({"watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
-                            "sprint", "compaction"})
+                            "sprint", "pace", "compaction"})
 # Where a planned job's next act is (S6): the keep-alive's runner state, acts.<job>:<sid8> = {key, at, run,
 # session} per task-manager of the registry (3b S3; its plan step writes it, keepalive.store_act; the runner
 # only reads it).
@@ -284,7 +285,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="the daily check of the security-key list (FIDO metadata), once passkeys use it"),
     # D-659/D-663: the memory guard's heartbeat, events and limits. Runs while paused: the guard protects the sessions the owner
     # goes on with too. A guard that is gone pauses and alerts through failstop itself
-    Job("memory_watch", 6, every=MIN, offset=5 * SEC,
+    Job("memory_watch", 8, every=MIN, offset=5 * SEC,
         what="memory guard (memory_watch.py): does it run, what it ended, its limits"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,
@@ -301,7 +302,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
     # reads; types only into a session that stands still, after its own fresh checks (a rerun starts with them again)
     Job("prompt_watch", 25, every=MIN, offset=25 * SEC,
         what="the look for a session standing still on a permission prompt (D-424): refused with Escape, or a notice"),
-    Job("run_readings", 10, every=5 * MIN, offset=50 * SEC, what="usage readings during a run (D-207)"),
+    Job("run_readings", 18, every=5 * MIN, offset=50 * SEC, what="usage readings during a run (D-207) and the pace watch on them (D-698)"),
     Job("compaction_check", 15, every=MIN, offset=45 * SEC, paused="handler",
         what="compaction check (D-238): is one due; a long-running review / request session (3c S2's detector)"),
     # the acts: each types into the task-manager session, at the time its plan step stored; a cut-off
@@ -314,6 +315,8 @@ JOBS: dict[str, Job] = {j.name: j for j in (
         what="fill-up start (D-212)"),
     Job("sprint", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="open sprint: its start, the resume after a session reset, the keep-warm ping, the usage checks and its end (D-403/D-404)"),
+    Job("pace", 90, planned=True, paused="handler", on_interrupt="fail", session=True,
+        what="an idle session woken with its run's pace line (D-698): not filling, the target reached, the fill-up"),
     Job("compaction", 65, planned=True, paused="handler", on_interrupt="fail", session=True,
         what="compaction: save, /compact, the hand-off back (D-238)"),
     # S7: the inbox (docs/phase3a_plan.md §5 S7). Both run while paused (D-186/D-244: the owner's own
@@ -575,6 +578,14 @@ class Due:
 FailFn = Callable[..., Any]
 
 
+def _waits_login(run: Any) -> bool:
+    """The ended run of a request found the Claude login expired and left its request open (runner_jobs.WAITS_LOGIN, D-685)."""
+    if run["status"] != "interrupted" or not run["result"]:
+        return False
+    got = json.loads(run["result"])
+    return isinstance(got, dict) and got.get("status") == runner_jobs.WAITS_LOGIN
+
+
 class Runner:
     """The loop and its records. Everything outside (clock, children, alerts, the pause read, the
     schedule) is injectable for the tests; serve() is the asyncio loop, boot() the recovery."""
@@ -597,6 +608,7 @@ class Runner:
         self.log = log_fn or log
         self._fail: FailFn = fail or failstop.fail
         self._paused = paused or (lambda: failstop.paused())
+        self._login_expired: Callable[[], bool] = claude_auth.is_expired
         self.cfg = schedule_cfg
         self.sock = sock
         self.stop_grace = stop_grace
@@ -891,18 +903,24 @@ class Runner:
         the boot's, as interrupted), one that has finished without deciding it (finish() died on a DB
         error between run_end and the request's write) is decided failed here, at the next plan after
         the boot, so request.add does not find it open for ever. A DB error here ends the runner's
-        loop like any other (D-234/D-235)."""
+        loop like any other (D-234/D-235).
+        While a Claude login is expired (D-685) the requests that need Claude stay open and wait; one whose run
+        found it expired (finish: its run ends "interrupted", result waits_login) runs again after the sign-in."""
         out: list[Due] = []
         for row in reversed(store.list_requests(self.conn, "open", limit=200)):
             key = str(row["id"])
             if job.slot(key) in self.tasks:
                 continue
             runs = store.key_runs(self.conn, job.name, key)
-            if runs:
+            waited = bool(runs) and all(_waits_login(r) for r in runs)
+            if (waited or not runs) and row["kind"] != "sprint_stop" and self._login_expired():
+                self.once(f"login:{key}", f"{job.name} {key}: {claude_auth.WAITS}")
+                continue
+            if runs and not waited:
                 if all(r["status"] != "running" for r in runs):
                     self._request_failed(key, int(runs[-1]["id"]), "ended without deciding the request")
                 continue
-            out.append(Due(job, key, now))
+            out.append(Due(job, key, now, rerun=waited))
         if self._next_due(job.name) is not None:
             self.job_set(job.name, next_due=None)
         return out
@@ -1012,7 +1030,7 @@ class Runner:
         timeout = self.timeout_s(job)
         run_id, why_not = actions.run_begin(self.conn, boot_id=self.boot_id, job=job.name, key=key, timeout_s=timeout,
                                             actor=actor, via=VIA, session=job.session,
-                                            rerun=job.on_interrupt == "rerun")
+                                            rerun=job.on_interrupt == "rerun" or due.rerun)
         if run_id is None:
             self.once(f"refused:{label}:{why_not}", f"{label} not started: {why_not}")
             if not job.keyed:
@@ -1106,7 +1124,9 @@ class Runner:
         if job.requests and key is not None:
             req = store.get_request(self.conn, int(key))
             undecided = req is not None and req["status"] == "open"
-            if undecided and status == "ok":       # a handler that returned without deciding it: an error
+            if undecided and status == "ok" and _waits_login({"status": "interrupted", "result": result}):
+                status, undecided = "interrupted", False      # D-685: open until the sign-in, then run again
+            elif undecided and status == "ok":       # a handler that returned without deciding it: an error
                 status, report, result = "failed", True, None
                 error = "exit 0, but its request is still open (the handler did not decide it)"
         actions.run_end(self.conn, run_id, status, actor=f"runner:{job.name}", via=VIA, result=result, error=error)
@@ -1114,7 +1134,7 @@ class Runner:
             assert key is not None
             self._request_failed(key, run_id, f"ended {status} without deciding it")
         row = store.get_runner_job(self.conn, job.name) or {}
-        fails = 0 if status == "ok" else int(row.get("consecutive_failures") or 0) + 1
+        fails = 0 if status == "ok" or _waits_login({"status": status, "result": result}) else int(row.get("consecutive_failures") or 0) + 1
         fields: dict[str, Any] = {"last_run_id": run_id, "last_status": status, "consecutive_failures": fails}
         if status == "ok":
             fields["last_ok_at"] = _iso(self.clock())

@@ -203,9 +203,17 @@ def _r_task(conn: sqlite3.Connection, p: Params) -> Scope:
 FOR_ALL = "none"                     # the `project` word for "for all projects" where None means "not said"
 
 
+def _no_home(conn: sqlite3.Connection, why: str) -> str:
+    """The refusal of a new decision whose project nothing says."""
+    names = ", ".join(p["name"] for p in store.list_projects(conn)) or "none yet"
+    return (f"NOT SAVED: {why}name the project (--project; MCP project): its name for what concerns that project "
+            f"only, {FOR_ALL} only for a rule every project follows. Projects: {names}")
+
+
 def decision_home(conn: sqlite3.Connection, project: Any, supersedes: Any) -> Optional[int]:
     """The project (None = for all) a new decision goes to, read by the matrix and by decision.add alike: the
-    one named (FOR_ALL = for all); else that of the entries it supersedes, which must agree; else for all."""
+    one named (FOR_ALL = for all); else that of the entries it supersedes, which must agree; else refused
+    (ValueError): an entry is never for all projects by omission."""
     if project == FOR_ALL:
         return None
     if project is not None:
@@ -220,10 +228,11 @@ def decision_home(conn: sqlite3.Connection, project: Any, supersedes: Any) -> Op
             raise store.NotFound(f"no decision {i}")
         homes.setdefault(d["project_id"], []).append(d["id"])
     if len(homes) > 1:
-        raise ValueError("the superseded decisions are in different projects ("
-                         + ", ".join(i for ids in homes.values() for i in ids)
-                         + f"): name one with --project (NAME, or {FOR_ALL} for all projects)")
-    return next(iter(homes), None)
+        raise ValueError(_no_home(conn, "the superseded decisions are in different projects ("
+                                  + ", ".join(i for ids in homes.values() for i in ids) + "): "))
+    if not homes:
+        raise ValueError(_no_home(conn, ""))
+    return next(iter(homes))
 
 
 def _r_decision(conn: sqlite3.Connection, p: Params) -> Scope:
@@ -263,10 +272,19 @@ def _r_decision_move(conn: sqlite3.Connection, p: Params) -> Scope:
     return tuple(dict.fromkeys(scope))
 
 
+def _r_tidy_entry(conn: sqlite3.Connection, p: Params) -> Scope:
+    """The projects of the entries a tidy-up proposal takes away (`by` only stays)."""
+    x = next((x for x in store.decision_proposals(conn) if x["id"] == p.get("proposal")), None)
+    if x is None:
+        raise Unresolved(f"no tidy-up proposal {p.get('proposal')}")
+    scope = [d["project_id"] for i, d in x["before"].items() if i != x["after"].get("by")]
+    return tuple(dict.fromkeys(scope))
+
+
 def _afclaude_scope(conn: sqlite3.Connection, perm: Perm, scope: Scope) -> Scope:
     """What a task-manager or agent is held to: an install-wide decision or a dismissed notice (scope NULL) counts as a thing of
     AFClaude's own project, so only a task-manager that manages it (or an agent working in it) qualifies."""
-    if perm.scope not in ("decision", "decision_move", "notice_dismiss") or None not in scope:
+    if perm.scope not in ("decision", "decision_move", "notice_dismiss", "tidy_entry") or None not in scope:
         return scope
     own = afclaude_project_id(conn)
     return tuple(own if p is None else p for p in scope)
@@ -380,6 +398,7 @@ SCOPES: dict[str, Resolver] = {
     "task": _r_task,
     "decision": _r_decision,
     "decision_move": _r_decision_move,
+    "tidy_entry": _r_tidy_entry,
     "doc": _r_project_strict,
     "handoff": _r_handoff,
     "inbox_post": _r_inbox_post,
@@ -725,11 +744,14 @@ MATRIX: dict[str, Perm] = {
     "inbox.triage": INTERNAL,
     "inbox.triage_hold": INTERNAL,
     "inbox.hold": INTERNAL,
+    "inbox.redeliver": INTERNAL,
     "inbox.deliver": INTERNAL,
     "inbox.include": INTERNAL,
     "inbox.fail": INTERNAL,
     "typed.record": INTERNAL,
     "log.prune": INTERNAL,
+    "host.renew": Perm(task_manager="self_project", note="the host part's renewal: owners (D-718), our task-manager (D-712)"),
+    "host.renew_claim": INTERNAL,
     "runner.prune": INTERNAL,
     "picture.prune": INTERNAL,
     # --- hand-offs (§3.7: an agent's own, direct)
@@ -754,6 +776,7 @@ MATRIX: dict[str, Perm] = {
     "run.open": INTERNAL,
     "run.close": INTERNAL,
     "run.deliver": INTERNAL,
+    "health.tell": INTERNAL,
     "proposal.alert": INTERNAL,
     "task.forward": _proj("task", agent="refuse"),
     "proposal.review": Perm(scope="proposal", human="editor", task_manager="own_project"),
@@ -780,6 +803,12 @@ MATRIX: dict[str, Perm] = {
     "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_close": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_duplicates": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
+    # the sentences the owner reads (D-722): only AFClaude's own task-manager rewrites them, never a worker
+    "decision.compact_sentences": Perm(task_manager="self_project"),
+    "decision.compact_by": Perm(task_manager="self_project"),           # D-726: the same, what replaces a cut
+    # D-715: the second reading of a contained proof is the project's task-manager's, never a worker's
+    "decision.compact_confirm": Perm(scope="tidy_entry", task_manager="own_project"),
+    "decision.compact_decline": Perm(scope="tidy_entry", task_manager="own_project"),
     "decision.compact_approve": OWNER,
     "decision.compact_reject": OWNER,
     "decision.compact_undo": OWNER,

@@ -182,8 +182,8 @@ class Active(tc.Env):
 
 
 class LoginExpired(Active):
-    """D-320: the triage call can't log in (an expired Claude login): one plain error, everything paused
-    (not only the message's project), the dashboard's state set; a later good triage clears it."""
+    """D-320: the triage call can't log in (an expired Claude login): told once, no pause (D-685),
+    the dashboard's state set; a later good call clears it."""
     def setUp(self):
         super().setUp()
         self.state_tmp = tempfile.TemporaryDirectory()
@@ -197,42 +197,25 @@ class LoginExpired(Active):
                           "result": "Failed to authenticate: OAuth session expired and could not be refreshed"})
         host.run_on_host = lambda argv, **kw: types.SimpleNamespace(returncode=1, stdout=out, stderr="")
 
-    def test_an_expired_login_is_retried_and_only_the_cap_pauses_everything_with_the_plain_message(self):
-        """D-355: the message waits for the login (held, no error, no pause; the dashboard's state is set) and is
-        sorted again at once when a Claude call authenticated; after TRIAGE_ATTEMPTS_MAX failed calls it is the plain
-        error as before (D-320), everything paused."""
+    def test_an_expired_login_is_told_once_and_waited_for(self):
+        """D-685: the message waits for the sign-in however long it takes (held, no error, no pause, no further call) and
+        is sorted at once when a Claude call authenticated."""
         self.expired()
         m = self.post()
-        out = self.process()
-        r = self.row(m)
-        self.assertEqual(out, {"held": 1})
-        self.assertEqual((r["status"], r["verdict"], r["triage_attempts"]), ("pending", None, 1))
-        self.assertTrue(r["hold"].startswith(iw.HOLD_LOGIN))
-        self.assertEqual((failstop.paused()["paused"], self.notified), (False, []))
+        for hours in (0, 1, 30):
+            out = iw.process(self.conn, now=datetime.now(UTC) + timedelta(hours=hours), verify=lambda *a: None)
+            r = self.row(m)
+            self.assertEqual((out, r["status"], r["verdict"], r["triage_attempts"]), ({"held": 1}, "pending", None, 0))
+            self.assertTrue(r["hold"].startswith(iw.HOLD_LOGIN))
+        self.assertEqual((failstop.paused()["paused"], self.notified), (False, [claude_auth.SUBJECT]))
         self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
-        self.assertEqual(self.process(), {"held": 1})              # still expired and before the backoff: no call
         ka.auth_ok("another call")                                 # logged in again: sorted at once
         host.run_on_host = lambda argv, **kw: types.SimpleNamespace(returncode=0, stdout=haiku_out("note", "a goal"), stderr="")
         self.assertEqual(self.process(), {"note": 1})
-        self.expired()
-        m = self.post()
-        t = datetime.now(UTC)
-        for n in range(1, iw.TRIAGE_ATTEMPTS_MAX + 2):
-            out = iw.process(self.conn, now=t, verify=lambda *a: None)
-            t += iw.backoff(n)
-        r = self.row(m)
-        self.assertEqual((out, r["status"], r["verdict"]), ({"failed": 1}, "error", None))
-        self.assertIn("Claude login expired", r["error"])
-        p = failstop.paused()                                      # install-wide, not only the message's project
-        self.assertTrue(p["paused"])
-        self.assertIn("Claude login expired: run `claude`", p["reason"])
-        self.assertEqual(self.notified, ["AFClaude STOPPED: " + claude_auth.SUBJECT])
-        self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
 
     def test_a_good_triage_clears_the_state(self):
         claude_auth.record_expired("usage read", "old", ka.USAGE_STATE_FILE)
-        self.post()
-        self.assertEqual(self.process(), {"note": 1})
+        iw.triage_call("x")
         self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))
 
 

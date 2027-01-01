@@ -17,7 +17,7 @@ import permissions
 import store
 from dashboard import login, read_views
 from dashboard.api_types import Model, PageParams, Params
-from dashboard.pages.docs import doc_title, file_time, file_title
+from dashboard.pages.docs import doc_title, file_time, file_title, hidden
 from dashboard.routes import Call, Endpoint, Reply, page
 
 Activity = Literal["working", "you", "turn", "idle"]
@@ -230,7 +230,7 @@ def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_i
                for d in store.list_docs(conn, project_id)]
     reports += [ReportOut(id=f"f{f['id']}", at=file_time(int(f["mtime_ns"])),
                           title=file_title(str(f["path"])) + (" (left out)" if f["left_out"] else ""))
-                for f in store.project_files(conn, project_id)]
+                for f in store.project_files(conn, project_id) if not hidden(reader, str(f["path"]))]
     reports.sort(key=lambda r: r.at, reverse=True)
     unread, more = store.files_state(conn, project_id)
     owner = read_views.is_owner(reader)

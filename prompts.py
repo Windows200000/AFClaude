@@ -119,6 +119,12 @@ PROMPTS: dict[str, Prompt] = {
     "run_chain": Prompt(("next", "until"), used_by="keepalive.run_pace_text, a chained start"),
     "run_last_stretch": Prompt(("aim_min", "finish", "finish_short", "pace", "target"), optional=("finish", "finish_short"),
                                used_by="keepalive.run_pace_text, a start in the last stretch"),
+    # D-698: the pace watch's line (keepalive.pace_watch_tick); a hook adds it to the session's turn, once, or it wakes it
+    "pace_early": Prompt(("numbers",), used_by="keepalive.pace_watch_tick: a run on track to fill too early (D-698)"),
+    "pace_short": Prompt(("numbers",), used_by="keepalive.pace_watch_tick: a run on track not to fill (D-698)"),
+    "pace_near": Prompt(("fill", "numbers"), used_by="keepalive.pace_watch_tick: a run near its target (D-698, D-478)"),
+    "pace_reached": Prompt(("fill", "numbers", "over"), used_by="keepalive.pace_watch_tick: a run at its target (D-698)"),
+    "pace_fill": Prompt(("end", "final", "numbers"), used_by="keepalive.pace_watch_tick: the fill-up before the reset (D-412)"),
     "chat_run_pace": Prompt(("pace", "reason", "started"), used_by="keepalive.note_chat_run: a chat has become a run (D-417); "
                             "the UserPromptSubmit hook adds it to the session's next prompt, once"),
     "report_progress": Prompt(("goals", "last_progress", "stages"), used_by="the UserPromptSubmit hook: a subagent's report "

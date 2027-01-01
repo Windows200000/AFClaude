@@ -747,14 +747,14 @@ def kept(conn: sqlite3.Connection, *ids: str) -> list[dict[str, Any]]:
 
 
 @tool("The owner's decisions (D-242). find (keywords/topics; all: also done, superseded, proposed): lines only, "
-      "NOT enough to act on: full=true or show (id) first. area (topics): their current entries, short, in pages (page, after). propose "
-      "(title, topics, words?, keywords?, project?, supersedes?): your own, active at once (waits for the owner if "
-      "supersedes names theirs). record (title, topics, words = the owner's quote(s) from one message of this "
-      "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
-      "owner's. Close entries not judged are listed: repeat with judged={id: verdict}, or none_touch=why plus "
-      "shown=[ids]. The same words of one message are refused "
-      "a second time (summary: which other point). resolve (id, other, keep = id|both, words = the owner's), "
-      "ask (id, other, note): a conflict still open. judge (id newer, judged={older: verdict}): two saved. " + decisions.HOW_FULL)
+      "NOT enough to act on: full=true or show (id) first. area (topics): current entries, short, in pages (page, after). propose "
+      "(title, topics, project, words?, keywords?, supersedes?): your own, active at once (waits for the owner if "
+      "it supersedes theirs). record (title, topics, project, words = the owner's quote(s) from one message of this "
+      "session; ref if several match, or inbox:N of their answer click, words = the option's text): the "
+      "owner's. project: its name; none only for rules of all. Close entries not judged are listed: "
+      "repeat with judged={id: verdict}, or none_touch=why plus shown=[ids]. The same words of one message are refused "
+      "twice (summary: which other point). resolve (id, other, keep = id|both, words = the owner's), "
+      "ask (id, other, note): an open conflict. judge (id newer, judged={older: verdict}): two saved. " + decisions.HOW_FULL)
 async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "judge", "ask", "area"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,

@@ -86,7 +86,7 @@ TEST_PREFIX = "fillup-test-"
 CHAIN_GAP = timedelta(minutes=15)       # D-274: a start this close to a run's end follows it immediately
 CACHE_HOUR = timedelta(hours=1)         # the prompt cache's lifetime: a chained run goes on this long
 # D-389: the last stretch aims to reach the week target this long before the weekly reset: the
-# task-manager steers every ~30 min on a whole-% weekly meter, and the work in flight after its last
+# task-manager steers by the pace watch's lines (D-698) on a whole-% weekly meter, and the work in flight after its last
 # check still lands; 15 min absorbs that without missing the target, and is "just before" the reset
 PACE_AIM_BEFORE = timedelta(minutes=15)
 SESSION_RESERVE = 5.0                   # D-309: session % kept for the task-manager's keep-warm turns

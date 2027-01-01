@@ -104,7 +104,8 @@ KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")
              ("memory_guard.py", "memory_guard.py"), ("memcap.py", os.path.join("tools", "memcap.py")),
              ("docker", os.path.join("docker", "host-kit", "tool_shim.py")),
              ("docker-compose", os.path.join("docker", "host-kit", "tool_shim.py")),
-             ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")))
+             ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")),
+             ("kit_renew.py", os.path.join("docker", "kit_renew.py")))
 # The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
 # files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
 # newer kit command still says so. Drop the entry once no install runs it.
@@ -126,7 +127,29 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                    "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
                    "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"},  # public-check: allow (sha256 pin)
+            "17": {"host_exec.py": "e9140c30323997290b5b816395ba02e8643e0b2b72028aba2f7c47536a81e1bd",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                   "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                   "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                   "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                   "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                   "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                   "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"},  # public-check: allow (sha256 pin)
+            "18": {"host_exec.py": "235e40bea7846c0df6618373679a422055d4519a97f9329f778f9d9a5619e2e4",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                   "afclaude": "f2cf22ded04500d2734b2f4560409675e6750a9cbc94956319d64bb3bf8354f9",  # public-check: allow (sha256 pin)
+                   "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                   "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                   "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                   "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                   "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
+KIT_NUMBER = re.compile(r"[1-9][0-9]{0,5}\Z")         # kit-renew's arguments (host_exec.py's RENEW_VERSION, RENEW_FINGERPRINT)
+KIT_MARK = re.compile(r"[0-9a-f]{64}\Z")
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
 GUARD_KIT = 16                                         # the first kit with the memory guard, `guard-ensure` and `--push-only`
@@ -146,7 +169,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "17"
+HOST_KIT_VERSION = "19"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -316,6 +339,8 @@ def bridge_argv(argv):
     if head == "rc-send" and len(rest) == 1 and RC_NAME.match(rest[0]):
         return argv
     if head == "kit-version" and not rest:
+        return argv
+    if head == "kit-renew" and len(rest) == 2 and KIT_NUMBER.match(rest[0]) and KIT_MARK.match(rest[1]):
         return argv
     if head == "host-config" and rest == ["get"]:      # there is no `set`: host.json is the owner's (D-338)
         return argv
@@ -515,6 +540,33 @@ def kit_source_hashes():
         with open(os.path.join(HERE, rel), "rb") as fh:
             out[name] = hashlib.sha256(fh.read()).hexdigest()
     return out
+
+
+def kit_fingerprint(files=None):
+    """One sha256 over all files of a kit ({name: sha256}; default: this code's own), as kit_renew.fingerprint computes it."""
+    files = kit_source_hashes() if files is None else files
+    return hashlib.sha256("".join(f"{name} {files[name]}\n" for name in sorted(files)).encode()).hexdigest()
+
+
+def renewal_of(info):
+    """How the installed kit's last renewal stands, from its kit-version answer: {state: idle|running|done|failed|unknown,
+    action, version, from, at, reason}. None: the kit is from before `kit-renew` and reports none."""
+    state = (info or {}).get("renew")
+    return state if isinstance(state, dict) and isinstance(state.get("state"), str) else None
+
+
+def platform_of(info):
+    """The host's {system, wsl} from a kit-version answer; None from a kit that reports none."""
+    platform = (info or {}).get("platform")
+    return platform if isinstance(platform, dict) and isinstance(platform.get("system"), str) else None
+
+
+def request_kit_renew(timeout=30):
+    """Ask the installed kit to renew itself to this code's kit (`kit-renew`, over the bridge): it starts and answers at once,
+    renewal_of(kit_info()) tells how it ends. HostKitError with the kit's reason when it refuses or does not know the command."""
+    r = run_on_host(["kit-renew", HOST_KIT_VERSION, kit_fingerprint()], timeout=timeout)
+    if r.returncode != 0:
+        raise HostKitError(f"the host part did not start its renewal (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:500]}")
 
 
 def host_config(timeout=30):

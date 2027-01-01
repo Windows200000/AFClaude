@@ -520,7 +520,8 @@
        "owner_login",
        "machine",
        "working_root",
-       "claude_config"
+       "claude_config",
+       "memory"
       ],
       "title": "Name",
       "type": "string"

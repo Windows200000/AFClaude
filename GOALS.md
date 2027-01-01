@@ -11,7 +11,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 7. [x] Phase 5e, move into its own folder: done on 24.12., all fixes from it are live
 8. [x] After the move: first night and daily backup went well, and the old folder is gone with the owner's yes
 9. [~] UI, the look of all pages: in the preview; the wishes of 26. to 29.12. are being finished (31.12.), then a few from 25.12. are left
-10. [~] Backend of the new dashboard: sign-in works; showing real data has 4 of 18 steps done, Home is next
+10. [~] Backend of the new dashboard: sign-in works; 14 of 18 steps for showing real data are done (the last one: documents open in the dashboard); next: Prompts
 11. [ ] Backend for changing things from the new dashboard: tasks, answers, settings
 12. [ ] Phase 8: full review, test deploy, attack test, then connecting it to Claude and retiring this page
 13. [~] Usage split between AFClaude and the owner: first two steps live, the finer split per request is next (after the dashboard)
@@ -22,11 +22,12 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 18. [x] An expired Claude login shows the exact command to paste, with a copy button: live since 31.12.
 19. [~] Fixes from reviews are recorded and shown when a later change touches one: live since 31.12., a few older reviews are still to be added
 20. [~] The week is full by a date the owner sets, with a reserve: first 3 steps live since 1.1., sprints and finish dates are being built
-21. [~] An expired Claude login no longer pauses everything: AFClaude waits for the sign-in and goes on by itself; next after goal 20
+21. [x] An expired Claude login no longer pauses everything: AFClaude waits and goes on after the sign-in, live since 1.1.
 22. [x] More honest usage numbers: the forecast's error is measured every day, live since 1.1.
-23. [~] Tidying up the decisions: live on this page since 1.1. 04:33, Claude's first proposals are being made; the new dashboard comes after
+23. [~] Tidying up the decisions: since 1.1. 16:14 each item shows one sentence and only what is dropped; then the new dashboard
 24. [~] A smaller fresh start: what Claude Code itself loads is cut and waits for the owner's yes; decisions and hand-off are in work
-25. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
+25. [~] AFClaude's part on the server updates itself: with every deploy, and since 1.1. 19:26 also by itself at a quiet moment; the button on the page comes next, first as a picture
+26. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
 
 ## Details of the earlier goals
 

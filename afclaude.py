@@ -17,7 +17,7 @@ which module does what.
     afclaude workroot legacy-root [--root DIR]                    the working-root deploy step (workroot.py; 5d X1)
     afclaude setup [--env-file FILE]                              the data folder: choose it, new install or restore (setup_cli.py; 5c B7; on the host); in the container: the rest of the setup, resumed where it stopped (setup_steps.py; 5d X3)
     afclaude setup --answers FILE --stop-before services [--json]  in the container: the restore and the setup up to the services from an answers file, no prompt (setup_answers.py; 5d X3b; the cut-over driver's call)
-    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs (claudehome.py; 5d X2)
+    afclaude setup --reapply [--force] [--hooks-root N]           write AFClaude's own Claude config dir again from the templates, between runs; in the runner container (claudehome.py; 5d X2)
     afclaude key rotate                                          key_rotate.py (6a S11; the services must be stopped)
 
 The command finds the modules next to this file (the symlink /usr/local/bin/afclaude is followed) and
@@ -56,7 +56,7 @@ ROUTES: dict[str, Route] = {
     "keepalive": Route("keepalive.py", help="the keep-alive CLI: --decide | --run-stopped | ... (keepalive.py)"),
     "usage-report": Route("usage_report.py", help="the usage report (usage_report.py)"),
     "prompts": Route("prompts.py", help="the prompt store: vars | override | ... (prompts.py)"),
-    "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status"),
+    "host": Route("hostcheck.py", help="host check [name ...] [--blocking]: validate the host setup (hostcheck.py); status; renew (the part on the server)"),
     "export": Route("export.py", help="--out DIR [--no-credentials] [--shared-selection [--accept DIGEST]] | guide BUNDLE: the export bundle (5d X4)"),
     "restore": Route("backup.py", ("restore",), help="BUNDLE --into DATA_DIR [--working-root DIR]: restore a backup, export or move bundle; --working-root puts its Claude part into the new working folder with the path map (5d X5)"),
     "setup": Route("setup_cli.py", help="on the host: choose the data folder (no default), new install or restore (5c B7); in the container: host checks, working folder, plan, sign-in ... (5d X3); --answers FILE --stop-before services [--json]: the restore and the steps up to the services from a file, never asking (5d X3b)"),

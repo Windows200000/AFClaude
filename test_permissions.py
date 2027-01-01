@@ -65,12 +65,12 @@ CLASSES = [
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
     (["install.validation", "goal.clear"], OWNER_RUNNER),              # 5d X6, D-681: the owner and a runner
-    (["writers.set", "start_insert.set", "models.forget", "usage.correct"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
+    (["writers.set", "start_insert.set", "models.forget", "usage.correct", "host.renew"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
-      "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
-      "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
-      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end goal.moved "
-      "auth.mds_store auth.mds_retry docs.mirror").split(), INTERNAL),
+      "inbox.hold inbox.redeliver inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
+      "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune refusal.import "
+      "refusal.followed notice.post_once host.renew_claim start_insert.consume sprint.start sprint.update sprint.end goal.moved auth.mds_store "
+      "auth.mds_retry docs.mirror").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "
@@ -87,6 +87,8 @@ CLASSES = [
     (["doc.append"], exp("AAAARRARARRPA")),
     (["doc.sync"], exp("AAAARRARARRRA")),
     (["decision.compact_add", "decision.compact_close", "decision.compact_duplicates"], exp("AARRRRRRAAAAR")),   # D-706: any agent proposes
+    (["decision.compact_sentences", "decision.compact_by"], exp("AARRRRRRRRARR")),   # D-722, D-726
+    (["decision.compact_confirm", "decision.compact_decline"], exp("AARRRRRRARRRR")),   # D-715: owner and task-manager
     (["user_model.set", "cost_model.set"], exp("AARRRRRRRRRRA")),
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)
     (["automation.set_project"], exp("AAARRRRRARRRA")),               # D-335: the project's manager; tm: a clear only
@@ -175,6 +177,11 @@ class Base(unittest.TestCase):
         p["notice.post"] = {"project": self.A}
         p["notice.dismiss"] = {"notice_id": self.notice}
         p["request.add"] = {"kind": "work_on_now", "target": "alpha"}
+        tidy = store.add_decision_proposal(self.conn, store.open_compaction(self.conn, "cli"), {
+            "kind": "remove", "entries": {}, "before": {self.dec: {"project_id": self.A}}, "after": {},
+            "reason": "r"}, "cli")
+        self.conn.commit()
+        p["decision.compact_confirm"] = p["decision.compact_decline"] = {"proposal": tidy}
         for n in ("inbox.post",):
             p[n] = {"project": "alpha"}
         for n in ("inbox.reply", "inbox.retry", "inbox.dismiss"):
@@ -305,11 +312,11 @@ class Rules(Base):
         self.assertEqual(self.outcome("task.edit", "agent", task_id=t), "refused")
 
     def test_install_wide_decisions_belong_to_afclaudes_project(self):
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         self.assertEqual(self.outcome("decision.edit", "tm_afclaude", decision=d), "allowed")
         self.assertEqual(self.outcome("decision.edit", "tm_own", decision=d), "refused")
         self.assertEqual(self.outcome("decision.edit", "editor", decision=d), "refused")
-        self.assertEqual(self.outcome("decision.add", "tm_afclaude", project=None), "allowed")
+        self.assertEqual(self.outcome("decision.add", "tm_afclaude", project="none"), "allowed")
         self.assertEqual(self.outcome("decision.edit", "owner", decision=d), "allowed")
         self.assertEqual(self.outcome("decision.edit", "tm_other", decision=d), "refused")
 
@@ -320,9 +327,9 @@ class Rules(Base):
         self.cli("grant.set", user_id=mgr, scope="project", project=self.OWN, level="manager")
         ed = store.add_user(self.conn, "person", "afc-editor", "test")["id"]
         self.cli("grant.set", user_id=ed, scope="project", project=self.OWN, level="editor")
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         for who in (f"user:{mgr}", f"user:{ed}"):
-            for act, over in (("decision.edit", {"decision": d}), ("decision.add", {"project": None})):
+            for act, over in (("decision.edit", {"decision": d}), ("decision.add", {"project": "none"})):
                 v = permissions.check(self.conn, act, dict(self.params[act], **over), who)
                 self.assertEqual(v.outcome, "refused", (who, act))
                 self.assertIn("owner only", v.reason)
@@ -796,7 +803,7 @@ class Reads(Base):
         self.assertEqual(ids("runner"), {"t", "b-task", "loose"})
 
     def test_install_wide_decisions_stay_public(self):
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         rows = store.find_decision_entries(self.conn, ["x"], None)
         got = actions.read_filter(self.conn, self.actor["machine_ungranted"], None, "decisions", rows,
                                   lambda x: x.get("project_id"), public_global=True)

@@ -922,7 +922,7 @@ class LastMile(unittest.TestCase):
         self.assertEqual(ka.last_mile_hours(10), 0.0)
 
     def test_decide_prints_the_pace(self):
-        """D-389: --decide (what the task-manager checks every ~30 min) prints the last stretch's pace with
+        """D-389: --decide prints the last stretch's pace with
         how the typical run's rate is made up; outside the last stretch no pace line."""
         import contextlib
         import io

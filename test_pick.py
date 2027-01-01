@@ -510,6 +510,11 @@ class Prompts(unittest.TestCase):
     LONG_REPO = "/" + "r" * 119                                  # a 120-character install path
     PACE = "This run is for the project " + "x" * 64 + ". " + "PACE " * 120
 
+    def setUp(self):       # the texts name this checkout's tasks.py: a worktree's longer path must not decide what fits
+        p = mock.patch.object(ka, "TASKS_PY", "/srv/afclaude/tasks.py")
+        p.start()
+        self.addCleanup(p.stop)
+
     def messages(self, repo_dir):
         """One worst-case message per kind session_message types for a manager session (not hooked)."""
         tv = {"hooked": False, "repo": self.OTHER, "progress": "/p/PROGRESS.md"}

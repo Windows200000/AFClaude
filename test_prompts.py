@@ -430,6 +430,8 @@ class SameTextTest(unittest.TestCase):
             "manager_first_start", project="N", path="/p", progress="P.md", hooked=False,
             desc=ka.load_prompt("first_start_desc_ref").format(command="python3 /x/tasks.py project show N", size=20000))
         out["run_project"] = ka.load_prompt("run_project").format(project="N")   # a fragment, as keepalive uses it
+        for kind in ("early", "short", "near", "reached", "fill"):                                                # D-698
+            out[f"pace_{kind}"] = ka.load_prompt(f"pace_{kind}").format(numbers="n", fill=" f", over=" o", end="e", final="99")
         out["chat_run_pace"] = ka.load_prompt("chat_run_pace").format(started="10:00 CET", reason="r", pace="p")   # D-417
         out["report_progress"] = prompts.render("report_progress", None, last_progress="l", stages="s", goals="g")   # D-441
         for part in ka.RULES_PARTS:

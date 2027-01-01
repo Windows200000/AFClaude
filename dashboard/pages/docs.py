@@ -74,9 +74,16 @@ def _no_frontmatter(text: str) -> str:
     return text
 
 
-def _targets(conn: sqlite3.Connection, project_id: int) -> dict[str, str]:
+def hidden(reader: read_views.Reader, path: str) -> bool:
+    """BACKLOG.md and backlog/ at a project's top are the owner's own local notes (D-065): for anyone else the
+    project has no such file (not listed, opening answers as an unknown name, a link is its words)."""
+    return (path == "BACKLOG.md" or path.startswith("backlog/")) and not read_views.is_owner(reader)
+
+
+def _targets(conn: sqlite3.Connection, reader: read_views.Reader, project_id: int) -> dict[str, str]:
     """Where a link to a file of the project's folder leads: {relative path: document name}."""
-    found = {str(f["path"]): f"f{f['id']}" for f in store.project_files(conn, project_id) if f["left_out"] is None}
+    found = {str(f["path"]): f"f{f['id']}" for f in store.project_files(conn, project_id)
+             if f["left_out"] is None and not hidden(reader, str(f["path"]))}
     for d in store.list_docs(conn, project_id):
         name = str(d["name"])
         path = _DOC_FILES.get(name) or (f"data/reviews/{name.removeprefix('review:')}.md"
@@ -124,7 +131,8 @@ def build_doc(conn: sqlite3.Connection, reader: read_views.Reader, params: DocPa
     number = int(found.group(2)) if found else 0
     if found is None or number >= 2**63:
         raise read_views.not_found()
-    targets = _targets(conn, params.project)
+    targets = _targets(conn, reader, params.project)
+    # the targets are the reader's own, so a rendering with an owner's links is never another reader's
     links = str(hash(frozenset(targets.items())))
     where = str(conn.execute("PRAGMA database_list").fetchone()[2])
     if found.group(1) == "d":
@@ -138,7 +146,7 @@ def build_doc(conn: sqlite3.Connection, reader: read_views.Reader, params: DocPa
         pages = _rendered(key, store.doc_render(conn, number), base, targets)
         return _answer(doc_title(name), str(row["updated_at"]), pages, params.before)
     row = next((f for f in store.project_files(conn, params.project) if f["id"] == number), None)
-    if row is None:
+    if row is None or hidden(reader, str(row["path"])):
         raise read_views.not_found()
     path = str(row["path"])
     if row["left_out"] is not None:

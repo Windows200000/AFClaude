@@ -133,6 +133,30 @@ class Endpoint(Data):
         self.assertEqual(body["title"], "docs: a")
         self.assertEqual(links_of(self.get("owner", self.a, review).json()["nodes"]), [f"#doc-{other}", f"#doc-{goals}"])
 
+    def test_the_backlog_is_the_owners_alone(self):
+        notes = [self.file(self.a, "BACKLOG.md", "plans"), self.file(self.a, "backlog/deep/x.md", "more plans")]
+        other = self.file(self.a, "sub/BACKLOG.md", "not at the top")
+        # a file and a doc that link there: the owner opens each first, so a shared rendering would show
+        pages = [self.file(self.a, "README.md", "[b](BACKLOG.md) [x](backlog/deep/x.md) [s](sub/BACKLOG.md)"),
+                 self.doc(self.a, "goals", "[b](BACKLOG.md) [x](backlog/deep/x.md) [s](sub/BACKLOG.md)")]
+        clients = {"owner": self.clients["owner"], "manager": self.client(("project", self.a, "manager")),
+                   "editor": self.clients["editor a"], "viewer": self.client(("project", self.a, "viewer"))}
+        for who in ("owner", "manager", "editor", "viewer", "owner"):
+            client, owner = clients[who], who == "owner"
+            listed = {r["id"] for r in client.get(f"/api/v1/projects/{self.a}").json()["reports"]}
+            self.assertEqual(listed, {other, *pages, *(notes if owner else [])}, who)
+            unknown = client.get(f"/api/v1/projects/{self.a}/docs/f999999")
+            for name in notes:
+                r = client.get(f"/api/v1/projects/{self.a}/docs/{name}")
+                self.assertEqual(r.status_code, 200 if owner else 404, who)
+                if not owner:
+                    self.assertEqual(r.content, unknown.content, who)
+            for page in pages:
+                nodes = client.get(f"/api/v1/projects/{self.a}/docs/{page}").json()["nodes"]
+                want = [*(notes if owner else []), other]
+                self.assertEqual(links_of(nodes), [f"#doc-{n}" for n in want], (who, page))
+                self.assertEqual("".join(text_of(nodes).split()), "bxs", (who, page))
+
     def test_a_left_out_file_says_why_and_has_no_text(self):
         name = self.file(self.a, "big.md", None, "large")
         self.assertEqual(self.get("owner", self.a, name).json(),

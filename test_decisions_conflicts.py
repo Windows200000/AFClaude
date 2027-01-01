@@ -48,7 +48,7 @@ class Env(unittest.TestCase):
         kw.setdefault("author", "owner")
         kw.setdefault("topics", ["buttons"])
         kw.setdefault("keywords", ["export"])
-        return self.do("decision.add", title=title, words=words, **kw)
+        return self.do("decision.add", title=title, words=words, **{"project": "none", **kw})
 
     def get(self, did):
         return store.get_decision_entry(self.conn, did)
@@ -104,7 +104,7 @@ class Judge(Env):
         self.add()
         other = store.connect(self.db)
         self.addCleanup(other.close)
-        actions.perform(other, "decision.add", {"title": "Export button large", "words": "a large export button",
+        actions.perform(other, "decision.add", {"project": "none", "title": "Export button large", "words": "a large export button",
                                                 "author": "owner", "topics": ["buttons"], "keywords": ["export"],
                                                 "judged": {"D-001": "fits"}}, actor="cli", via="cli")
         with self.assertRaises(dec.Unjudged) as cm:
@@ -323,7 +323,7 @@ class NoMaybeMarks(Env):
     def test_the_old_parameter_is_refused(self):
         self.add()
         for name, params in (("decision.edit", {"decision": "D-001", "maybe": True}),
-                             ("decision.add", {"title": "T", "topics": ["x"], "author": "task-manager", "maybe": True})):
+                             ("decision.add", {"project": "none", "title": "T", "topics": ["x"], "author": "task-manager", "maybe": True})):
             with self.assertRaisesRegex(ValueError, "maybe"):
                 self.do(name, **params)
 
@@ -538,7 +538,7 @@ class CliEnv(Env):
 
 class Cli(CliEnv):
     def test_refusal_gives_the_command_then_conflict_and_resolve(self):
-        base = ["add", "--topic", "buttons", "--author", "owner", "--keyword", "export", "--title"]
+        base = ["add", "--project", "none", "--topic", "buttons", "--author", "owner", "--keyword", "export", "--title"]
         self.assertEqual(self.cli(*base, "Export button colour", "--words", OLD)[0], 0)
         code, _, err = self.cli(*base, "Export button red", "--words", NEW)
         self.assertEqual(code, 1)
@@ -557,7 +557,7 @@ class Cli(CliEnv):
         self.assertEqual(code, 0)
         self.assertIn("asked again", out)
         for argv in (["edit", "D-001", "--maybe"], ["edit", "D-001", "--firm"],
-                     ["add", "--topic", "x", "--author", "owner", "--title", "T", "--words", OLD, "--maybe"]):
+                     ["add", "--project", "none", "--topic", "x", "--author", "owner", "--title", "T", "--words", OLD, "--maybe"]):
             with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
                 tasks.main(["--db", self.db, "decision", *argv])
             self.assertIn("was removed (D-661)", err.getvalue())
@@ -597,7 +597,7 @@ class Workers(Env):
         self.assertEqual([dict(r) for r in self.conn.execute("SELECT * FROM decisions")], self.before)
 
     def test_the_actions_only_propose(self):
-        calls = [("decision.add", {"title": "Mine", "topics": ["x"], "author": "task-manager"}),
+        calls = [("decision.add", {"project": "none", "title": "Mine", "topics": ["x"], "author": "task-manager"}),
                  ("decision.edit", {"decision": "D-001", "title": "Changed"}),
                  ("decision.delete", {"decision": "D-001", "reason": "x"}),
                  ("decision.expire", {"decision": "D-001"}),
@@ -613,7 +613,7 @@ class Workers(Env):
 
     def test_the_cli_of_a_task_managers_worker(self):
         env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": SID, "AFCLAUDE_AGENT_ID": "w1"}
-        for argv in (["add", "--title", "Mine", "--topic", "x", "--author", "task-manager"],
+        for argv in (["add", "--project", "none", "--title", "Mine", "--topic", "x", "--author", "task-manager"],
                      ["delete", "D-001", "--reason", "x"]):
             out = io.StringIO()
             with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -641,7 +641,8 @@ class Mcp(Env):
         self.addCleanup(ms.STAMP.reset, token)
         with mock.patch.object(ms, "db", lambda: store.connect(self.db)), \
                 mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": SID}):
-            out = asyncio.run(ms.tool_errors(ms.afclaude_decisions)("propose", title="A worker's", topics=["x"]))
+            out = asyncio.run(ms.tool_errors(ms.afclaude_decisions)("propose", project="none", title="A worker's",
+                                                                        topics=["x"]))
         self.assertTrue(json.loads(out)["proposed"], out)
         self.assertEqual(len(store.list_decision_entries(self.conn)), 1)
 
@@ -658,7 +659,7 @@ class Mcp(Env):
         with mock.patch.object(ms, "db", lambda: store.connect(self.db)):
             def call(*a, **kw):
                 return json.loads(asyncio.run(ms.afclaude_decisions(*a, **kw)))
-            kw = dict(title="Export button red", topics=["buttons"], keywords=["export"], words="as I read it")
+            kw = dict(project="none", title="Export button red", topics=["buttons"], keywords=["export"], words="as I read it")
             with self.assertRaisesRegex(ToolError, "NOT SAVED"):
                 call("propose", **kw)
             r = call("propose", judged={"D-001": "conflicts"}, **kw)

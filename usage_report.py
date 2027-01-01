@@ -387,6 +387,7 @@ def print_table(session_id, rows, main_row, tot, usage, since, cache_age):
             print(f"usage cache age: {cache_age}")
     else:
         print("usage: unavailable (no cache; try --fresh)")
+    print(ka.pace_report(session_id, now_utc(), usage))        # the pace watch's numbers (D-698)
 
 
 def print_json(session_id, rows, main_row, tot, usage, since):

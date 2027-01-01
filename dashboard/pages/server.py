@@ -21,7 +21,8 @@ from dashboard.api_types import Model
 from dashboard.routes import Call, Endpoint, Reply
 
 CheckName = Literal["bridge", "kit", "tmux", "claude", "logged_in", "mcp", "claude_version", "doctor", "usage",
-                    "disk", "clock", "owner_login", "machine", "working_root", "claude_config"]     # hostcheck.CHECKS
+                    "disk", "clock", "owner_login", "machine", "working_root", "claude_config",
+                    "memory"]     # hostcheck.CHECKS
 CheckStatus = Literal["ok", "warn", "fail", "skip"]
 DoubtKind = Literal["checks_never", "checks_old", "checks_skipped", "backup_none", "backup_old",
                     "continuous_unchecked", "history_unread", "history_unknown", "disk_unknown"]

@@ -663,10 +663,10 @@ class SettingActions(Base):
                           "host_disk_warn_gb": 5.0, "host_disk_fail_gb": 1.0,
                           "runner_timeout_usage_review": 30.0, "runner_timeout_at": 30.0,
                           "runner_timeout_window_start": 95.0,
-                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 10.0, "runner_timeout_prompt_watch": 25.0,
+                          "runner_timeout_watch": 12.0, "runner_timeout_run_readings": 18.0, "runner_timeout_prompt_watch": 25.0,
                           "runner_timeout_compaction_check": 15.0, "runner_timeout_last_stretch": 90.0,
                           "runner_timeout_deferred_start": 95.0, "runner_timeout_fillup": 90.0,
-                          "runner_timeout_sprint": 90.0,
+                          "runner_timeout_sprint": 90.0, "runner_timeout_pace": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
                           "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
@@ -675,7 +675,7 @@ class SettingActions(Base):
                           "auth_oidc_scopes": "openid profile email groups", "auth_oidc_groups_claim": "groups",
                           "auth_oidc_group_map": [], "auth_oidc_backchannel_logout": True, "auth_sign_in_ways": "all",
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
-                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 6.0,
+                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 8.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "db_wal_alert_after_checks": 3,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
@@ -1225,6 +1225,7 @@ class EveryAction(Base):
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
+            ("host.renew_claim", {"by": "cli"}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
             ("doc.append", {"project": "P", "name": "progress", "text": "- x\n"}),
@@ -1236,6 +1237,8 @@ class EveryAction(Base):
             ("inbox.post", {"text": "q?", "session_id": SID}),
             ("inbox.triage", {"message_id": 1, "verdict": "now", "reason": "a question"}),
             ("inbox.hold", {"message_id": 1, "reason": "the owner is typing"}),
+            ("inbox.deliver", {"message_id": 1, "plan": "send-keys"}),
+            ("inbox.redeliver", {"message_id": 1, "reason": "x"}),
             ("inbox.deliver", {"message_id": 1, "plan": "send-keys"}),
             ("inbox.reply", {"message_id": 1, "answer": "a"}),
             ("inbox.dismiss", {"message_id": 1}),
@@ -1256,13 +1259,13 @@ class EveryAction(Base):
             ("refusal.reopen", {"cause_id": 1}),
             ("decision.import", {"path": src.name}),
             ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["k2"]}),
-            ("decision.add", {"title": "Native", "topics": ["t"], "words": "w", "author": "owner"}),
+            ("decision.add", {"project": "none", "title": "Native", "topics": ["t"], "words": "w", "author": "owner"}),
             ("decision.edit", {"decision": "D-002", "title": "Native 2"}),
             ("decision.topics", {"decision": "D-002", "op": "add", "topics": ["u"]}),
             ("decision.link", {"decision": "D-002", "to": "D-001", "kind": "refines"}),
             ("decision.move", {"ids": ["D-002"], "project": "P"}),
-            ("decision.add", {"title": "Base", "topics": ["t"], "words": "w", "author": "owner"}),
-            ("decision.add", {"title": "Prop", "topics": ["t"], "author": "task-manager", "supersedes": ["D-003"]}),
+            ("decision.add", {"project": "none", "title": "Base", "topics": ["t"], "words": "w", "author": "owner"}),
+            ("decision.add", {"project": "none", "title": "Prop", "topics": ["t"], "author": "task-manager", "supersedes": ["D-003"]}),
             ("decision.confirm", {"decision": "D-004"}),
             ("decision.expire", {"decision": "D-004"}),
             ("decision.delete", {"decision": "D-002", "reason": "r"}),
@@ -1323,6 +1326,7 @@ class EveryAction(Base):
             ("run.close", {"session": SID, "agent_id": "sub1", "reason": "SubagentStop"}),
             ("run.deliver", {"ids": [3]}),
             ("proposal.alert", {"ids": [1]}),
+            ("health.tell", {"changes": [["disk", None, "fail:2026-01-01T00:00:00Z"]]}),      # D-717
             ("task.forward", {"task_id": 3}),
             # phase 5a A5: the inbox job wakes a task-manager for a separate session's proposal
             ("request.wake", {"project": "P"}),
@@ -1368,7 +1372,18 @@ class EveryAction(Base):
             ("auth.clear_failures", {"user_id": 3, "keys": ["8" * 64]}),
             ("goal.set", {"at": day(1), "kind": "full_by", "weekly_reset": day(3), "week_pct": 50, "read_at": day(0)}),
             ("goal.clear", {}),
+            ("host.renew", {}),          # refused near a window start, so the schedule is emptied below
         ]
+        for name in ("latest_session_start", "next_session_start"):
+            patched = mock.patch("schedule." + name, lambda *a, **k: None)
+            patched.start()
+            self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.db_busy", lambda conn, now: None)    # its refusals: test_host_renew
+        patched.start()
+        self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.ASK_WAIT", timedelta(0))             # the claim above is not "in course"
+        patched.start()
+        self.addCleanup(patched.stop)
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
         # (both in test_questions); question.import is CLI-only too (test_question_import), so is
@@ -1382,6 +1397,8 @@ class EveryAction(Base):
                                                  "decision.judge",    # excluded: needs two entries (test_decisions_conflicts)
                                                  # excluded: a proposal and the owner's click (test_decision_compaction)
                                                  "decision.compact_add", "decision.compact_close", "decision.compact_duplicates",
+                                                 "decision.compact_confirm", "decision.compact_decline",
+                                                 "decision.compact_sentences", "decision.compact_by",
                                                  "decision.compact_approve", "decision.compact_reject",
                                                  "decision.compact_undo",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
