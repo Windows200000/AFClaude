@@ -825,6 +825,18 @@ class RunGoesOn(HandOff):
         self.assertEqual(self.sent, [])
         self.assertIsNone(ka.login_cut(tc.SID))
 
+    def test_a_start_due_soon_takes_over(self):
+        self.cut()
+        self.sign_in()
+        self.soon = "the session-window start is due within 25 min"
+        self.compact()
+        self.assertEqual(self.sent, [])
+        t = ka._now()
+        self.write([tc.keepalive_msg(t), tc.assistant(t)], "a")
+        self.soon = None
+        self.assertIsNone(ka.login_cut_due(tc.SID, t))
+        self.assertIsNone(ka.login_cut(tc.SID))
+
     def test_not_when_somebody_else_made_it_go_on_but_after_a_mere_message(self):
         self.cut()
         self.sign_in()

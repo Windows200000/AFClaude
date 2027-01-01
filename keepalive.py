@@ -2031,7 +2031,7 @@ def _went_on(sid, path, at):
 
 def login_cut_due(sid, now):
     """The record of what the login cut off in `sid`, when it can go on now; one that is over is closed here (its window
-    has ended, or _went_on). -> the record or None."""
+    has ended, or _went_on). None too while a start is due soon: that one takes over. -> the record or None."""
     cut = login_cut(sid)
     if cut is None:
         return None
@@ -2046,6 +2046,10 @@ def login_cut_due(sid, now):
         if cut["kind"] == "clear":          # the refused message is in the transcript, so that answer had the hand-off
             _after_clear_answered(sid, path, cut)
         store_login_cut(sid, "went on", at)
+        return None
+    soon = start_soon(sid, now)             # a message right before it would leave the start a busy session
+    if soon:
+        _compact_log(f"login: what was cut off in {sid[:8]} is left to the start: {soon}")
         return None
     return cut
 
