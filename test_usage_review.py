@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -246,6 +247,25 @@ class Main(Base):
         self.assertEqual(st["runs"], [])
         self.assertEqual(len(st["one_off_runs"]), 1)
         self.assertEqual(st["next_run_at"], ur.FIRST_RUN.isoformat())   # default: never advanced
+
+
+class ModelError(Base):
+    """D-684: the hourly run scores the model error once a day and stores it."""
+
+    def test_once_a_day_stored_and_a_failure_is_said(self):
+        res = {"other": {"n": 20, "sd": 18.7}, "with_design": {"n": 20}}
+        with mock.patch.object(ur.pacing, "score_model_error", return_value=res) as score:
+            ur.refresh_model_error(NOW)
+            ur.refresh_model_error(NOW + timedelta(hours=5))
+        self.assertEqual(score.call_count, 1)
+        self.assertEqual(ur.load()["model_error"]["other"]["sd"], 18.7)
+        with mock.patch.object(ur.pacing, "score_model_error", side_effect=ValueError("broken")):
+            ur.refresh_model_error(NOW + timedelta(days=1))
+        rec = ur.load()["model_error"]
+        self.assertEqual((rec["error"], rec["computed_at"]), ("ValueError: broken", NOW.isoformat()))
+        self.assertEqual(rec["other"]["sd"], 18.7)                 # the older numbers stay, dated
+        self.assertEqual(len(self.alerts), 1)
+        self.assertTrue(self.paused())                             # D-235/D-282: a failure pauses automation
 
 
 class ParseOnly(unittest.TestCase):

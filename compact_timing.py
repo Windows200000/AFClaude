@@ -440,17 +440,38 @@ def scan_cached(path: str) -> Scan:
 
 # ---------------------------------------------------------------- the context now
 
+AMBER_BEFORE = 25_000      # D-618: the context (and D-684 the next message's cost) turns amber this far before the point
+
+
+def context_limits(m: Mapping[str, Any], point: int) -> dict[str, Any]:
+    """Where the context size and the next message's re-read cost turn amber and red (D-618, D-684):
+    red at `point` (the clearing point), amber AMBER_BEFORE before it; the costs are reread_cost() of
+    those two sizes, no percent of their own (D-430)."""
+    amber = max(0, point - AMBER_BEFORE)
+    return {"amber_tokens": amber, "red_tokens": point,
+            "amber_cost": reread_cost(m, amber), "red_cost": reread_cost(m, point)}
+
+
+def context_level(tokens: float, limits: Mapping[str, Any]) -> str:
+    """"red" / "amber" / "ok" for a context of `tokens` (context_limits); the cost of re-reading it
+    has the same level, reread_cost() grows with the size."""
+    return "red" if tokens >= limits["red_tokens"] else "amber" if tokens >= limits["amber_tokens"] else "ok"
+
+
 def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None) -> dict[str, Any]:
     """The context the next message re-sends and how long the cache holds it:
     context (tokens: the last request's context + its reply; after a compaction with no request
     since, the model's base_tokens, `estimated`), last_request_at, cache_expires_at, minutes_left,
     warm, reread_cost / weekly (session-% / weekly-% a re-read of it costs), break_even,
     threshold (the compaction trigger: `threshold`, the setting compaction_threshold_tokens, D-307;
-    None: the break-even, D-238) and above (at or above the threshold)."""
+    None: the break-even, D-238) and above (at or above the threshold); level and the colour limits
+    (context_level, context_limits)."""
     be = break_even(m)
     thr = be if threshold is None else int(threshold)
+    limits = context_limits(m, thr)
     if not s.requests:
-        return {"context": None, "last_request_at": None, "break_even": be, "threshold": thr, "above": False}
+        return {"context": None, "last_request_at": None, "break_even": be, "threshold": thr, "above": False,
+                "level": None, **limits}
     last = s.requests[-1]
     ctx, estimated = last.context + last.output, False
     if s.compactions and s.compactions[-1] > last.ts:
@@ -460,7 +481,7 @@ def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optio
     return {"context": ctx, "estimated": estimated, "last_request_at": last.ts, "cache_expires_at": expires,
             "minutes_left": max(0.0, (expires - now).total_seconds() / 60), "warm": now < expires,
             "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "threshold": thr,
-            "above": ctx >= thr,
+            "above": ctx >= thr, "level": context_level(ctx, limits), **limits,
             "compaction_cost": compaction_cost(m, ctx)}
 
 

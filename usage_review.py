@@ -110,6 +110,7 @@ import project_docs  # noqa: E402  (the report doc review:<date>, design §7.7)
 import telemetry  # noqa: E402  (the usage_reviews records, kind usage.review)
 import host  # noqa: E402  (repo_dir: the host path of this checkout)
 import failstop  # noqa: E402  (D-234/D-235: a failure is an error the owner sees, automation paused)
+import pacing  # noqa: E402  (D-684: the daily score of the shown model error)
 import nightly_tasks  # noqa: E402  (D-254: the monthly review is a task of the next nightly run)
 import prompts  # noqa: E402  (phase 4a P2: the one-off review bundles, usage_review_oneoff / stage_eta_review_oneoff)
 
@@ -145,6 +146,7 @@ MAX_ATTEMPTS = 2                   # a review that hits a usage limit is retried
 POSTPONED_KEPT = 20                # st["postponed"]: the last postponements
 CHAIN_STEP_ARG = "--chain-step"
 LOCK_NAME = "usagerev"             # keepalive.session_lock's file keepalive_session_usagerev.lock
+MODEL_ERROR_TIME = timedelta(minutes=5)   # what the daily score may take (about 2 min on 01.01.2027; runner_jobs)
 LOCK_WAIT = timedelta(minutes=10)  # a pass waits this long for another one, then: error (D-234)
 FAILED_AGENT_RE = re.compile(r"<status>failed</status>.*?<summary>(?P<summary>.*?)</summary>", re.S)
 
@@ -915,9 +917,36 @@ def _main():
     try:
         st = load()      # under the lock: what the last pass saved
         now = datetime.now(UTC)
-        return _locked(args, st, now)
+        rc = _locked(args, st, now)
     finally:
         ka.release_lock(fh)
+    if not (args.only or args.now or args.chain_step):   # the plain hourly run
+        refresh_model_error(now)
+    return rc
+
+
+def refresh_model_error(now):
+    """D-684: once a day (Berlin), score the model error over the whole history (about two minutes,
+    outside the lock) and store it in the state; pacing.stored_model_error reads it. A failure is stored,
+    so it is shown where the number is, and stops automation like every other one (D-235, D-282)."""
+    today = now.astimezone(ka.BERLIN).date().isoformat()
+    old = load().get("model_error") or {}
+    if old.get("attempted_on") == today:
+        return
+    try:
+        rec = dict(pacing.score_model_error(now), computed_at=now.isoformat(), attempted_on=today)
+    except Exception as e:   # noqa: BLE001 - stored, alerted and shown (D-235)
+        why = f"{type(e).__name__}: {e}"[:200]
+        rec = dict(old, error=why, attempted_on=today)
+    fh = lock()
+    try:
+        st = load()
+        st["model_error"] = rec
+        save_checked(st, "the model error")
+    finally:
+        ka.release_lock(fh)
+    if rec.get("error"):
+        fail_stop("the shown model error could not be scored", rec["error"])
 
 
 def _locked(args, st, now):
