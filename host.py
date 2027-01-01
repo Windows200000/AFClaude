@@ -116,7 +116,17 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                    "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
             "15": {"host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
                    "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
-                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+            "16": {"host_exec.py": "c6af88bc0dedf7d04e8e524f8a10b1748721110b34494e904a1e301e9f09af35",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                   "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                   "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                   "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                   "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                   "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                   "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
 GUARD_KIT = 16                                         # the first kit with the memory guard, `guard-ensure` and `--push-only`
