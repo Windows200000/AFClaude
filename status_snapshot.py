@@ -28,6 +28,8 @@ phase 6c R1 can build status.json from the same values):
 eta, usual and host are built less often (store.SNAPSHOT_CADENCE). The web side reads them through
 dashboard/snapshot_models.py.
 
+The same run also stores each running driven session's claude.ai link on its row (store_links).
+
 A section that cannot be built is an error row (state 'error' and why), never an old value passed
 off as current; the rows carry computed_at, so the readers can show their age. A DB error is the
 job's failure: the write path alerts and pauses (D-234/D-235).
@@ -329,6 +331,27 @@ def build(conn, now):
     return out
 
 
+def store_links(conn):
+    """The claude.ai link of each running driven session, from the running-session registry into its row
+    (actions.driven_link; docs/rc_server_mode.md 4.4): only a link that is new is written. A session without a
+    Remote Control id is normal; an id of another shape is logged and not stored."""
+    live = [r for r in store.driven_sessions(conn, include_ended=False) if r["kind"] in actions.DRIVEN_KINDS]
+    if not live:
+        return
+    import keepalive as ka
+
+    for r in live:
+        sid = r["session_id"]
+        bridge = ka.registry_bridge_id(sid)
+        if bridge is None:
+            continue
+        if not actions.BRIDGE_ID_RE.match(bridge):
+            print(f"status snapshot: the Remote Control id of {sid[:8]} has an unknown shape, no link stored",
+                  file=sys.stderr)
+        elif r["rc_url"] != actions.CLAUDE_LINK + bridge:
+            actions.perform(conn, "driven.link", {"session_id": sid, "bridge_id": bridge}, actor=ACTOR, via="runner")
+
+
 def run(conn=None, now=None, builder=build):
     """Build and write the snapshot once. -> a one-line note. A failing write raises (DB error)."""
     own = conn is None
@@ -338,6 +361,7 @@ def run(conn=None, now=None, builder=build):
         sections = builder(conn, now)
         actions.snapshot_put(conn, sections, builder=BUILDER, actor=ACTOR, via="runner",
                              computed_at=store.iso_ms(now))
+        store_links(conn)                   # after the snapshot: a failure here leaves that written
     finally:
         if own:
             conn.close()

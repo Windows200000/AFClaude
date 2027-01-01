@@ -739,6 +739,7 @@ MATRIX: dict[str, Perm] = {
     # --- the runner's own bookkeeping
     "driven.set": INTERNAL,
     "driven.launched": INTERNAL,
+    "driven.link": INTERNAL,
     "session.cleared": INTERNAL,
     "handoff.consume": INTERNAL,
     "inbox.triage": INTERNAL,

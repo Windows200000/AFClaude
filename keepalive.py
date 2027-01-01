@@ -1312,9 +1312,22 @@ def session_entry(pid):
 
 def registry_holders(session_id):
     """Live pids whose ~/.claude/sessions/<pid>.json holds `session_id`. This sees
-    holders `claude agents --json` may not list. An entry whose procStart does
+    holders `claude agents --json` may not list."""
+    return {pid for pid, _entry in _registry_entries(session_id)}
+
+
+def registry_bridge_id(session_id):
+    """The Remote Control id (`bridgeSessionId`, the id in the claude.ai/code link) of the live process holding
+    `session_id`, from its registry file; None where there is none: not connected (yet), or two holders that
+    name different ones. Unchecked: actions.driven_link has the pattern."""
+    ids = {d["bridgeSessionId"] for _pid, d in _registry_entries(session_id)
+           if isinstance(d.get("bridgeSessionId"), str) and d["bridgeSessionId"]}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def _registry_entries(session_id):
+    """(pid, content) of the registry files of `session_id` whose process lives. An entry whose procStart does
     not match the live process's start time is a stale file of a reused pid."""
-    out = set()
     for path in registry_files():
         try:
             with open(path) as fh:
@@ -1327,8 +1340,7 @@ def registry_holders(session_id):
         start = d.get("procStart")
         if start is not None and proc_starttime(pid) not in (None, str(start)):
             continue
-        out.add(pid)
-    return out
+        yield pid, d
 
 
 def is_ours(pid, ours, depth=32):

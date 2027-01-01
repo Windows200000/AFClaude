@@ -90,6 +90,19 @@ class Chats(Api):
         named = {s["id"]: s["name"] for s in self.get("owner")["sessions"]}
         self.assertEqual((named["st"], named["rev"]), ("A private title", "Usage review"))
 
+    def test_the_link_goes_only_to_who_sees_the_chat(self):
+        link = "https://claude.ai/code/session_madeUp"
+        self.driven("ta", "task-manager", self.a, rc_url=link + "ta")
+        self.driven("tb", "task-manager", self.b, rc_url=link + "tb")
+        self.driven("st", "stall", self.a, rc_url=link + "st")
+        self.driven("old", "task-manager", self.b, ended="2027-01-01T02:00:00Z", rc_url=link + "old")
+        for who, seen in (("owner", ["old", "st", "ta", "tb"]), ("viewer a, manager b", ["old", "ta", "tb"]),
+                          ("editor a", ["ta"])):
+            body = json.dumps([self.get(who), self.api(who, "chats/finished").json()])
+            self.assertEqual([s for s in ("old", "st", "ta", "tb") if link + s in body], seen, who)
+        for who in ("nobody", "no grant"):
+            self.assertNotIn(link, self.api(who, "chats").text + self.api(who, "chats/finished").text, who)
+
     def test_the_states_and_the_handoff(self):
         self.driven("ta", "task-manager", self.a)
         self.driven("tb", "task-manager", self.b)
