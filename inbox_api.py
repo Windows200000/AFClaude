@@ -24,6 +24,9 @@ nothing new is published and the request has passed nginx's X-AFClaude-Key check
                                          dismissed and the answer says "kept": true
   POST /afclaude/api/inbox/notice/<id>/dismiss   a notice leaves the questions section (D-306) -> 200;
                                          {"seen"?: n}: the replies the card showed (D-409)
+  GET  /afclaude/api/decisions/tidy       "Tidy up decisions" (D-706): the proposals with before and after
+  POST /afclaude/api/decisions/tidy/<n>/approve|reject|undo   {} -> 200: the owner's decision on proposal n; an
+                                         approval is in effect at once; a stale one is a 409
   POST /afclaude/api/questions/<id>/answer   {"answer": "..."} or {"option": i} (the 0-based index of one of
                                          its options; the server stores the option's text) -> 200: a plain
                                          question is answered
@@ -57,7 +60,7 @@ import os
 import re
 import sys
 from datetime import datetime
-from typing import Any, Mapping, NamedTuple, Protocol
+from typing import Any, Callable, Mapping, NamedTuple, Protocol
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -68,6 +71,7 @@ from starlette.routing import Route
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import decision_compaction  # noqa: E402
 import inbox  # noqa: E402
 import store  # noqa: E402
 
@@ -79,6 +83,8 @@ NOTICE_RE = re.compile(r"^/afclaude/api/inbox/notice/(\d{1,9})/dismiss$")
 QUESTION_RE = re.compile(r"^/afclaude/api/questions/(\d{1,9})/(answer|decide)$")
 PICTURE_RE = re.compile(r"^/afclaude/api/inbox/picture/(\d{1,18})$")
 QUESTION_FIELDS = {"answer": {"answer", "option"}, "decide": {"choice", "text", "note", "version"}}
+TIDY = "/afclaude/api/decisions/tidy"
+TIDY_RE = re.compile(r"^/afclaude/api/decisions/tidy/(\d{1,9})/(approve|reject|undo)$")
 BODY_MAX = 16 * 1024
 ACTOR, VIA = "owner", "dashboard"
 
@@ -200,6 +206,26 @@ def sprint_request(conn: Any, body: dict[str, Any], wake: Waker) -> tuple[int, o
     return 202, {"id": r["id"], "status": r["status"]}
 
 
+def tidy_request(conn: Any, method: str, path: str, body_of: Callable[[], dict[str, Any]]) -> tuple[int, object]:
+    """"Tidy up decisions" (D-706, D-707): GET the proposals, POST {} to approve, reject or undo one. Behind the
+    key like every route; the writes are the owner's (actions.decision.compact_*)."""
+    if path == TIDY:
+        if method != "GET":
+            raise HTTPError(405, "method not allowed")
+        return 200, decision_compaction.page(conn)
+    hit = TIDY_RE.match(path)
+    if not hit:
+        raise HTTPError(404, "not found")
+    if method != "POST":
+        raise HTTPError(405, "method not allowed")
+    if body_of():
+        raise HTTPError(400, "the body must be {}")
+    number, verb = int(hit.group(1)), hit.group(2)
+    r = actions.perform(conn, f"decision.compact_{verb}", {"proposal": number}, actor=ACTOR, via=VIA)
+    log(f"tidy-up #{number}: {verb} by the owner")
+    return 200, {**r, "page": decision_compaction.page(conn)}
+
+
 def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: bytes | None,
           wake: Waker) -> tuple[int, object]:
     def body_of() -> dict[str, Any]:
@@ -212,6 +238,8 @@ def route(conn: Any, method: str, path: str, headers: Mapping[str, str], raw: by
         if found is None:
             raise HTTPError(404, "no such picture")
         return 200, Picture(*found)
+    if path.startswith(TIDY):
+        return tidy_request(conn, method, path, body_of)
     if path == PREFIX + "/past":
         if method != "GET":
             raise HTTPError(405, "method not allowed")
