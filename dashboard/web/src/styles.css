@@ -238,6 +238,123 @@ sup {
   border-radius: var(--radius);
 }
 
+/* the postbox (views/postbox.ts): its list hangs under the bar, over the page */
+.postbox {
+  display: flex;
+}
+
+.postbox-button {
+  border: 0;
+  background: none;
+  --flow-fill: var(--accent);
+  overflow: visible;
+}
+
+.postbox-panel {
+  position: absolute;
+  top: 100%;
+  right: 0.5rem;
+  width: min(26rem, calc(100% - 1rem));
+  max-height: calc(100dvh - 56px - 6rem);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  padding: 0.25rem 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
+.postbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* sideways is the swipe, up and down stays the page's */
+.postbox-entry {
+  position: relative;
+  touch-action: pan-y;
+  padding: 0.6rem 0 0.6rem 0.6rem;
+  border-left: 3px solid var(--edge);
+  background: var(--surface);
+  margin: 0.4rem 0;
+}
+
+.postbox-entry[data-swiping] {
+  user-select: none;
+  cursor: grabbing;
+}
+
+/* no hint rides along on a swipe, nor leaves with the entry */
+.postbox-entry[data-swiping] .tooltip-bubble,
+.postbox-entry[data-leaving] .tooltip-bubble {
+  display: none !important;
+}
+
+.postbox-open,
+.postbox-link {
+  display: block;
+}
+
+.postbox-link {
+  color: var(--fg);
+  text-decoration: none;
+  -webkit-user-drag: none;
+}
+
+.postbox-link > * {
+  display: block;
+}
+
+.postbox-head {
+  display: flex;
+  gap: 0.35rem;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.postbox-head strong {
+  color: var(--fg);
+}
+
+.postbox-link > .tag {
+  width: fit-content;
+  margin: 0.15rem 0;
+}
+
+.postbox-title {
+  font-weight: 650;
+}
+
+.postbox-link .dec-words,
+.postbox-answer {
+  margin: 0.2rem 0 0;
+  font-size: 14px;
+}
+
+.postbox-put-wrap {
+  position: absolute;
+}
+
+.postbox-put-wrap:focus-within {
+  position: static;
+}
+
+.postbox-put:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .badge {
   position: absolute;
   top: -1px;
@@ -843,6 +960,23 @@ h3 {
   border-bottom-left-radius: 3px;
   /* AFClaude's: all but neutral, a hint of the project's colour; which side it stands on says who wrote */
   background: color-mix(in srgb, var(--edge) 5%, var(--surface-2));
+}
+
+/* another user's: on their side of the page's talk, with the edge AFClaude's has not (D-654) */
+.bubble--other {
+  align-self: flex-start;
+  border-bottom-left-radius: 3px;
+  border-left: 3px solid var(--edge);
+  background: var(--surface-2);
+}
+
+.bubble--other .bubble-meta {
+  justify-content: flex-start;
+}
+
+.bubble-by {
+  color: var(--fg);
+  font-weight: 650;
 }
 
 .bubble--waiting {

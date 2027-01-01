@@ -3,11 +3,11 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { Router } from "../router.ts";
-import { inboxCount } from "../views/types.ts";
 import { hashEnv, type HashWindow } from "./hashEnv.ts";
 import { applyAction } from "./previewActions.ts";
 import { PreviewApp, PreviewBanner, shellState } from "./previewApp.ts";
 import { sample, SCENARIOS } from "./samples.ts";
+import { noticeShows } from "../views/types.ts";
 import { browser, mount } from "../testing/mount.ts";
 
 /** A window served from a sub-folder: the path says nothing, the fragment holds the view. */
@@ -59,17 +59,13 @@ test("the banner says the data is made up and offers every state", () => {
 });
 
 test("the inbox badge counts what waits for the owner, and nothing before it is loaded", () => {
-  assert.equal(shellState(sample("typical")).inboxCount, inboxCount(sample("typical")));
-  assert.ok(shellState(sample("typical")).inboxCount > 0);
   const loading = shellState(sample("loading"));
-  assert.deepEqual([loading.ready, loading.inboxCount, loading.canPause], [false, 0, false]);
+  assert.deepEqual([loading.ready, loading.canPause], [false, false]);
   // the switch stops everything: an owner's only (D-335)
   for (const scenario of ["editor", "guest"] as const) {
     assert.equal(shellState(sample(scenario)).canPause, false);
   }
   assert.equal(shellState(sample("typical")).canPause, true);
-  assert.equal(shellState(sample("guest")).inboxCount, 0);
-  assert.equal(shellState(sample("editor")).inboxCount, 2, "one question and one reply of the project they write in");
 });
 
 test("pressing things changes the made-up data, and only what was pressed", () => {
@@ -82,7 +78,6 @@ test("pressing things changes the made-up data, and only what was pressed", () =
   const answered = applyAction(data, { kind: "answer", id: question.id, text: "By bed" });
   assert.equal(answered.questions.length, data.questions.length - 1);
   assert.equal(answered.past[0]?.outcome, "Answered: By bed");
-  assert.equal(inboxCount(answered), inboxCount(data) - 1);
 
   const ask = applyAction(data, { kind: "send", project: project.id, text: "When is it done?" });
   assert.equal(ask.projects[0]?.threads.at(-1)?.messages[0]?.sorting, true, "not decided yet (D-246)");
@@ -97,7 +92,10 @@ test("pressing things changes the made-up data, and only what was pressed", () =
 
   const replied = applyAction(data, { kind: "replyNotice", id: notice.id, text: "Thanks" });
   assert.equal(replied.notices[0]?.replies.at(-1)?.text, "Thanks");
-  assert.equal(applyAction(data, { kind: "dismissNotice", id: notice.id }).notices.length, data.notices.length - 1);
+  const put = applyAction(data, { kind: "dismissNotice", id: notice.id });
+  assert.deepEqual(put.notices.filter(noticeShows), data.notices.filter((item) => item !== notice && noticeShows(item)));
+  const swiped = applyAction(data, { kind: "dismissPost", id: data.post![0]!.id });
+  assert.deepEqual(swiped.post, data.post!.slice(1));
 
   const paused = applyAction(data, { kind: "togglePause" });
   assert.notEqual(paused.paused, null);

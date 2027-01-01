@@ -77,12 +77,43 @@ export interface Notice {
   readonly at: string;
   readonly pictures?: readonly Picture[];
   readonly files?: readonly SentFile[];
-  /** The reader's own replies under it (D-409). */
+  /** The replies under it that the reader may see: their own, other users' and AFClaude's (D-409, D-636). */
   readonly replies: readonly Message[];
+  /** When this reader put it away, for them alone (D-635); left out: they never did. */
+  readonly dismissedAt?: string;
+}
+
+/** Whether the notice shows for this reader: not put away by them, or replied to since by AFClaude or somebody
+ * else, which brings it back (D-636). Their own reply never does. */
+export function noticeShows(notice: Notice): boolean {
+  const since = notice.dismissedAt;
+  return since === undefined
+    || notice.replies.some((reply) => reply.from !== "you" && Date.parse(reply.at) > Date.parse(since));
+}
+
+/** One thing another user did, in the postbox until this reader swipes it away (D-634). Which of them the
+ * reader gets is decided on the server. */
+export interface PostEntry {
+  /** One per change: a later change of the same decision is a new entry. */
+  readonly id: string;
+  /** The other user's name. */
+  readonly who: string;
+  readonly what: "decided" | "changed" | "answered";
+  /** Null: about no single project. */
+  readonly project: string | null;
+  readonly at: string;
+  /** The decision's title, or the question. */
+  readonly title: string;
+  /** "changed": the decision's words before and now. */
+  readonly change?: { readonly before: string; readonly after: string };
+  /** "answered": what they answered. */
+  readonly answer?: string;
 }
 
 export interface Message {
-  readonly from: "you" | "assistant";
+  /** "other": another user's reply (D-636), named in `by`. */
+  readonly from: "you" | "assistant" | "other";
+  readonly by?: string;
   readonly text: string;
   readonly at: string;
   /** The files that went with it. */
@@ -257,7 +288,10 @@ export interface HomeData {
   readonly problems: readonly Problem[];
   readonly questions: readonly Question[];
   readonly proposals: readonly Proposal[];
+  /** Every notice the reader may see; one they put away is left out by `noticeShows`. */
   readonly notices: readonly Notice[];
+  /** The postbox's entries for this reader, newest first; left out: none are known yet. */
+  readonly post?: readonly PostEntry[];
   readonly usage: { readonly session: Meter | null; readonly week: Meter | null; readonly readAt: string | null };
   readonly holding: Holding;
   /** Null for anyone but the owner: the server does not send it then (D-298). */
@@ -313,16 +347,9 @@ export function newestFirst<T>(items: readonly T[], times: (item: T) => readonly
 
 export const threadTimes = (thread: Thread): readonly string[] => thread.messages.map((message) => message.at);
 
-/** Threads waiting for the reader (the badge and the "Replies waiting for you" box). */
+/** Threads waiting for the reader (the "Replies waiting for you" box). */
 export function repliesForYou(data: HomeData): readonly { readonly project: Project; readonly thread: Thread }[] {
   return newestFirst(data.projects.flatMap((project) =>
     project.canWrite ? project.threads.filter((thread) => thread.needsYou).map((thread) => ({ project, thread })) : []),
   (reply) => threadTimes(reply.thread));
-}
-
-/** The inbox badge: what needs the reader, notices not counted (they need nothing). */
-export function inboxCount(data: HomeData): number {
-  if (data.load !== "ok") return 0;
-  return data.questions.filter((item) => mayAnswer(data, item.project)).length
-    + (mayConfirm(data) ? data.proposals.length : 0) + repliesForYou(data).length;
 }
