@@ -12,6 +12,7 @@ from test_dashboard import SKIP
 from test_dashboard_page_priority import Api
 
 if not SKIP:
+    import roles
     import store
     from dashboard import routes
     from dashboard.pages import server
