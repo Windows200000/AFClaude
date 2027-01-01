@@ -4168,6 +4168,12 @@ def list_agent_runs(conn: sqlite3.Connection, project_id: int | None = None, ope
     return [_run_dict(r) for r in conn.execute(sql + f" ORDER BY id DESC LIMIT {int(limit)}", args)]
 
 
+def subagent_spans(conn: sqlite3.Connection, since: datetime) -> list[tuple[str, str]]:
+    """(started_at, ended_at) of the subagents started since then that have ended, oldest first."""
+    return [(r[0], r[1]) for r in conn.execute("SELECT started_at, ended_at FROM agent_runs WHERE kind='subagent' AND "
+                                               "ended_at IS NOT NULL AND started_at>=? ORDER BY started_at", (iso(since),))]
+
+
 def start_agent_run(conn: sqlite3.Connection, project_id: int | None, session: str, agent_id: str | None, kind: str,
               task_id: int | None = None) -> Row:
     """Open an agent_runs row (a subagent: session = its parent's, agent_id; a driven session: agent_id NULL)."""

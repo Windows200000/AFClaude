@@ -8,6 +8,8 @@ WAL check only after several failures in a row, D-366). A failure is told once, 
 warning once when it is new, one line, never when it ends. What was told is a row of health_told, claimed through the
 `health.tell` action, so two hooks at the same moment tell it once; the claim comes last, after the text is built.
 
+The same hook hands over the line of the pace watch (pace_line; D-698) to the run's session.
+
 Cheap: one read-only query (stdlib only) when nothing is to tell; the repo's modules load only when something is.
 Only the task-manager of AFClaude's own project gets it: no subagent, no other session. A database that is busy,
 down or unopenable says nothing and fails nothing (D-331): the next call tries again; any other error is shown
@@ -125,16 +127,40 @@ def notice(session: str | None, db: str | None = None) -> str:
     return "\n".join([HEADER] + lines) if lines else ""
 
 
+def pace_line(session: str | None) -> str:
+    """D-698: the line of the pace watch waiting for `session` (pace_watch.take), once; a database that is busy or down
+    leaves it for the next call."""
+    sys.path.insert(0, REPO)
+    import pace_watch
+    try:
+        return pace_watch.take(session, db_path(), BUSY)
+    except (sqlite3.Error, OSError):
+        return ""
+    except Exception as e:      # noqa: BLE001 - told from any other error only once store is loaded (as in notice())
+        import store
+        if isinstance(e, store.DBError):
+            return ""
+        raise
+
+
 def main() -> int:
     """The PostToolUse hook: the payload on stdin, additionalContext on stdout when there is something to tell."""
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict) or payload.get("agent_id"):      # a subagent's call: not the task-manager's
             return 0
-        text = notice(payload.get("session_id"))
     except Exception as e:      # noqa: BLE001 - shown where the notice would appear (D-235, D-331), the call goes on
-        text = f"AFClaude: the health notice failed: {type(e).__name__}: {e}"
-        print(text, file=sys.stderr)
+        payload, parts = {}, [f"AFClaude: the hook after a tool call failed: {type(e).__name__}: {e}"]
+        print(parts[0], file=sys.stderr)
+    else:
+        parts = []
+    for what, part in (("health notice", notice), ("pace line", pace_line)):
+        try:
+            parts.append(part(payload.get("session_id")))
+        except Exception as e:      # noqa: BLE001 - as above
+            parts.append(f"AFClaude: the {what} failed: {type(e).__name__}: {e}")
+            print(parts[-1], file=sys.stderr)
+    text = "\n".join(filter(None, parts))
     if text:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}},
                          ensure_ascii=False))

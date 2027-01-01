@@ -148,6 +148,7 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"could not be written to run_log|its \w+ row could not be written|not marked (?:consumed|included)", RECORD),
     # the usage reading and the budget model
     (r"usage reading failed", USAGE),
+    (r"^pace watch failed", "AFClaude could not work out whether a work session uses your Claude usage at the right pace."),
     (r"^budget model failed|^last-stretch slot time failed", BUDGET),
     # session starts and hand-overs
     (r"^start of \S+ aborted|did NOT continue .*preflight failed|at a (?:postponed )?session-window start$", START),
@@ -315,6 +316,7 @@ JOBS = {
     "deferred_start": "a postponed start of a work session",
     "fillup": "an extra work session to use spare usage",
     "sprint": "the non-stop work to use up your weekly usage",
+    "pace": "the message to an idle session that its usage needs attention",
     "compaction": "the tidy-up of a long task-manager session",
     "inbox": "the handling of your messages",
     "inbox_verify": "the check that your messages arrived",
