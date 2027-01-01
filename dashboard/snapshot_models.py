@@ -62,6 +62,7 @@ class Budget(Section_):
     mode: str | None
     go: bool | None
     reason: str | None
+    last_mile_auto_h: float | None = None   # what "auto" gives the last stretch now
 
 
 class Usage(Section_):
@@ -98,7 +99,14 @@ class ThresholdNow(Section_):
     threshold: float | None
 
 
+class ModelError(Section_):
+    status: str
+    rmse: float | None = None
+    n: int | None = None
+
+
 class Threshold(Section_):
+    model_error: ModelError | None = None
     ratio: Value
     full_session_cost: Value
     threshold: ThresholdLine

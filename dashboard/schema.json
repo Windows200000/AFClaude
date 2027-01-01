@@ -516,6 +516,25 @@
     "title": "CreationOptions",
     "type": "object"
    },
+   "DayOut": {
+    "additionalProperties": false,
+    "properties": {
+     "n": {
+      "title": "N",
+      "type": "integer"
+     },
+     "start": {
+      "title": "Start",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "start",
+     "n"
+    ],
+    "title": "DayOut",
+    "type": "object"
+   },
    "DecisionItem": {
     "additionalProperties": false,
     "properties": {
@@ -1013,6 +1032,45 @@
     "title": "ErrorBody",
     "type": "object"
    },
+   "ErrorOut": {
+    "additionalProperties": false,
+    "description": "The forecast's back-calculated error (D-141), in % of a week.",
+    "properties": {
+     "n": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "N"
+     },
+     "rmse": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rmse"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "status",
+     "rmse",
+     "n"
+    ],
+    "title": "ErrorOut",
+    "type": "object"
+   },
    "ErrorResponse": {
     "additionalProperties": false,
     "description": "Every error response (any 4xx/5xx) of every endpoint.",
@@ -1055,6 +1113,62 @@
      "code"
     ],
     "title": "FactorRequest",
+    "type": "object"
+   },
+   "FiguresOut": {
+    "additionalProperties": false,
+    "properties": {
+     "error": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ErrorOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "full_session_pct": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Full Session Pct"
+     },
+     "kept": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Kept"
+     },
+     "last_hours": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Hours"
+     }
+    },
+    "required": [
+     "kept",
+     "last_hours",
+     "full_session_pct",
+     "error"
+    ],
+    "title": "FiguresOut",
     "type": "object"
    },
    "FillOut": {
@@ -1731,6 +1845,130 @@
     "title": "HostOut",
     "type": "object"
    },
+   "HoursResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/hours.",
+    "properties": {
+     "figures": {
+      "$ref": "#/components/schemas/FiguresOut"
+     },
+     "kept": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "const": "auto",
+        "type": "string"
+       }
+      ],
+      "title": "Kept"
+     },
+     "last_hours": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "const": "auto",
+        "type": "string"
+       }
+      ],
+      "title": "Last Hours"
+     },
+     "nights": {
+      "items": {
+       "$ref": "#/components/schemas/NightOut"
+      },
+      "title": "Nights",
+      "type": "array"
+     },
+     "off_page": {
+      "items": {
+       "$ref": "#/components/schemas/OffPageOut"
+      },
+      "title": "Off Page",
+      "type": "array"
+     },
+     "past": {
+      "items": {
+       "$ref": "#/components/schemas/NightDidOut"
+      },
+      "title": "Past",
+      "type": "array"
+     },
+     "paused": {
+      "title": "Paused",
+      "type": "boolean"
+     },
+     "session_hours": {
+      "title": "Session Hours",
+      "type": "number"
+     },
+     "unread": {
+      "items": {
+       "enum": [
+        "usage",
+        "threshold",
+        "usual"
+       ],
+       "type": "string"
+      },
+      "title": "Unread",
+      "type": "array"
+     },
+     "usage_model": {
+      "title": "Usage Model",
+      "type": "string"
+     },
+     "usual": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/UsualOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "week": {
+      "$ref": "#/components/schemas/WeekOut"
+     },
+     "week_resets_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Week Resets At"
+     },
+     "zone": {
+      "title": "Zone",
+      "type": "string"
+     }
+    },
+    "required": [
+     "zone",
+     "week",
+     "off_page",
+     "session_hours",
+     "usage_model",
+     "paused",
+     "kept",
+     "last_hours",
+     "figures",
+     "usual",
+     "week_resets_at",
+     "nights",
+     "past",
+     "unread"
+    ],
+    "title": "HoursResponse",
+    "type": "object"
+   },
    "JsonValue": {},
    "LastFillOut": {
     "additionalProperties": false,
@@ -2339,6 +2577,121 @@
     "title": "MeterOut",
     "type": "object"
    },
+   "NightDidOut": {
+    "additionalProperties": false,
+    "description": "What a weekday's last night did.",
+    "properties": {
+     "day": {
+      "enum": [
+       "mon",
+       "tue",
+       "wed",
+       "thu",
+       "fri",
+       "sat",
+       "sun"
+      ],
+      "title": "Day",
+      "type": "string"
+     },
+     "projects": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "started": {
+      "title": "Started",
+      "type": "boolean"
+     },
+     "steps": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Steps"
+     },
+     "why": {
+      "anyOf": [
+       {
+        "enum": [
+         "week_room",
+         "week_full",
+         "session",
+         "you",
+         "usage",
+         "paused"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Why"
+     }
+    },
+    "required": [
+     "day",
+     "started",
+     "why",
+     "steps",
+     "projects"
+    ],
+    "title": "NightDidOut",
+    "type": "object"
+   },
+   "NightOut": {
+    "additionalProperties": false,
+    "properties": {
+     "day": {
+      "enum": [
+       "mon",
+       "tue",
+       "wed",
+       "thu",
+       "fri",
+       "sat",
+       "sun"
+      ],
+      "title": "Day",
+      "type": "string"
+     },
+     "end": {
+      "title": "End",
+      "type": "string"
+     },
+     "session_starts": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Session Starts",
+      "type": "array"
+     },
+     "sessions": {
+      "title": "Sessions",
+      "type": "integer"
+     },
+     "start": {
+      "title": "Start",
+      "type": "string"
+     }
+    },
+    "required": [
+     "day",
+     "sessions",
+     "start",
+     "end",
+     "session_starts"
+    ],
+    "title": "NightOut",
+    "type": "object"
+   },
    "NoticeOut": {
     "additionalProperties": false,
     "properties": {
@@ -2450,6 +2803,40 @@
      "next_before"
     ],
     "title": "NoticesResponse",
+    "type": "object"
+   },
+   "OffPageOut": {
+    "additionalProperties": false,
+    "description": "A stored window the page's rows can't show.",
+    "properties": {
+     "day": {
+      "enum": [
+       "mon",
+       "tue",
+       "wed",
+       "thu",
+       "fri",
+       "sat",
+       "sun"
+      ],
+      "title": "Day",
+      "type": "string"
+     },
+     "n": {
+      "title": "N",
+      "type": "integer"
+     },
+     "start": {
+      "title": "Start",
+      "type": "string"
+     }
+    },
+    "required": [
+     "day",
+     "start",
+     "n"
+    ],
+    "title": "OffPageOut",
     "type": "object"
    },
    "OidcBeginRequest": {
@@ -5263,6 +5650,26 @@
     "title": "SetupStatusResponse",
     "type": "object"
    },
+   "SpanOut": {
+    "additionalProperties": false,
+    "description": "A stretch of one weekday, in minutes after its midnight.",
+    "properties": {
+     "begin": {
+      "title": "Begin",
+      "type": "integer"
+     },
+     "end": {
+      "title": "End",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "begin",
+     "end"
+    ],
+    "title": "SpanOut",
+    "type": "object"
+   },
    "SplitOut": {
     "additionalProperties": false,
     "properties": {
@@ -5752,6 +6159,157 @@
      "read_at"
     ],
     "title": "UsageOut",
+    "type": "object"
+   },
+   "UsualOut": {
+    "additionalProperties": false,
+    "properties": {
+     "fri": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Fri",
+      "type": "array"
+     },
+     "mon": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Mon",
+      "type": "array"
+     },
+     "sat": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Sat",
+      "type": "array"
+     },
+     "sun": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Sun",
+      "type": "array"
+     },
+     "thu": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Thu",
+      "type": "array"
+     },
+     "tue": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Tue",
+      "type": "array"
+     },
+     "wed": {
+      "items": {
+       "$ref": "#/components/schemas/SpanOut"
+      },
+      "title": "Wed",
+      "type": "array"
+     }
+    },
+    "required": [
+     "mon",
+     "tue",
+     "wed",
+     "thu",
+     "fri",
+     "sat",
+     "sun"
+    ],
+    "title": "UsualOut",
+    "type": "object"
+   },
+   "WeekOut": {
+    "additionalProperties": false,
+    "properties": {
+     "fri": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "mon": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sat": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sun": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "thu": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "tue": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "wed": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DayOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "mon",
+     "tue",
+     "wed",
+     "thu",
+     "fri",
+     "sat",
+     "sun"
+    ],
+    "title": "WeekOut",
     "type": "object"
    },
    "dashboard__pages__chats__OwnerOut": {
@@ -7736,6 +8294,36 @@
      "$ref": "#/components/schemas/HomeListParams"
     },
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/hours": {
+   "get": {
+    "operationId": "hours",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HoursResponse"
+        }
+       }
+      },
+      "description": "The run hours, the next seven nights, the weekly reset and what Automatic comes to. Owners only."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The run hours, the next seven nights, the weekly reset and what Automatic comes to. Owners only.",
+    "x-access": "session",
+    "x-role": "owner"
    }
   },
   "/api/v1/machines/register": {
