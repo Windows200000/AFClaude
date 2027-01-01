@@ -4,6 +4,7 @@
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { DoubtOut, ServerResponse } from "../api/types.gen.ts";
+import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
 import { ago } from "../views/explain.ts";
 import type { HealthFacts, Problem } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
@@ -12,7 +13,6 @@ import { useLoaded } from "./load.ts";
 import { UNBUILT } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
 
-export const NO_GUIDE = "The set-up guide isn't built yet.";
 export const NOT_KNOWN = "not known";
 export const NOT_BUILT = "Not built yet";
 
@@ -97,14 +97,26 @@ function View(props: { readonly ctx: ScreenContext; readonly read: ServerRespons
     rollback: async () => {
       no();
       return false;
-    }, makeMove: no, download: no, guide: () => setSaid(NO_GUIDE), reload };
+    }, makeMove: no, download: no, guide: () => ctx.go(GUIDE_PATH), reload };
   return h(Fragment, null, [
     said === null ? null : h("p", { key: "said", className: "unbuilt", role: "status" }, said),
     h(ServerPage, { key: "server", data: { load: "ok", ...serverState(read, ctx.timeZone) }, actions }),
   ]);
 }
 
+/** The guide for another computer. Making its one-time code is a write (phase 7). */
+function Guide(props: { readonly ctx: ScreenContext }) {
+  const [said, setSaid] = useState<string | null>(null);
+  return h(ComputerGuide, { address: globalThis.location?.origin ?? "<this dashboard's address>", code: null,
+    said, manages: false, onCode: () => setSaid(UNBUILT), back: props.ctx.link("/host") });
+}
+
 function ServerScreen(props: { readonly ctx: ScreenContext }): VNode | null {
+  const page = props.ctx.path === GUIDE_PATH ? Guide : ServerHealth;
+  return h(Fragment, null, h(page, { ctx: props.ctx }));
+}
+
+function ServerHealth(props: { readonly ctx: ScreenContext }): VNode | null {
   const { ctx } = props;
   const [loaded, reload] = useLoaded(() => ctx.client.api.server(null),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });

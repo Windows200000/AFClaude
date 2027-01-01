@@ -64,6 +64,7 @@ export const MOVED: Readonly<Record<string, string>> = {
 export function resolve(pathname: string): ViewName {
   if (pathname.startsWith("/queue/")) return "queue";
   if (pathname.startsWith("/decisions/")) return "decisions";
+  if (pathname === "/host/computer") return "host";   // the guide under the Server page
   return BY_PATH.get(MOVED[pathname] ?? pathname) ?? "not_found";
 }
 

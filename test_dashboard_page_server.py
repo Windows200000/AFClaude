@@ -12,6 +12,7 @@ from test_dashboard import SKIP
 from test_dashboard_page_priority import Api
 
 if not SKIP:
+    import roles
     import store
     from dashboard import routes
     from dashboard.pages import server
@@ -130,6 +131,26 @@ class Server(Api):
         text = json.dumps(found)
         for secret in ("example.test", "f" * 64, "e" * 64, "install-secret", "/home/x", self.db):
             self.assertNotIn(secret, text)
+
+    def test_this_servers_own_entry_is_not_listed(self):
+        self.all_well()
+
+        def machine(label, issued, seen=None, owner=True):
+            user = store.add_user(self.conn, "machine", label, "test")["id"]
+            token = store.add_machine_token(self.conn, user, label[0] * 64, label, issued)
+            if seen is not None:
+                store.record_machine_seen(self.conn, token, seen, "stdio")
+            if owner:
+                store.add_grant(self.conn, user, "owner", None, None, roles.MANUAL, "test")
+            return user
+
+        machine("self", "Server-A.test", "server-a.test")
+        kept = [machine("claims-the-name", "server-a.test", owner=False),
+                machine("moved-elsewhere", "server-a.test", "laptop.test"),
+                machine("other", "laptop.test")]
+        self.conn.commit()
+        with mock.patch.object(server.identity, "host_name", return_value="server-a.test"):
+            self.assertEqual([c["id"] for c in self.get()["computers"]], kept)
 
     def test_many_copies_stay_under_the_cap(self):
         rows = [{"file": f"afclaude-2027-01-01T00-00-00Z-{i:05d}.afcbackup", "created_at": self.ago(minutes=i),

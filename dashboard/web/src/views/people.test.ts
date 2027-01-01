@@ -4,7 +4,7 @@ import { h } from "preact";
 import { render } from "preact-render-to-string";
 import { finished, PEOPLE_STATES, peopleSample, type PeopleDemoState } from "../preview/peopleDemo.ts";
 import { mayOpen, SETTINGS_PAGES } from "../shell.ts";
-import { PeoplePage, type PeopleData } from "./people.ts";
+import { ComputerRows, PeoplePage, type PeopleData } from "./people.ts";
 import { allowed, lacking, needsStepUp, ownerBlock, readerOf, removeBlock, undoOf, visiblePeople, visibleProjects,
   type Change, type Member } from "./peopleModel.ts";
 
@@ -128,4 +128,15 @@ test("the last owner is told why, under the name or \"Everything\"", () => {
   const data = loaded("lastowner");
   const job = { change: { kind: "owner", who: "you", to: false }, state: "failed" } as const;
   assert.ok(drawn({ ...data, job }).includes("Make another person owner first"));
+});
+
+test("the computers are listed on the Server page, not here (D-574)", () => {
+  const data = loaded();
+  const page = drawn(data);
+  assert.ok(!page.includes("Computers") && !page.includes("build-box"));
+  const rows = render(h(ComputerRows, { data, actions: { act() {}, dismiss() {}, reload() {} },
+    clock: { now: NOW, timeZone: "UTC" } }));
+  assert.ok(rows.includes("laptop") && rows.includes("build-box") && !rows.includes("Kim"));
+  assert.equal(render(h(ComputerRows, { data: loaded("alone"), actions: { act() {}, dismiss() {}, reload() {} },
+    clock: { now: NOW, timeZone: "UTC" } })), '<div class="people pl-computers"></div>');
 });

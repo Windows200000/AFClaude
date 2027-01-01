@@ -443,7 +443,8 @@ export function PreviewApp(props: PreviewAppProps) {
         projects: seen.projects }),
       signin: h(SignInSettingsDemo, { key: signInState, state: signInState,
         projects: seen.projects.map((project) => project.name) }),
-      server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone }),
+      server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
+        projects: seen.projects, path, link: linkTo, go: (to) => env.go(to) }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
         onSignedIn: () => {
           setAskZone(true);

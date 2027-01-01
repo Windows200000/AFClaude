@@ -532,8 +532,26 @@ function InviteRow(props: { readonly ctx: Ctx; readonly invite: Invite }) {
 /** A change whose row is gone (removed, taken back) is told at the top. */
 function placed(data: Loaded, change: Change): boolean {
   const id = subject(change);
-  return id === "invites" || id === "computers" || data.invites.some((invite) => invite.id === id)
-    || data.computers.some((member) => member.id === id) || visiblePeople(data).some((member) => member.id === id);
+  return id === "invites" || data.invites.some((invite) => invite.id === id)
+    || visiblePeople(data).some((member) => member.id === id);
+}
+
+/** The computers' rows, drawn on the Server page (D-574): each opens for its rights, name and key. */
+export function ComputerRows(props: { readonly data: PeopleData; readonly actions: PeopleActions;
+  readonly clock: Clock }) {
+  const { data, actions, clock } = props;
+  const [asking, ask] = useState<Change | null>(null);
+  const [open, show] = useState<Open | null>(null);
+  if (data.load !== "ok") return null;
+  const ctx: Ctx = { data, actions, clock, open, asking, show, ask };
+  // a computer that is gone has no row to say it in; a new code is the guide's
+  const gone = data.job !== null && data.job.change.kind !== "addComputer"
+    && !data.computers.some((member) => member.id === subject(data.job!.change));
+  return h("div", { className: "people pl-computers" }, [
+    gone ? h(Outcome, { key: "gone", ctx, job: data.job! }) : null,
+    data.computers.length === 0 ? null : h("ul", { key: "list", className: "pl-list" },
+      data.computers.map((member) => h(Row, { key: member.id, ctx, member }))),
+  ]);
 }
 
 export function PeoplePage(props: { readonly data: PeopleData; readonly actions: PeopleActions; readonly clock: Clock }) {
@@ -574,17 +592,5 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
       data.invites.map((invite) => h(InviteRow, { key: invite.id, ctx, invite }))),
     owner && people.length === 1 && data.invites.length === 0
       ? muted("Only you so far.", "Invite someone to let them in; nobody gets in without it.") : null,
-    !owner || data.computersElsewhere === true ? null : h("section", { className: "pl-computers" }, [
-      h("div", { className: "pl-section" }, [
-        h("h2", null, note("span", "So Claude Code on other machines can use AFClaude too, each with its own rights.", {},
-          "Computers")),
-        h(Tooltip, { control: true, text: "Gives a one-time code and the command to run there. You read what happens first.",
-          children: h("button", { type: "button", className: "head-button",
-            "aria-expanded": asking?.kind === "addComputer" ? "true" : "false",
-            onClick: () => ask(asking?.kind === "addComputer" ? null : { kind: "addComputer" }) }, "Add") }),
-      ]),
-      h(Below, { ctx, id: "computers", spot: "name" }),
-      data.computers.length === 0 ? muted("None yet.", "A computer gets in with a one-time code.") : rows(data.computers),
-    ]),
   ]);
 }

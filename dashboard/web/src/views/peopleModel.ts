@@ -51,8 +51,6 @@ export interface PeopleState {
   readonly people: readonly Member[];
   readonly invites: readonly Invite[];
   readonly computers: readonly Member[];
-  /** Computers are listed on another page (D-574): no part for them here. */
-  readonly computersElsewhere?: boolean;
   readonly projects: readonly PeopleProject[];
   readonly places: Places;
   /** Where AFClaude is reached, for the command a new computer runs. */
