@@ -105,8 +105,8 @@ TRIAGE_TIMEOUT = 120                      # seconds for the Haiku call
 TRIAGE_RETRY_MARGIN = timedelta(minutes=2)  # a triage held at a usage limit is tried again this long after its reset
 # D-355: a triage that failed for a cause that passes by itself (a timeout, an overloaded API, the login) is tried
 # again after these waits (minutes; the last one repeats), at most TRIAGE_ATTEMPTS_MAX failed calls (about 15 h with
-# the backoff below), then it is an error as before (D-244). The usage limit waits for its reset and a login for the
-# owner's re-login; those waits are no calls, but each call that fails again counts.
+# the backoff below), then it is an error as before (D-244). The usage limit waits for its reset (no call, but each call
+# that fails again counts). An expired login is no failure at all (D-685): no call while it lasts, no cap.
 TRIAGE_BACKOFF = (1, 3, 10, 30, 60)
 TRIAGE_ATTEMPTS_MAX = 20
 HOLD_LOGIN = "triage failed: the Claude login has expired"   # prefix of the hold of a triage waiting for a login
@@ -118,6 +118,7 @@ ACTIVE_WINDOW = timedelta(minutes=10)     # D-252: a request this recent: the ta
 START_GRACE = schedule.CRON_STEP + ka.COMPACT_LOCK_WAIT + timedelta(minutes=5)
 VERIFY_TIMEOUT = timedelta(minutes=10)    # the sent message must be in the transcript by then
 VERIFY_COMPONENT = "inbox"                # runner_state: "entries" {msg, path, offset, deadline} (§3.3)
+HOLD_SIGNIN = f"{claude_auth.WAITS}: it goes in by itself after it"    # a "now" message while the sessions' login is expired (D-685)
 HOLD_LOCKED = "a compaction or a start is typing into the session"
 # D-262: the keep-alive's compaction flow (keepalive._compact_now: save prompt, hand-off, /compact,
 # compact_after, READY) is no task-manager activity, and a "now" message waits until it is over.
@@ -154,8 +155,7 @@ def failed(conn: Any, m: dict[str, Any], subject: str, detail: str) -> None:
         _act(conn, "inbox.fail", message_id=m["id"], error=f"{subject}: {detail}")
     except Exception as e:   # noqa: BLE001 - reported with the alert below
         detail += f" (and the error could not be stored on the message: {type(e).__name__}: {e})"
-    # an expired login (D-320) stops everything, not only this message's project: no call works for any
-    fail_stop(subject, f"message #{m['id']}: {detail}", session=None if subject == claude_auth.SUBJECT else m["session_id"])
+    fail_stop(subject, f"message #{m['id']}: {detail}", session=m["session_id"])
 
 
 # ---------------------------------------------------------------- triage
@@ -233,10 +233,10 @@ def backoff(attempts: int) -> timedelta:
     return timedelta(minutes=TRIAGE_BACKOFF[min(max(attempts, 1), len(TRIAGE_BACKOFF)) - 1])
 
 
-def triage_wait(conn: Any, m: dict[str, Any], until: datetime, attempts: int, why: str) -> str | None:
+def triage_wait(conn: Any, m: dict[str, Any], until: datetime, attempts: int, why: str, login: bool = False) -> str | None:
     """Store the hold of a triage waiting for `until` (inbox.triage_hold). -> "held", or None (answered or
     changed meanwhile: nothing to hold)."""
-    text = f"{why}: sorted again after {until.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')} (try {attempts}/{TRIAGE_ATTEMPTS_MAX})"
+    text = f"{why}; sorted after the sign-in" if login else f"{why}: sorted again after {until.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')} (try {attempts}/{TRIAGE_ATTEMPTS_MAX})"
     try:
         _act(conn, "inbox.triage_hold", message_id=m["id"], reason=text, retry_after=store.iso(until), attempts=attempts)
     except store.InvalidTransition as x:      # answered or changed meanwhile: nothing to hold
@@ -246,22 +246,31 @@ def triage_wait(conn: Any, m: dict[str, Any], until: datetime, attempts: int, wh
     return "held"
 
 
+def login_wait(conn: Any, m: dict[str, Any], now: datetime) -> str | None:
+    """D-685: hold the triage of `m` until the Claude sign-in works (triage_due), however long that takes; looked at again
+    after the longest backoff, as its task-manager may be active by then (D-252). -> as triage_wait."""
+    return triage_wait(conn, m, now + backoff(len(TRIAGE_BACKOFF)), int(m.get("triage_attempts") or 0),
+                       f"{HOLD_LOGIN}: the command to sign in is at the top of the dashboard", login=True)
+
+
 def triage_retry(conn: Any, m: dict[str, Any], e: inbox.TriageTransient, now: datetime) -> str | None:
     """D-355: the triage call failed for a cause that passes by itself (e: the usage limit, the login, a timeout,
     an overloaded API): the message stays pending and untriaged, shown as held, and is sorted again once the cause
     is gone: after the limit's reset (D-244; the notice's, else the usage cache's; none known: the backoff), when
     the login works again (any Claude call that authenticated clears the "login expired" state; else the backoff
     as a probe), after the backoff otherwise. No error and no pause while it retries (D-244's pause is for an
-    error); TRIAGE_ATTEMPTS_MAX failed calls make it one (the pause then as before: the login's for everything).
+    error); TRIAGE_ATTEMPTS_MAX failed calls make it one. An expired login never does: it is told once (fail_stop) and
+    waited for, and its calls don't count (D-685).
     A usage cache that can't be read is an error at once (D-235). -> "held", or None (failed: the message shows
     the error)."""
     attempts = int(m.get("triage_attempts") or 0) + 1
-    login = isinstance(e, inbox.TriageLoginExpired)
+    if isinstance(e, inbox.TriageLoginExpired):
+        fail_stop(claude_auth.SUBJECT, claude_auth.failure_detail(e.found))
+        return login_wait(conn, m, now)
     if attempts > TRIAGE_ATTEMPTS_MAX:
-        subject = claude_auth.SUBJECT if login else f"inbox message triage failed {TRIAGE_ATTEMPTS_MAX} times"
-        detail = claude_auth.failure_detail(e.found) if isinstance(e, inbox.TriageLoginExpired) else str(e)
-        failed(conn, m, subject, f"{TRIAGE_ATTEMPTS_MAX} tries since {ka.berlin(store.parse_iso(m.get('hold_since')) or now)} "
-                                 f"did not get past it: {detail}")
+        failed(conn, m, f"inbox message triage failed {TRIAGE_ATTEMPTS_MAX} times",
+               f"{TRIAGE_ATTEMPTS_MAX} tries since {ka.berlin(store.parse_iso(m.get('hold_since')) or now)} "
+               f"did not get past it: {e}")
         return None
     wait = backoff(attempts)
     if isinstance(e, inbox.TriageLimit):
@@ -275,8 +284,6 @@ def triage_retry(conn: Any, m: dict[str, Any], e: inbox.TriageTransient, now: da
             return triage_wait(conn, m, reset + TRIAGE_RETRY_MARGIN, attempts,
                                f"the account is at its {word}usage limit, resets {reset.astimezone(inbox.BERLIN).strftime('%d.%m. %H:%M')}")
         return triage_wait(conn, m, now + wait, attempts, f"the account is at its {word}usage limit (no reset time known)")
-    if login:
-        return triage_wait(conn, m, now + wait, attempts, f"{HOLD_LOGIN}: the command to sign in is at the top of the dashboard")
     return triage_wait(conn, m, now + wait, attempts, f"triage failed ({e.label}: {str(e)[:120]})")
 
 
@@ -405,6 +412,8 @@ def triage(conn: Any, m: dict[str, Any], now: datetime | None = None) -> str | N
     if active:
         t: dict[str, Any] = {"verdict": "now", "reason": f"task-manager active ({active}): no triage",
                              "cost_usd": None, "usage": None}
+    elif claude_auth.is_expired(ka.USAGE_STATE_FILE, claude_auth.DEFAULT):      # D-685: no call that can't work
+        return login_wait(conn, m, now)
     else:
         try:
             t = triage_call(triage_text(conn, m))
@@ -430,6 +439,8 @@ def delivery_hold(sid: str, path: str, now: datetime) -> tuple[str | None, str]:
     The keep-alive's compaction flow holds it until the READY (D-262): the session lock (deliver)
     and, next to it, the flow's "running" record (compaction_flow), which also covers a keep-alive
     whose lock directory isn't this process's."""
+    if claude_auth.is_expired(ka.USAGE_STATE_FILE, claude_auth.sessions_place()):
+        return HOLD_SIGNIN, ""
     flow = compaction_flow(sid, load_state(), now)
     if flow and flow[1] is None:
         return f"{HOLD_COMPACTING}, since {ka.berlin(flow[0])}", ""
@@ -454,7 +465,7 @@ def delivery_hold(sid: str, path: str, now: datetime) -> tuple[str | None, str]:
 def hold(conn: Any, m: dict[str, Any], why: str, now: datetime) -> str:
     """The message can't go in now: held (shown on it, tried again by the next pass) until its
     deadline (the next session-window start after the hold began, D-244; none while a sprint keeps
-    the starts back, D-422) + START_GRACE, then an error. -> "held" | "failed"."""
+    the starts back, D-422, or a Claude login is expired, D-685) + START_GRACE, then an error. -> "held" | "failed"."""
     since = (store.parse_iso(m["hold_since"]) if m["hold_since"] else None) or now
     limited, deadline = inbox.held_deadline(m, since, now)
     if limited and deadline is None:

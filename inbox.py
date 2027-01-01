@@ -418,7 +418,8 @@ def held_deadline(m: dict[str, Any], since: datetime, now: datetime,
                   cfg: schedule.Config | None = None) -> tuple[bool, datetime | None]:
     """The deadline of the message `m` held since `since` -> (whether it has one, hold_deadline). It has
     none while a sprint keeps back the start it would wait for (D-422, keepalive.sprint_held); after
-    that it counts from when the sprint last did."""
+    that it counts from when the sprint last did. The same while a Claude login is expired, which holds every start
+    (D-685): none, then from the sign-in."""
     if actions.SPRINT_READY:
         import keepalive      # (keepalive imports inbox)
         held: Callable[[datetime, str], tuple[datetime | None] | None] = getattr(keepalive, "sprint_held")   # untyped
@@ -427,6 +428,9 @@ def held_deadline(m: dict[str, Any], since: datetime, now: datetime,
         if last is None:
             return False, None
         since = max(since, last[0] or since)
+    if claude_auth.is_expired():
+        return False, None
+    since = max(since, claude_auth.cleared_at() or since)
     return True, hold_deadline(since, cfg)
 
 

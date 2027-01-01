@@ -31,6 +31,8 @@ requester sees, D-154/D-256):
                 unlike a run-now, a sprint is long-running automation, D-405), the project has no task-manager session,
                 the week is at its target already (a week goal's reserve lowers it, D-683), or sprint mode is off (actions.SPRINT_READY). It reads the usage
                 live and stores the week's normal reset in the row (the end rules, S3, need it).
+An expired Claude login is neither (D-685): the handler answers WAITS, nothing is recorded on the request, and the runner runs
+it again once the sign-in works (runner._plan_requests).
 Refused (it can't run now) is not a failure. What a request says to its requester is in plain words, without ids or
 internals (D-263: the owner reads it on the dashboard); the technical side goes to the log. A failure alerts AND pauses automation (D-282, for now:
 a pre-release step makes it alert-only, design §13): the handler's own paths report it (fail_stop),
@@ -49,6 +51,7 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import claude_auth  # noqa: E402
 import failstop  # noqa: E402
 import keepalive as ka  # noqa: E402
 import schedule  # noqa: E402
@@ -59,6 +62,7 @@ UTC = timezone.utc
 JOB = "request"                 # runner.JOBS / runner_jobs: the job's name; its run key is the request id
 ACTOR = "runner:request"
 VIA = "runner"
+WAITS = claude_auth.WAITS       # an outcome, and run()'s note then: the Claude login has expired, the request stays open
 
 
 class _Args:
@@ -127,7 +131,7 @@ def work_on_now(conn, req, now, why=None, rule="D-153", proposal_wake=False):
     night = schedule.night(now)
     sid = tm["session"]
     if sid is None:          # D-281: the project's first start creates its task-manager
-        ka._first_start(dict(tm, why=why), stall, reason, st, _Args(), key, night)
+        started = ka._first_start(dict(tm, why=why), stall, reason, st, _Args(), key, night)
     else:
         since = ka.run_active(sid, now, st)
         if since:
@@ -138,7 +142,9 @@ def work_on_now(conn, req, now, why=None, rule="D-153", proposal_wake=False):
             return "refused", f"{tm['name']} is at its usage limit until {ka.berlin(s['reset'])}", sid
         if action == "NO_TRANSCRIPT":
             raise RuntimeError(f"the task-manager {sid[:8]} of {tm['name']} has no transcript")
-        ka._start_session(sid, None, stall, reason, st, _Args(), key, night)
+        started = ka._start_session(sid, None, stall, reason, st, _Args(), key, night)
+    if started == ka.LOGIN_WAITS:
+        return WAITS, "", sid
     h = st["handled"].get(key) or {}
     res = h.get("result")
     sid = h.get("session") if h.get("session") not in (None, "-") else sid
@@ -206,6 +212,8 @@ def sprint_start(conn, req, now):
     if not tm["session"]:
         return "refused", f"{tm['name']} has never been started: start the project first, then its sprint", None
     usage = ka.fresh_usage(now, force=True)
+    if usage is None and ka.usage_waits_login():
+        return WAITS, "", tm["session"]
     if usage is None:                       # reported (alert + pause) by fresh_usage
         return "failed", "the usage could not be read, so the sprint was not started", tm["session"]
     r = sprint.reading_from_usage(usage, now)
@@ -246,13 +254,16 @@ HANDLERS = {"work_on_now": work_on_now, "continue_now": continue_now, "review_no
 
 @contextlib.contextmanager
 def _counting_reports():
-    """Counts failstop.fail calls made inside (a handler path that reported its failure itself)."""
+    """Counts failstop.fail calls made inside (a handler path that reported its failure itself; an expired login is
+    none, D-685)."""
     seen = []
     orig = failstop.fail
 
     def spy(*a, **kw):
-        seen.append(a[1] if len(a) > 1 else kw.get("subject"))
-        return orig(*a, **kw)
+        out = orig(*a, **kw)
+        if not (isinstance(out, dict) and out.get("waits_login")):
+            seen.append(a[1] if len(a) > 1 else kw.get("subject"))
+        return out
     failstop.fail = spy
     try:
         yield seen
@@ -285,12 +296,18 @@ def run(key, now=None):
         ka.log(f"{what} by {req['actor']}: deciding it (run {run_id})")
         with _counting_reports() as reported:
             try:
-                outcome, detail, sid = HANDLERS[req["kind"]](conn, req, now or datetime.now(UTC))
+                outcome, detail, sid = ((WAITS, "", None) if req["kind"] != "sprint_stop" and ka.login_waits(what) else
+                                        HANDLERS[req["kind"]](conn, req, now or datetime.now(UTC)))
             except Exception as e:
                 actions.perform(conn, "request.finish", {"request_id": req["id"], "status": "failed",
                                                          "reason": f"{type(e).__name__}: {e}", "run_id": run_id},
                                 actor=ACTOR, via=VIA)
                 raise
+        if outcome == WAITS and not reported:
+            ka.log(f"{what}: {WAITS}, it stays open")
+            return WAITS
+        if outcome == WAITS:            # something else failed beside the login: that is no wait
+            outcome, detail = "failed", str(reported[0])
         if outcome in ("started", "delivered", "recorded"):
             # "delivered": a message into a live rc thread, no tmux session started (D-288): a note;
             # "recorded": a sprint row written, nothing started (S1): its note

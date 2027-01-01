@@ -138,6 +138,8 @@ USAGE_MAX_AGE = timedelta(minutes=10)     # refresh /usage if cache older than t
 REFRESH_OK_AGE = timedelta(minutes=2)     # /usage left the cache this young: OK (claude skips the rewrite < 60 s)
 POKE_MIN_INTERVAL = timedelta(minutes=30) # at most one token-refresh request per this (sampler + watcher + cron)
 POKE_EXPIRED_INTERVAL = timedelta(minutes=5)   # ... per this while the login is expired (D-320): a re-login shows up soon
+POKE_SLACK = timedelta(seconds=30)        # login_probe_tick runs every 5 min too: one a few seconds early still asks
+LOGIN_RECHECK = timedelta(minutes=5)      # a start held for an expired login (D-685) is decided again this much later
 USAGE_STATE_FILE = os.path.join(STATE_DIR, "usage_refresh_state.json")
 HOLD_RECHECK = timedelta(minutes=15)      # re-evaluate a HOLD decision this often
 MAX_FIRES_PER_WINDOW = 4                  # safety cap per night
@@ -673,7 +675,7 @@ def poke_auth(cwd=None, now=None, verdict=None):
     now = now or datetime.now(UTC)
     st = _load_usage_state()
     last = usage_stale.ts(st.get("poke_at"))
-    interval = POKE_EXPIRED_INTERVAL if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) else POKE_MIN_INTERVAL
+    interval = POKE_EXPIRED_INTERVAL - POKE_SLACK if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) else POKE_MIN_INTERVAL
     if last and timedelta(0) <= now - last < interval:
         return f"skipped (last token-refresh request {berlin(last)})"
     st["poke_at"] = now.isoformat()
@@ -740,7 +742,9 @@ def refresh_usage_checked(cwd=None, now=None):
         res["auth"] = found or claude_auth.detect(rc, out, local=True)   # the latest verdicts only
     if res["ok"]:
         res["auth"] = None
-        auth_ok("/usage", now)
+        rec = claude_auth.places(claude_auth.state(USAGE_STATE_FILE)).get(claude_auth.DEFAULT) or {}
+        if parse_ts(rec.get("last")) is None or u["fetched_at"] > parse_ts(rec["last"]):
+            auth_ok("/usage", now)          # a young cache from before the login expired proves nothing
     elif not res["auth"] and (res["poke"] or "").startswith("skipped"):
         res["auth"] = claude_auth.state(USAGE_STATE_FILE).get("found") if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) \
             else None   # the request is throttled: the last one's verdict still stands
@@ -756,8 +760,14 @@ USAGE_FAILED = "usage reading failed: /usage did not refresh the usage cache"
 
 def usage_failure_subject(r):
     """The fail-stop subject of a failed usage refresh `r`: the plain login message when the Claude login
-    expired (D-320), else USAGE_FAILED."""
+    expired (D-320; fail_stop then waits instead of pausing, D-685), else USAGE_FAILED."""
     return claude_auth.SUBJECT if r.get("auth") else USAGE_FAILED
+
+
+def usage_waits_login():
+    """The usage refresh that just failed in this process (fresh_usage: None) failed for an expired login, and that
+    is stored: the caller waits for the sign-in (D-685). Any other failed reading is an error as before."""
+    return bool(LAST_REFRESH.get("auth")) and claude_auth.is_expired(USAGE_STATE_FILE)
 
 
 def usage_failure_detail(r):
@@ -1586,8 +1596,27 @@ def verify_reply(path, since, timeout=VERIFY_TIMEOUT):
             ts = parse_ts(e.get("timestamp"))
             if is_real_reply(e) and ts and ts > since:
                 return e
+        if login_refusal(path, since):       # an expired login answers at once: no reply will come
+            return None
         time.sleep(10)
     return None
+
+
+def login_refusal(path, since):
+    """The CLI's own words when the last turn of the session at `path` ended after `since` because its login has
+    expired (D-685), else None: also when anything else, or a reply, came after it."""
+    last = last_turn_message(path) if path and os.path.exists(path) else None
+    ts = parse_ts((last or {}).get("timestamp"))
+    if not last or (last.get("message") or {}).get("model") != "<synthetic>" or ts is None or ts <= since:
+        return None
+    return claude_auth.detect(1, json.dumps({"is_error": True, "result": message_text(last), "error": last.get("error")}))
+
+
+def session_login_expired(source, found, session=None):
+    """A session of AFClaude's was refused for an expired login (`found`): stored for the folder they sign in with, and
+    the owner told once (fail_stop: no pause, D-685; a state that can't be stored pauses as any failure)."""
+    claude_auth.record_expired(source, found, USAGE_STATE_FILE, place=claude_auth.sessions_place())
+    fail_stop(claude_auth.SUBJECT, claude_auth.failure_detail(found), session=session)
 
 
 def process_env_flags(pid):
@@ -1828,6 +1857,21 @@ def note_limit_hit(sid, stall, st, now):
     return True
 
 
+LOGIN_REFUSAL_FRESH = timedelta(minutes=30)    # an older refusal in a transcript says nothing about the login now
+
+
+def note_login_refusal(sid, now, fresh=LOGIN_REFUSAL_FRESH):
+    """D-685: the login expired during a run: the session's last turn was refused for it. Once per expiry, and never
+    for a refusal from before the last sign-in."""
+    place = claude_auth.sessions_place()
+    if claude_auth.is_expired(USAGE_STATE_FILE, place):
+        return
+    since = max(now - fresh, claude_auth.cleared_at(USAGE_STATE_FILE, place) or now - fresh)
+    found = login_refusal(transcript_path(sid), since)
+    if found:
+        session_login_expired("a running session", found)
+
+
 _WATCH_LINE = None   # watch_pass: the detection line last logged (logged when it changes)
 
 
@@ -1841,6 +1885,8 @@ def watch_pass(sid, now, st):
     if stall:
         action, detail = "LIMIT_HIT", f"{detail}; {LIMIT_HIT_NOTE}"
         note_limit_hit(sid, stall, st, now)
+    elif action == "OTHER_ERROR":
+        note_login_refusal(sid, now)
     line = f"{action}: {detail}"
     if line != _WATCH_LINE:
         log(line)
@@ -2167,7 +2213,7 @@ def last_stretch_act(sid, now, st, args, p):
     """The act step of the last stretch (the plan `p`, last_stretch_plan): the slot start's own
     check, then the start (handle_fire). -> the next re-check time after a HOLD, else None."""
     key, slot, w = p["key"], p["slot"], {"resets_at": p["resets_at"]}
-    if automation_paused(f"the last-stretch slot {key}", sid):
+    if automation_paused(f"the last-stretch slot {key}", sid) or login_waits(f"the last-stretch slot {key}"):
         return now + LAST_MILE_RECHECK
     arm = getattr(args, "arm", False)
     held = skip_for_sprint(sid, key, now, st, arm, "last-stretch slot", pick=True)
@@ -2207,7 +2253,7 @@ def last_stretch_act(sid, now, st, args, p):
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
                         d["reason"], st, args)
-    return now + start_retry(fired) if fired in (OWNER_BUSY, SPRINT_ENDING) else None
+    return now + start_retry(fired) if fired in (OWNER_BUSY, SPRINT_ENDING, LOGIN_WAITS) else None
 
 
 # ---------------------------------------------------------------- window start
@@ -2215,6 +2261,7 @@ def last_stretch_act(sid, now, st, args, p):
 DB_PAUSE_RECHECK = timedelta(minutes=5)   # a DB pause at a window start: recheck this soon,
                                            # but never past schedule.postpone_deadline (D-202)
 HOST_CHECKS_DB = "db_paused"              # host_checks_before_start: the database failed, postpone like a DB pause
+HOST_CHECKS_LOGIN = "login"               # ... only the Claude login has expired: wait for the sign-in (D-685)
 
 
 def host_checks_before_start(now, sid):
@@ -2222,7 +2269,8 @@ def host_checks_before_start(now, sid):
     session-window start's decision. A failing one has paused automation and alerted (failstop) and holds the
     start: -> the HOLD reason. None = go on (all passed). A crash of the check itself is an error too (D-235): fail_stop and hold.
     A database failure (recording the results; the DB error path has retried, reported and alerted it, §7.8) is
-    a DB pause like handle_fire's: -> HOST_CHECKS_DB, the caller postpones the start and rechecks (D-202)."""
+    a DB pause like handle_fire's: -> HOST_CHECKS_DB, the caller postpones the start and rechecks (D-202). Nothing but
+    an expired login: -> HOST_CHECKS_LOGIN, postponed the same way (D-685)."""
     import sqlite3
     import hostcheck
     import store
@@ -2241,11 +2289,31 @@ def host_checks_before_start(now, sid):
         return f"HOLD: the host check could not run ({type(e).__name__}); automation paused (D-234/D-235)"
     if why is None:
         return None
+    if why == claude_auth.WAITS:
+        return HOST_CHECKS_LOGIN
     if hostcheck.UNRECORDED in why:      # the database failed too: failstop could not store the pause either
         return (f"HOLD: a host check failed ({why}); the database failed too, so automation may not be paused (the "
                 "alert says): this start is held, and the hourly host check pauses once the database is healthy, "
                 "if the host still fails (D-235/D-202)")
     return f"HOLD: a host check failed ({why}); automation paused, clear it once the host is fixed (D-257/D-283)"
+
+
+def window_start_waits(sid, now, key, args):
+    """D-685: the session-window start `key` is held for an expired login: postponed like a DB pause (the watcher
+    decides it again every LOGIN_RECHECK, host checks, usage, week and timing included, and before the night's next
+    session-window start only, D-202/D-203). -> the decision dict."""
+    d = {"go": False, "reason": f"HOLD: {claude_auth.WAITS}", "postpone": True}
+    deadline, recheck_at = schedule.postpone_deadline(now), now + LOGIN_RECHECK
+    decided(getattr(args, "arm", False), "HOLD", f"window start {key}: {d['reason']}", sid)
+    if args.now or recheck_at >= deadline:
+        progress_note(f"window-start {berlin(now)}: not resumed, {claude_auth.WAITS} "
+                      + ("(a run-now start is not retried)" if args.now else
+                         "at the night's last session-window start, not retried before the window ends (D-202)"))
+        return dict(d, postpone=False)
+    defer_window_start(key, sid, recheck_at, d["reason"], deadline, host_checks=True)
+    progress_note(f"window-start {berlin(now)}: {claude_auth.WAITS}, decided again every "
+                  f"{LOGIN_RECHECK.total_seconds() / 60:g} min until {berlin(deadline)} (D-685)")
+    return dict(d, recheck_at=recheck_at)
 
 
 def window_start_pass(sid, now, args):
@@ -2281,7 +2349,11 @@ def window_start_pass(sid, now, args):
             return dict(d, postpone=False)
         defer_window_start(key, sid, recheck_at, d["reason"], deadline, host_checks=True)
         return dict(d, recheck_at=recheck_at)
+    if login_waits(f"the session-window start {berlin(now)}"):
+        return window_start_waits(sid, now, key, args)
     blocked = host_checks_before_start(now, sid)
+    if blocked == HOST_CHECKS_LOGIN:
+        return window_start_waits(sid, now, key, args)
     if blocked == HOST_CHECKS_DB:
         d = {"go": False, "reason": "POSTPONE: the host checks hit a database problem (D-202)", "postpone": True}
         deadline = schedule.postpone_deadline(now)
@@ -2302,6 +2374,8 @@ def window_start_pass(sid, now, args):
         progress_note(f"window-start {berlin(now)}: not resumed, {d['reason']}")
         return d
     u = fresh_usage(now, force=True)
+    if u is None and usage_waits_login():
+        return window_start_waits(sid, now, key, args)
     if u is None:      # fresh_usage raised the error (alert + pause): no decision on unknown numbers
         d = {"go": False, "reason": "HOLD: usage reading failed (automation paused, D-234/D-235)",
              "postpone": False}
@@ -2894,6 +2968,22 @@ def deferred_plan(sid, now, st):
     return key, ent, defs
 
 
+def deferred_waits(sid, now, arm, key, ent, defs):
+    """The postponed / planned start `key` is due, but a login has expired (D-685): decided again LOGIN_RECHECK later,
+    host checks included, while that is before its deadline; else dropped (D-202). -> the next recheck time or None."""
+    recheck_at = now + LOGIN_RECHECK
+    if recheck_at < (parse_ts(ent.get("deadline")) or schedule.postpone_deadline(now)):
+        ent.update(recheck_at=recheck_at.astimezone(UTC).isoformat(), host_checks=True)
+        save_deferred(defs)
+        return recheck_at
+    defs.pop(key, None)
+    save_deferred(defs)
+    decided(arm, "HOLD", f"window start {key}: HOLD: {claude_auth.WAITS}, its time is over", sid)
+    progress_note(f"window-start (postponed) {berlin(now)}: not resumed, {claude_auth.WAITS} until its time was over "
+                  "(D-202); the next session-window start decides again")
+    return None
+
+
 def deferred_act(sid, now, st, args, key, ent, defs):
     """The act step of the postponed / planned start `key` (its entry `ent` of `defs`, due): decide
     again, then fire, postpone again or drop it. -> the next recheck time or None."""
@@ -2912,8 +3002,12 @@ def deferred_act(sid, now, st, args, key, ent, defs):
             progress_note(f"window-start (postponed) {berlin(now)}: {START_RETRY_WHY[held]} at the night's last "
                           "session-window start, not retried before the window ends (D-202)")
         return None
+    if not paused and login_waits(f"the postponed session-window start {key}"):
+        return deferred_waits(sid, now, arm, key, ent, defs)
     if not paused and ent.get("host_checks"):   # the start's host checks hit a database problem: run them now
         blocked = host_checks_before_start(now, sid)
+        if blocked == HOST_CHECKS_LOGIN:
+            return deferred_waits(sid, now, arm, key, ent, defs)
         if blocked == HOST_CHECKS_DB:
             deadline = parse_ts(ent.get("deadline")) or schedule.postpone_deadline(now)
             recheck_at = now + DB_PAUSE_RECHECK
@@ -2935,6 +3029,8 @@ def deferred_act(sid, now, st, args, key, ent, defs):
         ent.pop("host_checks", None)
         save_deferred(defs)
     u = None if paused else fresh_usage(now, force=True)
+    if u is None and not paused and usage_waits_login():
+        return deferred_waits(sid, now, arm, key, ent, defs)
     if u is None:   # paused, or the usage reading failed (fresh_usage: alert + pause): dropped
         decided(arm, "HOLD", f"window start {key}: the postponed start is dropped, "
                 + ("automation is paused" if paused else "the usage reading failed"), sid)
@@ -3058,6 +3154,24 @@ def automation_paused(what, sid=None):
     return True
 
 
+_LOGIN_LOGGED = False     # login_waits: the wait is in the log (once per expiry and process memory, MEMO)
+
+
+def login_waits(what):
+    """D-685: a Claude login has expired (any place: a start needs the usage reading and the session): don't start
+    `what`. A normal hold, no failure: the state ends with the sign-in (login_probe_tick). Logged once."""
+    global _LOGIN_LOGGED
+    if not claude_auth.is_expired(USAGE_STATE_FILE):
+        if _LOGIN_LOGGED:
+            log("the Claude login works again: starts go on")
+            _LOGIN_LOGGED = False
+        return False
+    if not _LOGIN_LOGGED:
+        log(f"HOLD, not starting {what}: {claude_auth.WAITS}")
+        _LOGIN_LOGGED = True
+    return True
+
+
 def _resume_of(p):
     import failstop
     return failstop.resume_cmd(p.get("project") if p.get("scope") == "project" else None)
@@ -3116,7 +3230,8 @@ def handle_fire(sid, stall, reason, st, args):
     D-259): while the owner holds the session or is typing into its tmux pane (owner_typing) the
     start is not handled and returns OWNER_BUSY, so the caller retries it later.
     -> None (already handled, skipped for an open sprint (D-405), fire cap reached, or it fired / was handled
-    below), OWNER_BUSY, SPRINT_ENDING (a sprint just ended: the caller retries it like OWNER_BUSY), "db_paused"
+    below), OWNER_BUSY, SPRINT_ENDING (a sprint just ended: the caller retries it like OWNER_BUSY), LOGIN_WAITS (a Claude
+    login has expired, D-685: not handled, retried the same way), "db_paused"
     (dropped without marking handled; a window-start caller must postpone it itself, see
     db_paused's docstring), "paused" (automation_paused: dropped, not handled) or "failed" (the
     start was aborted on an error, D-234/D-235: recorded as start-failed, alerted, automation
@@ -3129,6 +3244,8 @@ def handle_fire(sid, stall, reason, st, args):
         return "db_paused"
     if automation_paused(f"{sid[:8]} ({reason})", sid):
         return "paused"
+    if login_waits(f"{sid[:8]} ({reason})"):
+        return LOGIN_WAITS
     night = schedule.night(datetime.now(UTC))
     if not stall.get("refire") and st["fires"].get(night, 0) >= MAX_FIRES_PER_WINDOW:   # top-ups: LAST_STRETCH_REFIRES
         log(f"fire cap reached for window ending {night}; not firing")
@@ -3153,11 +3270,11 @@ def handle_fire(sid, stall, reason, st, args):
             r = _first_start(pick, stall, reason, st, args, key, night)
         else:
             r = _start_session(pick["session"], pick.get("preflight"), stall, reason, st, args, key, night)
-        if r not in (OWNER_BUSY, SPRINT_ENDING) and args.arm:   # decided (fired, skipped, failed): one run_log row per start
+        if r not in (OWNER_BUSY, SPRINT_ENDING, LOGIN_WAITS) and args.arm:   # decided (fired, skipped, failed): one run_log row per start
             _pick_logged(key, pick)
         return r
     r = _start_session(sid, None, stall, reason, st, args, key, night)
-    if r not in (OWNER_BUSY, SPRINT_ENDING) and args.arm and stall.get("prompt") == "fillup":   # no pick: the fill-up's own row
+    if r not in (OWNER_BUSY, SPRINT_ENDING, LOGIN_WAITS) and args.arm and stall.get("prompt") == "fillup":   # no pick: the fill-up's own row
         _fillup_logged(key, sid, reason, st)
     return r
 
@@ -3240,15 +3357,18 @@ OWNER_BUSY = "owner_busy"                    # handle_fire: an owner_check start
 OWNER_BUSY_RECHECK = timedelta(minutes=5)    # ... and is retried this much later
 SPRINT_ENDING = "sprint_ending"              # handle_fire: a sprint just ended, its end message comes first (D-405)
 SPRINT_ENDING_RECHECK = timedelta(minutes=2)
+LOGIN_WAITS = "login_waits"                  # handle_fire: a Claude login has expired, the start waits for it (D-685)
 SPRINT_ENDING_OTHERS = timedelta(minutes=20)  # ... for at most this long in the other projects (sprint_hold)
 # handle_fire's answers that make its caller try the start again (start_retry: how much later), and why (the progress note)
 START_RETRY_WHY = {"db_paused": "database problem", OWNER_BUSY: "the owner is typing into or holds the session",
-                   SPRINT_ENDING: "a sprint has just ended and its end message is still to come"}
+                   SPRINT_ENDING: "a sprint has just ended and its end message is still to come",
+                   LOGIN_WAITS: claude_auth.WAITS}
 
 
 def start_retry(fired):
     """How much later a start that handle_fire answered with `fired` (one of START_RETRY_WHY) is tried again."""
-    return {"db_paused": DB_PAUSE_RECHECK, OWNER_BUSY: OWNER_BUSY_RECHECK, SPRINT_ENDING: SPRINT_ENDING_RECHECK}[fired]
+    return {"db_paused": DB_PAUSE_RECHECK, OWNER_BUSY: OWNER_BUSY_RECHECK, SPRINT_ENDING: SPRINT_ENDING_RECHECK,
+            LOGIN_WAITS: LOGIN_RECHECK}[fired]
 
 
 PICK_MAX_PASS_OVER = 3   # pick_start passes over at most this many owner-held projects (runner_jobs' budget)
@@ -3584,6 +3704,11 @@ def _first_start(pick, stall, reason, st, args, key, night):
         abort_start(pick.get("session") or "-", key, st, reason, "new", "task-manager creation failed",
                     f"{type(e).__name__}: {e}", stall=stall)
         return "failed"
+    found = None if c["reply"] else login_refusal(transcript_path(c["session"]), c["sent_at"])
+    if found:                # D-685: the session exists and has its first message; the start waits for the sign-in
+        log(f"CREATED task-manager {c['session'][:8]} of {pick['name']!r} (tmux {c['tmux']}): {claude_auth.WAITS}")
+        session_login_expired("the start of a session", found)
+        return LOGIN_WAITS
     if not stall.get("run_now") and not stall.get("refire"):   # a run-now (3b S5, D-153) and a last-stretch
         st["fires"][night] = st["fires"].get(night, 0) + 1     # top-up (D-368) are not the night's capped starts
     result = {"at": c["sent_at"].isoformat(), "plan": "new", "rc": c["rc"], "stdout": c["out"], "stderr": c["err"],
@@ -3711,12 +3836,22 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
             errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
                               f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
                               f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
-    st["handled"][key] = result
+    found = None if reply or rc != 0 else login_refusal(path or transcript_path(sid), sent_at)
+    if found:                        # D-685: no run began, so this start is not handled: it is made again after the sign-in
+        if not stall.get("sprint"):
+            errors.pop(0)            # the missing reply; whatever else went wrong is still an error
+        if not stall.get("run_now") and not stall.get("refire"):
+            st["fires"][night] -= 1
+        result["result"] = LOGIN_WAITS
+        log(f"start {key} of {sid[:8]}: {claude_auth.WAITS}")
+        session_login_expired("the start of a session", found)
+    else:
+        st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")
     for subject, detail, *inbox_sid in errors:
         fail_stop(subject, detail, session=inbox_sid[0] if inbox_sid else None)
-    return None
+    return LOGIN_WAITS if found else None
 
 
 # ---------------------------------------------------------------- fill-up run (D-212)
@@ -3895,6 +4030,8 @@ def fillup_plan(sid, now):
     if d["status"] == "fire" and now < _FILLUP_BUSY.get(d.get("key"), now):
         return d, _FILLUP_BUSY[d["key"]], False   # the owner was busy: not before then (no /usage call either)
     planned = d["status"] == "wait" and d.get("recheck_at") is not None and d.get("recheck_at") == d.get("start")
+    if d["status"] == "fire" and login_waits(f"the fill-up of {sid[:8]}"):
+        return d, None, False                # no /usage call either; the next pass decides again (D-685)
     if (d["status"] == "fire" or (planned and d["start"] - now <= FILLUP_PREFETCH)) and not _usage_young(u, now):
         fu = fresh_usage(now, force=True)   # the plan used the cache: decide on fresh numbers
         if fu is None:                       # fresh_usage raised the error (alert + automation paused)
@@ -3918,7 +4055,7 @@ def fillup_act(sid, now, args, d):
     """The act step of the fill-up (the decision `d`, status fire): the start. -> when to try
     again after the owner was busy (OWNER_BUSY, D-259) or while a sprint ends, else None."""
     fired = _fire_fillup(sid, now, d, args)
-    if fired in (OWNER_BUSY, SPRINT_ENDING):
+    if fired in (OWNER_BUSY, SPRINT_ENDING, LOGIN_WAITS):
         _FILLUP_BUSY[d["key"]] = now + start_retry(fired)
         return _FILLUP_BUSY[d["key"]]
     return None
@@ -5462,7 +5599,7 @@ def compaction_plan(sid, now, args):
     if not cfg["compaction_enabled"]:
         _compact_log("compaction: compaction_enabled is off")
         return None, None
-    if automation_paused(f"the compaction of {sid[:8]}", sid):
+    if automation_paused(f"the compaction of {sid[:8]}", sid) or login_waits(f"the compaction of {sid[:8]}"):
         return None, None
     path = transcript_path(sid)
     if not path:
@@ -6083,7 +6220,7 @@ def plan_sprint_act(sid, now):
     act = None
     if row is not None and row["status"] not in sprint.OPEN_STATES:
         _sprint_stopped(row, sid)            # also while paused: a run started in chat meanwhile is seen as one (D-417)
-    if row is not None and not automation_paused(f"sprint #{row['id']}", sid):
+    if row is not None and not automation_paused(f"sprint #{row['id']}", sid) and not login_waits(f"sprint #{row['id']}"):
         act = sprint_next(row, sid, now)
     if row is not None:
         held = _sprint_parts(row["id"]).get("wait")
@@ -6123,6 +6260,8 @@ def send_to_idle(sid, now, send):
             raise NotNow(f"it was cleared into {cur[:8]}", t + SPRINT_BUSY_RECHECK)
         if automation_paused(f"the message to {sid[:8]}", sid):
             raise NotNow("automation is paused", t + SPRINT_BUSY_RECHECK)
+        if login_waits(f"the message to {sid[:8]}"):
+            raise NotNow(claude_auth.WAITS, t + LOGIN_RECHECK)
         if again and look(t) != plan:
             raise NotNow("the session was opened or closed meanwhile", t + SPRINT_BUSY_RECHECK)
         if plan != "send-keys":
@@ -6176,6 +6315,8 @@ def _sprint_live(now, last, session=True):
     (REFRESH_OK_AGE; the sampler was just here), which counts as no attempt; else the refresh failed."""
     import sprint
     u = fresh_usage(now, force=True, display=not last)
+    if u is None and usage_waits_login():           # no attempt of the act: it waits for the sign-in (D-685)
+        raise NotNow(claude_auth.WAITS, now + LOGIN_RECHECK)
     if u is None:
         raise RuntimeError("the usage could not be read")
     if u["fetched_at"] < now:
@@ -6368,7 +6509,9 @@ def sprint_send(row, sid, act, r, now, plan, args, sending):
             why = f"the usage was reset before its time, seen at {berlin(since)}"
             if since == parse_ts(row["extra_reset_at"]):
                 why += " (the owner's extra reset): fill the week once more"
-        _fire_start(sid, stall, why, st, args, act.key, None, plan)
+        if _fire_start(sid, stall, why, st, args, act.key, None, plan) == LOGIN_WAITS:
+            _sprint_note(row["id"], **{"try": None})       # no attempt that counts (D-685)
+            raise NotNow(claude_auth.WAITS, _now() + LOGIN_RECHECK)
         res = (st["handled"].get(act.key) or {})
         if res.get("result") == "continued-in-place":
             return ""
@@ -6386,7 +6529,15 @@ def sprint_send(row, sid, act, r, now, plan, args, sending):
     log(f"SPRINT {act.kind.upper()} {act.key} plan={plan} rc={rc} stderr={err.strip()[:300]!r}")
     if rc != 0:
         return f"launcher-failed rc={rc} stderr={err.strip()[:300]}"
-    return "" if verify_reply(path or transcript_path(sid), sent_at) else "no-reply-within-timeout"
+    path = path or transcript_path(sid)
+    if verify_reply(path, sent_at):
+        return ""
+    found = login_refusal(path, sent_at)
+    if found:
+        session_login_expired("a sprint's message", found, sid)
+        _sprint_note(row["id"], **{"try": None})
+        raise NotNow(claude_auth.WAITS, _now() + LOGIN_RECHECK)
+    return "no-reply-within-timeout"
 
 
 def fail_sprint(row, sid, subject, detail):
@@ -6604,7 +6755,7 @@ SESSION_RE = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 # (lines_of), so two sessions' alternating lines don't log themselves every minute.
 LINE_NAMES = ("_WATCH_LINE", "_FILLUP_LINE", "_COMPACT_LINE")
 _LINES = {}
-MEMO = ("_LINES", "_PAUSE_LOGGED", "_FILLUP_BUSY")
+MEMO = ("_LINES", "_PAUSE_LOGGED", "_FILLUP_BUSY", "_LOGIN_LOGGED")
 
 
 def load_watch():
@@ -7024,8 +7175,36 @@ def week_goal_tick(now, args):
     return {"note": note}
 
 
+def login_probe_tick(now, args):
+    """D-685: while a login is expired, one real call per place looks for the new sign-in, so the held starts, messages
+    and requests go on by themselves: the token-refresh request for the default folder (poke_auth, every
+    POKE_EXPIRED_INTERVAL), one Haiku turn in AFClaude's own (hostcheck.own_login_works, every
+    claude_auth.OWN_PUSH_RETRY: no other call signs in there). An expiry nobody has told the owner of is told here."""
+    st = claude_auth.state(USAGE_STATE_FILE)
+    got = claude_auth.places(st)
+    if not got:
+        return {"note": ""}
+    if claude_auth.untold(USAGE_STATE_FILE):
+        fail_stop(claude_auth.SUBJECT, claude_auth.failure_detail(str(st.get("found"))))
+    if claude_auth.DEFAULT in got or claude_auth.UNKNOWN in got:
+        log(f"login probe: {poke_auth(now=now)}")
+    if claude_auth.probe_due(claude_auth.OWN, claude_auth.OWN_PUSH_RETRY, USAGE_STATE_FILE, now):
+        import hostcheck
+        works, said = hostcheck.own_login_works()
+        log(f"login probe in AFClaude's own Claude folder: {said}")
+        if not works:
+            claude_auth.note_probed(claude_auth.OWN, USAGE_STATE_FILE, now)
+        elif claude_auth.record_ok("login probe", USAGE_STATE_FILE, place=claude_auth.OWN):
+            log("Claude login works again (login probe): the 'login expired' state is cleared")
+    if claude_auth.is_expired(USAGE_STATE_FILE):
+        return {"note": claude_auth.WAITS}
+    import runner
+    runner.wake()                       # the held requests and messages: now, not at the next tick
+    return {"note": "the Claude login works again"}
+
+
 TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
-TICK_ONCE = {"watch": week_goal_tick, "compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
+TICK_ONCE = {"watch": week_goal_tick, "compaction_check": long_running_tick, "run_readings": login_probe_tick}   # once per tick, after its task-managers' passes
 
 
 def _act_last_stretch(sid, now, args, key):

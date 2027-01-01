@@ -56,6 +56,7 @@ import runner_state  # noqa: E402
 EXIT_OK = 0
 EXIT_REPORTED = 3
 EXIT_USAGE = 2
+WAITS_LOGIN = "waits_login"     # the result status of a request left open until the Claude sign-in works (D-685)
 # D-659: in a container that runs out of memory the kernel ends a job (or what it started), not the runner above it
 JOB_OOM_SCORE_ADJ = 500
 OOM_SCORE_FILE = "/proc/self/oom_score_adj"
@@ -405,6 +406,7 @@ TICK_PICKS = ("compaction_check",)   # ticks that run pick_start's passes (PICK_
 TICK_ONCE_CALLS: dict[str, tuple[tuple[str, str, int, str | None], ...]] = {
     "watch": (("host", "usage_cache", 30, None),),           # a stored week goal: its weekly reset (week_goal_tick)
     "compaction_check": (("host", "usage_cache", 30, None), ("keepalive", "tmux_has", 30, "LONG_RUN_TMUX_MAX")),
+    "run_readings": (("keepalive", "poke_auth", 180, None),),     # an expired login (login_probe_tick; + PROBE_BUDGET)
 }
 TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     # D-288: the approved continue of an rc thread (rc_continue.send replaces the resume): the Haiku
@@ -413,6 +415,7 @@ TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     "prompt_watch": (("permission_prompt", "LOOK_AGAIN"), ("permission_prompt", "GO_ON_WITHIN"), ("permission_prompt", "SETTLE")),
     # waits this long for another pass, then once a day the score of the shown model error (D-684)
     "usage_review": (("usage_review", "LOCK_WAIT"), ("usage_review", "MODEL_ERROR_TIME")),
+    "run_readings": (("hostcheck", "PROBE_BUDGET"), ("hostcheck", "PROBE_KILL")),
     "host_check": (("hostcheck", "RUN_WORST_CASE"), ("models", "CHECK_BUDGET")),   # every check at its own budget (seconds)
 }
 TICK_MARGIN = timedelta(minutes=1)
@@ -567,8 +570,10 @@ class _Reports:
         orig = failstop.fail
 
         def spy(*a: Any, **kw: Any) -> dict[str, Any]:
-            self.subjects.append(str(a[1] if len(a) > 1 else kw.get("subject", "?")))
-            return orig(*a, **kw)
+            out: dict[str, Any] = orig(*a, **kw)
+            if not (isinstance(out, dict) and out.get("waits_login")):      # an expired login is no failure (D-685)
+                self.subjects.append(str(a[1] if len(a) > 1 else kw.get("subject", "?")))
+            return out
         failstop.fail = spy
 
 
@@ -650,7 +655,10 @@ def run(job: str, key: Optional[str] = None) -> int:
     handled = False
     try:
         if job == REQUEST_JOB:
-            note = str(importlib.import_module("run_now").run(str(key)))
+            run_now = importlib.import_module("run_now")
+            note = str(run_now.run(str(key)))
+            if note == run_now.WAITS:
+                status = WAITS_LOGIN
             code = 0
         elif job in PASSES:
             res = importlib.import_module("keepalive").runner_pass(job, key)

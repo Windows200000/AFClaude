@@ -452,6 +452,8 @@ class Pass:
         action, detail, _ = ka.evaluate(sid, self.now, self.usage_getter)
         if action != "FIRE":
             self.skip(label, f"{action}: {detail}")
+            if action == "USAGE_FAILED" and ka.usage_waits_login():
+                return claude_auth.WAITS, ""        # D-685: no failure, the next pass after the sign-in continues it
             # the usage reading failed: fresh_usage alerted and paused already
             return ("failed" if action == "USAGE_FAILED" else "refused"), f"{action}: {detail}"
         try:
@@ -591,11 +593,17 @@ class Pass:
             return "refused", f"the owner holds the session ({e})"
         except Exception as e:   # noqa: BLE001 - RcError or a host-call failure: an error (D-234/D-235)
             err = f"{type(e).__name__}: {e}"[:500]
+            if isinstance(e, rc_continue.LoginExpired):
+                # D-685: the sender never ran, so nothing was sent: the stall stays open for the pass after the sign-in
+                # (reported as that one cause; a state that could not be stored pauses there, D-320)
+                self.st["handled"].pop(key, None)
+                save_state(self.st)
+                fail_stop(claude_auth.SUBJECT, err)
+                self.skip(label, claude_auth.WAITS)
+                return claude_auth.WAITS, ""
             self.st["handled"][key] = {"at": store.iso(self.now), "plan": "rc-send", "result": "rc-send-error",
                                        "error": err}
-            # an expired login (D-320) is reported plainly, as that one error (it stops every call, not this thread)
-            self.alert_once(f"rc-send:{key}", claude_auth.SUBJECT if isinstance(e, rc_continue.LoginExpired)
-                            else f"dispatcher did NOT continue the rc thread {sid[:8]}", err)
+            self.alert_once(f"rc-send:{key}", f"dispatcher did NOT continue the rc thread {sid[:8]}", err)
             self.skip(label, "rc thread continue failed: " + err)
             return "failed", "rc thread continue failed: " + err
         entry.update(thread=res["name"], pid=res["pid"], seconds=res["seconds"])
@@ -736,6 +744,9 @@ class Pass:
         for r, key in self.stalled_candidates(excluded):
             if self.paused is not None:  # D-234/D-235: no continue until the owner cleared the pause
                 self.skip(f"stalled {r['session_id'][:8]}", f"automation paused ({self.paused})")
+                continue
+            if claude_auth.is_expired(ka.USAGE_STATE_FILE):      # D-685: also once one of them found it expired
+                self.skip(f"stalled {r['session_id'][:8]}", claude_auth.WAITS)
                 continue
             if self.continue_stalled(r, key)[0] == "failed":
                 p = failstop.paused()    # the failure paused automation: no further continue in this pass

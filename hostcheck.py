@@ -24,6 +24,10 @@ store.put_host_check: fail, skip, fail is alerted once). A WARN is recorded and 
 alerted. A check that does not answer within its budget is a FAIL (D-234); an exception inside a check is a
 FAIL naming it (D-235): a flaky check is fixed here, not muted.
 
+An expired login is no failure (D-685): a logged_in fail that says "not logged in" (Result.login: the folder) is stored as
+claude_auth's state and told as that (failstop.fail with its subject: once per expiry, no pause); the start waits for it. Any
+other logged_in fail (no answer, no status) pauses like the rest.
+
 A check whose precondition failed is `skip`ped with the reason: if the bridge or the kit check fails (or no kit
 is installed, below), the rest of the run is skipped, not failed one by one. No host kit installed (the legacy
 bridge answers, `host.check_host()` returns None) is a fail of the `kit` check like any other (D-341: the
@@ -64,6 +68,7 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
+import claude_auth  # noqa: E402
 import claudehome  # noqa: E402
 import export  # noqa: E402
 import failstop  # noqa: E402
@@ -89,6 +94,8 @@ KIT_FIX_NEWER = ("the installed kit is newer than this code: deploy the matching
 E2E_TMUX = "afc-check-e2e"
 E2E_WAIT = 150.0                    # seconds the e2e check waits for the reply
 E2E_POLL = 5.0
+PROBE_BUDGET = 240.0                # seconds own_login_works may take (start, E2E_WAIT) ...
+PROBE_KILL = 30.0                   # ... and the end of its session after that (haiku_turn)
 TOO_BIG = re.compile(r"prompt is too long|context (window|limit)|exceeds the (maximum )?context|too many tokens", re.I)   # Claude Code's answer to a context the model cannot take
 USAGE_WARN_MIN = 90.0               # minutes since the usage cache was fetched: warn, fail at USAGE_FAIL_MIN
 USAGE_FAIL_MIN = 360.0
@@ -107,6 +114,7 @@ class Result:
     detail: str = ""
     fix: str = ""
     kit_version: Optional[str] = None
+    login: Optional[str] = None     # the place (claude_auth) whose login this fail found expired
 
 
 @dataclass
@@ -127,6 +135,7 @@ class Outcome:
     fix: str
     duration_ms: int
     kit_version: Optional[str]
+    login: Optional[str] = None
 
 
 @dataclass
@@ -269,7 +278,7 @@ def check_logged_in(ctx: Ctx) -> Result:
         return Result("skip", "the claude check did not answer")
     if not a.get("loggedIn"):
         return Result("fail", "Claude Code on the host is not logged in",
-                      "log in on the host (`claude auth login`, or /login in a session), then clear the pause")
+                      "log in on the host (`claude auth login`, or /login in a session)", login=claude_auth.DEFAULT)
     method = str(a.get("authMethod") or "?")
     plan = f", {a['subscriptionType']}" if a.get("subscriptionType") else ""
     if method != "claude.ai":
@@ -566,7 +575,8 @@ def _config_login(ctx: Ctx) -> Result:
                           f"run `{login}` on the host")
     if not doc.get("loggedIn"):
         return Result(bad, f"AFClaude's own Claude folder ({place.config_dir}) is not logged in",
-                      f"on the host: `{login}`" + (", then `afclaude setup`" if unfinished else ", then clear the pause"))
+                      f"on the host: `{login}`" + (", then `afclaude setup`" if unfinished else ""),
+                      login=None if unfinished else claude_auth.OWN)
     if doc.get("configDirectory") != place.config_dir:
         return Result(bad, f"`claude auth status` answered for {doc.get('configDirectory')!r}, not for {place.config_dir}",
                       "check the kit's host.json config_dirs entry")
@@ -776,6 +786,25 @@ def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *
     return res
 
 
+def own_login_works() -> tuple[bool, str]:
+    """D-685: whether AFClaude's own Claude folder is signed in, by one real Haiku turn there without tools (haiku_turn):
+    `claude auth status` only says that a login is stored. -> (it is, or no session uses that folder any more; what
+    happened). Never raises: a probe that could not run proves nothing, and a host fault is the hourly checks' to report."""
+    try:
+        conn = store.connect()
+        try:
+            place = actions.launch_plan(conn, None, None)
+            if not place.config_arg:
+                return True, "no session uses a Claude folder of AFClaude's own any more"
+            ctx = Ctx(conn=conn, budget=PROBE_BUDGET, deadline=time.monotonic() + PROBE_BUDGET)
+            res = haiku_turn(ctx, str(uuid.uuid4()), place.cwd, place.config_arg, new=True, no_tools=True)
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001 - see above
+        return False, f"the probe could not run ({type(e).__name__}: {_first(str(e), 200)})"
+    return res.status == "ok", res.detail
+
+
 CHECKS: tuple[Check, ...] = (
     Check("bridge", True, 40, check_bridge),
     Check("kit", True, 70, check_kit),
@@ -820,7 +849,7 @@ def execute(check: Check, ctx: Ctx) -> Outcome:
                      "a bug in hostcheck.py or an unexpected host answer: fix the check")
     ms = int((time.monotonic() - start) * 1000)
     kit_version = res.kit_version or (str(ctx.kit["kit_version"]) if ctx.kit else None)
-    return Outcome(check.name, check.blocking, res.status, res.detail, res.fix, ms, kit_version)
+    return Outcome(check.name, check.blocking, res.status, res.detail, res.fix, ms, kit_version, res.login)
 
 
 def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: bool = False,
@@ -880,7 +909,8 @@ def report_failures(conn: Any, results: list[Outcome], alerted: dict[str, Option
     """Alert for each fail (module doc): a blocking one is failstop.fail (alert + pause; failstop alerts once
     per pause), another one an alert without a pause once per episode: while its row's episode is not marked
     alerted (record's answer), then marked (actions.hostcheck_alerted), whoever recorded the fail first (a manual
-    `host check` records without alerting). -> the names reported."""
+    `host check` records without alerting). An expired login is stored and told as that (module doc). -> the names
+    reported."""
     fail = fail or failstop.fail
     reported: list[str] = []
     marked: list[str] = []
@@ -888,7 +918,10 @@ def report_failures(conn: Any, results: list[Outcome], alerted: dict[str, Option
         if o.status != "fail":
             continue
         detail = o.detail + (f"\nFix: {o.fix}" if o.fix else "")
-        if o.blocking:
+        if o.login is not None:
+            claude_auth.record_expired("host check", o.detail, place=o.login)
+            fail(COMPONENT, claude_auth.SUBJECT, detail)
+        elif o.blocking:
             fail(COMPONENT, f"host check {o.name} failed", detail)
         elif alerted.get(o.name) is None:
             fail(COMPONENT, f"host check {o.name} failed", detail, pause=False)
@@ -914,7 +947,8 @@ UNRECORDED = "the results could not be recorded"   # in run_pre_start's reason: 
 
 def run_pre_start(conn: Any) -> Optional[str]:
     """Right before a session-window start (keepalive.window_start_pass): the blocking checks, recorded. A fail of
-    one is reported (failstop: alert + pause) and the start must not go on: -> its reason. None = go on. No host kit
+    one is reported (failstop: alert + pause) and the start must not go on: -> its reason; claude_auth.WAITS when
+    nothing but the login failed and it has expired (D-685: no pause, the caller waits). None = go on. No host kit
     installed is a fail of the kit check.
 
     A database error recording the results (store.DBError / sqlite3.Error; the DB error path has retried, reported
@@ -937,6 +971,8 @@ def run_pre_start(conn: Any) -> Optional[str]:
     if not bad:
         return None
     report_failures(conn, results, alerted)
+    if not unrecorded and all(o.login is not None for o in bad) and claude_auth.is_expired():
+        return claude_auth.WAITS
     return ("; ".join(f"{o.name}: {o.detail}" for o in bad)[:600 - len(unrecorded)] + unrecorded)
 
 

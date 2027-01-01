@@ -38,6 +38,11 @@ shell command, phase 3a S4: runner_jobs.py can't see a fail() inside it) gets RE
 path: fail() appends "<component>: <subject>" to it, and the runner records the failure as reported
 by the handler instead of alerting a second time.
 
+An expired Claude login is no failure but a handled state (D-685): fail() with claude_auth.SUBJECT, while the state
+"login expired" is stored (claude_auth.record_expired, by the caller whose call was refused), tells the owner once per
+expiry and sets no pause; the gates hold what needs Claude until the sign-in works again. Its answer then has
+"waits_login": True, and no run counts as failed for it. A state that can't be read or stored is a failure as any other.
+
 A DB that can't be written can't record the pause: the DB-error path (D-171) then holds every
 start while the DB fails (store.db_gate) and the alert goes to data/ALERTS.fallback.md; fail() logs
 that the pause was not stored. Once the DB is healthy nothing is paused until the failure is recorded
@@ -165,6 +170,33 @@ def _current(project: Optional[int]) -> dict[str, Any]:
     return {"paused": mine is not None, "reason": mine["reason"] if mine else None}
 
 
+def _login_waits(component: str, detail: str, log: LogFn, alert: AlertFn) -> Optional[dict[str, Any]]:
+    """fail()'s way for an expired login (module doc) -> its answer, or None: the state does not say so, or can't be
+    read or stored (fail() goes on as for any failure)."""
+    import claude_auth
+    import keepalive
+    import runner_state
+    path: Optional[str] = keepalive.USAGE_STATE_FILE
+    try:
+        expired = claude_auth.is_expired(path)
+        if not expired or runner_state.load_failed(claude_auth.COMPONENT):
+            return None
+        new = claude_auth.untold(path)
+        log(f"{component}: {claude_auth.WAITS} ({claude_auth.SHORT})" + (f": {detail[:500]}" if new and detail else ""))
+        if new:
+            alert(claude_auth.SUBJECT, (detail[:1200] + "\n" if detail else "") + "Nothing is paused: what needs Claude "
+                  "waits for the sign-in and then goes on by itself (D-685).")
+            if not claude_auth.note_told(new, path):
+                return None
+    except Exception as e:   # noqa: BLE001 - never raises; what went wrong here is reported as the failure it is
+        try:
+            log(f"ERROR: {component}: the expired login could not be handled ({type(e).__name__}: {e})")
+        except Exception:   # noqa: BLE001
+            pass
+        return None
+    return {"paused": False, "alerted": bool(new), "already": not new, "project": None, "waits_login": True}
+
+
 def fail(component: str, subject: str, detail: str = "", *, log: Optional[LogFn] = None,
          alert: Optional[AlertFn] = None, pause: bool = True, project: object = None,
          session: Optional[str] = None) -> dict[str, Any]:
@@ -176,11 +208,17 @@ def fail(component: str, subject: str, detail: str = "", *, log: Optional[LogFn]
     project, the install-wide pause. Never raises.
     -> {"paused": the pause is set, "alerted": an alert went out, "already": it was already
     paused for this subject, "project": the paused project's name (None = install-wide); "fenced": True instead
-    of the rest when only logged because of a maintenance fence}."""
+    of the rest when only logged because of a maintenance fence; "waits_login": True for an expired login, which is no
+    failure (module doc)}."""
     log = log or _stderr_log
     alert = alert or _notify
     detail = (detail or "").strip()
     out: dict[str, Any] = {"paused": False, "alerted": False, "already": False, "project": None}
+    import claude_auth
+    if subject == claude_auth.SUBJECT and not _fenced_elsewhere():
+        waits = _login_waits(component, detail, log, alert)
+        if waits is not None:
+            return waits
     try:
         log(f"ERROR: {component}: {subject}" + (f": {detail[:500]}" if detail else ""))
     except Exception:   # noqa: BLE001

@@ -12,6 +12,7 @@ import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -279,16 +280,21 @@ class UsageRead(StateBase):
         self.assertIn(EXPIRED_RESULT, ka.usage_failure_detail(r))
         self.assertIn("/login", ka.usage_failure_detail(r))
 
-    def test_fresh_usage_fails_stop_with_the_plain_message(self):
-        self.assertIsNone(ka.fresh_usage(self.now, force=True))
-        self.assertEqual([a[0] for a in self.alerts], ["AFClaude STOPPED: " + claude_auth.SUBJECT])
-        pause = afclaude_config.automation_pause()
-        self.assertTrue(pause["paused"])
-        self.assertIn("Claude login expired: run `claude`", pause["reason"])
-        self.assertIn("/login", pause["reason"])
-        self.assertIn("not possible over Remote Control", pause["reason"])
+    def test_fresh_usage_tells_the_owner_once_and_waits_without_a_pause(self):
+        """D-685: an expired login is a handled state; one message per expiry."""
+        for minutes in (0, 20, 40):
+            self.assertIsNone(ka.fresh_usage(self.now + timedelta(minutes=minutes), force=True))
+            self.assertTrue(ka.usage_waits_login())
+        self.assertEqual([a[0] for a in self.alerts], [claude_auth.SUBJECT])
         self.assertIn(EXPIRED_RESULT, self.alerts[0][1])
-        self.assertNotIn(ka.USAGE_FAILED, pause["reason"])
+        self.assertFalse(afclaude_config.automation_pause()["paused"])
+        self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+
+    def test_a_state_that_can_not_be_stored_pauses_as_any_failure(self):
+        with mock.patch.object(claude_auth, "record_expired", lambda *a, **kw: {}):
+            self.assertIsNone(ka.fresh_usage(self.now, force=True))
+        self.assertEqual([a[0] for a in self.alerts], ["AFClaude STOPPED: " + claude_auth.SUBJECT])
+        self.assertIn("Claude login expired: run `claude`", afclaude_config.automation_pause()["reason"])
 
     def test_display_only_never_pauses_but_names_the_login(self):
         self.assertIsNone(ka.fresh_usage(self.now, force=True, display=True))
