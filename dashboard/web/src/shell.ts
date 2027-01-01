@@ -1,5 +1,5 @@
 // The app shell: the frame around every view (docs/phase6a_plan.md §3.8, design §3/§3.1): top bar
-// (automation with its state, inbox badge, "?"), navigation (a side list on a wide screen, a bottom tab
+// (automation with its state, the postbox, "?"), navigation (a side list on a wide screen, a bottom tab
 // bar on a phone; the less used pages are tiles on the Settings board, D-075/D-512; only the pages the
 // reader's role may open, D-298/D-299) and the failed-backup banner above everything (D-350). A function of its props;
 // real data is 6c's. Built with Preact's `h()` directly (no JSX/.tsx).
@@ -7,6 +7,7 @@ import { Fragment, h, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { AppIcon } from "./components/appIcon.ts";
 import { Icon, type IconName } from "./components/icons.ts";
+import { Postbox, type PostboxProps } from "./views/postbox.ts";
 import { ThemeBulb } from "./components/themeBulb.ts";
 import { StateButton } from "./components/stateButton.ts";
 import { kw, say, type Text } from "./glossary.ts";
@@ -26,7 +27,6 @@ export interface ShellState {
   readonly role: Role | null;
   readonly paused: boolean;
   readonly runner: "working" | "idle" | "problem";
-  readonly inboxCount: number;
   /** The reader may pause and resume everything, which is what this switch does. A project's manager
    * pauses only that project (D-335), with a switch of its own there. */
   readonly canPause: boolean;
@@ -43,7 +43,6 @@ export const PLACEHOLDER_STATE: ShellState = {
   role: null,
   paused: false,
   runner: "idle",
-  inboxCount: 0,
   canPause: false,
   backupFailing: null,
 };
@@ -192,7 +191,7 @@ interface LinkContext {
 const UNBUILT = "Pausing and resuming from here isn't built yet. Nothing was changed.";
 
 function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
-  readonly onTogglePause: (() => void) | undefined }) {
+  readonly onTogglePause: (() => void) | undefined; readonly postbox: PostboxProps | undefined }) {
   const { state, nav } = props;
   // until phase 7 writes the pause, a press says so (docs/phase6c_plan.md §0); pressed again, the words go
   const [unbuilt, setUnbuilt] = useState(false);
@@ -207,16 +206,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     }),
     state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: toggle }) : null,
     h("span", { className: "spacer" }),
-    h(Tooltip, {
-      text: `So you don't miss what needs you: questions, changes to confirm and replies. ${!state.ready ? "Not loaded yet."
-        : state.inboxCount === 0 ? "Nothing is waiting." : `${state.inboxCount} waiting.`}`,
-      control: true,
-      className: "inbox-link",
-      children: h("a", { className: "icon-button", "aria-label": `Inbox: ${state.inboxCount}`, ...nav.link("inbox") }, [
-        h(Icon, { name: "inbox" }),
-        state.inboxCount > 0 ? h("span", { className: "badge" }, String(state.inboxCount)) : null,
-      ]),
-    }),
+    h(Postbox, { postbox: props.postbox }),
     h(VerboseToggle, {}),
   ]);
   return h(Fragment, null, [bar, unbuilt ? around("So you don't take the press for done: AFClaude goes on as before.",
@@ -282,7 +272,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
 }
 
 /** What the views of the frame show; absent ones are placeholders. */
-type Views = Omit<ShellProps, "env" | "state" | "login" | "setup" | "onTogglePause">;
+type Views = Omit<ShellProps, "env" | "state" | "login" | "setup" | "onTogglePause" | "postbox">;
 
 function pageOf(view: ViewName, role: Role | null, views: Views): ComponentChildren {
   switch (view) {
@@ -384,6 +374,8 @@ export interface ShellProps {
   readonly login?: ComponentChildren;
   readonly setup?: ComponentChildren;
   readonly onTogglePause?: () => void;
+  /** What the postbox holds; without it, it says it isn't built yet. */
+  readonly postbox?: PostboxProps;
 }
 
 export function Shell(props: ShellProps) {
@@ -424,7 +416,7 @@ export function Shell(props: ShellProps) {
         h("span", null, `No new safety copy for ${state.backupFailing}. Your data is only on this server until it works `
           + "again."),
       ]),
-    h(TopBar, { state, nav, onTogglePause: props.onTogglePause }),
+    h(TopBar, { state, nav, onTogglePause: props.onTogglePause, postbox: props.postbox }),
     h("div", { className: "frame" }, [h(Nav, { nav }),
       h(ViewOutlet, { nav, views: props })]),
   ]);

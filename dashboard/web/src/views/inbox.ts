@@ -13,7 +13,7 @@ import { ago, note } from "./explain.ts";
 import { Bubbles, ThreadCard } from "./messages.ts";
 import { Age, Field, Heading, ProjectTag, themed, type Clock } from "./parts.ts";
 import {
-  mayAnswer, mayConfirm, newestFirst, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
+  mayAnswer, mayConfirm, newestFirst, noticeShows, projectOf, repliesForYou, type HomeActions, type HomeData, type Notice, type Project,
   type Proposal, type Question,
 } from "./types.ts";
 
@@ -204,7 +204,7 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
           onClick: () => setReplying(!replying) }, "Reply"),
       }),
       h(Tooltip, {
-        text: "Puts this notice away. It leaves the list, nothing else changes.",
+        text: "Puts this notice away, for you alone. A new reply by AFClaude or somebody else brings it back.",
         control: true,
         children: h("button", { type: "button", className: "link-button",
           onClick: () => actions.dismissNotice(notice.id) }, "Dismiss"),
@@ -215,15 +215,16 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
 
 export function Notices(props: { readonly data: HomeData; readonly actions: HomeActions }) {
   const { data, actions } = props;
-  if (data.role === "viewer" || data.notices.length === 0) return null;
+  const shown = data.notices.filter(noticeShows);
+  if (data.role === "viewer" || shown.length === 0) return null;
   const clock = { now: data.now, timeZone: data.timeZone };
   return h("section", { className: "notices" }, [
     h(Heading, {
       text: "Notices",
-      count: data.notices.length,
+      count: shown.length,
       tip: "Keeps you informed without holding anything up: news for you, nothing waits on it.",
     }),
-    ...newestFirst(data.notices, (notice) => [notice.at, ...notice.replies.map((reply) => reply.at)])
+    ...newestFirst(shown, (notice) => [notice.at, ...notice.replies.map((reply) => reply.at)])
       .map((notice) => h(NoticeCard, {
       key: notice.id, notice, clock, actions,
       project: projectOf(data, notice.project),

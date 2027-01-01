@@ -35,7 +35,7 @@ function fake(seen: string[]): Screens {
   return {
     pages: Object.fromEntries(Object.keys(ADDRESSES).map((page) => [page, named(page)])) as Screens["pages"],
     board: ({ pages }) => h("div", null, `board of ${pages.length} tiles`),
-    shell: (ctx) => ({ ...PLACEHOLDER_STATE, ready: true, role: ctx.role, inboxCount: 41, canPause: false }),
+    shell: (ctx) => ({ ...PLACEHOLDER_STATE, ready: true, role: ctx.role, canPause: false, backupFailing: "41d" }),
   };
 }
 
@@ -56,7 +56,7 @@ test("each address shows its page's screen, the top bar its adapter's state", as
     const { page } = await open(address, fake(seen));
     await page.until(() => page.text().includes(`screen of ${name}`));
     assert.deepEqual([...new Set(seen)], [`${name} ${address} owner`]);      // no other page was mounted
-    assert.ok(page.text().includes("41"));
+    assert.ok(page.text().includes("No new safety copy for 41d"));
   }
 });
 
