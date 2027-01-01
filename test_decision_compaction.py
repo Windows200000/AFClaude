@@ -28,7 +28,13 @@ NEW = "make the export button red from now on"
 
 
 class Env(unittest.TestCase):
+    lossless = False                    # D-728 approves at once: off, the other tests act on waiting proposals
+
     def setUp(self):
+        if not self.lossless:
+            p = mock.patch.object(actions, "_approve_lossless", return_value=([], {}))
+            p.start()
+            self.addCleanup(p.stop)
         self.tmp = tempfile.mkdtemp(prefix="afc-tidy-")
         self.db = os.path.join(self.tmp, "afclaude.db")
         self.conn = store.connect(self.db, create=True)
@@ -320,6 +326,57 @@ class Dashboard(Env):
             page = fh.read()
         for text in ('id="s-tidy" hidden', "Tidy up decisions", "loadTidy();", "api/decisions/tidy"):
             self.assertIn(text, page)
+
+
+class Lossless(Env):
+    """D-728: what drops none of the owner's words is approved by the code, and can be undone."""
+    lossless = True
+
+    def status(self, n):
+        return next(p for p in store.decision_proposals(self.conn) if p["id"] == n)
+
+    def test_it_is_approved_at_once_and_counts_like_a_duplicate(self):
+        a = self.add(summary="A colour rule.", project=None)
+        out = self.do("decision.compact_add", proposals_list=[{"kind": "shorten", "ids": [a], "reason": "r",
+                                                               "after": {"summary": None}}], **AGENT)
+        self.assertEqual(out["approved"], out["added"])
+        self.assertIsNone(self.get(a)["summary"])
+        page = dc.page(self.conn)
+        self.assertEqual((page["open"], page["done"], page["total"]), ([], 0, 0))
+        self.assertEqual(page["approved"][0]["heading"], dc.HEADINGS["shorten"])
+
+    def test_a_merge_keeps_every_word_and_an_undone_one_is_never_approved_again(self):
+        a = self.add(words="make the export button green", date="2026-01-01")
+        b = self.add("Second", "keep it very small", date="2026-02-01", judged={a: "refines"})
+        merge = {"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                 "after": {"words": "make the export button green\nkeep it very small"}}
+        n, = self.propose(merge)
+        self.assertEqual((self.status(n)["status"], self.get(b)), ("approved", None))
+        self.assertIn("keep it very small", self.get(a)["words"])
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.assertEqual((self.status(n)["status"], self.get(b)["words"]), ("rejected", "keep it very small"))
+        again, = self.propose(merge)
+        self.assertEqual(self.status(again)["status"], "open")
+        self.assertEqual(self.do("decision.compact_duplicates", **OWNER)["held"],
+                         {again: "you rejected or undid this before"})
+
+    def test_new_or_dropped_words_are_asked(self):
+        a = self.add(words="make the export button green. keep it small.")
+        for words in ("make the export button green. keep it small. never on sundays.", "keep it small."):
+            n, = self.propose(shorten(a, words=words) | {"longer_because": "x"})
+            self.assertEqual(self.status(n)["status"], "open")
+            self.do("decision.compact_reject", proposal=n, **OWNER)
+
+    def test_words_that_only_stay_in_claudes_text_are_asked(self):
+        a = self.add(words="make the export button green. keep it small.")
+        n, = self.propose({"kind": "shorten", "ids": [a], "reason": "r", "longer_because": "x",
+                           "after": {"words": "keep it small.", "summary": "make the export button green."}})
+        self.assertEqual(self.status(n)["status"], "open")
+
+    def test_a_removal_is_asked(self):
+        a = self.add(words=LONG)
+        n, = self.propose({"kind": "remove", "ids": [a], "over": True, "reason": "done"})
+        self.assertEqual(self.status(n)["status"], "open")
 
 
 def shown(parts, *ops):

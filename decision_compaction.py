@@ -17,6 +17,9 @@ proven by the code (exact_duplicate: the same message; contained_by_words: anoth
 itself (actions.decision_compact_duplicates, also first thing in compact_add), or a `remove` proposal with a
 `contained` proof (check_proof), which the project's task-manager confirms in a second call of its own. Until
 then it is not shown to the owner; declined, it is an ordinary proposal.
+
+A shortening, merge or category change whose card says none of the owner's words are dropped is approved by the
+code too (ask_why, D-728), with Undo on the page; never one that was rejected or undone.
 """
 from __future__ import annotations
 
@@ -34,7 +37,7 @@ KINDS = ("remove", "merge", "shorten", "categories")
 TEXT_FIELDS = ("title", "words", "interpretation", "summary")
 MEANING = TEXT_FIELDS + ("state", "status", "supersedes", "type", "project_id")
 CATEGORY_FIELDS = ("topics", "keywords")
-UNDO_DAYS, UNDO_MAX = 7, 30             # approved proposals the page still shows with Undo
+UNDO_DAYS, UNDO_MAX = 7, 30             # the page shows with Undo: a week; of the owner's approvals at most 30
 PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
 WORD_RE, APOSTROPHE_RE = re.compile(r"\w+"), re.compile("['\u2019]")
@@ -359,6 +362,35 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any], named: set[str] | 
             return f"{i} has changed since this was proposed"
     if p["kind"] in ("remove", "merge") and (referenced(conn) if named is None else named) & set(changed_ids(p)):
         return "a change that waits for the owner now names one of these entries"
+    return None
+
+
+def ask_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
+    """Why the owner is still asked about an open, up to date proposal; None: its card says none of their words
+    are dropped and the code may approve it itself (D-728). Never a removal. An error in here is for the caller:
+    what can't be computed is asked."""
+    after, before = p["after"], p["before"]
+    if p["kind"] == "remove":
+        return "it removes an entry"
+    if _dropped(p):
+        return "words of yours are dropped"
+    ids = changed_ids(p)
+    kept = before[after.get("into") or ids[0]]
+    olds = [_norm(_said(before[i], "words")) for i in ids]
+    if "words" in after and dropped_pieces(_said(after, "words"), [w for w in olds if w]):
+        return "its new words of yours hold words that stood in none of the old ones"
+    stays = _norm(_said({**kept, **after}, "words"))
+    if any(dropped_pieces(_said(before[i], "words"), [stays]) for i in ids):
+        return "your words would not all stay among your words"
+    if kept["project_id"] is None and any(before[i]["project_id"] is not None for i in ids):
+        return "it would hold for more projects than before"
+    if referenced(conn) & set(ids) or any(not c["resolved_at"] and {c["newer"], c["older"]} & set(ids)
+                                          for c in store.decision_conflicts(conn)):
+        return "a conflict or a change that waits for you names it"
+    if any(a["action"] == "decision.compact_undo" for a in store.audit_log(conn, 20, "decision", p["id"])) or any(
+            x["kind"] == p["kind"] and x["decided_by"] != DUPLICATE_BY and set(changed_ids(x)) & set(ids)
+            for x in store.decision_proposals(conn, ("rejected",))):
+        return "you rejected or undid this before"
     return None
 
 
@@ -1076,7 +1108,7 @@ def card(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]] = ()) -> dict
     ids = changed_ids(p)
     by = after.get("by")
     rows: list[dict[str, Any]] = []
-    itself = p["status"] == "approved" and p["decided_by"] == DUPLICATE_BY
+    itself = p["status"] == "approved" and p["decided_by"] == DUPLICATE_BY and p["kind"] == "remove"
     if p["kind"] == "remove":
         what = f"{ids[0]} goes away: {by} says all of it. " + (
             "Exact duplicate, removed without asking." if after.get("duplicate") else
@@ -1141,8 +1173,10 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
             if str(p["decided_at"]) >= week_ago:
                 recent.append(p)
     recent.sort(key=lambda p: str(p["decided_at"]), reverse=True)
+    mine = [p for p in recent if p["decided_by"] != DUPLICATE_BY][UNDO_MAX:]     # the code's all keep their Undo
+    recent = [p for p in recent if p not in mine]
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": [card(p, others) for p in recent[:UNDO_MAX]], "done": len(done) - by_code + rejected,
+    return {"open": waiting, "approved": [card(p, others) for p in recent], "done": len(done) - by_code + rejected,
             "total": len(rows) - by_code, "saved": sum(done)}
 
 
