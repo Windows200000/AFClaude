@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
 import socket
 import socketserver
@@ -16,6 +17,7 @@ import threading
 import time
 import unittest
 from typing import Any, Dict, List, Tuple
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "docker", "host-kit"))
@@ -80,7 +82,7 @@ class Answer(socketserver.StreamRequestHandler):
             return
         body = self.rfile.read(int(headers.get("content-length", 0)))
         server.got.append((line, headers, body))
-        status, doc = server.create if "/create" in line else (200, {"ok": 1})
+        status, doc = server.create if "/create" in line else (200, {"Warnings": None} if "/update" in line else {"ok": 1})
         text = json.dumps(doc)
         self.wfile.write(f"HTTP/1.1 {status} X\r\nTransfer-Encoding: chunked\r\n\r\n{len(text):x}\r\n{text}\r\n0\r\n\r\n".encode())
 
@@ -142,7 +144,7 @@ class Containers(Shim):
         with open("/proc/self/stat") as fh:
             start = int(fh.read().rpartition(")")[2].split()[19])
         with open(f"{self.notes}/{ID}") as fh:
-            self.assertEqual(json.load(fh), {"session": os.getpid(), "start": start, "socket": self.daemon.server_address})
+            self.assertEqual(json.load(fh), {"session": os.getpid(), "start": start, "socket": self.daemon.server_address, "name": "x"})
 
     def test_in_a_script_a_script_starts(self) -> None:
         self.program("deploy.sh", "#!/bin/sh\nsh -c \"docker compose up send '" + request("/containers/create", "{}") + "'\"\n")
@@ -200,6 +202,66 @@ class Containers(Shim):
         self.assertEqual(len(os.listdir(self.notes)), tool_shim.NOTES_KEPT + 1)       # the daemon still knows them all
 
 
+    def test_a_session_that_cannot_be_seen_from_here(self) -> None:
+        """RF-163: inside `unshare --mount-proc` the number of the session's claude is nobody's: a container without a session, not none."""
+        out = self.bash("docker run send '" + request("/containers/create", {}) + "'", CLAUDE_PID="4194304").stdout      # no pid is that high
+        self.assertIn("201 Created", out)
+        with open(f"{self.notes}/{ID}") as fh:
+            doc = json.load(fh)
+        self.assertEqual((doc["session"], doc["start"]), (0, 0))
+
+    def test_many_calls_at_once_take_the_same_old_notes_away(self) -> None:
+        """RF-164: each call removes the notes of containers that are gone, and so does the one beside it."""
+        os.mkdir(self.notes)
+        for n in range(tool_shim.NOTES_KEPT + 20):
+            with open(f"{self.notes}/{n:064x}", "w"):
+                pass
+        with open(f"{self.notes}/{'d' * 64}.new", "w"):                                  # another call is writing this one
+            pass
+        both = threading.Barrier(2, timeout=20)
+
+        def ask(upstream: str, method: str, target: str) -> Tuple[int, bytes, bytes]:
+            self.assertNotIn(".new", target)
+            if target.startswith("/containers/" + "0" * 64):
+                both.wait()                          # both have read the folder's names, both are about to remove the first
+            return 404, b"", b""
+        failed: List[BaseException] = []
+
+        def call(container: str) -> None:
+            try:
+                tool_shim.note(container, "/s", "")
+            except BaseException as err:
+                failed.append(err)
+        with mock.patch.object(tool_shim, "NOTES", self.notes), mock.patch.object(tool_shim, "ask", ask):
+            calls = [threading.Thread(target=call, args=(c * 64,)) for c in "ef"]
+            for c in calls:
+                c.start()
+            for c in calls:
+                c.join()
+        self.assertEqual(failed, [])
+        self.assertEqual(sorted(os.listdir(self.notes)), ["d" * 64 + ".new", "e" * 64, "f" * 64])
+
+    def test_an_update_gives_no_more_than_a_create(self) -> None:
+        """RF-169. What the request doesn't ask for stays: the container may be one the owner started, with other limits."""
+        update = "/v1.45/containers/web/update"
+        out = self.send(request(update, {"Memory": LIMIT * 9, "MemorySwap": -1, "PidsLimit": -1, "OomKillDisable": True, "CpuShares": 5}))
+        self.assertIn("200 ", out)
+        self.assertIn("memory limit set to 400 MB instead of", out)
+        self.assertEqual(self.sent(), {"Memory": LIMIT, "MemorySwap": LIMIT, "PidsLimit": tool_shim.PIDS, "OomKillDisable": None, "CpuShares": 5})
+        self.assertFalse(os.path.exists(self.notes))
+        for body in ({"RestartPolicy": {"Name": "no"}, "Memory": 0, "MemorySwap": 0, "PidsLimit": None}, {"Memory": 50 << 20, "MemorySwap": 90 << 20, "PidsLimit": 9}):
+            self.daemon.got.clear()
+            self.send(request(update, body))
+            self.assertEqual(self.sent(), body)
+        self.daemon.got.clear()
+        self.send(request(update, {"MemorySwap": -1, "MemoryReservation": LIMIT * 2}))
+        self.assertEqual(self.sent(), {"MemorySwap": LIMIT, "MemoryReservation": LIMIT})
+        for wrong in ("[]", '{"Memory": "9g"}', '{"Memory": -1}'):
+            self.daemon.got.clear()
+            self.assertIn("500 Refused", self.send(request(update, wrong)))
+            self.assertEqual(self.daemon.got, [])
+
+
 class Requests(Shim):
     def test_all_else_goes_through_as_it_is(self) -> None:
         out = self.send(request("/v1.45/containers/x/start", "abc", extra="X-Y: z\\r\\n"), request("/containers/json", None, "GET"))
@@ -227,6 +289,28 @@ class Requests(Shim):
             time.sleep(0.02)
         self.assertEqual(os.listdir(self.run_dir), [])
 
+    def test_what_a_killed_helper_left_goes_with_the_next_call(self) -> None:
+        """RF-171: nobody listens at the socket any more. One that is new, in use, or not a folder of ours stays."""
+        old = time.time() - 300
+        for name in ("dead", "empty", "alive", "new"):
+            os.mkdir(f"{self.run_dir}/afclaude-docker-{name}")
+        for name in ("dead", "alive", "new"):
+            sock = socket.socket(socket.AF_UNIX)
+            self.addCleanup(sock.close)
+            sock.bind(f"{self.run_dir}/afclaude-docker-{name}/docker.sock")
+            if name == "alive":
+                sock.listen(1)
+        os.mkdir(f"{self.run_dir}/other")
+        os.symlink(self.bin, f"{self.run_dir}/afclaude-docker-link")
+        for name in ("afclaude-docker-dead", "afclaude-docker-empty", "afclaude-docker-alive", "other", "afclaude-docker-link"):
+            os.utime(f"{self.run_dir}/{name}", (old, old), follow_symlinks=False)
+        self.send(request("/containers/json", None, "GET"))
+        end = time.monotonic() + 5
+        while len(os.listdir(self.run_dir)) > 4 and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertEqual(sorted(os.listdir(self.run_dir)), ["afclaude-docker-alive", "afclaude-docker-link", "afclaude-docker-new", "other"])
+        self.assertIn("docker", os.listdir(self.bin))
+
     def test_a_daemon_that_is_not_there(self) -> None:
         r = self.bash("docker run send '" + request("/containers/create", {}) + "'", DOCKER_HOST=f"unix://{self.dir}/none")
         self.assertIn("FileNotFoundError", r.stdout)
@@ -244,7 +328,37 @@ class Which(Shim):
         self.assertEqual(self.called("docker --log-level error exec x docker run y")["host"], real)
         self.assertNotEqual(self.called("docker run -it x ps")["host"], real)
 
+    def test_two_kits_on_the_path(self) -> None:
+        """RF-165: after an upgrade a session's shell can have both, and another install's as well; each must find the real docker."""
+        other, apart = os.path.join(self.base, "host-kit", "17"), os.path.join(self.dir, "other", "afclaude", "host-kit", "16")
+        for kit in (other, apart):
+            shutil.copytree(self.kit, kit)
+        path = f"{self.kit}:{other}:{apart}:{self.bin}:{os.environ['PATH']}"
+        for command in ("docker ps", "docker run x", f"{sys.executable} {self.kit}/afclaude tasks list"):
+            r = self.bash(f"PATH={path}; export PATH; timeout -k 1 10 {command}")
+            self.assertEqual((r.returncode, r.stderr), (7, ""), command)
+        self.assertEqual(self.bash(f"PATH={path}; timeout -k 1 10 systemd-run --scope x").stdout, "--scope\nx\n")
+
+    def test_docker_compose_as_a_program(self) -> None:
+        """RF-169: the same program as `docker compose`; on a host without it the kit's name stands for that."""
+        upstream = f"unix://{self.daemon.server_address}"
+        call = f"docker-compose -H {upstream} -f a.yml --project-name=p up -d"
+        got = self.called(call, DOCKER_HOST="unix:///none")
+        self.assertEqual(got["args"], ["compose", "-f", "a.yml", "--project-name", "p", "up", "-d"])
+        self.assertTrue(got["host"].startswith(f"unix://{self.run_dir}/afclaude-docker-"))
+        self.assertEqual(self.called("docker-compose --version")["args"], ["compose", "--version"])
+        self.program("docker-compose", DOCKER)
+        got = self.called(call, DOCKER_HOST="unix:///none")
+        self.assertEqual(got["args"], ["-f", "a.yml", "--project-name", "p", "up", "-d"])
+        self.assertTrue(got["host"].startswith(f"unix://{self.run_dir}/afclaude-docker-"))
+        r = self.bash(f"docker-compose -p x run send '{request('/containers/create', {})}'")
+        self.assertEqual((r.returncode, r.stderr), (7, ""))
+        self.assertEqual(self.sent()["HostConfig"]["Memory"], LIMIT)
+        self.assertEqual(self.bash("docker-compose --new-option up").returncode, 125)
+
     def test_not_in_a_limited_shell(self) -> None:
+        if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:
+            self.skipTest("this shell is a limited one itself")
         r = self.bash("docker run x", limited=False)
         self.assertEqual(json.loads(r.stdout)["host"], f"unix://{self.daemon.server_address}")
         r = self.bash(f"PATH={self.kit}:$PATH; docker run x", limited=False)

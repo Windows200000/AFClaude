@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -117,6 +118,35 @@ class MemcapTest(unittest.TestCase):
         while alive(child) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertFalse(alive(child))
+
+
+class Sizes(unittest.TestCase):
+    """RF-166: what counts as used memory, with real processes."""
+
+    def run_it(self, code: str, mem: str) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run([sys.executable, MEMCAP, "--mem", mem, "--time", "60", "--", sys.executable, "-c", code],
+                              capture_output=True, text=True, timeout=90)
+
+    def test_a_mapped_file_is_no_used_memory(self) -> None:
+        with tempfile.NamedTemporaryFile(dir=HERE, prefix=".memcap-test-") as fh:
+            fh.write(b"x" * (200 << 20))
+            fh.flush()
+            r = self.run_it("import mmap, time\n"
+                            f"f = open({fh.name!r}, 'rb'); m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)\n"
+                            "sum(m[i] for i in range(0, len(m), 4096)); time.sleep(1.5)", "100M")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    FORKS = ("import os, time\nb = bytearray(b'x' * (60 << 20))\n"
+             "for n in range(4):\n    if os.fork() == 0:\n        %s; time.sleep(%s); os._exit(0)\n"
+             "time.sleep(%s)")
+
+    def test_what_forks_share_counts_once(self) -> None:
+        r = self.run_it(self.FORKS % ("sum(memoryview(b)[::4096])", 1.5, 2), "180M")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_and_what_each_has_written_counts_for_each(self) -> None:
+        r = self.run_it(self.FORKS % ("b[::4096] = b'y' * len(b[::4096])", 20, 20), "180M")
+        self.assertEqual(r.returncode, 97, r.stderr)
 
 
 if __name__ == "__main__":

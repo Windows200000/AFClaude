@@ -103,6 +103,7 @@ KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")
              ("guard_start.py", os.path.join("docker", "host-kit", "guard_start.py")),
              ("memory_guard.py", "memory_guard.py"), ("memcap.py", os.path.join("tools", "memcap.py")),
              ("docker", os.path.join("docker", "host-kit", "tool_shim.py")),
+             ("docker-compose", os.path.join("docker", "host-kit", "tool_shim.py")),
              ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")))
 # The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
 # files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
@@ -381,6 +382,12 @@ def for_kit(remote, info):
     return out
 
 
+def default_tmux_env(env=None):
+    """The environment (default: this process's) for a tmux call of AFClaude's own. Its sessions are in the user's default tmux server, and
+    a session's Bash names another one: TMUX_TMPDIR (session_limit.sh in the host kit) and, in a pane, TMUX."""
+    return {k: v for k, v in (os.environ if env is None else env).items() if k not in ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")}
+
+
 def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=True):
     """subprocess.run(argv, capture_output=True, text=True) on the host.
     Returns a CompletedProcess (stdout/stderr are str). In the container `cwd` and
@@ -389,8 +396,10 @@ def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=Tr
     within the same timeout: what is sent depends on it (for_kit). When that question fails, its result is the call's
     (nothing else was sent). On the host a
     one-shot `claude -p` gets `--setting-sources user` like the bridge's (docker/host_exec.py): no
-    project or local .claude/settings.json (hooks) of its cwd is ever loaded."""
+    project or local .claude/settings.json (hooks) of its cwd is ever loaded; tmux is the default server (default_tmux_env)."""
     if not in_container():
+        if os.path.basename(argv[0]) == "tmux":
+            env = default_tmux_env(env)
         if os.path.basename(argv[0]) == "claude" and "-p" in argv and "--setting-sources" not in argv:
             argv = [argv[0], "--setting-sources", "user", *argv[1:]]
         return subprocess.run(argv, input=input, cwd=cwd, env=env, capture_output=True, text=True,

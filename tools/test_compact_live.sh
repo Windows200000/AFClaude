@@ -48,6 +48,7 @@
 # The keepalive state (where follow_clear stores the "cleared" link) lives in the DB (D-161): the temp one.
 # Needs tmux, claude and python3 on PATH.
 set -uo pipefail
+unset TMUX TMUX_PANE TMUX_TMPDIR      # the default tmux server, also from a session's Bash (session_limit.sh names another one)
 
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 T=afc-compacttest

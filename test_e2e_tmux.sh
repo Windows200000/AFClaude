@@ -10,6 +10,7 @@ if [ "${AFCLAUDE_E2E:-}" != "1" ]; then
     exit 2
 fi
 set -uo pipefail
+unset TMUX TMUX_PANE TMUX_TMPDIR      # the default tmux server, as ka_resume.sh
 DIR="$(dirname "$(readlink -f "$0")")"
 # ka_resume.sh knows no default trust root (phase 5e E3): the caller names it, and the probe dir must lie inside it
 : "${KA_TRUST_ROOT:?set KA_TRUST_ROOT to a folder that holds the probe dir of this checkout}"

@@ -56,7 +56,7 @@
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
 #   1. copies the kit (host_exec.py, ka_resume.sh, docker/host-kit/afclaude_host.py as `afclaude`, the host wrapper
-#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, systemd-run = tool_shim.py) to <share>/afclaude/host-kit/<version>/ (share =
+#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, docker-compose, systemd-run = tool_shim.py) to <share>/afclaude/host-kit/<version>/ (share =
 #      $XDG_DATA_HOME or ~/.local/share); a version dir is never changed: a different file under an
 #      installed version means HOST_KIT_VERSION was not bumped, and the install stops
 #   2. writes <share>/afclaude/host.json (mode 0600) unless there is one that passes the kit's own check
@@ -410,7 +410,7 @@ if [ -d "$VDIR" ]; then
   cmp -s "$SRC_EXEC" "$VDIR/host_exec.py" && cmp -s "$SRC_KA" "$VDIR/ka_resume.sh" && cmp -s "$SRC_AF" "$VDIR/afclaude" \
     && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" && cmp -s "$SRC_START" "$VDIR/guard_start.py" \
     && cmp -s "$SRC_GUARD" "$VDIR/memory_guard.py" && cmp -s "$SRC_CAP" "$VDIR/memcap.py" \
-    && cmp -s "$SRC_SHIM" "$VDIR/docker" && cmp -s "$SRC_SHIM" "$VDIR/systemd-run" \
+    && cmp -s "$SRC_SHIM" "$VDIR/docker" && cmp -s "$SRC_SHIM" "$VDIR/docker-compose" && cmp -s "$SRC_SHIM" "$VDIR/systemd-run" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
   echo "kit version $VERSION already installed: $VDIR"
 else
@@ -423,6 +423,7 @@ else
   install -m 644 "$SRC_GUARD" "$STAGE/memory_guard.py"
   install -m 644 "$SRC_CAP" "$STAGE/memcap.py"
   install -m 755 "$SRC_SHIM" "$STAGE/docker"
+  install -m 755 "$SRC_SHIM" "$STAGE/docker-compose"
   install -m 755 "$SRC_SHIM" "$STAGE/systemd-run"
 fi
 
@@ -581,6 +582,8 @@ WAY_KIT="${WAY##*-kit}"
 if [ -n "$WAY" ] && [ "$WAY_KIT" != "$VERSION" ] && [ -d "$KITS/$WAY_KIT" ]; then
   echo "  the way back to kit $WAY_KIT (host.json as it was, then the link):"
   echo "    cp -p $WAY $HOSTJSON && ln -sfn $WAY_KIT $KITS/current"
+  echo "  and after that the memory guard of kit $VERSION, which an older kit does not know and would leave running:"
+  echo "    python3 $VDIR/guard_start.py stop"
 fi
 OLD="$(LC_ALL=C grep -ac ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then

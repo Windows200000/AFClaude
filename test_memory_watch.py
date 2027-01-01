@@ -258,6 +258,20 @@ class Events(Watch):
         self.assertIn("812 processes were running in its session. One session may run 500", texts[2])
         self.assertEqual(self.notices()[2][0], mw.TITLE_PROCS)
 
+    def test_a_container_is_named_as_one_and_said_to_stay_off(self) -> None:
+        """RF-168: docker starts a container it was told to kill again only by hand, whatever its restart policy."""
+        self.event(program="postgres", container="ab12cd34ef56", container_name="shop_db", limit="session", allowed_mb=6144, size_mb=6300)
+        self.event(program="postgres", session_pid=2)
+        self.look()
+        self.assertEqual(self.notices(), [
+            (mw.TITLE_BOX, 'AFClaude ended the container "shop db" in one of its Claude sessions: it had grown to 6.2 GB. The commands of one Claude '
+                           "session may use 6 GB together, so that the server keeps answering. The container stays off until somebody starts it again."),
+            (mw.TITLE_MEMORY, mock.ANY)])
+        for more, said in (({}, 'a container with the program "postgres"'), ({"program": "ab12cd34ef"}, "ended a container in")):
+            title, text = mw.notice_for({"program": "postgres", "container": "x", "limit": "procs", "size_mb": 9, "measured": 900, "allowed": 500, **more}, None, 0)
+            self.assertIn(said, text)
+            self.assertEqual((title, actions.notice_unreadable(title, text)), (mw.TITLE_BOX_PROCS, []))
+
     def test_a_program_named_like_a_file_is_still_told(self) -> None:
         for program, said in (("run_tests.sh", '"run tests"'), ("ab12cd34ef", "ended a program in"), ("a`b\n<c>", '"a b c"'), ("", "ended a program in")):
             title, text = mw.notice_for({"program": program, "limit": "session", "size_mb": 2048, "allowed_mb": 1024}, None, 0)
@@ -312,6 +326,18 @@ class Events(Watch):
         for _ in range(3):
             self.event("no_victim", limit="floor", allowed_mb=3072, measured_mb=100)
         self.assertEqual((self.look()[1], self.alerts, self.paused()), ({}, [mw.NO_VICTIM], ""))
+
+    def test_no_command_to_end_names_what_else_is_big(self) -> None:
+        """RF-174."""
+        self.event("no_victim", limit="floor", allowed_mb=3072, measured_mb=100, other_program="my_server.py", other_mb=9216, other_pid=600)
+        self.look()
+        (subject,) = self.alerts
+        text = owner_text.matched(subject)
+        assert text is not None
+        self.assertEqual(text, 'The server is short of memory, and no command of AFClaude\'s is big enough to end for it. The program "my server" '
+                               "uses the most: 9 GB.")
+        self.assertEqual(actions.notice_unreadable("", text), [])
+        self.assertEqual(owner_text.push_line(subject), "AFClaude: " + text)
 
     def test_a_command_that_may_be_the_owners_only_alerts(self) -> None:
         for _ in range(3):

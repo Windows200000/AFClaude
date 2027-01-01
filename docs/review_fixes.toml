@@ -2451,3 +2451,248 @@ tests = [
 ]
 commit = "7bccbb3"
 decisions = ["D-409"]
+
+[[fix]]
+id = "RF-161"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "One process the guard may not read made every look fail: no cap, no floor, and the cause was never written."
+protects = "A process that can't be read, or a broken container note, never fails a look; events are written after a failed look too."
+places = [
+  {file = "tools/memcap.py", symbol = "read_bytes"},
+  {file = "memory_guard.py", symbol = "Guard._shared_memory"},
+  {file = "memory_guard.py", symbol = "Guard._containers"},
+  {file = "memory_guard.py", symbol = "Guard.run"},
+]
+tests = [
+  "test_memory_guard.py::Proofs.test_the_written_count_of_one_while_shared_memory_grows",
+  "test_memory_guard.py::Proofs.test_every_file_of_one",
+  "test_memory_guard.py::Proofs.test_a_note_that_is_none",
+  "test_memory_guard.py::Failures.test_a_failing_pass_is_told_and_stops_the_heartbeat",
+]
+commit = "8ee2013"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-162"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "From a session's Bash, AFClaude's programs asked the session's own tmux server and saw no AFClaude session."
+protects = "Every tmux call of AFClaude's own reaches the default server, whatever TMUX and TMUX_TMPDIR say."
+places = [
+  {file = "host.py", symbol = "default_tmux_env"},
+  {file = "host.py", symbol = "run_on_host"},
+  {file = "driven.py", symbol = "tmux_list"},
+  {file = "ka_resume.sh", line = "unset TMUX TMUX_PANE TMUX_TMPDIR"},
+  {file = "tools/cutover_5e.py", symbol = "SESSION_ENV"},
+]
+tests = [
+  "test_host.py::RunOnHost.test_host_mode_tmux_is_always_the_default_server",
+  "test_host.py::BridgeHardening.test_ka_resume_sh_asks_the_default_tmux_server_only",
+]
+commit = "cf021ee"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-163"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "`docker run` was refused inside another PID namespace, where the session's claude can't be seen."
+protects = "There the container gets its limit and a note without a session."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "note"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_a_session_that_cannot_be_seen_from_here",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-164"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "With many old container notes, parallel `docker run` calls failed on each other's clean-up."
+protects = "A note that is gone already is fine, and the unfinished note of another call is left alone."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "note"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_many_calls_at_once_take_the_same_old_notes_away",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-165"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Two kit folders in PATH made `docker` call itself for ever."
+protects = "The search for the real program skips every kit folder, of any version or install."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "find"},
+  {file = "docker/host-kit/afclaude_host.py", symbol = "main"},
+]
+tests = [
+  "test_tool_shim.py::Which.test_two_kits_on_the_path",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-166"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Pages of files and pages shared after a fork counted as used memory, so harmless programs could be ended."
+protects = "Files' pages don't count, and shared pages count once before something is ended for a cap."
+places = [
+  {file = "tools/memcap.py", symbol = "read_size"},
+  {file = "tools/memcap.py", symbol = "counted_twice"},
+  {file = "tools/memcap.py", symbol = "supervise"},
+  {file = "memory_guard.py", symbol = "Guard._count_shared_once"},
+  {file = "memory_guard.py", symbol = "Guard._container_memory"},
+  {file = "memory_guard.py", symbol = "Guard.act"},
+]
+tests = [
+  "test_memory_guard.py::Choice.test_pages_of_files_are_no_used_memory",
+  "test_memory_guard.py::Choice.test_shared_pages_count_once_before_a_cap_ends_something",
+  "test_memory_guard.py::Choice.test_at_the_floor_nobody_asks_first",
+  "test_memory_guard.py::Proofs.test_the_shared_pages_of_a_container",
+  "test_memcap.py::Sizes.test_a_mapped_file_is_no_used_memory",
+  "test_memcap.py::Sizes.test_what_forks_share_counts_once",
+  "test_memcap.py::Sizes.test_and_what_each_has_written_counts_for_each",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-167"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Tests whose owner process must have no limits failed in a session's limited shell."
+protects = "They are skipped there with the reason."
+places = [
+  {file = "test_memory_cases.py", line = "if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:"},
+  {file = "test_memory_guard.py", line = "if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:"},
+]
+tests = []
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-168"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The owner's notice called an ended container a program and said that the work goes on."
+protects = "It names the container and says that it stays off until somebody starts it."
+places = [
+  {file = "memory_watch.py", symbol = "notice_for"},
+  {file = "memory_guard.py", symbol = "Guard._end_container"},
+]
+tests = [
+  "test_memory_watch.py::Events.test_a_container_is_named_as_one_and_said_to_stay_off",
+  "test_memory_guard.py::Proofs.test_a_container_a_session_made",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667", "D-345"]
+
+[[fix]]
+id = "RF-169"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "`docker update` and `docker-compose` as a program of its own went past the container limit."
+protects = "Both go through the kit's docker; an update changes only what it asks for."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "cap_update"},
+  {file = "docker/host-kit/tool_shim.py", symbol = "run_docker"},
+  {file = "host.py", symbol = "KIT_FILES"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_an_update_gives_no_more_than_a_create",
+  "test_tool_shim.py::Which.test_docker_compose_as_a_program",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-170"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "A big command or container that needed more than 10 s to go counted as one that can't be ended, and paused AFClaude."
+protects = "It is reported after 60 s; after 10 s its memory no longer counts as about to be free."
+places = [
+  {file = "memory_guard.py", symbol = "END_TOLD"},
+  {file = "memory_guard.py", symbol = "Guard.act"},
+  {file = "memory_guard.py", symbol = "Guard._broken"},
+]
+tests = [
+  "test_memory_guard.py::Failures.test_still_there_after_a_minute",
+  "test_memory_guard.py::Failures.test_after_ten_seconds_at_the_floor_the_next_one_is_ended",
+  "test_memory_guard.py::Proofs.test_a_container_docker_does_not_end",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-171"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "A killed helper of the kit's docker left its folder with the socket behind."
+protects = "The next call removes folders at whose socket nobody listens any more."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "sweep"},
+]
+tests = [
+  "test_tool_shim.py::Requests.test_what_a_killed_helper_left_goes_with_the_next_call",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-172"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Commands that lost every mark counted to a made-up session, so one session could use its cap twice."
+protects = "They count to the only session, else to the biggest."
+places = [
+  {file = "memory_guard.py", symbol = "Guard._give_the_unknown_a_session"},
+]
+tests = [
+  "test_memory_guard.py::LeftTheTree.test_what_names_no_session_counts_to_the_only_one",
+  "test_memory_guard.py::LeftTheTree.test_what_names_no_session_counts_to_the_biggest_one",
+  "test_memory_cases.py::Cases.test_3_half_of_them_leave_and_the_cap_is_still_one",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-173"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The way back the kit install prints left the new kit's memory guard running."
+protects = "It names the guard's stop as well."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "echo \"    python3 $VDIR/guard_start.py stop\""},
+]
+tests = [
+  "test_host_kit_data_dirs.py::Install.test_the_printed_way_back_restores_the_kit_and_its_host_json",
+]
+commit = "53c5efb"
+decisions = ["D-659"]
+
+[[fix]]
+id = "RF-174"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The alert that nothing is left to end did not say what uses the memory."
+protects = "It names the biggest program outside the sessions, by its name only."
+places = [
+  {file = "memory_guard.py", symbol = "Guard._biggest_other"},
+  {file = "owner_text.py", symbol = "matched"},
+]
+tests = [
+  "test_memory_guard.py::Choice.test_at_the_floor_small_commands_are_left_alone",
+  "test_memory_watch.py::Events.test_no_command_to_end_names_what_else_is_big",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667", "D-345"]

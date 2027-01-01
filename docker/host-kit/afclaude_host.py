@@ -402,10 +402,11 @@ def local_hook(name: str) -> int:
 def main(argv: List[str]) -> int:
     if len(argv) == 2 and argv[0] == "hook" and argv[1] in ("session-limit", "memory-report"):
         return local_hook(argv[1])
-    # not the kit's own `docker` (tool_shim.py, first on a tool command's PATH): this call creates no container
+    # not a kit's own `docker` (tool_shim.py, first on a tool command's PATH), of any version: this call creates no container
     here = os.path.dirname(os.path.realpath(__file__))
     docker = shutil.which("docker", path=os.pathsep.join(
-        d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if d and os.path.realpath(d) != here))
+        d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if d and os.path.realpath(d) != here
+        and not os.path.exists(os.path.join(d, "session_limit.sh"))))
     try:
         if docker is None:
             raise Refused("afclaude: docker is not on PATH")
