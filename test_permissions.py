@@ -60,6 +60,7 @@ CLASSES = [
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced "
       "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
+      " decision.compact_approve decision.compact_reject decision.compact_undo"     # D-707: the owner's click
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
@@ -84,6 +85,7 @@ CLASSES = [
     (["grant.set", "grant.remove"], exp("AAARRRRRRRRRR")),
     (["doc.append"], exp("AAAARRARARRPA")),
     (["doc.sync"], exp("AAAARRARARRRA")),
+    (["decision.compact_add", "decision.compact_close"], exp("AARRRRRRAAAAR")),   # D-706: any agent proposes
     (["user_model.set", "cost_model.set"], exp("AARRRRRRRRRRA")),
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)
     (["automation.set_project"], exp("AAARRRRRARRRA")),               # D-335: the project's manager; tm: a clear only

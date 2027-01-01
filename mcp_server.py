@@ -813,10 +813,18 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not id:
                 raise ValueError("show needs id")
             d = store.get_decision_entry(conn, id)
+            gone = None
+            if d is None and (gone := store.decision_successor(conn, id)) and gone["new"]:   # D-706
+                d = store.get_decision_entry(conn, gone["new"])
             if d is None or not visible(conn, "decisions", [d], lambda x: x.get("project_id"), public_global=True):
-                raise store.NotFound(f"no decision {id}")
+                raise store.NotFound(f"no decision {id}" + (" (a one-off that is over, tidied away)" if gone else ""))
+            res_show: dict[str, Any] = dict(decision_full(d), note=FULL_NOTICE)
+            if gone:
+                res_show["replaced"] = gone
             note_of = touched(conn, [d])
-            return out(dict(decision_full(d), note=FULL_NOTICE, **({"categories": note_of} if note_of else {})))
+            if note_of:
+                res_show["categories"] = note_of
+            return out(res_show)
         hits = visible(conn, "decisions", store.find_decision_entries(conn, keywords or [],
                                                                       None if all else ("active", "partial")),
                        lambda x: x.get("project_id"), public_global=True)

@@ -77,6 +77,7 @@ import manager_launch  # noqa: E402
 import remote_control  # noqa: E402
 import names  # noqa: E402  (pure: the tmux names, phase 3b S2)
 import prompts  # noqa: E402
+import decision_compaction  # noqa: E402  (the rules of tidying the decision store, D-706)
 import decision_coverage  # noqa: E402  (pure: the parts of an owner message no entry quotes, D-588)
 import decision_near  # noqa: E402  (pure: what a new decision is checked against, D-588)
 import decisions  # noqa: E402  (pure: the parser and the entry text, phase 4b)
@@ -5084,6 +5085,169 @@ def decision_covered(conn: sqlite3.Connection, ctx: Ctx, ref: Any, decision: Any
         store.mark_decision_coverage(conn, m.ref, x["part"], x["text"], did, why, ctx.actor)
     out = {"ref": m.ref, "marked": [x["part"] for x in done], "decision": did, "nothing": why}
     return Result(out, m.ref, None, out)
+
+
+# ---- tidying the store (D-706, D-707, D-709, D-710; the rules: decision_compaction.py). Agents add proposals;
+# approving and rejecting is the owner's own click on the dashboard, never anything else.
+
+def _owner_click(ctx: Ctx, what: str) -> None:
+    if ctx.via != "dashboard" or ctx.actor != "owner" and not ctx.actor.startswith("user:"):
+        raise Forbidden(f"{what} is the owner's own click on the dashboard (D-707): agents only propose")
+
+
+def _proposal(conn: sqlite3.Connection, number: Any) -> store.Row:
+    p = next((x for x in store.decision_proposals(conn) if x["id"] == number), None)
+    if p is None:
+        raise store.NotFound(f"no tidy-up proposal #{number}")
+    return p
+
+
+def _recheck_proposals(conn: sqlite3.Connection, ctx: Ctx) -> list[int]:
+    """Every open proposal an earlier write made wrong is marked stale. -> their numbers."""
+    out = []
+    for p in store.decision_proposals(conn, ("open",)):
+        why = decision_compaction.stale_why(conn, p)
+        if why:
+            store.set_decision_proposal(conn, p["id"], "stale", ctx.actor, why)
+            out.append(p["id"])
+    return out
+
+
+@action("decision.compact_add", "decision")
+def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any) -> Result:
+    """Add tidy-up proposals (all or none) to the open run, opening one if there is none."""
+    if not isinstance(proposals_list, list) or not proposals_list:
+        raise ValueError("give a list of proposals")
+    run = store.open_compaction(conn, ctx.actor)
+    added = []
+    for i, raw in enumerate(proposals_list):
+        try:
+            if not isinstance(raw, dict):
+                raise ValueError("not an object")
+            p = decision_compaction.validate(conn, raw)
+        except ValueError as e:
+            raise ValueError(f"proposal {i + 1} of {len(proposals_list)}: {e} (nothing was added)") from None
+        added.append(store.add_decision_proposal(conn, run, p, ctx.actor))
+    out = {"run": run, "added": added}
+    return Result(out, run, None, out)
+
+
+@action("decision.compact_close", "decision")
+def decision_compact_close(conn: sqlite3.Connection, ctx: Ctx, run: Any) -> Result:
+    """Close a run with its summary (counts, characters saved or to be saved)."""
+    out = decision_compaction.summary(conn, run)
+    store.close_compaction(conn, run, out)
+    return Result(dict(out, run=run), run, None, out)
+
+
+def _move_conflicts(conn: sqlite3.Connection, ctx: Ctx, old: str, new: str | None, going: set[str],
+                    number: int) -> None:
+    """The open conflicts of an entry that goes away move to the one that takes its place; one that would
+    then be an entry against itself (or has no successor) is settled by the tidy-up."""
+    why = f"settled by tidy-up #{number}"
+    for c in store.decision_conflicts(conn, [old]):
+        if c["resolved_at"]:
+            continue
+        a, b = (new if x == old or x in going else x for x in (c["newer"], c["older"]))
+        store.resolve_decision_conflict(conn, c["newer"], c["older"], why if a is None or b is None or a == b
+                                        else f"{old} moved into {new} by tidy-up #{number}")
+        if a is None or b is None or a == b:
+            _cancel_if_open(conn, c["question_id"], why)
+        elif not any({x["newer"], x["older"]} == {a, b} for x in store.decision_conflicts(conn, [a])):
+            store.add_decision_conflict(conn, a, b, c["question_id"], ctx.actor)
+            q = None if c["question_id"] is None else store.get_task(conn, c["question_id"])
+            if q is not None and q["status"] not in ("done", "cancelled"):
+                title, text, choices = decisions.conflict_text(dict(_decision_row(conn, a)),
+                                                               dict(_decision_row(conn, b)))
+                store.reword_question(conn, q["id"], title, text, choices)
+        else:
+            _cancel_if_open(conn, c["question_id"], why)
+
+
+@action("decision.compact_approve", "decision")
+def decision_compact_approve(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> Result:
+    """The owner approves one proposal: it is in effect at once. The audit row holds everything as it was
+    (decision.compact_undo reads it); every open proposal this makes wrong is marked stale."""
+    _owner_click(ctx, "approving a tidy-up")
+    p = _proposal(conn, proposal)
+    if p["status"] != "open":
+        raise Conflict(f"proposal #{proposal} is {p['status']}, not open")
+    why = decision_compaction.stale_why(conn, p)
+    if why:
+        raise Conflict(f"proposal #{proposal} is out of date: {why}. Reject it")
+    after, ids = p["after"], decision_compaction.changed_ids(p)
+    into = after.get("into")
+    going = [i for i in ids if i != into] if p["kind"] in ("remove", "merge") else []
+    target = into or after.get("by")
+    linked = {link["id"] for i in ids for link in _decision_row(conn, i)["links"]}
+    snap = store.snapshot_decisions(conn, list(dict.fromkeys([*ids, *([target] if target else []), *linked])))
+    day = datetime.now(decisions.BERLIN).strftime("%Y-%m-%d")
+    if p["kind"] in ("shorten", "categories", "merge"):
+        did = into or ids[0]
+        cur = _decision_row(conn, did)
+        changes = {k: v for k, v in after.items() if k != "into"}
+        if p["kind"] == "merge":
+            members = [_decision_row(conn, i) for i in ids]
+            for field, have in (("topics", "topics"), ("keywords", "effective_keywords")):
+                changes.setdefault(field, list(dict.fromkeys(x for m in members for x in m[have])))
+        if p["kind"] == "merge" or changes.get("words", cur["words"]) != cur["words"]:
+            changes["source"] = decision_compaction.shortened_source(cur["source"], p["id"], day, going)
+        decision_compaction.rewrite(conn, did, changes, ctx.actor)
+    for old in going:
+        decision_compaction.move_links(conn, old, target, set(going), ctx.actor)
+        _move_conflicts(conn, ctx, old, target, set(going), p["id"])
+        store.delete_decision_entry(conn, old)
+        store.set_decision_replaced(conn, old, target, p["id"])
+        if old.startswith("D-"):
+            store.raise_decision_id_floor(conn, int(old[2:]))      # the number is never used again
+    store.set_decision_proposal(conn, p["id"], "approved", ctx.actor)
+    stale = _recheck_proposals(conn, ctx)
+    now = {i: None if (d := store.get_decision_entry(conn, i)) is None else d["body_sha256"] + "|" +
+           ",".join(d["topics"] + d["effective_keywords"]) for i in ids + ([into] if into else [])}
+    return Result({"proposal": p["id"], "status": "approved", "stale": stale}, p["id"],
+                  {"snapshot": snap}, {"applied": now, "kind": p["kind"]})
+
+
+@action("decision.compact_reject", "decision")
+def decision_compact_reject(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> Result:
+    """The owner rejects one proposal (an out-of-date one too): everything stays as it is."""
+    _owner_click(ctx, "rejecting a tidy-up")
+    p = _proposal(conn, proposal)
+    if p["status"] not in ("open", "stale"):
+        raise Conflict(f"proposal #{proposal} is {p['status']}")
+    store.set_decision_proposal(conn, p["id"], "rejected", ctx.actor)
+    return Result({"proposal": p["id"], "status": "rejected"}, p["id"], {"status": p["status"]},
+                  {"status": "rejected"})
+
+
+@action("decision.compact_undo", "decision")
+def decision_compact_undo(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> Result:
+    """Take an approval back from its audit row, unless an entry it touched was changed since. The proposal
+    waits for the owner again."""
+    _owner_click(ctx, "undoing a tidy-up")
+    p = _proposal(conn, proposal)
+    if p["status"] != "approved":
+        raise Conflict(f"proposal #{proposal} is {p['status']}, not approved")
+    row = next((a for a in store.audit_log(conn, 20, "decision", p["id"])
+                if a["action"] == "decision.compact_approve"), None)
+    if row is None:
+        raise store.NotFound(f"no audit record of the approval of #{proposal}")
+    for did, was in row["after"]["applied"].items():
+        d = store.get_decision_entry(conn, did)
+        now = None if d is None else d["body_sha256"] + "|" + ",".join(d["topics"] + d["effective_keywords"])
+        if now != was:
+            raise Conflict(f"{did} was changed after the approval: undo would lose that change")
+    store.restore_decisions(conn, row["before"]["snapshot"], ctx.actor)
+    conn.execute("DELETE FROM decision_replaced WHERE proposal_id = ?", (p["id"],))
+    store.set_decision_proposal(conn, p["id"], "open", ctx.actor)
+    taken = {i for x in store.decision_proposals(conn, ("open",)) if x["id"] != p["id"]
+             for i in decision_compaction.changed_ids(x)}
+    status = "open"
+    if taken & set(decision_compaction.changed_ids(p)):
+        status = "stale"
+        store.set_decision_proposal(conn, p["id"], status, ctx.actor, "another proposal covers these entries now")
+    return Result({"proposal": p["id"], "status": status, "stale": _recheck_proposals(conn, ctx)}, p["id"],
+                  {"status": "approved"}, {"status": status})
 
 
 @action("decision.judge", "decision")
