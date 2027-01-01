@@ -1141,6 +1141,22 @@ def _reason(v: Any, conn: sqlite3.Connection | None = None) -> str:
     return s
 
 
+def _periods(v: Any, conn: sqlite3.Connection | None = None) -> list[dict[str, str]]:
+    """[{start, end, reason}]: ISO times with a time zone, start < end, a reason."""
+    if not isinstance(v, list):
+        raise ValueError("must be a list of {start, end, reason}")
+    for p in v:
+        try:
+            if set(p) != {"start", "end", "reason"} or not p["reason"].strip():
+                raise ValueError
+            a, b = (datetime.fromisoformat(p[k].replace("Z", "+00:00")) for k in ("start", "end"))
+            if a.tzinfo is None or b.tzinfo is None or not a < b:
+                raise ValueError
+        except (TypeError, KeyError, AttributeError, ValueError):
+            raise ValueError(f"a period needs start < end (ISO times with a time zone) and a reason, got {p!r}") from None
+    return [dict(p) for p in v]
+
+
 def _window_days(v: Any, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     """Validate + normalize {mon..sun: {start, n, group} | null}: start on the 30-min
     grid, 1 <= n whole session windows (D-148) with n x session_hours <= 24 h, identical
@@ -1397,6 +1413,9 @@ SETTINGS: dict[str, Setting] = {
                         "actually goes into roadmap stages rather than live fixes/overhead; a review-tuned "
                         "figure (stage_eta.py --share measures a trailing-window estimate for the review)",
                         "budget"),
+    "usage_abnormal_periods": Setting([], _periods, "Periods that are no measure of a normal week (D-693, e.g. a "
+                                      "usage promotion), as [{start, end, reason}]: the stage ETAs leave the "
+                                      "weeks they touch out of the measured weeks", section="budget", kind="periods"),
     "pacing_idle_min": _num(60, 0, 1440, "Yield to the user: after their last activity AFClaude waits this "
                             "many minutes before it starts (a hold postpones to then)", "budget"),
     "pacing_min_gap": _num(1, 0, 50, "Night gate: no run if the budget for it is at most this many weekly %",

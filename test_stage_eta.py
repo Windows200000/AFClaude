@@ -349,17 +349,19 @@ class CapacityFrom(unittest.TestCase):
         self.assertEqual(se.normal_weeks(weeks, period), ([0.0, 1.0, 4.0], ["p"]))
         self.assertEqual(se.normal_weeks(weeks, [(NOW, NOW + se.WEEK, "p")])[0], [0.0, 2.0, 3.0, 4.0])
 
-    def test_the_periods_file(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "p.json")
-            self.assertEqual(se.abnormal_periods(path), [])
-            with open(path, "w") as f:
-                json.dump([{"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00+00:00", "reason": "x"}], f)
-            self.assertEqual([r for _, _, r in se.abnormal_periods(path)], ["x"])
-            with open(path, "w") as f:
-                json.dump([{"start": "2026-01-02T00:00:00Z", "end": "2026-01-01T00:00:00Z", "reason": "x"}], f)
-            with self.assertRaises(ValueError):
-                se.abnormal_periods(path)
+    def test_the_periods_setting(self):
+        testenv.fresh_db(self)
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        self.assertEqual(se.abnormal_periods(conn), [])
+        good = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-02T00:00:00+00:00", "reason": "x"}
+        testenv.set_setting("usage_abnormal_periods", [good])
+        self.assertEqual([r for _, _, r in se.abnormal_periods(conn)], ["x"])
+        with self.assertRaises(ValueError):
+            testenv.set_setting("usage_abnormal_periods", [{**good, "end": good["start"]}])
+        with mock.patch.object(actions, "effective_setting", return_value=([], "invalid: broken")), \
+                self.assertRaises(ValueError):
+            se.abnormal_periods(conn)
 
     def test_an_unknown_value_is_an_error(self):
         with mock.patch.object(se, "CAPACITY_FROM", "guess"), self.assertRaises(ValueError):

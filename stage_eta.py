@@ -47,8 +47,8 @@ required/(total available-user usage)".
                         mean weekly % of AFClaude's runs + design chats (pacing.afclaude_weeks) over
                         the last CAPACITY_WEEKS measured closed weeks without the highest and the
                         lowest one (one extreme week doesn't rule), one "measured" slot per day. Weeks
-                        that overlap an abnormal period (D-693, e.g. a usage promotion: data in
-                        abnormal_periods.json in the data directory, abnormal_periods()) are left out
+                        that overlap an abnormal period (D-693, e.g. a usage promotion: the setting
+                        usage_abnormal_periods) are left out
                         and older ones fill the eight. With fewer than MIN_CAPACITY_WEEKS such weeks it
                         stays the forecast's. "forecast" = the prediction for every week (D-213).
     ETA                 the stages' cumulative sessions laid onto those slots in order: stage k is
@@ -130,7 +130,6 @@ EPS = 1e-9
 DATA_DIR = store.import_dir()     # AFCLAUDE_DATA, no default (D-180): importing this module needs it
 LOG_FILE = os.path.join(DATA_DIR, "stage_eta_log.jsonl")
 RUNS_FILE = os.path.join(DATA_DIR, "afclaude_runs.jsonl")
-PERIODS_FILE = os.path.join(DATA_DIR, "abnormal_periods.json")    # D-693: weeks that are no measure
 # D-394/D-395: a finishing stage counts as done here: it is not remaining work, so it is left out of OPEN
 # (no estimate, no ETA of its own, not in a phase's ETA)
 OPEN = ("pending", "in_progress", "blocked")
@@ -229,25 +228,14 @@ def robust_week(pcts: Sequence[float]) -> tuple[Optional[float], int]:
     return statistics.fmean(last[1:-1]), len(last)
 
 
-def abnormal_periods(path: Optional[str] = None) -> list[tuple[datetime, datetime, str]]:
-    """The periods whose usage is no measure of a normal week (D-693): a JSON list of {start, end,
-    reason} with ISO times. No file: none. Anything else wrong raises (D-235)."""
-    path = path or PERIODS_FILE
-    try:
-        with open(path, encoding="utf-8") as f:
-            rows = json.load(f)
-    except FileNotFoundError:
-        return []
-    if not isinstance(rows, list):
-        raise ValueError(f"{path}: not a list of periods")
-    out = []
-    for r in rows:
-        r = r if isinstance(r, dict) else {}
-        a, b, why = _ts(r.get("start")), _ts(r.get("end")), r.get("reason")
-        if a is None or b is None or b <= a or not isinstance(why, str):
-            raise ValueError(f"{path}: a period needs start < end (ISO times) and a reason")
-        out.append((a, b, why))
-    return out
+def abnormal_periods(conn: sqlite3.Connection) -> list[tuple[datetime, datetime, str]]:
+    """The periods whose usage is no measure of a normal week (D-693): the setting usage_abnormal_periods.
+    A saved value that fails its check raises (D-235)."""
+    import actions
+    rows, source = actions.effective_setting(conn, "usage_abnormal_periods")
+    if source.startswith("invalid"):
+        raise ValueError(f"the saved setting usage_abnormal_periods is {source}")
+    return [(cast(datetime, _ts(r["start"])), cast(datetime, _ts(r["end"])), str(r["reason"])) for r in rows]
 
 
 def normal_weeks(weeks: Sequence[tuple[datetime, float]],
@@ -890,7 +878,7 @@ def gather(conn: sqlite3.Connection, usage: Optional[Mapping[str, Any]], now: Op
         weeks = cast(Callable[..., list[tuple[datetime, float]]], pacing.afclaude_weeks)(
             sample_rows(now), cast(Callable[[], list[datetime]], pacing.fire_times)(), now,
             cast(Callable[[], list[dict[str, Any]]], pacing.run_rows)())
-        pcts, why = normal_weeks(weeks, abnormal_periods())
+        pcts, why = normal_weeks(weeks, abnormal_periods(conn))
         measured, m = robust_week(pcts)
         src = dict(g.sources)
         if why:
