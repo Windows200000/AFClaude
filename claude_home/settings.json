@@ -7,6 +7,26 @@
       "Bash(afclaude keepalive --run-stopped:*)",
       "Bash(afclaude usage-report:*)",
       "Bash(claude agents:*)"
+    ],
+    "deny": [
+      "AskUserQuestion",
+      "EnterPlanMode",
+      "ExitPlanMode",
+      "ScheduleWakeup",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "EnterWorktree",
+      "ExitWorktree",
+      "NotebookEdit",
+      "PublishPlugin",
+      "SavePlugin",
+      "RemoteTrigger",
+      "ShareOnboardingGuide",
+      "Agent(claude)",
+      "Agent(claude-code-guide)",
+      "Agent(Plan)",
+      "Agent(statusline-setup)"
     ]
   },
   "hooks": {
@@ -58,5 +78,33 @@
     ]
   },
   "cleanupPeriodDays": 90,
-  "autoContinueAtUsageLimit": false
+  "autoContinueAtUsageLimit": false,
+  "disableClaudeAiConnectors": true,
+  "syncClaudeAiSkills": false,
+  "syncClaudeAiPlugins": false,
+  "enableArtifact": false,
+  "skillOverrides": {
+    "deep-research": "off",
+    "design-sync": "off",
+    "update-config": "off",
+    "verify": "off",
+    "debug": "off",
+    "simplify": "off",
+    "batch": "off",
+    "fewer-permission-prompts": "off",
+    "doctor": "off",
+    "claude-approvals": "off",
+    "loop": "off",
+    "schedule": "off",
+    "eval-builder": "off",
+    "claude-api": "off",
+    "run": "off",
+    "run-skill-generator": "off",
+    "plugin-authoring": "off",
+    "keybindings-help": "off",
+    "ship-local": "off",
+    "steward": "off",
+    "claude-in-chrome": "off",
+    "init": "off"
+  }
 }

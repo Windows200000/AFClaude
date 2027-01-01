@@ -181,9 +181,10 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
-# protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`; 17: the config dir's settings.json may switch off
+# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "16"
+HOST_KIT_VERSION = "17"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",
@@ -1457,7 +1458,14 @@ HOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(sh|py)\Z")
 ROOT_FILE = "CLAUDE.md"                                     # the only file written into a root
 ROOT_MARKER = "<!-- afclaude:claude_home -->"               # first line of every CLAUDE.md the apply writes: a file without it is not ours
 CLAUDE_JSON_KEYS = ("hasCompletedOnboarding", "theme", "mcpServers", "projects")   # the key-level merges of .claude.json
-SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit")   # the last one: only false (D-407)
+SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit",   # the last one: only false (D-407)
+                 "disableClaudeAiConnectors", "syncClaudeAiSkills", "syncClaudeAiPlugins", "enableArtifact", "skillOverrides")
+# kit 17 (D-703): what Claude Code loads and AFClaude's sessions never use. Only the value that takes something away is accepted,
+# and a deny rule is a bare tool name or Agent(name): neither can allow or run anything.
+SETTINGS_OFF = {"disableClaudeAiConnectors": True, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
+                "enableArtifact": False}
+SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
+DENY_RULE = re.compile(r"^([A-Za-z][A-Za-z0-9_]{0,63}|Agent\([A-Za-z][A-Za-z0-9_-]{0,63}\))\Z")
 SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure")
 # a hook command is tied to its event: the host wrapper's `afclaude hook ...` only under SessionStart (session-rules) and
 # UserPromptSubmit (delegation-reminder), and a script of the config dir's own hooks/ (the owner's guard hooks, copied in by
@@ -1574,7 +1582,7 @@ def _text(v: Any, what: str) -> str:
 
 
 def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]]]) -> None:
-    """settings.json: an object with only SETTINGS_KEYS; permissions only `allow` rules of ALLOW_RULE's shapes; hooks only
+    """settings.json: an object with only SETTINGS_KEYS; permissions only `allow` rules of ALLOW_RULE's shapes and `deny` rules of DENY_RULE's; the D-703 switches only off; hooks only
     SETTINGS_EVENTS, each event with its own commands (EVENT_COMMANDS; PreToolUse only a copied script of `hook_meta`, with
     its own interpreter and one of the matchers the owner's settings give it)."""
     try:
@@ -1591,8 +1599,17 @@ def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]
         deny("claude-config apply: autoContinueAtUsageLimit may only be false")
     perms = _json_obj(d.get("permissions", {}), "permissions")
     allow = perms.get("allow", [])
-    if set(perms) - {"allow"} or not isinstance(allow, list) or not all(isinstance(r, str) and ALLOW_RULE.match(r) for r in allow):
-        deny("claude-config apply: permissions may hold only allow rules of the AFClaude shapes")
+    denied = perms.get("deny", [])
+    if not isinstance(denied, list) or not all(isinstance(r, str) and DENY_RULE.match(r) for r in denied):
+        deny("claude-config apply: a permissions deny rule must be a tool name or Agent(name)")
+    for key, off in SETTINGS_OFF.items():
+        if d.get(key, off) is not off:
+            deny(f"claude-config apply: {key} may only be {json.dumps(off)}")
+    skills = _json_obj(d.get("skillOverrides", {}), "skillOverrides")
+    if not all(SKILL_NAME.match(k) and v == "off" for k, v in skills.items()):
+        deny("claude-config apply: skillOverrides may only turn a skill off")
+    if set(perms) - {"allow", "deny"} or not isinstance(allow, list) or not all(isinstance(r, str) and ALLOW_RULE.match(r) for r in allow):
+        deny("claude-config apply: permissions may hold only allow rules of the AFClaude shapes and deny rules")
     hooks = _json_obj(d.get("hooks", {}), "hooks")
     if not set(hooks) <= set(SETTINGS_EVENTS):
         deny(f"claude-config apply: hook event {sorted(set(hooks) - set(SETTINGS_EVENTS))[0]!r} is not allowed")

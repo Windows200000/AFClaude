@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -83,6 +82,7 @@ class ReapplyRefused(ClaudeHomeError):
 
 class ConfigKit(export.Kit, Protocol):
     memory_hooks: bool             # known after check()
+    trim: bool                     # likewise: takes the D-703 keys
 
     def apply(self, config_id: str, spec: Mapping[str, Any]) -> dict[str, Any]: ...
     def auth_status(self, config_id: str) -> tuple[int, str]: ...
@@ -92,6 +92,7 @@ class BridgeConfigKit(export.BridgeKit):
     """The kit over the bridge: the export's reads (the owner's hooks) and `claude-config apply|auth-status`."""
 
     memory_hooks = False
+    trim = False
 
     def check(self) -> None:
         try:
@@ -102,6 +103,7 @@ class BridgeConfigKit(export.BridgeKit):
             raise export.KitUnavailable(f"{export.KIT_MISSING}: the installed kit lacks "
                                         f"{' and '.join(c for c in KIT_COMMANDS if c not in (info or {}).get('commands', []))}")
         self.memory_hooks = int(info["kit_version"]) >= MEMORY_HOOKS_KIT
+        self.trim = int(info["kit_version"]) >= TRIM_KIT
 
     def apply(self, config_id: str, spec: Mapping[str, Any]) -> dict[str, Any]:
         proc = self._call(["claude-config", "apply", config_id])
@@ -196,7 +198,36 @@ def drop_memory_hooks(settings: dict[str, Any]) -> None:
             del hooks[event]
 
 
-def render_settings(tpl: Templates, retention_days: int, hooks: Sequence[GuardHook], memory_hooks: bool = False) -> str:
+# What the template takes out of what Claude Code loads into every request of AFClaude's sessions (D-703). Kept on purpose:
+# Agent, Skill, ToolSearch, SendMessage, TaskStop, Monitor, WebSearch, Workflow (the full review runs as a workflow, D-648),
+# PushNotification (phone_push.py), ListAgents (rc_continue.py), ReportFindings (code reviews), the skills code-review,
+# security-review, workflow-authoring and dataviz, and the agents general-purpose, Explore, web-fetch and the repo's own.
+#   disableClaudeAiConnectors   the account's connectors (mail, design, cloud): no AFClaude prompt uses one
+#   syncClaudeAiSkills          the account's claude.ai skills (office files, browser, design): not AFClaude's work
+#   syncClaudeAiPlugins         the account's claude.ai plugins with their skills, agents and MCP servers: same
+#   enableArtifact              the claude.ai page tools and their instructions: a run never publishes a page
+#   skillOverrides              bundled skills nothing in AFClaude calls (disableBundledSkills would also take the reviews)
+#   permissions.deny:
+#     AskUserQuestion, EnterPlanMode, ExitPlanMode   a popup freezes an unattended run (D-423); questions go through
+#                                                    `tasks.py question ask`
+#     ScheduleWakeup, Cron*, RemoteTrigger           runs are timed by AFClaude's own timers and background shells
+#     EnterWorktree, ExitWorktree                    worktrees are made with git
+#     NotebookEdit                                   no notebooks
+#     PublishPlugin, SavePlugin, ShareOnboardingGuide   publishing and onboarding: never part of a run
+#     Agent(claude|claude-code-guide|Plan|statusline-setup)   agent types no prompt or worker uses
+TRIM_KEYS = ("disableClaudeAiConnectors", "syncClaudeAiSkills", "syncClaudeAiPlugins", "enableArtifact", "skillOverrides")
+TRIM_KIT = 17                                                    # the first kit that takes them and permissions.deny
+
+
+def drop_trim(settings: dict[str, Any]) -> None:
+    """For a kit older than TRIM_KIT: the template without the D-703 keys and deny rules."""
+    for key in TRIM_KEYS:
+        settings.pop(key, None)
+    settings.get("permissions", {}).pop("deny", None)
+
+
+def render_settings(tpl: Templates, retention_days: int, hooks: Sequence[GuardHook], memory_hooks: bool = False,
+                    trim: bool = False) -> str:
     """The settings.json text: the template, `cleanupPeriodDays` from the setting, the guard hooks pointing at their copies
     through the session's CLAUDE_CONFIG_DIR (no host path anywhere in the file)."""
     if isinstance(retention_days, bool) or not isinstance(retention_days, int) or not 30 <= retention_days <= 3650:
@@ -205,6 +236,8 @@ def render_settings(tpl: Templates, retention_days: int, hooks: Sequence[GuardHo
     d["cleanupPeriodDays"] = retention_days
     if not memory_hooks:
         drop_memory_hooks(d)
+    if not trim:
+        drop_trim(d)
     groups: dict[tuple[str, Optional[str]], list[dict[str, Any]]] = {}
     for h in hooks:
         entry: dict[str, Any] = {"type": "command", "command": h.command(), "timeout": h.timeout}
@@ -224,14 +257,15 @@ def sha(data: bytes) -> str:
 
 
 def build_spec(tpl: Templates, *, root_index: int, root: str, retention_days: int, hooks: Sequence[GuardHook],
-               hooks_root_index: int, project_paths: Sequence[str], memory_hooks: bool = False) -> dict[str, Any]:
+               hooks_root_index: int, project_paths: Sequence[str], memory_hooks: bool = False,
+               trim: bool = False) -> dict[str, Any]:
     """The `claude-config apply` spec (kit: docker/host-kit/host_exec.py): see the module doc. A guard hook is a reference
     ({root: index of host.json's roots, sha256}), never its bytes: the kit reads the owner's original itself and checks the
     checksum, so the container cannot put a script of its own on the host."""
     trusted = {p: {"hasTrustDialogAccepted": True} for p in [root, *sorted(set(project_paths))]}
     return {
         "version": SPEC_VERSION,
-        "config_files": {"settings.json": render_settings(tpl, retention_days, hooks, memory_hooks), "CLAUDE.md": tpl.user_md},
+        "config_files": {"settings.json": render_settings(tpl, retention_days, hooks, memory_hooks, trim), "CLAUDE.md": tpl.user_md},
         "hooks": {h.name: {"root": hooks_root_index, "sha256": h.sha256} for h in sorted(hooks, key=lambda x: x.name)},
         "claude_json": {"hasCompletedOnboarding": True, "theme": THEME, "mcpServers": {"afclaude": dict(MCP_AFCLAUDE)},
                         "projects": trusted},
@@ -452,7 +486,7 @@ def provision(conn: sqlite3.Connection, kit: ConfigKit, *, hooks_root_index: Opt
     tpl = templates or load_templates()
     retention = actions.get_setting(conn, "claude_transcript_retention_days")
     spec = build_spec(tpl, root_index=pl.root_index, root=pl.root, retention_days=retention, hooks=guard_hooks,
-                      hooks_root_index=hooks_idx, project_paths=project_paths(conn, pl.root), memory_hooks=kit.memory_hooks)
+                      hooks_root_index=hooks_idx, project_paths=project_paths(conn, pl.root), memory_hooks=kit.memory_hooks, trim=kit.trim)
     want = expected_files(spec)
     answer = kit.apply(pl.config_id, spec)
     results, sums = answer.get("results"), answer.get("sha256")
@@ -503,10 +537,9 @@ def _claude_added(kit: export.Kit, scope: export.Scope, want: str, stage: str) -
         return []
     added = [k for k in CLAUDE_WRITTEN if isinstance(d.get(k), bool)]
     rest = {k: v for k, v in d.items() if k not in added}
-    if len(rest) > 6:                                  # the template has four; every order of many more would take too long
-        return []
-    same = any(sha((json.dumps({k: rest[k] for k in ks}, indent=2) + "\n").encode("utf-8")) == want for ks in itertools.permutations(rest))
-    return added if same else []
+    order = list(load_templates().settings)                            # render_settings keeps the template's order
+    text = json.dumps({k: rest[k] for k in sorted(rest, key=lambda k: order.index(k) if k in order else len(order))}, indent=2)
+    return added if sha((text + "\n").encode("utf-8")) == want else []
 
 
 def check(conn: sqlite3.Connection, kit: export.Kit, templates: Optional[Templates] = None) -> list[Finding]:
@@ -646,6 +679,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         actor = identity.cli_actor(a.db)
         rec = reapply(conn, kit, force=a.force, hooks_root_index=a.hooks_root, actor=actor)
+        if not kit.trim:
+            print(f"note: the installed host kit is older than {TRIM_KIT}: settings.json was written without the D-703 "
+                  "switches; install the current kit and reapply", file=sys.stderr)
         print(json.dumps({"applied": rec["applied_at"], "config_dir": rec["config_dir"], "files": rec["files"],
                           "hooks": [h["name"] for h in rec["hooks"]], "actor": actor}, indent=2, sort_keys=True))
         if not logged_in(kit, rec["config_id"], rec["config_dir"]):
