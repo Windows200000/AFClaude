@@ -1,6 +1,7 @@
 # The week full by a set date, with a reserve (task #156; D-681, D-682)
 
-Design only; built later (live gate code). All numbers are made up.
+Steps 1 to 3 of §7 are built (31.12.2026; what differs from the text below: "As built" at the end); 4 to 6 are open. All
+numbers are made up.
 
 **Words.** *reset* = the real weekly reset of the counter. *goal* = the set time by which the week should be full.
 *top* = the weekly % to fill to. *aim* = the time the pacing works toward: the goal before it, else the reset.
@@ -181,3 +182,17 @@ still free at the date, the owner's own use before it is predicted separately.
 Open, asked as #158: how far the nights before the date may be extended. Proposed: up to two more sessions after a
 night, only as many as needed, never on nights that are switched off, and the owner is told if it still isn't enough.
 Step 4 waits for the answer; steps 1-3 don't.
+
+## As built (steps 1 to 3)
+
+- `goal.set` is owner-only and an agent's call is refused and alerted, like every owner-only action: the matrix has no
+  proposal for an action without a project, and its reviewer, a task-manager, could not carry it out. `goal.clear` is the
+  owner's and the runner's. A third action, `goal.moved` (the runner's), stores a moved weekly reset.
+- The row also has `kind` (`promo_ends` | `full_by`), so the page can name the source; `extra_nights` comes with step 4.
+- `goal.set` takes the usage reading (weekly %, reset, when it was read) from its caller, since the action can't read the
+  meters inside its transaction; it refuses without one or with one older than 45 minutes.
+- After the goal an early reset ends the goal (the reserve was for the time until the reset); before it the goal stays.
+- `fillup.decide` got one more argument, `week_cap`: its `week_target` only counts in the last stretch, and the reserve
+  must hold at night too. It is strict (no 1% slack).
+- Before a goal the pace line says that the set date counts, not the weekly reset; the prompt files are unchanged.
+- `--decide` names the goal, its top and the reserve (planned for step 5).

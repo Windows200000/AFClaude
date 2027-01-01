@@ -59,16 +59,16 @@ CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced "
-      "install.setup_step install.working_root install.path_map install.setup_setting"
+      "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
-    (["install.validation"], OWNER_RUNNER),                            # 5d X6: the owner and a runner
+    (["install.validation", "goal.clear"], OWNER_RUNNER),              # 5d X6, D-681: the owner and a runner
     (["writers.set", "start_insert.set", "models.forget", "usage.correct"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
-      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end").split(), INTERNAL),
+      "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end goal.moved").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
       "task.finishing task.update question.close project.priority prompt_var.set prompt_var.reset notice.post doc.set "
       "decision.add decision.edit decision.delete decision.expire decision.keywords decision.topics "

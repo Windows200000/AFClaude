@@ -605,6 +605,9 @@ MATRIX: dict[str, Perm] = {
     "setting.set": OWNER,
     "setting.reset": OWNER,
     "window.set": OWNER,
+    "goal.set": OWNER,                 # the week full by a set date (D-681): the owner's, like the settings
+    "goal.clear": OWNER_RUNNER,        # the runner's when the goal's week is over
+    "goal.moved": INTERNAL,
     "setting.import": DEPLOY,
     "automation.set": Perm(task_manager="self_project", tm_if="pause_clear", runner=True,
                            note="D-283: the AFClaude task-manager clears the install-wide pause"),
