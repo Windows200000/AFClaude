@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -306,7 +307,7 @@ class Dashboard(Env):
         card = page["open"][0]
         self.assertIn("goes away", card["what"])
         self.assertEqual(card["global_note"], dc.GLOBAL_NOTE)
-        self.assertIn(OLD, card["entries"][0]["full"])
+        self.assertIn(OLD, card["full"][0]["text"])
         code, r = self.call("POST", f"{inbox_api.TIDY}/{n}/approve", {})
         self.assertEqual((code, r["page"]["done"], r["page"]["open"]), (200, 1, []))
         self.assertIsNone(self.get(a))
@@ -314,19 +315,153 @@ class Dashboard(Env):
         self.assertEqual(self.call("POST", f"{inbox_api.TIDY}/{n}/undo", {})[0], 200)
         self.assertIsNotNone(self.get(a))
 
-    def test_the_differences_are_marked(self):
-        a = self.add()
-        self.propose(shorten(a))
-        f = dc.page(self.conn)["open"][0]["fields"][0]
-        self.assertEqual(f["label"], "Your words")
-        self.assertIn("the", "".join(t for changed, t in f["before"] if changed))
-        self.assertEqual("".join(t for _, t in f["before"]), OLD)
-
     def test_the_page_has_the_section(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
             page = fh.read()
         for text in ('id="s-tidy" hidden', "Tidy up decisions", "loadTidy();", "api/decisions/tidy"):
             self.assertIn(text, page)
+
+
+def shown(parts, *ops):
+    return "".join(p[1] for p in parts if p[0] in ops)
+
+
+LONG = " ".join(f"word{i}" for i in range(60))
+
+
+class Cards(Env):
+    """D-714: a card says what changes and shows only that."""
+
+    def card(self, p):
+        self.propose(p)
+        return dc.page(self.conn)["open"][-1]
+
+    def rows(self, card, kind):
+        return [r for r in card["rows"] if r["type"] == kind]
+
+    def test_only_claudes_summary_goes(self):
+        a = self.add(summary="The button is green.")
+        c = self.card({"kind": "shorten", "ids": [a], "reason": "The summary repeats your words.",
+                       "after": {"summary": None}})
+        self.assertEqual(c["lines"], ["Your words stay exactly as they are",
+                                      "Claude's summary goes, it repeats your words"])
+        self.assertEqual(c["rows"], [{"type": "gone", "label": "Claude's summary goes (20 characters)",
+                                      "text": "The button is green."}])
+
+    def test_repeats_is_only_said_when_the_reason_says_it(self):
+        a = self.add(summary="The button is green.")
+        c = self.card({"kind": "shorten", "ids": [a], "reason": "filler", "after": {"summary": None}})
+        self.assertEqual(c["lines"][1], "Claude's summary goes")
+
+    def test_a_sentence_of_the_owner_goes(self):
+        a = self.add(words="Make it green. Go and look for the old one. Keep it small.")
+        c = self.card(shorten(a, words="Make it green. Keep it small."))
+        self.assertEqual(c["lines"], ["1 sentence of yours goes"])
+        self.assertEqual(shown(c["rows"][0]["parts"], "del").strip(), "Go and look for the old one.")
+        self.assertEqual(shown(c["rows"][0]["parts"], "ins"), "")
+
+    def test_words_that_go_and_come_are_counted(self):
+        a = self.add(words="please always make the big export button green for me")
+        c = self.card(shorten(a, words="always make the export button green for me now"))
+        self.assertEqual(c["lines"], ["Your words: 2 of 10 go, 1 new"])
+
+    def test_only_punctuation_is_not_called_unchanged(self):
+        a = self.add(words='- "Make it green"\n - "Keep it small"')
+        c = self.card(shorten(a, words="Make it green.\nKeep it small."))
+        self.assertTrue(c["lines"][0].startswith("Your words: all stay, only punctuation"), c["lines"])
+
+    def test_a_quote_written_with_a_backslash_is_no_change(self):
+        parts = dc.diff('Old part. / Never say \\"hello\\" there.', 'Never say "hello" there.')
+        self.assertEqual(shown(parts, "del").strip(), "Old part.")
+        self.assertEqual(shown(parts, "ins"), "")
+
+    def test_title_and_search_words(self):
+        a = self.add()
+        c = self.card(shorten(a, title="Green export button"))
+        self.assertEqual(c["lines"], ["Your words stay exactly as they are", "New title"])
+        b = self.add("Other point", "something else entirely here", keywords=["one", "two"], topics=["buttons"],
+                     judged={a: "fits"})
+        c = self.card({"kind": "categories", "ids": [b], "reason": "r", "after": {"keywords": ["one", "a", "b"]}})
+        self.assertEqual(c["lines"], ["Your words stay exactly as they are", "Search words: +2, -1"])
+        self.assertEqual(c["rows"], [{"type": "list", "label": "Search words", "added": ["a", "b"],
+                                      "removed": ["two"]}])
+
+    def test_long_unchanged_text_folds_and_changes_stay_visible(self):
+        old = f"{LONG}. Never use more than 5 boxes. {LONG}."
+        parts = dc.diff(old, f"{LONG}. Use boxes. {LONG}.")
+        folds = [p for p in parts if p[0] == "fold"]
+        self.assertEqual(len(folds), 2)
+        self.assertTrue(all(p[2] == len(p[1].split()) for p in folds))
+        gone = shown(parts, "del")
+        for word in ("Never", "more", "than", "5"):
+            self.assertIn(word, gone)
+        self.assertEqual(shown(parts, "same", "fold", "del"), old)
+
+    def test_scattered_marks_replace_the_sentence_as_a_whole(self):
+        parts = dc.diff("the red button is on the left side", "a red switch is at the right side")
+        self.assertEqual([p[0] for p in parts], ["del", "ins"])
+
+    def test_merge_marks_where_each_piece_comes_from_and_what_is_lost(self):
+        a = self.add(words="make the export button green", summary="Green.", date="2026-01-01")
+        b = self.add("Export button size", "keep the export button small. go and search for it",
+                     date="2026-02-01", judged={a: "refines"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                       "after": {"words": "keep the export button small. make the export button green",
+                                 "summary": None}})
+        self.assertEqual([(m, t.strip()) for m, t in self.rows(c, "from")[0]["pieces"]],
+                         [(b, "keep the export button small."), (a, "make the export button green")])
+        self.assertEqual(self.rows(c, "lost"), [{"type": "lost", "label": f"Your words: goes from {b}",
+                                                 "texts": ["go and search for it"]}])
+        self.assertEqual(c["lines"][:2], ["1 sentence of yours goes", "Claude's summary goes"])
+        self.assertEqual(self.rows(c, "note"), [])
+
+    def test_merge_that_loses_nothing_says_so(self):
+        a = self.add(words="make the export button green", date="2026-01-01")
+        b = self.add("Export button size", "keep it small", date="2026-02-01", judged={a: "refines"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                       "after": {"words": "make the export button green\nkeep it small"}})
+        self.assertEqual(c["lines"][0], "Your words: all stay, only punctuation, quote marks or their order change")
+        self.assertEqual(self.rows(c, "note")[0]["text"], "Nothing of your words is lost.")
+
+    def test_remove_shows_the_entry_that_goes_and_what_holds_now(self):
+        a, b = self.two()
+        c = self.card(remove(a, b))
+        self.assertEqual(c["lines"], [f"Your words: all {len(OLD.split())} go with the entry"])
+        self.assertIn(f"{b} says what holds now", c["what"])
+        self.assertEqual([(r["label"], r["text"] + r["more"]) for r in c["rows"]],
+                         [(f"{a} goes", OLD), (f"{b} holds now", NEW)])
+
+    def test_removing_a_repeat_says_where_the_words_still_are(self):
+        a = self.add(words="keep the button small", date="2026-01-01")
+        b = self.add("Export button again", "I said: keep the button small", date="2026-02-01", judged={a: "fits"})
+        self.assertEqual(self.card(remove(a, b))["lines"], [f"Your words: all 4 are also in {b}"])
+
+    def test_a_one_off_that_is_over(self):
+        a = self.add(words=LONG)
+        c = self.card({"kind": "remove", "ids": [a], "over": True, "reason": "done"})
+        self.assertEqual(c["lines"][1], "A one-off that is over")
+        row = c["rows"][0]
+        self.assertTrue(row["more"] and len(row["text"]) <= dc.SHORT_CHARS)
+        self.assertEqual(row["text"] + row["more"], LONG)
+
+    def test_the_full_texts_old_and_new(self):
+        a = self.add()
+        c = self.card(shorten(a))
+        self.assertIn(OLD, c["full"][0]["text"])
+        self.assertEqual(c["full"][1]["title"], f"{a} after approval")
+        self.assertNotIn("so that I can find it, at most 3 clicks away\"\n- the", c["full"][1]["text"])
+        self.assertIn("button always green", c["full"][1]["text"])
+
+    def test_markup_in_a_text_is_shown_as_text(self):
+        a = self.add(words="show <b>bold</b> never <img src=x>")
+        c = self.card(shorten(a, words="show <b>bold</b> <img src=x>"))
+        self.assertIn("<img", shown(c["rows"][0]["parts"], "same", "ins"))   # data stays raw, the page escapes it
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        code = page[page.index("function tidyParts"):page.index("function paintTidy")]
+        for value in ("p[1]", "r.label", "r.text", "r.title", "r.what", "r.more", "f.title", "f.text", "c.reason"):
+            for at in re.finditer(r"\+ ?" + re.escape(value) + r"\b", code):
+                self.fail(f"{value} goes into the page unescaped: {code[at.start() - 60:at.end()]}")
 
 
 class Cli(Env):
