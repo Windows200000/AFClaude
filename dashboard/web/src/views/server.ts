@@ -158,9 +158,10 @@ function HostLine(props: { readonly name: string; readonly tip: Text; readonly l
   readonly onPress: () => void }) {
   const { line } = props;
   return h("li", { className: "sv-hostline" }, [
-    h("div", { key: "head", className: "sv-hosthead" }, [
-      note("h3", props.tip, {}, props.name),
-      h(Chip, { tone: line.tone, children: line.word }),
+    // one hint for the name and its state (D-458)
+    note("div", props.tip, { key: "head", className: "sv-hosthead" }, [
+      h("h3", { key: "name" }, props.name),
+      h(Chip, { key: "state", tone: line.tone, children: line.word }),
     ]),
     h("p", { key: "text" }, line.text),
     line.command === undefined ? null : h(Command, { key: "command", command: line.command }),
