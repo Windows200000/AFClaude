@@ -1667,12 +1667,12 @@ id = "RF-103"
 review = "review: tmux budget"
 date = "2026-12-22"
 wrong = "Cutting an oversized hand-off could loop forever between the save and the /clear."
-protects = "The cut loop cuts each part once and ends, raising when the hand-off cannot be made to fit."
+protects = "Nothing is cut any more (the owner, 1.1.2027: no shortened copies): a hand-off goes in whole or as the order to read it, so there is no loop."
 places = [
-  {file = "store.py", symbol = "render_handoff"},
+  {file = "store.py", symbol = "handoff_order"},
 ]
 tests = [
-  "test_pick.py::Prompts.test_the_cut_loop_always_ends",
+  "test_pick.py::Prompts.test_the_order_to_read_a_hand_off_holds_nothing_of_it",
 ]
 commit = "0b5e6c8"
 decisions = ["D-328"]
@@ -1687,7 +1687,7 @@ places = [
   {file = "keepalive.py", symbol = "notes_room"},
 ]
 tests = [
-  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer",
+  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_or_the_order_to_read_it_fits",
 ]
 commit = "0b5e6c8"
 decisions = ["D-328"]
@@ -1703,9 +1703,9 @@ places = [
   {file = "keepalive.py", symbol = "_compact_now"},
 ]
 tests = [
-  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one",
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_not_in_it_only_the_order_to_read_it",
   "test_compaction.py::CompactAtRunEnd.test_no_room_for_the_hand_off_stops_before_anything_is_typed",
-  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear",
+  "test_compaction.py::CompactAtRunEnd.test_a_message_that_cannot_take_even_the_order_stops_before_the_clear",
 ]
 commit = "90d0083"
 decisions = ["D-328", "D-235"]

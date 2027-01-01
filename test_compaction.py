@@ -576,7 +576,7 @@ class CompactAtRunEnd(Env):
         # the compaction's own writes never revive the run (run_active)
         self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
 
-    def test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one(self):
+    def test_a_hand_off_too_long_for_the_line_is_not_in_it_only_the_order_to_read_it(self):
         # the message after the /clear is typed in one tmux line (TMUX_LINE_MAX): measured before the /clear
         self.run_state()
         self.save_summary = "word " * 380
@@ -587,9 +587,17 @@ class CompactAtRunEnd(Env):
         self.assertEqual(rec["status"], "compacted")
         msg = self.sent[2][1]
         self.assertLessEqual(len(msg.encode()), 6000)
-        self.assertIn("Part of this hand-off was cut to fit: run `python3 ", msg)
-        self.assertIn(f"handoff show --session {SID}`", msg)
-        self.assertIn("[cut]", msg)
+        self.assertIn("is too long for this line, so NOTHING of it is here: run `python3 ", msg)
+        self.assertIn(f"handoff show --session {SID}` now", msg)
+        self.assertNotIn("word word", msg)                       # no shortened copy: the session reads it once
+        self.assertNotIn("[cut]", msg)
+
+    def test_a_hand_off_that_fits_goes_in_whole(self):
+        self.run_state()
+        self.save_summary = "word " * 380
+        d, rec = self.compact()
+        self.assertIn(("word " * 380).strip(), self.sent[2][1])
+        self.assertNotIn("handoff show", self.sent[2][1])
 
     def test_no_room_for_the_hand_off_stops_before_anything_is_typed(self):
         self.run_state()
@@ -600,9 +608,10 @@ class CompactAtRunEnd(Env):
         self.assertTrue(self.alerts)
         self.assertEqual(self.latest(), None)
 
-    def test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear(self):
+    def test_a_message_that_cannot_take_even_the_order_stops_before_the_clear(self):
         self.run_state()
-        with mock.patch.object(store, "render_handoff", side_effect=ValueError("does not fit")):
+        with mock.patch.object(store, "render_handoff", return_value="h" * 20000), \
+                mock.patch.object(store, "handoff_order", return_value="o" * 20000):
             d, rec = self.compact()
         self.assertNotIn("/clear", [m for _, m in self.sent])   # the save prompt went out, the session is not cleared
         self.assertEqual(rec["status"], "failed")

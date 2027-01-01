@@ -4688,9 +4688,9 @@ def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None, 
     PROGRESS.md, session_progress), and naming the reset `comp` (clear_session's result: reset_text).
     Anything else raises failstop.Failed (D-234): no save, the saved hand-off not found (e.g.
     consumed or gone meanwhile), no project, or the DB could not be read. max_handoff (bytes): the room
-    the tmux line leaves for the hand-off itself: a longer one is cut in its longest free-text parts and
-    ends with the command that prints it in full (store.render_handoff); one that can't be made to fit
-    is a failstop.Failed too."""
+    the tmux line leaves for the hand-off: one that fits goes in whole, a longer one not at all, the line
+    then orders the session to read it with the command that prints it (store.handoff_order); one whose order
+    does not fit either is a failstop.Failed too."""
     import failstop
     import store
     progress = progress or session_progress(sid)["progress"]
@@ -4709,10 +4709,12 @@ def compact_resume_text(sid, save, trigger="run-end", progress=None, comp=None, 
         raise failstop.Failed("the saved hand-off was not found",
                               f"hand-off #{want} was saved, but the latest unconsumed one of {sid[:8]} is "
                               + (f"#{h['id']}" if h else "none"))
-    try:
-        handoff = store.render_handoff(h, max_handoff, f"python3 {TASKS_PY} handoff show --session {sid}")
-    except ValueError as e:
-        raise failstop.Failed("the hand-off does not fit the line", str(e)) from None
+    handoff = store.render_handoff(h)
+    if max_handoff is not None and len(handoff.encode()) > max_handoff:
+        handoff = store.handoff_order(h, f"python3 {TASKS_PY} handoff show --session {sid}")
+        if len(handoff.encode()) > max_handoff:
+            raise failstop.Failed("the order to read the hand-off does not fit the line",
+                                  f"{len(handoff.encode())} bytes, {max_handoff} are left")
     return load_prompt("compact_resume").format(handoff=handoff, progress=progress, tasks=TASKS_PY,
                                                 when=TRIGGER_TEXT[trigger][1], compaction=reset_text(comp)), h
 
@@ -4749,7 +4751,7 @@ def compact_with_handoff(sid, cwd, path, trigger="run-end", progress=None, befor
     move_cleared moves the bookkeeping (the
     caller takes the new id's send lock there, D-262; its failstop.Failed stops the flow).
     max_handoff (bytes, compact_resume_text): the hand-off's room in the message after the /clear; checked
-    right before the /clear, so a hand-off that can't be made to fit stops the flow with the session
+    right before the /clear, so a message that can't be made to fit stops the flow with the session
     uncleared.
     Also the live test (tools/test_compact_live.sh) runs exactly this."""
     import failstop
