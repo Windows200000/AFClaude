@@ -146,6 +146,7 @@ MAX_ATTEMPTS = 2                   # a review that hits a usage limit is retried
 POSTPONED_KEPT = 20                # st["postponed"]: the last postponements
 CHAIN_STEP_ARG = "--chain-step"
 LOCK_NAME = "usagerev"             # keepalive.session_lock's file keepalive_session_usagerev.lock
+MODEL_ERROR_TIME = timedelta(minutes=5)   # what the daily score may take (about 2 min on 01.01.2027; runner_jobs)
 LOCK_WAIT = timedelta(minutes=10)  # a pass waits this long for another one, then: error (D-234)
 FAILED_AGENT_RE = re.compile(r"<status>failed</status>.*?<summary>(?P<summary>.*?)</summary>", re.S)
 
@@ -926,8 +927,8 @@ def _main():
 
 def refresh_model_error(now):
     """D-684: once a day (Berlin), score the model error over the whole history (about two minutes,
-    outside the lock) and store it in the state; pacing.stored_model_error reads it. Display only, so a
-    failure is logged, alerted and shown where the number is, and automation goes on."""
+    outside the lock) and store it in the state; pacing.stored_model_error reads it. A failure is stored,
+    so it is shown where the number is, and stops automation like every other one (D-235, D-282)."""
     today = now.astimezone(ka.BERLIN).date().isoformat()
     old = load().get("model_error") or {}
     if old.get("attempted_on") == today:
@@ -937,8 +938,6 @@ def refresh_model_error(now):
     except Exception as e:   # noqa: BLE001 - stored, alerted and shown (D-235)
         why = f"{type(e).__name__}: {e}"[:200]
         rec = dict(old, error=why, attempted_on=today)
-        ka.log(f"ERROR usage review: the model error could not be scored: {why}")
-        ka.alert("the shown model error could not be scored", why)
     fh = lock()
     try:
         st = load()
@@ -946,6 +945,8 @@ def refresh_model_error(now):
         save_checked(st, "the model error")
     finally:
         ka.release_lock(fh)
+    if rec.get("error"):
+        fail_stop("the shown model error could not be scored", rec["error"])
 
 
 def _locked(args, st, now):

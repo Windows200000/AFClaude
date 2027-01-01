@@ -265,6 +265,7 @@ class ModelError(Base):
         self.assertEqual((rec["error"], rec["computed_at"]), ("ValueError: broken", NOW.isoformat()))
         self.assertEqual(rec["other"]["sd"], 18.7)                 # the older numbers stay, dated
         self.assertEqual(len(self.alerts), 1)
+        self.assertTrue(self.paused())                             # D-235/D-282: a failure pauses automation
 
 
 class ParseOnly(unittest.TestCase):
