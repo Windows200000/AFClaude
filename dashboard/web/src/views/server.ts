@@ -1,5 +1,5 @@
 // The Server page (under Settings, the owner's alone): whether AFClaude is all right, as the page's largest
-// colour area; going back to an earlier moment on the bar of copies; and moving to another server (design
+// colour area; the part installed on the server itself; going back to an earlier moment on the bar of copies; and moving to another server (design
 // 16_pages.md "Server", §11). Going back and moving happen on the server itself: the page shows the steps to
 // do there and never does them.
 import { Fragment, h, type ComponentChildren } from "preact";
@@ -12,10 +12,11 @@ import { ago, note } from "./explain.ts";
 import { Button, Check, Form, Input, MAX_PASSWORD_INPUT, MIN_PASSWORD, Submit } from "./forms.ts";
 import { CHECK_WORDS, DISK_WORDS, FAILS_LIMIT, parts, problems, running, sizeWords, type HealthFacts,
   type Problem } from "./healthModel.ts";
+import { guardLine, partLine, type Line } from "./hostPartModel.ts";
 import { barOf, copyAt, momentAt, momentWords, MOVE_STEPS, passwordProblem, positionOf, restoreCommand,
   rollbackCommand, spanWords, stepFrom, UNLOCK_COMMAND, type Bar, type MoveChoices,
   type ServerState } from "./serverModel.ts";
-import { Block, BlockButton, StepMarks, type Step } from "./shapes.ts";
+import { Block, BlockButton, Chip, StepMarks, type Step } from "./shapes.ts";
 
 export type ServerData =
   | { readonly load: "loading" }
@@ -26,6 +27,8 @@ export type ServerData =
 export interface ServerActions {
   check(): void;
   copyNow(): void;
+  /** Installs the server part's new version now (also after a failure). */
+  install(): void;
   /** What going back to `at` would undo, in plain lines. Changes nothing. */
   look(at: string): Promise<readonly string[]>;
   /** true: confirmed as you; the steps for the server may be shown. */
@@ -145,6 +148,43 @@ function Verdict(props: { readonly data: ServerState; readonly actions: ServerAc
       ...(at === 0 && problem.id !== "moved" ? { buttons: again } : {}),
       children: problem.command === undefined ? undefined : h(Command, { command: problem.command }) })),
     open ? h(Checks, { key: "checks", facts, found }) : null,
+  ]);
+}
+
+// ---- the part on the server ---------------------------------------------------
+
+const PRESS_TIPS = {
+  "Install now": say`Installs the new version right away instead of waiting for a quiet moment. Running ${kw("session", "sessions")} keep working. It asks that it is you first.`,
+  "Try again": "Tries the update once more, for when the cause is put right. It asks that it is you first.",
+} as const;
+
+function HostLine(props: { readonly name: string; readonly tip: Text; readonly line: Line;
+  readonly onPress: () => void }) {
+  const { line } = props;
+  return h("li", { className: "sv-hostline" }, [
+    // one hint for the name and its state (D-458)
+    note("div", props.tip, { key: "head", className: "sv-hosthead" }, [
+      h("h3", { key: "name" }, props.name),
+      h(Chip, { key: "state", tone: line.tone, children: line.word }),
+    ]),
+    h("p", { key: "text" }, line.text),
+    line.command === undefined ? null : h(Command, { key: "command", command: line.command }),
+    line.press === undefined ? null : h("div", { key: "press", className: "sv-buttons" },
+      h(Button, { text: line.press, quiet: false, tip: PRESS_TIPS[line.press], onClick: props.onPress })),
+  ]);
+}
+
+function OnServer(props: { readonly data: ServerState; readonly actions: ServerActions }) {
+  const { data, actions } = props;
+  const { facts, host } = data;
+  return h("section", { className: "sv-part" }, [
+    note("h2", say`AFClaude's small part installed on your server itself: it starts the Claude ${kw("session", "sessions")} and watches their memory. It is updated along with AFClaude.`, {}, "Part on the server"),
+    h("ul", { className: "sv-host" }, [
+      h(HostLine, { key: "part", name: "Version", line: partLine(host, facts), onPress: actions.install,
+        tip: say`So you know whether the part on the server matches this AFClaude. If it falls too far behind, no new ${kw("session", "sessions")} start.` }),
+      h(HostLine, { key: "guard", name: "Memory protection", line: guardLine(host, facts), onPress: actions.install,
+        tip: "So that a command of Claude's that eats all the memory is stopped before the server freezes." }),
+    ]),
   ]);
 }
 
@@ -469,6 +509,7 @@ export function ServerPage(props: { readonly data: ServerData; readonly actions:
   }
   return h("div", { className: "server" }, [
     h(Verdict, { data, actions }),
+    h(OnServer, { data, actions }),
     h(Back, { data, actions }),
     h(Tiles, { data }),
     data.computers === undefined ? null : h(Computers, { data, actions,

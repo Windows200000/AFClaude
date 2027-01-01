@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
 import { render } from "preact-render-to-string";
-import { healthFacts, SERVER_STATES, serverSample, type ServerDemoState } from "../preview/serverDemo.ts";
+import { healthFacts, hostSample, SERVER_STATES, serverSample, type ServerDemoState } from "../preview/serverDemo.ts";
 import { FAILS_LIMIT, parts, problems, sizeWords, type HealthFacts } from "./healthModel.ts";
+import { guardLine, partLine } from "./hostPartModel.ts";
 import { checked, ServerPage } from "./server.ts";
 import { barOf, copyAt, momentAt, momentWords, passwordProblem, positionOf, rollbackCommand, spanWords,
   stepFrom } from "./serverModel.ts";
@@ -11,7 +12,7 @@ import { barOf, copyAt, momentAt, momentWords, passwordProblem, positionOf, roll
 const NOW = "2026-03-10T12:00:00.000Z";
 const nothing = (): void => {};
 const drawn = (state: ServerDemoState): string => render(h(ServerPage, { data: serverSample(state, NOW, "UTC"),
-  actions: { check: nothing, copyNow: nothing, look: async () => [], rollback: async () => true, makeMove: nothing,
+  actions: { check: nothing, copyNow: nothing, install: nothing, look: async () => [], rollback: async () => true, makeMove: nothing,
     download: nothing, reload: nothing } }));
 const facts = (state: ServerDemoState): HealthFacts => healthFacts(state, NOW, "UTC");
 const found = (state: ServerDemoState): string[] => problems(facts(state)).map((problem) => problem.id);
@@ -116,4 +117,28 @@ test("each state says what it is, and a locked server offers no write", () => {
   const moved = drawn("moved");
   assert.ok(moved.includes("unfence") && !moved.includes("Make a copy now") && !moved.includes(">Move to another server</button>"));
   assert.ok(drawn("failed").includes("Try again"));
+});
+
+test("the part on the server: a button only where something is to install, never under Coolify or Kubernetes", () => {
+  const press = (state: ServerDemoState): string | undefined => partLine(hostSample(state, NOW), facts(state)).press;
+  assert.equal(press("normal"), undefined);
+  assert.equal(press("part-ready"), "Install now");
+  assert.equal(press("part-old"), "Install now");
+  assert.equal(press("part-failed"), "Try again");
+  assert.equal(press("part-installing"), undefined);
+  assert.equal(press("part-kubernetes"), undefined);
+  assert.equal(press("part-coolify"), undefined);
+  assert.match(drawn("part-coolify"), /install_host_bridge\.sh --renew/);
+  assert.match(drawn("part-ready"), />Install now</);
+  assert.doesNotMatch(drawn("normal"), />Install now<|>Try again</);
+});
+
+test("the two lines say their state in words, in every state", () => {
+  for (const { id } of SERVER_STATES.filter((one) => one.id !== "loading" && one.id !== "failed")) {
+    const host = hostSample(id, NOW);
+    for (const line of [partLine(host, facts(id)), guardLine(host, facts(id))]) {
+      assert.ok(line.word !== "" && line.text !== "" && !line.text.includes("undefined"), id);
+    }
+    assert.match(drawn(id), /Part on the server/);
+  }
 });

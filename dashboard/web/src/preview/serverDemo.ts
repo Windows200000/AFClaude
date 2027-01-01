@@ -3,6 +3,7 @@ import { Fragment, h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { CheckName, CheckStatus, HealthFacts, Job } from "../views/healthModel.ts";
 import { ServerPage, type ServerActions, type ServerData } from "../views/server.ts";
+import { UPDATE_LINE, type GuardState, type HostPart, type PartState } from "../views/hostPartModel.ts";
 import { MOVE_STEPS, type Copy, type Move, type Tier } from "../views/serverModel.ts";
 import { ComputerGuide, GUIDE_PATH } from "../views/computerGuide.ts";
 import { ComputerRows } from "../views/people.ts";
@@ -25,6 +26,18 @@ export const SERVER_STATES = [
   { id: "making", label: "move file being made" },
   { id: "ready", label: "move file ready" },
   { id: "moved", label: "moved away (locked)" },
+  { id: "part-ready", label: "server part: update ready" },
+  { id: "part-installing", label: "server part: installing" },
+  { id: "part-failed", label: "server part: update failed" },
+  { id: "part-old", label: "server part: too old" },
+  { id: "part-newer", label: "server part: newer" },
+  { id: "part-silent", label: "server part: no answer" },
+  { id: "part-cannot", label: "server part: can't install here" },
+  { id: "part-coolify", label: "server part: Coolify" },
+  { id: "part-kubernetes", label: "server part: Kubernetes" },
+  { id: "guard-idle", label: "memory: waits for a session" },
+  { id: "guard-down", label: "memory: not running" },
+  { id: "guard-old", label: "memory: needs the update" },
   { id: "loading", label: "loading" },
   { id: "failed", label: "load failed" },
 ] as const;
@@ -69,6 +82,29 @@ export function healthFacts(state: ServerDemoState, now: string, timeZone: strin
   };
 }
 
+/** The part on the server and its memory protection in each state the page can show. */
+export function hostSample(state: ServerDemoState, now: string): HostPart {
+  const ago = (seconds: number): string => new Date(Date.parse(now) - seconds * 1000).toISOString();
+  const on: GuardState = { state: "on", lastAt: ago(3), limitGb: 12 };
+  const part: PartState = state === "part-ready" || state === "part-coolify" || state === "guard-old"
+    ? { state: "ready", version: 19, installed: state === "guard-old" ? 15 : 18 }
+    : state === "part-installing" ? { state: "installing", since: ago(90) }
+    : state === "part-failed" ? { state: "failed", at: ago(600), reason: "not enough free disk space", installed: 18 }
+    : state === "part-old" ? { state: "old" }
+    : state === "part-newer" ? { state: "newer", command: "cd /srv/example/afclaude && python3 tools/deploy.py" }
+    : state === "part-silent" ? { state: "silent", reason: "connection refused", lastAt: ago(2700) }
+    : state === "part-cannot" ? { state: "cannot", reason: "The server has no copy of AFClaude's code",
+      command: UPDATE_LINE }
+    : state === "part-kubernetes" ? { state: "unmanaged" }
+    : { state: "current", version: 19 };
+  const guard: GuardState = state === "guard-idle" ? { state: "idle" }
+    : state === "guard-down" ? { state: "down", reason: "Its watcher stopped unexpectedly" }
+    : state === "guard-old" ? { state: "needsUpdate" }
+    : state === "part-kubernetes" ? { state: "unmanaged" } : on;
+  const platform = state === "part-coolify" ? "coolify" : state === "part-kubernetes" ? "kubernetes" : "docker";
+  return { platform, part, guard };
+}
+
 export function serverSample(state: ServerDemoState, now: string, timeZone: string): ServerData {
   if (state === "loading" || state === "failed") return { load: state };
   const ago = (hours: number): string => new Date(Date.parse(now) - hours * 3_600_000).toISOString();
@@ -80,6 +116,7 @@ export function serverSample(state: ServerDemoState, now: string, timeZone: stri
     : state === "ready" ? { phase: "ready", bytes: 1.3 * GB, login: true, history: true } : { phase: "none" };
   return {
     load: "ok",
+    host: hostSample(state, now),
     facts: healthFacts(state, now, timeZone),
     checking: false,
     checkFailed: false,
@@ -128,8 +165,14 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
   const moving = data.load === "ok" && data.move.phase === "making" ? data.move.step : null;
   const copying = data.load === "ok" && data.copying;
   const checking = data.load === "ok" && data.checking;
+  const installing = data.load === "ok" && data.host.part.state === "installing";
   // a state chosen in "Show" stays as it is; only what was pressed goes on
-  const [started, setStarted] = useState({ copy: false, move: false });
+  const [started, setStarted] = useState({ copy: false, move: false, install: false });
+  useEffect(() => {
+    if (!installing || !started.install) return undefined;
+    const timer = setTimeout(() => change((old) => ({ ...old, host: hostSample("normal", props.now) })), 2 * STEP_MS);
+    return () => clearTimeout(timer);
+  }, [installing, started.install]);
   useEffect(() => {
     if (!checking) return undefined;
     const timer = setTimeout(() => change((old) => props.state === "recheck"
@@ -162,6 +205,11 @@ export function ServerDemo(props: { readonly state: ServerDemoState; readonly no
       if (!yes) return;
       setStarted((old) => ({ ...old, copy: true }));
       change((old) => ({ ...old, copying: true }));
+    }),
+    install: () => void stepUp().then((yes) => {
+      if (!yes) return;
+      setStarted((old) => ({ ...old, install: true }));
+      change((old) => ({ ...old, host: { ...old.host, part: { state: "installing", since: props.now } } }));
     }),
     look: async () => LOST,
     rollback: () => stepUp(),
