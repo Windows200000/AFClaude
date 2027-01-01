@@ -193,6 +193,33 @@ class Renew(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual({n: read(os.path.join(self.kits, NEW, n)) for n, _ in host.KIT_FILES}, self.committed())
 
+    def test_undo_goes_back_to_where_the_last_run_started_without_the_checkout(self):
+        self.refused(self.script("--undo"), "nothing to undo")
+        self.newer()
+        self.assertEqual(self.renew().returncode, 0)
+        r = self.script("--undo")                       # the checkout still holds the newer kit
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.current(), OLD)
+        self.assertEqual(self.untouchable(), self.before)
+        self.assertEqual(self.calls()[-1], f"{OLD} ensure")
+        self.assertEqual((self.state()["state"], self.state()["version"]), ("done", OLD))
+        self.refused(self.script("--undo"), "nothing to undo")
+
+    def test_undo_after_back_is_the_newer_kit_again(self):
+        self.newer()
+        self.assertEqual(self.renew().returncode, 0)
+        self.git("checkout", "-q", self.old_commit)
+        self.assertEqual(self.script("--back").returncode, 0)
+        r = self.script("--undo")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.current(), NEW)
+        self.assertEqual(self.untouchable(), self.before)
+
+    def test_undo_after_a_failed_renewal_changes_nothing(self):
+        self.newer()
+        self.assertEqual(self.renew(mark="0" * 64).returncode, 1)
+        self.refused(self.script("--undo"), "nothing to undo")
+
     def test_wrong_fingerprint_or_version_and_nothing_of_the_commit_runs(self):
         self.newer()
         self.refused(self.renew(mark="0" * 64), "fingerprint")
