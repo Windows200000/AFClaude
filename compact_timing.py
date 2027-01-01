@@ -612,6 +612,20 @@ def start_request(s: Scan) -> Optional[Request]:
     return next((r for r in s.requests if since is None or r.ts > since), None)
 
 
+def fresh_start_cost(s: Scan, m: Mapping[str, Any]) -> tuple[float, bool]:
+    """(session-%, estimated): what starting fresh after a /clear costs (D-700, D-603): the session's own first
+    request after its last clear that has one, its tokens written to the cache, read from it and new ones (no
+    output, as in reread_cost). Without one the model's base_tokens as a cache write by the last request's model
+    (the reference one before any request), estimated."""
+    for since in reversed(s.clears):
+        first = next((r for r in s.requests if r.ts > since), None)
+        if first:
+            c = first.cost(m)
+            return c["write"] + c["read"] + c["input"], False
+    k = per_token(m, s.requests[-1].model if s.requests else None)
+    return int(m["compaction"]["base_tokens"]) * k["write_1h"], True
+
+
 def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None, *,
                   seen: Mapping[str, Mapping[str, int]]) -> dict[str, Any]:
     """The context the next message re-sends and how long the cache holds it:
@@ -623,8 +637,10 @@ def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optio
     fixed size the owner set; either at most point_cap of the last request's model and version, from `seen`:
     context_sizes()), uncapped and capped (what it would be, and why it is lower; capped None: it isn't) and above (at
     or above it); level and the colour limits (context_level,
-    context_limits)."""
+    context_limits), fresh_cost / fresh_weekly / fresh_estimated (fresh_start_cost)."""
     be = break_even(m)
+    fresh_cost, fresh_estimated = fresh_start_cost(s, m)
+    fresh = {"fresh_cost": fresh_cost, "fresh_weekly": weekly(m, fresh_cost), "fresh_estimated": fresh_estimated}
     first = start_request(s)
     base = int(m["compaction"]["base_tokens"])
     start, written = (first.context, first.write) if first else (base, base)
@@ -634,7 +650,7 @@ def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optio
     limits = dict(context_limits(m, thr), uncapped=uncapped, capped=why)
     if not s.requests:
         return {"context": None, "last_request_at": None, "break_even": be, "start": start, "threshold": thr,
-                "above": False, "level": None, **limits}
+                "above": False, "level": None, **limits, **fresh}
     last = s.requests[-1]
     ctx, estimated = last.context + last.output, False
     if s.compactions and s.compactions[-1] > last.ts:
@@ -645,7 +661,7 @@ def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optio
             "minutes_left": max(0.0, (expires - now).total_seconds() / 60), "warm": now < expires,
             "reread_cost": cost, "reread_weekly": weekly(m, cost), "break_even": be, "start": start, "threshold": thr,
             "above": ctx >= thr, "level": context_level(ctx, limits), **limits,
-            "compaction_cost": compaction_cost(m, ctx)}
+            "compaction_cost": compaction_cost(m, ctx), **fresh}
 
 
 @dataclass
