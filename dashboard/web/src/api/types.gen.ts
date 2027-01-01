@@ -486,6 +486,21 @@ export interface MeUser {
   readonly time_zone_moves_run_hours: boolean;
 }
 
+export interface MemberGrantOut {
+  readonly project: number;
+  readonly role: "viewer" | "editor" | "manager";
+  readonly group: string | null;
+}
+
+export interface MemberOut {
+  readonly id: number;
+  readonly name: string;
+  readonly owner: boolean;
+  readonly owner_group: string | null;
+  readonly grants: readonly MemberGrantOut[];
+  readonly version: number;
+}
+
 export interface MessageOut {
   readonly mine: boolean;
   readonly text: string;
@@ -768,6 +783,28 @@ export interface PausedOut {
   readonly since: string | null;
   readonly reason: string;
   readonly by_error: boolean;
+}
+
+export interface PeopleParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
+export interface PeopleProjectOut {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+}
+
+/**
+ * GET /api/v1/people: a page of people, latest added first, with the projects their rights are shown in.
+ */
+export interface PeopleResponse {
+  readonly you: number;
+  readonly people: readonly MemberOut[];
+  readonly projects: readonly PeopleProjectOut[];
+  readonly next_before: number | null;
 }
 
 export interface PhaseOut {
@@ -1334,6 +1371,7 @@ export const ENDPOINTS = {
   home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
   home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
   past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
+  people: { method: "GET", path: "/api/v1/people", access: "session", role: "manager", idempotent: false },
   postbox: { method: "GET", path: "/api/v1/postbox", access: "session", role: "viewer", idempotent: false },
   postbox_put_away: { method: "POST", path: "/api/v1/postbox/put-away", access: "session", role: "viewer", idempotent: false },
   notice_put_away: { method: "POST", path: "/api/v1/home/notices/put-away", access: "session", role: "viewer", idempotent: false },
@@ -1404,6 +1442,7 @@ export interface EndpointTypes {
   readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
   readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
   readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
+  readonly people: { readonly params: PeopleParams; readonly request: null; readonly response: PeopleResponse };
   readonly postbox: { readonly params: PostboxParams; readonly request: null; readonly response: PostboxResponse };
   readonly postbox_put_away: { readonly params: null; readonly request: PostboxPutAwayRequest; readonly response: PutAwayResponse };
   readonly notice_put_away: { readonly params: null; readonly request: NoticePutAwayRequest; readonly response: PutAwayResponse };

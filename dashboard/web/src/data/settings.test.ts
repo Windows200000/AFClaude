@@ -62,6 +62,10 @@ const READ: BoardRead = {
     { id: 1, at: "2026-12-31T10:00:00.000Z", actor: { kind: "app", name: "AFClaude" }, project: null,
       action: "setting.set", target_type: "setting" }] },
   settings: SENT,
+  people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], people: [
+    { id: 2, name: "Kim", owner: false, owner_group: null, version: 0,
+      grants: [{ project: 1, role: "viewer", group: null }] },
+    { id: 1, name: "Sam", owner: true, owner_group: null, version: 0, grants: [] }] },
 };
 const NOW = "2027-01-01T12:00:00.000Z";
 
@@ -72,6 +76,8 @@ test("each tile shows what its page reads; today is the reader's", () => {
   assert.deepEqual(data.general, { changed: [true], state: "1 changed" });
   assert.deepEqual(data.signin, { open: [true, true, false], state: "Every way" });
   assert.equal(data.account!.good.length > 2, true);
+  assert.deepEqual(data.people, [{ name: "Sam", patches: [{ color: null, looks: false }] },
+    { name: "Kim", patches: [{ color: "#19838f", looks: true }] }]);
   assert.equal(boardData({ ...READ, history: { ...READ.history, next_before: 1, items: READ.history.items.slice(0, 2) } },
     "owner", NOW, "UTC").audit!.state, "2+ today");
 });
@@ -83,7 +89,7 @@ test("without an owner's tiles the settings are neither read nor shown", async (
     return { ok: true, value: FIXTURES[name as keyof typeof FIXTURES] };
   } }) as Parameters<typeof readBoard>[0];
   const read = await readBoard(api, ["colors", "account", "audit"]);
-  assert.ok(read.ok && !asked.includes("settings"));
+  assert.ok(read.ok && !asked.includes("settings") && !asked.includes("people"));
   const data = boardData(read.value, "viewer", NOW, "UTC");
   assert.deepEqual(["general" in data, "signin" in data], [false, false]);
   await readBoard(api, ["general"]);
