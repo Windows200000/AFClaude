@@ -126,6 +126,16 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                    "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
                    "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"},  # public-check: allow (sha256 pin)
+            "17": {"host_exec.py": "e9140c30323997290b5b816395ba02e8643e0b2b72028aba2f7c47536a81e1bd",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                   "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                   "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                   "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                   "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                   "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                   "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
@@ -146,7 +156,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "17"
+HOST_KIT_VERSION = "18"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}

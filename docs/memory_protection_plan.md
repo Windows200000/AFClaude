@@ -275,7 +275,7 @@ accepts kit 15; the older code does not accept kit 16):
 
     docker/install_host_bridge.sh
 
-It takes everything else from the install that is there. Then `afclaude setup --reapply` puts the two hooks of part a into AFClaude's
+It takes everything else from the install that is there. Then `docker exec afclaude-runner afclaude setup --reapply` puts the two hooks of part a into AFClaude's
 Claude folder. A host that keeps its old kit launches as before; the host check warns that the kit is old.
 
 **Tried** with a kit, data, config folder and tmux server of its own, the real Claude Code 2.1.358 and a scripted local API in place of

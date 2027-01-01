@@ -14,7 +14,7 @@ cron-triggered sampler / usage-review / keepalive reads (RUNNER_OWNS is still em
 S1). This script is the other half: drain, then wait for the container's own processes to go
 quiet, so a rebuild never starts while one of these is in flight.
 
-    python3 tools/deploy.py [--max-wait-drain MIN] [--max-wait-clear MIN] [--max-wait-healthy MIN] [--force]
+    python3 tools/deploy.py [--max-wait-drain MIN] [--max-wait-clear MIN] [--max-wait-healthy MIN] [--force] [--back]
 
 Phase 5b K4, two layouts (D-339), chosen by AFCLAUDE_LAYOUT (environment, else docker/.env):
   single (the default until the K7 cut-over): the one container `afclaude`, docker/compose.yml, exactly the deploy
@@ -53,10 +53,21 @@ checks passed): `docker image prune -f` (dangling images only, no -a: an image a
 never touched) and `docker builder prune -f --filter until=48h` (build cache not used for two days; recent cache
 stays so the next rebuild is fast). No volumes, no containers, no data: the docker host also serves other projects.
 A prune that fails is an alert and printed, but the deploy that already succeeded keeps its exit status.
+
+The host part (the host kit) is renewed by this command (D-692, docs/host_part_update_plan.md sections 2 and 5), through
+docker/install_host_bridge.sh; without a newer kit in the code nothing of this happens:
+- installed kit older but still accepted by the new code (host.OLD_KITS): after the health checks (single layout: after the
+  compose up) `--renew VERSION FINGERPRINT` with the files of the commit, then `afclaude host check kit` in the runner. A
+  failure is exit 1 and an alert that says what runs now and the line that repairs it; nothing is tried again.
+- installed kit older than OLD_KITS: drain, stop the runner, renew, then build. The build or the health checks fail: the
+  link goes back (`--undo`) and the old runner starts again from its image.
+- `--back`, run from an older checkout: the same order with the installer's `--back`.
+A kit that needs a new host.json or bridge key is refused by the installer, and the full install line is printed.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -65,7 +76,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -548,13 +559,75 @@ def installed_kit_answer(run: Callable[..., "subprocess.CompletedProcess[str]"] 
     return info
 
 
+class KitChange(NamedTuple):
+    """What this deploy does to the installed host kit."""
+    args: Tuple[str, ...]       # the installer's mode
+    old: str                    # the installed version
+    new: str                    # the version of the code being deployed
+    first: bool                 # with the runner stopped, before the build: the containers to come can't run with the installed kit
+
+
+INSTALLER = os.path.join(HERE, "docker", "install_host_bridge.sh")
+KIT_CHANGE_LIMIT = 600                        # seconds for one --renew / --back / --undo (its own steps have 90 s each)
+HOST_CHECK_LIMIT = 180                        # seconds for `afclaude host check kit` in the runner
+OLD_RUNNER_LIMIT = 600                        # seconds to bring the old containers up again
+NEEDS_FULL_INSTALL = "needs a new host.json"  # kit_renew's refusals that --renew / --back can never get past
+
+
+def committed_kit() -> Tuple[str, Dict[str, str], str]:
+    """-> (version, {file: sha256}, fingerprint) of the kit in the checked-out commit: what the installer's --renew takes.
+    RuntimeError when it can't be read."""
+    folder = os.path.join(HERE, "docker")
+    if folder not in sys.path:
+        sys.path.append(folder)
+    import kit_renew
+    try:
+        kit = kit_renew.Kit(HERE)
+    except kit_renew.Refused as e:
+        raise RuntimeError(str(e))
+    return (str(kit.version), {n: hashlib.sha256(b).hexdigest() for n, b in kit.files.items()},
+            kit_renew.fingerprint(kit.files))
+
+
+def committed_as_built() -> str:
+    """The commit's kit fingerprint, when the commit's kit is the one this working folder builds the containers from.
+    RuntimeError else: the renewed kit would not be the containers' kit."""
+    version, files, mark = committed_kit()
+    if version != host.HOST_KIT_VERSION or files != host.kit_source_hashes():
+        raise RuntimeError("the kit files of the checkout differ from the commit's: commit them first")
+    return mark
+
+
+def check_way_back(lay: str, plan: List[KitChange], answer: Callable[[], dict] = installed_kit_answer) -> bool:
+    """`--back` (plan section 5): True, with the change in `plan`, when this checkout's kit is older than the installed one."""
+    try:
+        if not kit_mode(lay):
+            print("deploy refused: --back is for a layout that uses the host kit; this one does not. Nothing was drained.")
+            return False
+        installed = str(answer().get("kit_version"))
+        committed_as_built()
+    except (KitModeUnknown, RuntimeError) as e:
+        print(f"deploy refused: {e}. Nothing was drained.")
+        return False
+    if not host.kit_is_newer(installed):
+        print(f"deploy refused: --back goes to an older host kit, and the installed kit {installed} is not newer than this "
+              f"checkout's {host.HOST_KIT_VERSION}. Check out the older version first, or deploy without --back. "
+              "Nothing was drained.")
+        return False
+    plan.append(KitChange(("--back",), installed, host.HOST_KIT_VERSION, True))
+    print(f"going back: the host kit goes from {installed} to {host.HOST_KIT_VERSION} before the build, with the runner stopped")
+    return True
+
+
 def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, *, old_ok: bool = False,
-                   oldest: int = 0) -> bool:
+                   oldest: int = 0, plan: Optional[List[KitChange]] = None) -> bool:
     """False (printed why) when the layout uses the host kit and the code being deployed has other kit files
     (docker/host-kit/host_exec.py, ka_resume.sh) or another HOST_KIT_VERSION than the installed kit: the new
     container's host check would fail at once and pause every start (K6, review:k6-fixes) until the owner
     re-runs the install. old_ok (a normal deploy, and the move of phase 5e): an older kit the code still runs with
-    (host.OLD_KITS), from kit `oldest` on, passes with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked."""
+    (host.OLD_KITS), from kit `oldest` on, passes with a line that says so. Not in kit mode (the pre-kit compose.yml): True, nothing asked.
+    plan (a deploy that renews the host part, D-692): an installed kit of a lower version passes too, with the renewal added
+    to `plan`; a version of OLD_KITS with other files than listed there is refused as ever."""
     try:
         if not kit_mode(lay):
             return True
@@ -570,17 +643,191 @@ def check_host_kit(lay: str, answer: Callable[[], dict] = installed_kit_answer, 
     theirs = {"kit_version": info.get("kit_version"), "files": info.get("files")}
     if mine == theirs:
         return True
+    installed = str(theirs["kit_version"])
+    if plan is not None and installed.isdigit() and int(installed) < int(host.HOST_KIT_VERSION) \
+            and (host.is_old_kit(theirs) or installed not in host.OLD_KITS):
+        try:
+            mark = committed_as_built()
+        except RuntimeError as e:
+            print(f"deploy refused: the host kit {installed} is to be renewed, but {e}. Nothing was drained.")
+            return False
+        change = KitChange(("--renew", host.HOST_KIT_VERSION, mark), installed, host.HOST_KIT_VERSION, not host.is_old_kit(theirs))
+        plan.append(change)
+        when = ("first, with the runner stopped: this code does not run with the installed one" if change.first
+                else "after the new containers are up")
+        print(f"the host kit is renewed from {change.old} to {change.new} {when}")
+        return True
     if old_ok and host.is_old_kit(theirs, oldest):
         print(f"note: the installed host kit {theirs['kit_version']} is older than this code's {host.HOST_KIT_VERSION}; the code "
               f"still runs with it, without what needs the new one. To get that: {INSTALL_HINT}.")
         return True
     if host.kit_is_newer(theirs["kit_version"]):
         fix = ("the installed kit is NEWER than this code: deploy the matching code (tools/deploy.py from the checkout "
-               "with that kit version); the install from this checkout would downgrade it")
+               "with that kit version); the install from this checkout would downgrade it. To go back to this older "
+               "version on purpose: python3 tools/deploy.py --back")
     else:
         fix = f"First {INSTALL_HINT}, then deploy"
     print(f"deploy refused: the installed host kit is not the one this code needs (installed {theirs!r}, this code "
           f"{mine!r}): the new container's host check would pause every start. {fix}. Nothing was drained.")
+    return False
+
+
+def run_installer(*args: str) -> Optional[str]:
+    """docker/install_host_bridge.sh in one of its kit-only modes, its output passed on. -> None, or why it failed."""
+    try:
+        r = subprocess.run(["bash", INSTALLER, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           timeout=KIT_CHANGE_LIMIT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{INSTALLER} {args[0]}: {e}"
+    text = ((r.stdout or "") + (r.stderr or "")).strip()
+    if text:
+        print(text)
+    if r.returncode == 0:
+        return None
+    return (text.splitlines() or [f"exit code {r.returncode}"])[-1][:600]
+
+
+def docker_step(argv: List[str], env: Optional[Dict[str, str]] = None, timeout: int = REMOVE_LIMIT) -> Optional[str]:
+    """One docker command around a kit change. -> None, or why it failed."""
+    try:
+        r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{' '.join(argv)}: {e}"
+    if r.returncode == 0:
+        return None
+    return f"{' '.join(argv)} failed (rc {r.returncode}): {(r.stderr or r.stdout or '').strip()[-300:]}"
+
+
+def container_image(container: str) -> Tuple[str, str]:
+    """-> (image id, image name) of the container. RuntimeError when docker can't tell."""
+    argv = ["docker", "inspect", "--format", "{{.Image}} {{.Config.Image}}", container]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"{' '.join(argv)}: {e}")
+    found = (r.stdout or "").split()
+    if r.returncode != 0 or len(found) != 2:
+        raise RuntimeError(f"{' '.join(argv)} failed (rc {r.returncode}): {(r.stderr or r.stdout or '').strip()[:300]}")
+    return found[0], found[1]
+
+
+def runner_service(lay: str) -> str:
+    """The compose service of the container that talks to the host."""
+    return NAME if lay == "single" else f"{NAME}-runner"
+
+
+def installed_version() -> str:
+    try:
+        return str(installed_kit_answer()["kit_version"])
+    except RuntimeError as e:
+        return f"unknown ({e})"
+
+
+def repair_line(change: KitChange, reason: str) -> str:
+    if NEEDS_FULL_INSTALL in reason:
+        return INSTALL_HINT
+    return f"{INSTALLER} {' '.join(change.args)}"
+
+
+def failed(subject: str, body: str) -> None:
+    print(f"{subject}: {body}")
+    alert(subject, body[:1500])
+
+
+def start_old_runner(lay: str, image: Tuple[str, str]) -> Optional[str]:
+    """The runner as it was before this deploy: its container when the build never replaced it, else the containers again
+    from the old image. -> None, or why not."""
+    name = runner_container(lay)
+    try:
+        if container_image(name)[0] == image[0]:
+            return docker_step(["docker", "start", name])
+    except RuntimeError as e:
+        print(f"{e}: making the old containers again")      # no container any more; `up` below has its own error
+    why = docker_step(["docker", "tag", image[0], image[1]])
+    if why:
+        return why
+    env = dict(os.environ)
+    if lay != "single":                         # compose.services.yml: image afclaude:${AFCLAUDE_CODE_VERSION}
+        env["AFCLAUDE_CODE_VERSION"] = image[1].rpartition(":")[2]
+    return docker_step(compose_command("up", "-d", "--no-build", lay=lay), env, OLD_RUNNER_LIMIT)
+
+
+def change_kit_first(lay: str, change: KitChange) -> Optional[Tuple[str, str]]:
+    """Stop the runner and change the kit, before the build. -> the old runner's image (for the way back), or None: it did
+    not happen, the old runner was started again and the alert is raised."""
+    name = runner_container(lay)
+    try:
+        image = container_image(name)
+    except RuntimeError as e:
+        failed("deploy: the running runner could not be looked at",
+               f"{e}. Nothing was changed: the old containers and host kit {change.old} stay.")
+        return None
+    why = docker_step(compose_command("stop", runner_service(lay), lay=lay))
+    if why is None:
+        why = run_installer(*change.args)
+        if why is None:
+            return image
+    again = start_old_runner(lay, image)
+    now = installed_version()
+    state = (f"the old containers with host kit {now}" if again is None else
+             f"NO runner (it could not be started again: {again}; run `docker start {name}`), host kit {now}")
+    works = ("AFClaude works as before this deploy." if again is None and now == change.old
+             else "AFClaude does NOT work like that.")
+    failed("deploy: the host kit could not be changed",
+           f"{why}. Nothing was built. Running now: {state}. {works} Repair: {repair_line(change, why)} , then deploy again.")
+    return None
+
+
+def way_back(lay: str, change: KitChange, image: Tuple[str, str], what: str) -> None:
+    """The build or the health checks failed after the kit was changed: the link goes back, the old runner starts again."""
+    stopped = docker_step(compose_command("stop", runner_service(lay), lay=lay))
+    undone = run_installer("--undo")
+    again = start_old_runner(lay, image)
+    now = installed_version()
+    problems = [p for p in (stopped, undone, again) if p]
+    if not problems:
+        body = (f"{what}. Running now: the old containers with host kit {now}, as before this deploy. Repair: fix what "
+                "failed and deploy again.")
+    else:
+        kits = os.path.dirname(os.path.dirname(installed_kit_exec()))
+        repair = f"ln -sfn {change.old} {kits}/current" if undone else f"docker start {runner_container(lay)}"
+        body = (f"{what}, and going back failed too: {'; '.join(problems)}. Running now: "
+                f"{'the old containers' if again is None else 'NO runner'} with host kit {now}. AFClaude may NOT work like "
+                f"that. Repair: {repair}")
+    failed("deploy: failed after the host kit was changed", body)
+
+
+def kit_check(lay: str) -> bool:
+    """`afclaude host check kit` in the runner: its answer is recorded, so the pages show the new kit at once."""
+    argv = ["docker", "exec", runner_container(lay), "afclaude", "host", "check", "kit"]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=HOST_CHECK_LIMIT)
+        out, rc = ((r.stdout or "") + (r.stderr or "")).strip(), r.returncode
+    except (OSError, subprocess.TimeoutExpired) as e:
+        out, rc = str(e), 1
+    if out:
+        print(out)
+    if rc == 0:
+        return True
+    failed("deploy: the host check after the kit change failed",
+           f"{out[-600:]}. Running now: the new containers with host kit {installed_version()}; a blocking check that stays "
+           f"failed pauses automation. Check again: {' '.join(argv)}")
+    return False
+
+
+def renew_after(lay: str, change: KitChange) -> bool:
+    """The renewal once the new containers run (they accept the kit before theirs). -> False: failed and said."""
+    why = run_installer(*change.args)
+    if why is None:
+        return kit_check(lay)
+    now = installed_version()
+    if now == change.old:
+        state = (f"the new containers with the old host kit {now}. AFClaude works like that; only what needs kit "
+                 f"{change.new} is off. Repair: {repair_line(change, why)}")
+    else:
+        state = (f"the new containers, host kit {now}. Check that AFClaude works: docker exec {runner_container(lay)} "
+                 "afclaude host check")
+    failed("deploy: the host kit could not be renewed", f"{why}. Running now: {state}")
     return False
 
 
@@ -755,6 +1002,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                          "clearing timed out (prints what was still running)")
     ap.add_argument("--cutover", action="store_true",
                     help="only for tools/cutover_5e.py: write the drain as runner:cutover, so it isn't use of the new install")
+    ap.add_argument("--back", action="store_true",
+                    help="from an older checkout: take the host kit back to its version and start the older containers")
     args = ap.parse_args(argv)
     os.environ["PATH"] = plain_path(os.environ.get("PATH", os.defpath))
 
@@ -769,7 +1018,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if lay == "services" and (check_data() is None or not check_quickview_env() or not check_old_container()):
         return 1
-    if not check_host_kit(lay, old_ok=True):              # --force does not skip it either: the start would pause, not race
+    plan: List[KitChange] = []                 # stays empty: this deploy leaves the host part alone
+    # --force does not skip these either: the start would pause, not race. A cut-over leaves the kit to its own steps.
+    if args.back:
+        if not check_way_back(lay, plan):
+            return 1
+    elif not check_host_kit(lay, old_ok=True, **({} if args.cutover else {"plan": plan})):
         return 1
     if not check_build_memory():               # --force does not skip it: a build on a full host can hang the machine
         print("Nothing was drained.")
@@ -804,23 +1058,44 @@ def main(argv: Optional[List[str]] = None) -> int:
         conn.close()
 
     version = code_version()
+
+    def lift_after() -> None:
+        if not first:                                               # no new runner boot will lift it
+            conn = store.connect()
+            try:
+                lift_drain(conn, runner_container(lay), args.cutover)
+            finally:
+                conn.close()
+
+    change = plan[0] if plan else None
+    image: Optional[Tuple[str, str]] = None         # set: the kit is changed already, so a failure takes the way back
+    if change is not None and change.first:
+        image = change_kit_first(lay, change)
+        if image is None:
+            lift_after()
+            return 1
     print(f"rebuilding (AFCLAUDE_CODE_VERSION={version}) ...")
     env = dict(os.environ, AFCLAUDE_CODE_VERSION=version)
     r = subprocess.run(compose_command("up", "-d", "--build", lay=lay), env=env)
     if r.returncode != 0:
-        alert("deploy: docker compose up failed", f"exit {r.returncode} ({lay} layout): the old containers may still be "
-              "running; the drain was lifted. See the deploy's output.")
-        if not first:
-            conn = store.connect()
-            try:
-                lift_drain(conn, runner_container(lay), args.cutover)   # no new runner boot will lift it (a failed build changes nothing)
-            finally:
-                conn.close()
+        if change is not None and image is not None:
+            way_back(lay, change, image, f"docker compose up failed (exit {r.returncode}, {lay} layout)")
+        else:
+            alert("deploy: docker compose up failed", f"exit {r.returncode} ({lay} layout): the old containers may still be "
+                  "running; the drain was lifted. See the deploy's output.")
+        lift_after()                                                # a failed build changes nothing
         return r.returncode
+
+    def kit_step() -> bool:
+        if change is None:
+            return True
+        return kit_check(lay) if image is not None else renew_after(lay, change)
+
     if lay == "single":
+        kit_ok = kit_step()
         cleanup_after_deploy()
         print_freshness_reminders()
-        return 0
+        return 0 if kit_ok else 1
     try:
         if drop_stale_mcp(lay):
             print(f"removed the stale {name_prefix()}-mcp container (the mcp profile is not enabled)")
@@ -831,12 +1106,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     healthy: List[str] = []
     ok = wait_healthy(container_names(), timedelta(minutes=args.max_wait_healthy), out=lambda m: (healthy.append(m), print(m)))
+    kit_ok = True
     if not ok:
         alert("deploy: the services are not healthy", "; ".join(healthy)[:1200])
+        if change is not None and image is not None:
+            way_back(lay, change, image, "the new services are not healthy")
+            lift_after()
+        elif change is not None:
+            print(f"the host kit stays {change.old}: it is renewed only once the new containers are healthy")
     else:
+        kit_ok = kit_step()
         cleanup_after_deploy()
     print_freshness_reminders()
-    return 0 if ok else 1
+    return 0 if ok and kit_ok else 1
 
 
 if __name__ == "__main__":

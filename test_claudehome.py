@@ -8,6 +8,8 @@ templates, the spec, one apply twice (idempotent), the guard-hook copies with ch
 guard, the login line and the wait. Temp DBs and directories only; no process is signalled."""
 import testenv  # noqa: F401  (first: a temp DB, no live settings)
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -519,6 +521,14 @@ class Reapply(Fixture):
 
     def test_the_cli_refuses_everything_but_reapply(self) -> None:
         self.assertEqual(claudehome.main(["setup"]), 2)
+
+    def test_the_cli_refuses_a_container_without_the_bridge_and_names_the_right_one(self) -> None:
+        """#166: the `afclaude` command of a kit before 18 runs it in the mcp container."""
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"AFCLAUDE_SERVICE": "mcp"}), contextlib.redirect_stderr(err), \
+                mock.patch.object(claudehome, "BridgeConfigKit", side_effect=AssertionError("went to the bridge")):
+            self.assertEqual(claudehome.main(["setup", "--reapply"]), 2)
+        self.assertIn("docker exec afclaude-runner afclaude setup --reapply", err.getvalue())
 
 
 class Login(Fixture):

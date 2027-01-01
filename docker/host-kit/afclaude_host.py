@@ -5,6 +5,7 @@
 
     docker exec -i [-e NAME ...] afclaude-mcp afclaude <the arguments unchanged>
 
+(`afclaude setup ...` in `afclaude-runner` instead: it works on this host, and only that container has the bridge to it)
 and the wrapper decides which environment goes in with it. Only the identity inputs of identity.py are passed
 (`CLAUDE_CODE_SESSION_ID`, `CLAUDECODE`, `AFCLAUDE_AGENT_ID`, `CLAUDE_GUARD_DISABLE`, the project directory) plus
 two the wrapper itself makes: `AFCLAUDE_MACHINE_TOKEN`, read from the machine's token file (mode 0600, owned by
@@ -52,6 +53,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 CONTAINER = "afclaude-mcp"
+BRIDGE_CONTAINER = "afclaude-runner"                 # the one with the bridge to this host (D-339)
+BRIDGE_COMMANDS = ("setup",)                          # commands that need it
 PASS = ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "AFCLAUDE_AGENT_ID", "CLAUDE_GUARD_DISABLE", "CLAUDE_PROJECT_DIR")
 LOCAL = ("AFCLAUDE_MACHINE_FILE",)                    # read by the wrapper, never passed on
 TOKEN_VAR, HOST_VAR, FILE_VAR = "AFCLAUDE_MACHINE_TOKEN", "AFCLAUDE_MACHINE_HOST", "AFCLAUDE_MACHINE_FILE"
@@ -138,7 +141,8 @@ def build(argv: List[str], env: Mapping[str, str], cwd: str, hostname: str, dock
     cmd = [docker, "exec", "-i"]
     for name in passed:
         cmd += ["-e", name]
-    return cmd + [CONTAINER, "afclaude"] + list(argv), child
+    container = BRIDGE_CONTAINER if argv and argv[0] in BRIDGE_COMMANDS else CONTAINER
+    return cmd + [container, "afclaude"] + list(argv), child
 
 
 def limited_session(env: Mapping[str, str]) -> bool:
