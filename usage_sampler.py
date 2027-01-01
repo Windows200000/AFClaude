@@ -1120,15 +1120,13 @@ def main(argv=None):
     try:
         errors = sample(args, t)
     except failstop.Failed as e:
-        fail(e.why, e.detail)
-        return 1
+        return 0 if (fail(e.why, e.detail) or {}).get("waits_login") else 1      # an expired login is no failure (D-685)
     except Exception as e:   # noqa: BLE001 - any other failure: the run is aborted, an error
         import traceback
         fail(f"usage_sampler.py failed: {type(e).__name__}", f"{e}\n{traceback.format_exc()[-1200:]}")
         return 1
-    for subject, detail in errors:
-        fail(subject, detail)
-    return 1 if errors else 0
+    bad = [subject for subject, detail in errors if not (fail(subject, detail) or {}).get("waits_login")]
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

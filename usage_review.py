@@ -104,6 +104,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import datadir  # noqa: E402  (AFCLAUDE_DATA, no default: phase 5e G1, the data folder is not next to the code)
+import claude_auth  # noqa: E402
 import keepalive as ka  # noqa: E402
 import runner_state  # noqa: E402  (phase 2d: the state in the DB only, D-161)
 import project_docs  # noqa: E402  (the report doc review:<date>, design §7.7)
@@ -142,6 +143,7 @@ ACTOR = "runner:usage_review"
 # off (94 -> 100 %; ~0.16 weekly % per session %, limit_ratio); the 15.10. one started at 99 %
 # weekly and its worker died at the limit 3 min later. Both are lower bounds, hence the margin.
 REVIEW_NEEDS = {"weekly": 10.0, "session": 50.0}
+LOGIN_POSTPONE = timedelta(hours=1)   # a review due while the Claude login is expired looks again this much later (D-685)
 MAX_ATTEMPTS = 2                   # a review that hits a usage limit is retried once, after the reset
 POSTPONED_KEPT = 20                # st["postponed"]: the last postponements
 CHAIN_STEP_ARG = "--chain-step"
@@ -281,7 +283,12 @@ def quota_check(now, what):
     failed (fresh_usage has alerted and paused already) or a short meter has no reset ahead to
     postpone to: then the review can't be scheduled at all (D-235). A reserve the owner keeps free until the reset
     (a week goal, D-682) is no free quota for a review."""
+    waits = {"until": ceil_minute(now + LOGIN_POSTPONE), "why": claude_auth.WAITS}      # D-685: no failure
+    if ka.login_waits(f"the {what} review"):
+        return waits
     u = ka.fresh_usage(now, force=True)
+    if u is None and ka.usage_waits_login():
+        return waits
     if u is None:
         raise failstop.Failed("a review was not started: the usage reading failed",
                               f"{what} review; keepalive.fresh_usage failed (alerted, automation paused)")
@@ -544,6 +551,7 @@ def review_death(sid, now):
     (keepalive.session_idle) on an answer, with no agent running; or, quiet for
     keepalive.SUBAGENT_QUIET, its tmux session (its stored name) is gone. No transcript yet: None (the
     deadlines catch a session that never starts). A failed host call raises (an error).
+    A session refused for an expired login is "login": no failure (D-685).
     -> None | {"kind": "limit", "limit": weekly/session/..., "reset", "why"} | {"kind": "dead", "why"}."""
     path = ka.transcript_path(sid)
     if not path:
@@ -553,7 +561,8 @@ def review_death(sid, now):
         return {"kind": "limit", "limit": stall["kind"], "reset": stall["reset"],
                 "why": f"the session stopped at the usage limit: {stall['text'][:200]!r}"}
     if action == "OTHER_ERROR":
-        return {"kind": "dead", "why": detail}
+        refused = ka.login_refusal(path, datetime.min.replace(tzinfo=UTC))
+        return {"kind": "login" if refused else "dead", "why": detail}
     failed = failed_agent(path)
     if failed:
         summary, ts = failed
@@ -598,7 +607,12 @@ def handle_death(st, now, rec, death):
     limit = death["kind"] == "limit"
     done = finish_review(sid, "limit" if limit else "died", now, why=death["why"]) or rec
     detail = f"session {sid} (tmux {ka.tmux_label(sid)}), attempt {attempt}: {death['why']}"
-    if not limit:
+    if death["kind"] == "login":        # D-685: started again after the sign-in (quota_check waits for it), no failure
+        if ka.note_login_refusal(sid, now, fresh=REVIEW_REPORT_DEADLINE, who="usage review"):       # else reported there
+            when = ceil_minute(now + LOGIN_POSTPONE)
+            retry_review(st, rec, when, attempt, now)
+            ka.log(f"usage review: {label} review {sid[:8]}: {claude_auth.WAITS}; started again from {ka.berlin(when)}")
+    elif not limit:
         fail_stop("a review session died", f"{label} review, {detail}")
     elif attempt >= MAX_ATTEMPTS:
         fail_stop("a review hit the usage limit again", f"{label} review, {detail}; retried once already")

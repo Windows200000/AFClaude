@@ -67,6 +67,7 @@ class WindowPing(unittest.TestCase):
         ka.save_state(st)
         us_ = ka._load_usage_state()                                     # earlier tests' token-refresh requests out
         us_["pokes"] = []
+        us_.pop("auth", None)                                            # ... and an expired login: it holds pings
         ka._save_usage_state(us_)
         ka.budget_eval = lambda u, now: dict(self.decision)
         ka.fresh_usage = lambda now, force=False: self.usage

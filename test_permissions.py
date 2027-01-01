@@ -67,7 +67,7 @@ CLASSES = [
     (["install.validation", "goal.clear"], OWNER_RUNNER),              # 5d X6, D-681: the owner and a runner
     (["writers.set", "start_insert.set", "models.forget", "usage.correct"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
-      "inbox.hold inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
+      "inbox.hold inbox.redeliver inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close "
       "run.deliver health.tell proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune "
       "refusal.import refusal.followed notice.post_once start_insert.consume sprint.start sprint.update sprint.end goal.moved").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
