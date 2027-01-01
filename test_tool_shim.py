@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
 import socket
 import socketserver
@@ -356,6 +357,8 @@ class Which(Shim):
         self.assertEqual(self.bash("docker-compose --new-option up").returncode, 125)
 
     def test_not_in_a_limited_shell(self) -> None:
+        if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:
+            self.skipTest("this shell is a limited one itself")
         r = self.bash("docker run x", limited=False)
         self.assertEqual(json.loads(r.stdout)["host"], f"unix://{self.daemon.server_address}")
         r = self.bash(f"PATH={self.kit}:$PATH; docker run x", limited=False)

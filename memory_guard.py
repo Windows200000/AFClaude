@@ -24,6 +24,8 @@ Two things a docker daemon runs are counted to a session, and never signalled (t
     session runs: it is ended through docker, by that id;
   - the steps of an image build, while every program on this host that is building with docker belongs to a session: they
     count to the build command started last, and end with it.
+What counts as used: memcap.read_size, so no pages of files. Before something is ended for a cap (not at the floor) shared pages are
+counted once (_count_shared_once). What names no session, because it lost every mark, counts to the only one, else to the biggest.
 Shared memory: a file in a tmpfs or a memfd counts to the command that has it open for writing. At the floor, with no command
 big enough, the one that has just written what the shared memory grew by is ended. Files are never deleted.
 Never signalled: claude, tmux, sshd, the guard itself and its keeper, pid 0 and 1, and everything below another tmux server, an
@@ -73,7 +75,8 @@ SCAN = 0.5                 # the processes of the sessions and new ones
 FULL_SCAN = 2.0            # all processes (one may have become a session by exec), or at once when FULL_DROP is used up since
 FULL_DROP = 200 * MB       # so much less available since the last look: the next one comes at once
 BEAT = 5.0
-END_WAIT = 10.0            # a victim still there after this is reported
+END_WAIT = 10.0            # so long the memory of a victim counts as about to be free; after that the next one is looked for
+END_TOLD = 60.0            # a victim still there after this is reported (a pause): a big one on a host that swaps needs a while
 STOP_WAIT = 2.0            # at most this long for stopping a command that keeps forking
 FAILING_EXIT = 60.0        # no look at the processes worked for this long: exit 1
 REPEAT = 600.0             # a condition that lasts is an event again after this
@@ -93,6 +96,7 @@ WRITTEN_MIN = 20 * MB                            # between two looks: a writer t
 NOTES = os.path.join(os.path.dirname(os.path.dirname(HERE)), "containers")    # <share>/afclaude: tool_shim.py writes there
 DOCKER_WAIT = 3.0
 UNKNOWN = 1                                      # stands for the session of an orphan that doesn't name one
+CGROUPS = "/sys/fs/cgroup"
 PIDFD_OPEN = 434                                 # the same number everywhere; python3.9 on EL8 has no os.pidfd_open
 
 
@@ -125,6 +129,7 @@ class Container(NamedTuple):
     pids: List[int]
     size: int
     socket: str
+    name: str = ""      # what the session called it
 
 
 class Args(NamedTuple):
@@ -423,10 +428,24 @@ class Guard:
         for pid in sessions:
             sessions[pid] = memcap.read_size(pid, self.proc)
         written = self._shared_memory(procs, order, size)
+        self._give_the_unknown_a_session(sessions, group, size)
         units = self._units(procs, children, group, order, set(orphans))
         containers = self._containers(procs, children, sessions, group, size)
         builds, steps = self._builds(procs, children, units)
         return View(procs, sessions, group, size, units, outside, panes, containers, builds, steps, written)
+
+    def _give_the_unknown_a_session(self, sessions: Dict[int, int], group: Dict[int, int], size: Dict[int, int]) -> None:
+        """What names no session counts to the only one, else to the one whose commands use most: on its own it would be a cap more."""
+        if UNKNOWN not in group.values() or not sessions:
+            return
+        used = dict.fromkeys(sorted(sessions), 0)
+        for pid, session in group.items():
+            if session in used:
+                used[session] += size[pid]
+        biggest = max(used, key=lambda s: used[s])
+        for pid, session in group.items():
+            if session == UNKNOWN:
+                group[pid] = biggest
 
     def _never_attached(self, server: int, tmux: str) -> Set[int]:
         """The panes (first process) of the tmux sessions of this server nobody has ever attached to: a session's command can
@@ -476,10 +495,10 @@ class Guard:
             try:
                 with open(os.path.join(self.notes, container), encoding="ascii") as fh:
                     doc = json.load(fh)
-                maker, start, path = int(doc["session"]), int(doc["start"]), str(doc["socket"])
+                maker, start, path, called = int(doc["session"]), int(doc["start"]), str(doc["socket"]), str(doc.get("name") or "")
             except FileNotFoundError:      # taken away just now: tool_shim.py removes the notes of old containers
                 continue
-            except (OSError, ValueError, KeyError, TypeError) as err:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
                 self._event("error", key=f"note {container}", what=f"the note of the container {container[:12]} can't be read: {err!r}")
                 continue
             starter = procs.get(maker)
@@ -489,7 +508,7 @@ class Guard:
             if session in sessions:
                 pids = self._below(pid, children)
                 size.update({p: memcap.read_size(p, self.proc) for p in pids})
-                found[container] = Container(session, pids, sum(size[p] for p in pids), path)
+                found[container] = Container(session, pids, sum(size[p] for p in pids), path, called)
         return found
 
     def _builds(self, procs: Dict[int, Stat], children: Dict[int, List[int]],
@@ -506,6 +525,32 @@ class Guard:
         if not builders or any(b.pid not in unit_of for b in builders):
             return {}, total
         return {unit_of[max(builders, key=lambda b: (b.start, b.pid)).pid]: total}, total
+
+    def _container_memory(self, pid: int) -> Optional[int]:
+        """What the container of this process uses, every page once: of its cgroup, since its processes are mostly another user's.
+        None: not to be read."""
+        for line in memcap.read_bytes(f"{self.proc}/{pid}/cgroup").decode("utf-8", "replace").splitlines():
+            _, kinds, path = (line.split(":", 2) + ["", ""])[:3]
+            if "memory" not in kinds.split(",") and line[:3] != "0::":
+                continue
+            folder = f"{CGROUPS}/memory{path}" if kinds else f"{CGROUPS}{path}"
+            words = [row.split() for row in memcap.read_bytes(f"{folder}/memory.stat").splitlines()]
+            stat = {w[0]: int(w[1]) for w in words if len(w) == 2 and w[1].isdigit()}
+            if kinds and b"total_rss" in stat:
+                return stat[b"total_rss"] + stat.get(b"total_shmem", 0) + stat.get(b"total_swap", 0)
+            swap = memcap.read_bytes(f"{folder}/memory.swap.current").strip()
+            if not kinds and b"anon" in stat:
+                return stat[b"anon"] + stat.get(b"shmem", 0) + (int(swap) if swap.isdigit() else 0)
+        return None
+
+    def _count_shared_once(self, view: View) -> None:
+        """Take off the sizes of this look what several processes share; a container's is asked as a whole."""
+        for pid in view.group:
+            view.size[pid] -= min(view.size[pid], memcap.counted_twice(pid, self.proc))
+        for name, box in view.containers.items():
+            used = self._container_memory(box.pids[0]) if box.pids else None
+            if used is not None and used < box.size:
+                view.containers[name] = box._replace(size=used)
 
     def _shared_memory(self, procs: Dict[int, Stat], order: List[int], size: Dict[int, int]) -> Dict[int, int]:
         """Add the open files in shared memory to the size of the process that writes them; -> what each has written since the
@@ -638,7 +683,9 @@ class Guard:
         limits = self.limits
         found: List[Broken] = []
         by_size = max(victims, key=lambda v: v.size, default=None)
-        freed = sum(view.size.get(p, 0) for p in self._dying) + sum(box.size for name, box in view.containers.items() if name in self._ending)
+        fresh = time.monotonic() - END_WAIT
+        freed = sum(view.size.get(p, 0) for p, (_, since) in self._dying.items() if since > fresh) \
+            + sum(box.size for name, box in view.containers.items() if self._ending.get(name, fresh) > fresh)
         builds = {key: used for key, used in view.builds.items() if any(self._usable(p, view) for p in view.units[key])}
         if time.monotonic() - self._build_ended < END_WAIT and not builds:
             freed += view.steps        # the build command has ended, its steps are about to
@@ -677,9 +724,9 @@ class Guard:
             stat = view.procs.get(pid)
             if stat is None or stat.start != start or stat.state in "ZX":
                 del self._dying[pid]
-            elif now - since > END_WAIT:
+            elif now - since > END_TOLD:
                 del self._dying[pid]
-                self._not_ended(stat, f"still there {END_WAIT:.0f} s after SIGKILL (state {stat.state})")
+                self._not_ended(stat, f"still there {END_TOLD:.0f} s after SIGKILL (state {stat.state})")
         for pid, start in list(self._stuck.items()):
             if pid not in view.procs or view.procs[pid].start != start:
                 del self._stuck[pid]
@@ -687,22 +734,29 @@ class Guard:
         for name, since in list(self._ending.items()):
             if name not in view.containers:
                 del self._ending[name]
-            elif now - since > END_WAIT:
+            elif now - since > END_TOLD:
                 del self._ending[name]
-                self._container_not_ended(name, f"still there {END_WAIT:.0f} s after docker was told to end it")
+                self._container_not_ended(name, f"still there {END_TOLD:.0f} s after docker was told to end it")
 
         self._idle_floor = False
         self._skip = set()
+        shared_once = False     # asked when a cap is the reason, once per look
         floor_done = False      # one victim per pass at the floor: the next pass, 0.1 s later, sees what that has freed
         while True:
             broken = [b for b in self._broken(view, self._victims(view)) if not (floor_done and b.limit == "floor")]
             for item in broken:
+                if item.limit in ("session", "total") and not shared_once:
+                    shared_once = True
+                    self._count_shared_once(view)
+                    break     # and measure again
                 about: Dict[str, Any] = {"limit": item.limit}
                 if item.limit == "floor":
                     about["shared_mb"] = self.shared // MB
                 about.update({"allowed": item.allowed, "measured": item.measured} if item.limit == "procs"
                              else {"allowed_mb": item.allowed // MB, "measured_mb": item.measured // MB})
                 if item.victim is None:
+                    if item.limit == "floor" and not self._told_lately("no_victim floor"):
+                        about.update(self._biggest_other(view))
                     self._event("no_victim", key=f"no_victim {item.limit}", **about)
                 elif self.dry_run:
                     self._event("would_end", key=f"would_end {item.victim.session} {item.victim.key}", **about,
@@ -774,7 +828,8 @@ class Guard:
             return
         self._ending[victim.container] = time.monotonic()
         if status == 204:
-            self._event("ended", **about, **described, processes=len(victim.pids), container=victim.container[:12])
+            self._event("ended", **about, **described, processes=len(victim.pids), container=victim.container[:12],
+                        container_name=view.containers[victim.container].name)
 
     def _container_not_ended(self, name: str, why: str) -> None:
         self._stuck_containers.add(name)
@@ -791,6 +846,14 @@ class Guard:
         self._stuck[stat.pid] = stat.start
         self._event("not_ended", pid=stat.pid, program=stat.comm, why=why)
 
+    def _biggest_other(self, view: View) -> Dict[str, Any]:
+        """The program outside the sessions that uses most: for whoever has to free memory when the guard can't. Its name only."""
+        sizes = {pid: memcap.read_size(pid, self.proc) for pid in view.procs if pid not in view.size and pid not in view.sessions}
+        biggest = max(sizes, key=lambda p: sizes[p], default=None)
+        if biggest is None:
+            return {}
+        return {"other_program": view.procs[biggest].comm, "other_pid": biggest, "other_mb": sizes[biggest] // MB}
+
     def _describe(self, view: View, victim: Victim) -> Dict[str, Any]:
         """For the event file: the program's name only, a command line may hold a password."""
         biggest = max(victim.pids, key=lambda p: view.size[p])
@@ -803,12 +866,15 @@ class Guard:
 
     # telling
 
+    def _told_lately(self, key: str) -> bool:
+        return time.monotonic() - self._told.get(key, float("-inf")) < REPEAT
+
     def _event(self, kind: str, key: str = "", **more: Any) -> None:
         """One line in the event file; with a key, the same one only every REPEAT seconds."""
         if key:
-            now = time.monotonic()
-            if now - self._told.get(key, float("-inf")) < REPEAT:
+            if self._told_lately(key):
                 return
+            now = time.monotonic()
             self._told = {k: t for k, t in self._told.items() if now - t < REPEAT}
             self._told[key] = now
         self._events += 1

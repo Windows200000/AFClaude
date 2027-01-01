@@ -203,6 +203,9 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "A memory limit in AFClaude's settings does not fit this server, so AFClaude holds new work."),
     (r"^a session keeps hitting the memory limits",
      "The same Claude session started commands that use too much memory again and again. AFClaude ended each of them."),
+    (r"^too much memory is used and the memory guard finds no command to end \(the most uses \"(?P<program>.+)\": (?P<size>[\d.]+ [GM]B)\)",
+     "The server is short of memory, and no command of AFClaude's is big enough to end for it. The program \"{program}\" "
+     "uses the most: {size}."),
     (r"^too much memory is used and the memory guard finds no command to end",
      "The server is short of memory, and none of AFClaude's own commands is big enough to be ended for it."),
     (r"^a command that may be a session's uses too much memory",
@@ -331,8 +334,9 @@ def matched(subject: str) -> Optional[str]:
         job = JOBS[m["job"]]
         return f"{job[0].upper()}{job[1:]} {JOB_WHAT[m['what']]}."
     for rx, text in RULES:
-        if rx.search(s):
-            return login_text(claude_auth.login_commands()) if text == LOGIN else text
+        found = rx.search(s)
+        if found:
+            return login_text(claude_auth.login_commands()) if text == LOGIN else text.format(**found.groupdict()) if rx.groupindex else text
     return None
 
 

@@ -73,6 +73,8 @@ OUTSIDE = "a command that may be a session's uses too much memory and is not end
 
 TITLE_MEMORY = "AFClaude ended a command that used too much memory"
 TITLE_PROCS = "AFClaude ended a command that started too many processes"
+TITLE_BOX = "AFClaude ended a container that used too much memory"
+TITLE_BOX_PROCS = "AFClaude ended a container that started too many processes"
 TITLE_MANY = "AFClaude ended many commands that used too much memory"
 TEXT_MANY = ("Today AFClaude had to end more different commands than it writes single messages about. More of them get no message of "
              "their own until tomorrow; the task-manager can look them up. The work goes on.")
@@ -186,14 +188,21 @@ def size(mb: int) -> str:
 
 
 def notice_for(event: dict[str, Any], project: Optional[str], before: int) -> tuple[str, str]:
-    """(title, text) of the notice about one ended command; `before`: how often it happened since the last notice about it."""
+    """(title, text) of the notice about one ended command or container; `before`: how often it happened since the last notice about it."""
     program, limit = plain_name(event["program"], ""), event["limit"]
-    head = "AFClaude ended " + (f'the program "{program}"' if program else "a program")
+    box = bool(event.get("container"))
+    called = plain_name(event.get("container_name") or "", "") if box else ""
+    if called:
+        head = f'AFClaude ended the container "{called}"'
+    elif box:
+        head = "AFClaude ended a container" + (f' with the program "{program}"' if program else "")
+    else:
+        head = "AFClaude ended " + (f'the program "{program}"' if program else "a program")
     named = plain_name(project, "") if project else ""
     head += f" in the project {named}" if named else " in one of its Claude sessions"
-    title, used = TITLE_MEMORY, f"it had grown to {size(int(event['size_mb']))}"
+    title, used = TITLE_BOX if box else TITLE_MEMORY, f"it had grown to {size(int(event['size_mb']))}"
     if limit == "procs":
-        title = TITLE_PROCS
+        title = TITLE_BOX_PROCS if box else TITLE_PROCS
         text = (f"{head}: {int(event['measured'])} processes were running in its session. One session may run {int(event['allowed'])}, "
                 "so that the server keeps answering.")
     elif limit == "floor":
@@ -202,7 +211,8 @@ def notice_for(event: dict[str, Any], project: Optional[str], before: int) -> tu
     else:
         who = {"session": "one Claude session", "total": "all Claude sessions of AFClaude"}[limit]
         text = f"{head}: {used}. The commands of {who} may use {size(int(event['allowed_mb']))} together, so that the server keeps answering."
-    text += " The work goes on."
+    # docker leaves a container it was told to kill off, whatever its restart policy ("always": until docker itself starts again)
+    text += " The container stays off until somebody starts it again." if box else " The work goes on."
     if before:
         text += f" Since the last message about it, this happened {before} more time{'s' if before > 1 else ''}."
     return title, text
@@ -298,7 +308,9 @@ class Look:
                     what = event["why"] if kind == "not_ended" else event["what"]
                     self.failures.setdefault(NOT_ENDED if kind == "not_ended" else GUARD_ERROR, f"{event['at']}: {what}"[-1500:])
                 elif kind == "no_victim" and self.now - at < RECENT:
-                    self.alert(NO_VICTIM, f"no_victim {event['limit']}", line[:600])
+                    other = plain_name(event.get("other_program") or "", "")
+                    most = f' (the most uses "{other}": {size(int(event["other_mb"]))})' if other else ""
+                    self.alert(NO_VICTIM + most, f"no_victim {event['limit']}", line[:600])
                 elif kind == "outside" and self.now - at < RECENT:
                     self.alert(OUTSIDE, "outside", line[:600])
             except (ValueError, KeyError, TypeError, AttributeError) as e:
@@ -313,7 +325,8 @@ class Look:
         cwd = str(event.get("session_cwd") or "")
         project = store.get_project(self.conn, cwd) if cwd.startswith("/") else None
         name = str(project["name"]) if project else None
-        key = f"{name or cwd}|{plain_name(event['program'], '')}"
+        what = f"container {event.get('container_name') or event['program']}" if event.get("container") else plain_name(event["program"], "")
+        key = f"{name or cwd}|{what}"
         source = f"memory:{event['id']}:{event['at']}"
         noticed = self.doc["noticed"]
         last = noticed.get(key)
