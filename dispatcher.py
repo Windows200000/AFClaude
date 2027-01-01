@@ -23,7 +23,8 @@ one pass per invocation does:
      are grouped into families, and at most one per family is continued: the explicitly
      decided one (one-off decision or session rule), else the one with the most recent
      activity of its own (entries the other copies don't have).
-  2. Verification: a continued session that shows no real reply within verify_minutes alerts.
+  2. Verification: a continued session that shows no real reply within verify_minutes alerts;
+     one refused for an expired Claude login is open again and continued after the sign-in (D-685).
   3. Cleanup (unchanged): tmux sessions the dispatcher started (tracked in its state) that
      finished (their task is done/blocked/cancelled and the session is idle, or idle for > 2 h
      after an end_turn), and are not stalled, get their tmux session killed (logged). Nothing
@@ -439,17 +440,20 @@ class Pass:
             out.append((r, key))
         return out
 
-    def continue_stalled(self, r, key):
+    def continue_stalled(self, r, key, refused=False):
         """D-206: right at the reset (+ grace), any time of day, no window / budget / pacing gate;
         the preflight still refuses RC-server threads, sdk-url children and busy sessions; a live rc
         thread child is messaged instead (continue_rc), an exited one is left to the app.
         -> (outcome, detail) for a run-now request (continue_now, phase 3b S5; the pass ignores it):
         "started" (detail: the tmux name), "delivered" (an rc thread: detail = its registry name),
         "refused" (it can't run now: not at its reset, held by the owner, not resumable), "failed"
-        (alerted and paused here already) or "dry-run"."""
+        (alerted and paused here already) or "dry-run".
+        refused: its first continue was refused for an expired login (verify, D-685), which ended the limit notice the
+        reset was read from; it has passed already."""
         sid = r["session_id"]
         label = f"stalled {sid[:8]}"
-        action, detail, _ = ka.evaluate(sid, self.now, self.usage_getter)
+        action, detail, _ = ka.evaluate(sid, self.now, self.usage_getter) if not refused else (
+            "FIRE", "the sign-in works again; the continue after its limit was refused for the expired login", None)
         if action != "FIRE":
             self.skip(label, f"{action}: {detail}")
             if action == "USAGE_FAILED" and ka.usage_waits_login():
@@ -548,7 +552,8 @@ class Pass:
                             f"plan={plan} stdout={out.strip()[:300]} stderr={err.strip()[:500]}")
             return "failed", f"the launcher failed (rc={rc}): {err.strip()[-300:]}"
         tracked = self.st["sessions"].get(sid, {})
-        self.track(sid, tmux, kind=tracked.get("kind", "continue"), task_id=tracked.get("task_id"), cwd=cwd,
+        self.track(sid, tmux, kind=tracked.get("kind", "continue"), task_id=tracked.get("task_id"), cwd=cwd, stall=key,
+                   title=r.get("title"), refused=None,
                    own_tmux=plan != "send-keys" or tracked.get("own_tmux", False))
         return "started", tmux
 
@@ -625,12 +630,38 @@ class Pass:
                 s["verified"] = True
                 self.report["verify"].append(f"{sid[:8]} verified")
                 log(f"VERIFIED {sid[:8]}: real assistant reply after {s['sent_at']}")
+            elif self.arm and s.get("stall") and ka.login_refusal(ka.transcript_path(sid), sent):
+                self.reopen(sid, s, sent)
             elif self.now - sent > timedelta(minutes=float(self.cfg["verify_minutes"])):
                 s["verified"] = False
                 self.report["verify"].append(f"{sid[:8]} NOT verified")
                 alert_once(self.st, f"verify:{sid}:{s['sent_at']}",
                            f"dispatcher session {sid[:8]} did not reply within {self.cfg['verify_minutes']} min",
                            f"kind={s.get('kind')} task={s.get('task_id')} tmux={s['tmux']}")
+
+    def reopen(self, sid, s, sent):
+        """D-685: the continue of a stall was refused for an expired login: the stall is open again, and the pass after the
+        sign-in continues it (refused_again); refused although the sign-in works: reported, and it stays handled."""
+        path = ka.transcript_path(sid)
+        own = (store.get_driven_session(self.conn, sid) or {}).get("config_dir") or workroot.DEFAULT_DIR
+        s["verified"] = False
+        if ka.session_login_expired("the continue of a stalled session", ka.login_refusal(path, sent), sid, path,
+                                    place=claude_auth.DEFAULT if own == workroot.DEFAULT_DIR else claude_auth.OWN):
+            self.st["handled"].pop(s["stall"], None)
+            s["refused"] = s["sent_at"]
+            log(f"stalled {sid[:8]}: its continue was refused, {claude_auth.WAITS}")
+
+    def refused_again(self, excluded):
+        """[(row, stall key)] of the stalls reopen() left open, while nobody has gone on with the session since."""
+        out = []
+        for sid, s in self.st["sessions"].items():
+            if not s.get("refused") or sid in excluded or s["stall"] in self.st["handled"]:
+                continue
+            if ka.login_refusal(ka.transcript_path(sid), store.parse_iso(s["refused"])):
+                out.append(({"session_id": sid, "title": s.get("title")}, s["stall"]))
+            else:
+                s["refused"] = None         # its owner goes on with it, or it was continued by hand
+        return out
 
     def cleanup(self, excluded):
         """By the names stored with the tracked sessions (3b S2: no name pattern): never a
@@ -741,14 +772,15 @@ class Pass:
         excluded = excluded_sessions(self.cfg, self.conn)
         self.verify()
         self.cleanup(excluded)
-        for r, key in self.stalled_candidates(excluded):
+        again = self.refused_again(excluded)
+        for r, key in again + self.stalled_candidates(excluded):
             if self.paused is not None:  # D-234/D-235: no continue until the owner cleared the pause
                 self.skip(f"stalled {r['session_id'][:8]}", f"automation paused ({self.paused})")
                 continue
             if claude_auth.is_expired(ka.USAGE_STATE_FILE):      # D-685: also once one of them found it expired
                 self.skip(f"stalled {r['session_id'][:8]}", claude_auth.WAITS)
                 continue
-            if self.continue_stalled(r, key)[0] == "failed":
+            if self.continue_stalled(r, key, (r, key) in again)[0] == "failed":
                 p = failstop.paused()    # the failure paused automation: no further continue in this pass
                 self.paused = (p.get("reason") or "no reason given") if p["paused"] else None
         # no task-session starts and no in-window starts of task-managers here (D-205): runs

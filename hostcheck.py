@@ -61,7 +61,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Optional
 from zoneinfo import ZoneInfo
 
@@ -786,10 +786,13 @@ def haiku_turn(ctx: Ctx, session_id: str, cwd: str, config_arg: Optional[str], *
     return res
 
 
-def own_login_works() -> tuple[bool, str]:
+def own_login_works() -> tuple[Optional[bool], str]:
     """D-685: whether AFClaude's own Claude folder is signed in, by one real Haiku turn there without tools (haiku_turn):
-    `claude auth status` only says that a login is stored. -> (it is, or no session uses that folder any more; what
-    happened). Never raises: a probe that could not run proves nothing, and a host fault is the hourly checks' to report."""
+    `claude auth status` only says that a login is stored. -> (True: it is (a turn a usage limit turned away was signed in
+    too), or no session uses that folder any more; False: refused for the login; None: the turn failed for something else
+    and proves nothing; what happened). Never raises: a host fault is the hourly checks' to report."""
+    import keepalive     # late: it imports this module
+    sid, begun = str(uuid.uuid4()), datetime.now(timezone.utc)
     try:
         conn = store.connect()
         try:
@@ -797,12 +800,21 @@ def own_login_works() -> tuple[bool, str]:
             if not place.config_arg:
                 return True, "no session uses a Claude folder of AFClaude's own any more"
             ctx = Ctx(conn=conn, budget=PROBE_BUDGET, deadline=time.monotonic() + PROBE_BUDGET)
-            res = haiku_turn(ctx, str(uuid.uuid4()), place.cwd, place.config_arg, new=True, no_tools=True)
+            res = haiku_turn(ctx, sid, place.cwd, place.config_arg, new=True, no_tools=True)
         finally:
             conn.close()
+        if res.status == "ok":
+            return True, res.detail
+        path = getattr(keepalive, "transcript_path")(sid)            # keepalive.py is untyped
+        refused: Optional[str] = getattr(keepalive, "login_refusal")(path, begun)
+        if refused:
+            return False, refused
+        limit = getattr(keepalive, "stall_info")(getattr(keepalive, "last_turn_message")(path)) if path else None
+        if limit:
+            return True, f"signed in, but turned away by a usage limit: {_first(str(limit['text']), 200)}"
     except Exception as e:  # noqa: BLE001 - see above
-        return False, f"the probe could not run ({type(e).__name__}: {_first(str(e), 200)})"
-    return res.status == "ok", res.detail
+        return None, f"the probe could not run ({type(e).__name__}: {_first(str(e), 200)})"
+    return None, res.detail
 
 
 CHECKS: tuple[Check, ...] = (

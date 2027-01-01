@@ -138,6 +138,12 @@ def backup_banner(kind: str, cause: str) -> dict[str, str]:
 RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) for p, t in (
     # the Claude login (claude_auth.SUBJECT, host check logged_in)
     (r"^Claude login expired|^host check logged_in failed", LOGIN),
+    (r"^session \S+ is refused for its Claude login, although the sign-in works",
+     "A Claude session still uses its old sign-in, although the new one works. It has to be ended and started again."),
+    (r"^AFClaude can't tell whether the Claude login works again",
+     "AFClaude can't tell whether your Claude login works again: its test call fails for another reason. It keeps trying, and "
+     "what needs Claude waits."),
+    (r"did not go on after the sign-in$", "A Claude session did not go on with its work after you signed in again."),
     # records that could not be written (run_log rows, hand-offs and notes not marked)
     (r"could not be written to run_log|its \w+ row could not be written|not marked (?:consumed|included)", RECORD),
     # the usage reading and the budget model

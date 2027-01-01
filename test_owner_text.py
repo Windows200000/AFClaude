@@ -36,6 +36,8 @@ KNOWN = {
     "hand-off #12 of 39d4e2ae not marked consumed after the reset": ot.RECORD,
 }
 OTHER = (  # a sentence of their own (not the generic one), checked for plain words below
+    "session 39d4e2ae is refused for its Claude login, although the sign-in works", "39d4e2ae did not go on after the sign-in",
+    "AFClaude can't tell whether the Claude login works again: its test call fails for another reason",
     "compaction of f2897285 failed: no fresh hand-off before the compaction: the session answered the save prompt",
     "owner role given to machine user 1", "inbox API was not running", "the web service crashed",
     "the previous runner did not exit cleanly", "missed session-window start", "host check disk failed",

@@ -652,7 +652,9 @@ def store_verify(msg_id: int, path: str, offset: int, now: datetime, timeout: ti
 
 def after_seen(conn: Any, entry: dict[str, Any], now: datetime) -> str:
     """D-685: the message is in the transcript; when its turn was refused for an expired login nobody read it: it waits again
-    for the sign-in ("held"). "pending" while that can't be told yet (its turn has not begun, ANSWER_LINGER), else "seen"."""
+    for the sign-in ("held"). A turn that had begun to work on it is told to go on instead (ka.note_login_cut), so nothing is
+    done twice. A session refused although the sign-in works: an error on the message ("failed"). "pending" while that
+    can't be told yet (its turn has not begun, ANSWER_LINGER), else "seen"."""
     sent = store.parse_iso(entry.get("at"))
     m = store.get_inbox(conn, entry["msg"])
     if sent is None or m is None or m["status"] != "delivered":
@@ -660,7 +662,14 @@ def after_seen(conn: Any, entry: dict[str, Any], now: datetime) -> str:
     sid = ka.current_session(m["session_id"])
     path = ka.transcript_path(sid)
     if ka.login_refusal(path, sent):
-        ka.note_login_refusal(sid, now)
+        waits = ka.note_login_refusal(sid, now)
+        if ka.turn_work(path, inbox.marker(m["id"])):
+            if waits:
+                ka.note_login_cut(sid, now)
+            return "seen"
+        if not waits:                # reported there
+            _act(conn, "inbox.fail", message_id=m["id"], error="the session is refused for its Claude login, although the sign-in works")
+            return "failed"
         _act(conn, "inbox.redeliver", message_id=m["id"], reason=HOLD_SIGNIN)
         log(f"inbox #{m['id']}: its turn was refused for the expired login: {HOLD_SIGNIN}")
         return "held"

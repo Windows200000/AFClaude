@@ -3839,9 +3839,12 @@ def inbox_deliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, plan: Any
 @action("inbox.redeliver", "inbox")
 def inbox_redeliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any) -> Result:
     """A delivered "now" message whose turn was refused for an expired Claude login (D-685): nobody read it, so it waits
-    again (why: `reason`) and goes in once more after the sign-in."""
+    again (why: `reason`) and goes in once more after the sign-in; a note that went along is noted again."""
     _runner_only(ctx, "a new delivery")
     before = store.inbox_row(conn, message_id)
+    if before["status"] == "included":
+        return _inbox_change(before, store.update_inbox(conn, before["id"], ("included",), status="noted",
+                                                        included_at=None, included_by=None))
     after = store.update_inbox(conn, before["id"], ("delivered",), status="pending", delivered_at=None, delivered_via=None,
                                hold=_short(reason, "reason", INBOX_REASON_MAX), hold_since=store.now_iso())
     return _inbox_change(before, after)
@@ -7368,7 +7371,8 @@ class StateComponent:
 STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive", "runner:keepalive", ("handled", "fires", "limit_hits", "run_stops", "compactions",
                                                       "window_pings", "window_starts", "cleared",
-                                                      "pace_notes")),       # keepalive.note_chat_run -> the prompt hook
+                                                      "pace_notes",         # keepalive.note_chat_run -> the prompt hook
+                                                      "login_cut")),        # one row per session (keepalive.store_login_cut)
     StateComponent("keepalive.deferred", "runner:keepalive"),        # one row per postponed window start
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
     # the watcher passes under the resident runner (phase 3a S6): acts = the act run each pass's plan

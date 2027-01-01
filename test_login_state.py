@@ -34,6 +34,8 @@ import schedule  # noqa: E402
 import store  # noqa: E402
 import usage_review  # noqa: E402
 import usage_sampler  # noqa: E402
+import test_compaction as tc  # noqa: E402
+import test_dispatcher as td  # noqa: E402
 import test_run_now as trn  # noqa: E402
 import test_window_ping as twp  # noqa: E402
 
@@ -66,6 +68,7 @@ class Clean(unittest.TestCase):
         testenv.unpause()
         doc = runner_state.load(claude_auth.COMPONENT, ka.USAGE_STATE_FILE)
         doc[claude_auth.KEY] = {"expired": False}            # earlier tests' sign-ins out
+        doc[claude_auth.REFUSED] = {}
         runner_state.save(claude_auth.COMPONENT, doc, ka.USAGE_STATE_FILE)
         self.addCleanup(testenv.unpause)
         self.addCleanup(sign_in)
@@ -365,13 +368,13 @@ class Start(Clean):
         self.assertNotIn("k1", st["handled"])
         self.assertEqual(ka.start_retry(r), MIN5)
 
-    def fire(self, entry):
-        path, real = self.transcript(entry), ka.verify_reply
+    def fire(self, *entries, **going):
+        path, real = self.transcript(*entries), ka.verify_reply
         st = {"handled": {}, "fires": {}}
         empty = {"inbox_held": (None, []), "inbox_notes": (None, []), "start_insert_line": (None, []), "project_of": None,
                  "launch_cwd": "", "run_pace_text": "", "_fire_usage": {}, "nightly_tasks_due": (None, []),
                  "fire": (0, "", ""), "usage_cache_checked": {}, "agent_entries": [], "transcript_path": path,
-                 "file_size": 0, "adopted_hint": ""}
+                 "file_size": 0, "adopted_hint": "", **going}
         with mock.patch.multiple(ka, save_state=mock.DEFAULT, progress_note=mock.DEFAULT, _sleep=mock.DEFAULT,
                                  **{k: mock.Mock(return_value=v) for k, v in empty.items()}), \
                 mock.patch.object(ka, "verify_reply", lambda p, since: real(p, since, timedelta(seconds=0.05))), \
@@ -389,6 +392,86 @@ class Start(Clean):
         self.assertIsNone(r)
         self.assertEqual(st["handled"]["k"]["result"], "no-reply-within-timeout")
         self.assertTrue(paused())
+
+
+    def test_what_went_along_with_a_refused_start_goes_with_the_repeated_one(self):
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        act = lambda name, **p: actions.perform(conn, name, p, actor="runner:inbox", via="runner")     # noqa: E731
+        now_m, note = (actions.perform(conn, "inbox.post", {"text": t, "session_id": SID}, actor="cli", via="cli")["id"] for t in "ab")
+        act("inbox.triage", message_id=now_m, verdict="now", reason="r", cost_usd=None, usage=None)
+        act("inbox.triage", message_id=note, verdict="note", reason="r", cost_usd=None, usage=None)
+        going = {"inbox_held": ("held", [now_m]), "inbox_notes": ("notes", [note]), "start_insert_line": ("insert", ["s1"])}
+        later = ka._now() + MIN5
+        said = {"type": "user", "timestamp": later.isoformat(), "message": {"role": "user", "content": inbox.marker(now_m)}}
+        with mock.patch.object(ka, "start_insert_consumed") as consumed:
+            r, _ = self.fire(said, refusal(later), **going)
+            self.assertEqual(r, ka.LOGIN_WAITS)
+            consumed.assert_not_called()
+        self.assertEqual([store.get_inbox(conn, i)["status"] for i in (now_m, note)], ["pending", "noted"])
+        self.assertIn(now_m, ka.inbox_held(SID)[1])
+        self.assertIn(note, ka.inbox_notes(SID)[1])
+        for n in (2, 3):                     # refused on although the sign-in works: an error on it, no endless wait
+            claude_auth.record_ok("test", ka.USAGE_STATE_FILE, later + n * MIN5 - timedelta(minutes=1), claude_auth.sessions_place())
+            r, st = self.fire(said, refusal(later + n * MIN5), **going)
+        self.assertEqual((r, st["handled"]["k"]["result"]), (None, "no-reply-within-timeout"))
+        self.assertEqual(store.get_inbox(conn, now_m)["status"], "error")
+        self.assertEqual(self.told, [claude_auth.SUBJECT, self.told[1]])
+        self.assertIn("is refused for its Claude login, although the sign-in works", self.told[1])
+        self.assertTrue(paused())
+
+
+class Rounds(Clean):
+    """A live session that keeps its old sign-in: refused again after every sign-in that works elsewhere."""
+
+    def refused(self, at, *before):
+        path = self.transcript(*before, refusal(at))
+        with mock.patch.object(ka, "transcript_path", lambda sid: path):
+            return ka.note_login_refusal(SID, at + timedelta(seconds=5))
+
+    def rounds(self, n, *before):
+        t0 = ka._now() - timedelta(hours=1)
+        out = []
+        for i in range(n):
+            out.append(self.refused(t0 + i * MIN5, *before))
+            claude_auth.record_ok("test", ka.USAGE_STATE_FILE, t0 + i * MIN5 + timedelta(minutes=1))
+        return out
+
+    def test_told_once(self):
+        self.assertEqual(self.rounds(2), [True, True])
+        self.assertEqual((self.told, paused()), ([claude_auth.SUBJECT], False))
+
+    def test_then_an_ordinary_failure(self):
+        self.assertEqual(self.rounds(4), [True, True, False, False])
+        self.assertEqual(len(self.told), 2)                     # the expiry, the failure
+        self.assertIn(f"session {SID[:8]} is refused for its Claude login", self.told[1])
+        self.assertTrue(paused())
+        self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))     # no wait for a sign-in that is there
+
+    def test_the_same_refusal_is_reported_once(self):
+        self.rounds(2)
+        at = ka._now()
+        self.assertFalse(self.refused(at))
+        testenv.unpause()                                       # the task-manager resumed: the old refusal is still there
+        self.assertFalse(self.refused(at))
+        self.assertFalse(paused())
+
+    def test_an_answer_in_between_begins_anew(self):
+        t0 = ka._now() - timedelta(hours=1)
+        for i in range(5):
+            answer = tc.assistant(t0 + i * MIN5 - timedelta(minutes=2))
+            self.assertTrue(self.refused(t0 + i * MIN5, answer))
+            claude_auth.record_ok("test", ka.USAGE_STATE_FILE, t0 + i * MIN5 + timedelta(minutes=1))
+        self.assertEqual(self.told, [claude_auth.SUBJECT] * 5)
+        self.assertFalse(paused())
+
+    def test_a_second_real_expiry_is_told_although_a_session_was_refused_first(self):
+        self.rounds(1)
+        self.assertTrue(self.refused(ka._now()))
+        self.assertEqual(len(self.told), 1)
+        expire()                                                # a fresh call is refused too
+        failstop.fail("sampler", claude_auth.SUBJECT, log=lambda m: None)
+        self.assertEqual(len(self.told), 2)
 
 
 class Messages(Clean):
@@ -422,6 +505,27 @@ class Messages(Clean):
             self.assertEqual(store.get_inbox(conn, m["id"])["status"], status)
         self.assertEqual((self.told, paused()), ([claude_auth.SUBJECT], False))
         self.assertEqual(iw.after_seen(conn, dict(entry, at=None), now), "seen")      # an entry from before
+
+    def test_a_message_already_worked_on_is_not_given_again(self):
+        now = ka._now()
+        conn = store.connect()
+        self.addCleanup(conn.close)
+        act = lambda name, actor="runner:inbox", via="runner", **p: actions.perform(conn, name, p, actor=actor, via=via)   # noqa: E731
+        m = act("inbox.post", "cli", "cli", text="build it", session_id=SID)
+        act("inbox.triage", message_id=m["id"], verdict="now", reason="r", cost_usd=None, usage=None)
+        act("inbox.deliver", message_id=m["id"], plan="send-keys")
+        user = {"type": "user", "timestamp": now.isoformat(), "message": {"role": "user", "content": inbox.marker(m["id"])}}
+        tool = tc.assistant(now + timedelta(seconds=3), stop="tool_use", content=[{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}])
+        path = self.transcript(user, tool, refusal(now + timedelta(seconds=9)))
+        entry = {"msg": m["id"], "path": path, "offset": 0, "at": store.iso(now), "deadline": store.iso(now + MIN5)}
+        with mock.patch.object(ka, "transcript_path", lambda sid: path):
+            self.assertEqual(iw.check_verify(conn, entry, now + timedelta(seconds=20)), "seen")
+        self.assertEqual(store.get_inbox(conn, m["id"])["status"], "delivered")
+        cut = ka.login_cut(SID)
+        self.assertEqual(cut["kind"], "message")                    # told to go on after the sign-in
+        self.assertIn("do nothing twice", ka.cut_text(SID, cut, now))
+        self.assertNotIn(inbox.marker(m["id"]), ka.cut_text(SID, cut, now))
+        ka.store_login_cut(SID, "over", now)
 
 
 class RunNow(trn.Base):
@@ -493,11 +597,53 @@ class Probe(Clean):
         self.assertEqual((len(calls), self.told, paused()), (3, [claude_auth.SUBJECT], False))
         self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))
 
+    def probes(self, n, *answer, start=NIGHT):
+        with mock.patch.object(ka.host, "run_on_host", lambda *a, **kw: subprocess.CompletedProcess([], *answer)):
+            for i in range(n):
+                self.tick(start + (i + 1) * MIN5)
+
+    def test_a_usage_limits_answer_is_signed_in(self):
+        expire(now=NIGHT)
+        self.probes(1, 1, json.dumps({"type": "result", "is_error": True, "result": "You've hit your session limit \u00b7 resets 5pm (UTC)"}), "")
+        self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+
+    def test_probes_that_fail_for_something_else_are_told_once(self):
+        expire(now=NIGHT)
+        self.probes(2, 127, "", "claude: command not found")
+        self.assertEqual(self.told, [claude_auth.SUBJECT])
+        self.probes(3, 127, "", "claude: command not found", start=NIGHT + 2 * MIN5)
+        self.assertEqual(self.told, [claude_auth.SUBJECT, ka.LOGIN_PROBE_FAILS])
+        self.assertFalse(paused())
+        self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+
+    def test_a_refusal_for_the_login_in_between_counts_anew(self):
+        expire(now=NIGHT)
+        self.probes(2, 127, "", "x")
+        self.probes(1, 1, json.dumps({"type": "result", "is_error": True, "result": FOUND}), "", start=NIGHT + 2 * MIN5)
+        self.probes(2, 127, "", "x", start=NIGHT + 3 * MIN5)
+        self.assertEqual(self.told, [claude_auth.SUBJECT])
+
+    def test_a_session_that_answers_is_signed_in(self):
+        place = claude_auth.sessions_place()
+        for source, fails, entry, works in (("a running session", 0, tc.assistant(NIGHT + MIN5), True),
+                                            ("a running session", 0, tc.assistant(NIGHT - MIN5), False),
+                                            ("a running session", 0, refusal(NIGHT + MIN5), False),
+                                            ("usage read", 1, tc.assistant(NIGHT + MIN5), True),
+                                            ("usage read", 0, tc.assistant(NIGHT + MIN5), False)):     # a fresh call was refused
+            sign_in()
+            claude_auth.record_expired(source, FOUND, ka.USAGE_STATE_FILE, NIGHT, place=place)
+            for _ in range(fails):
+                claude_auth.note_probed(place, ka.USAGE_STATE_FILE, NIGHT)
+            path = self.transcript(entry)
+            with mock.patch.object(ka, "registry_sessions", lambda: [{"session": SID}]), mock.patch.object(ka, "transcript_path", lambda sid: path):
+                ka.session_shows_login(NIGHT + 2 * MIN5)
+            self.assertEqual(claude_auth.is_expired(ka.USAGE_STATE_FILE), not works, (source, fails, works))
+
     def test_afclaudes_own_folder_every_quarter_of_an_hour(self):
         expire(claude_auth.OWN, NIGHT)
         seen = []
         with mock.patch.object(hostcheck, "own_login_works", lambda: seen.append(1) or answers.pop(0)):
-            answers = [(False, "no reply"), (True, "replied")]
+            answers = [(None, "no reply"), (True, "replied")]
             self.tick(NIGHT + MIN5)
             self.assertEqual(seen, [])
             self.tick(NIGHT + 3 * MIN5)
@@ -507,12 +653,32 @@ class Probe(Clean):
         self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))
 
     def test_own_login_works_by_a_real_turn_only(self):
-        for place, res, want in ((types.SimpleNamespace(cwd="/w", config_arg="/w/c"), "ok", True),
-                                 (types.SimpleNamespace(cwd="/w", config_arg="/w/c"), "fail", False),
-                                 (types.SimpleNamespace(cwd="/w", config_arg=None), None, True)):
+        own, later = types.SimpleNamespace(cwd="/w", config_arg="/w/c"), ka._now() + MIN5
+        for place, res, entry, want in ((own, "ok", None, True), (own, "fail", None, None),
+                                        (own, "fail", refusal(later), False),
+                                        (own, "fail", refusal(later, "You've hit your session limit \u00b7 resets 5pm (UTC)"), True),
+                                        (types.SimpleNamespace(cwd="/w", config_arg=None), None, None, True)):
+            path = self.transcript(entry) if entry else None
             with mock.patch.object(hostcheck.actions, "launch_plan", lambda *a: place), \
+                    mock.patch.object(ka, "transcript_path", lambda sid: path), \
                     mock.patch.object(hostcheck, "haiku_turn", lambda *a, **kw: hostcheck.Result(res)):
-                self.assertEqual(hostcheck.own_login_works()[0], want)
+                self.assertIs(hostcheck.own_login_works()[0], want)
+
+    def test_a_request_another_process_is_making_is_waited_for(self):
+        now = ka._now()
+        doc = runner_state.load(claude_auth.COMPONENT, ka.USAGE_STATE_FILE)
+        doc.update(poke_at=(now - timedelta(seconds=1)).isoformat(), poke_done=None)
+        runner_state.save(claude_auth.COMPONENT, doc, ka.USAGE_STATE_FILE)
+
+        def other(seconds):                       # the sampler's request ends: refused for the login
+            expire()
+            ka._poke_done(now - timedelta(seconds=1))
+        with mock.patch.object(ka, "read_usage_cache", lambda: {"fetched_at": now - timedelta(hours=1)}), \
+                mock.patch.object(ka, "refresh_usage", lambda cwd=None: (0, "")), mock.patch.object(ka.time, "sleep", other), \
+                mock.patch.object(ka.host, "run_on_host", side_effect=AssertionError("a second request")):
+            self.assertIsNone(ka.fresh_usage(now, force=True))
+        self.assertTrue(ka.usage_waits_login())
+        self.assertEqual((self.told, paused()), ([claude_auth.SUBJECT], False))
 
     def test_a_cache_from_before_the_expiry_proves_nothing(self):
         u = {"fetched_at": NIGHT - timedelta(seconds=20), "session": {"percent": 1.0}}
@@ -523,6 +689,193 @@ class Probe(Clean):
             u["fetched_at"] = NIGHT
             ka.refresh_usage_checked(now=NIGHT)
         self.assertFalse(claude_auth.is_expired(ka.USAGE_STATE_FILE))
+
+
+class HandOff(tc.CompactMidRun):
+    """The hand-off and /clear flow meets an expired login (tc.Env's fake session, whose sign-in can be off)."""
+
+    def setUp(self):
+        super().setUp()
+        self.off = lambda message: False
+        real = ka.fire
+        testenv.unpause()
+
+        def fire(sid, cwd, message, plan, new=False, **kw):
+            if message == "/clear" or not self.off(message):
+                return real(sid, cwd, message, plan, new, **kw)
+            self.sent.append((plan, message))
+            t = ka._now()
+            self.write([tc.keepalive_msg(t, message), refusal(t)], "a")
+            self.make_old()
+            return 0, "", ""
+        ka.fire = fire
+        p = mock.patch.object(ka, "send_to_idle", lambda sid, now, send: (None, send("send-keys", lambda again=False: None)))
+        p.start()
+        self.addCleanup(p.stop)
+        ka.fresh_usage = lambda now, force=False: self.usage
+        ka.LAST_REFRESH.clear()
+
+    def sign_in(self):
+        claude_auth.record_ok("test", ka.USAGE_STATE_FILE, place=claude_auth.sessions_place())
+        self.off = lambda message: False
+
+    def test_a_refused_save_prompt_waits(self):
+        self.run_state()
+        self.off = lambda message: True
+        d, rec = self.compact()
+        self.assertEqual((d.due, rec, self.alerts, self.paused()["paused"]), (True, None, [claude_auth.SUBJECT], False))
+        self.assertEqual(len(self.sent), 1)                     # no second save prompt, no /clear
+        self.assertIsNone(self.compact()[0])                    # it waits
+        ka.watch_pass(tc.SID, ka._now(), ka.load_state())          # the run it came in between was cut off
+        self.assertEqual(ka.login_cut(tc.SID)["kind"], "run")
+        self.sign_in()
+        self.sent.clear()
+        self.compact()                                          # first the run goes on
+        self.assertIn("refused because the Claude login had expired", self.sent[0][1])
+        self.assertIsNone(ka.login_cut(tc.SID))
+        self.write([tc.assistant(ka._now(), ctx=200_000, write=4000)], "a")
+        self.make_old()
+        self.sent.clear()
+        d, rec = self.compact()                                 # then the hand-off and the /clear
+        self.assertEqual((rec["status"], len(self.sent)), ("compacted", 3))
+
+    def test_a_refused_save_prompt_after_a_run_does_not_bring_the_run_back(self):
+        self.idle_transcript()
+        self.off = lambda message: True
+        self.compact()
+        self.assertIsNone(ka.login_cut(tc.SID))
+        self.assertEqual(ka.load_state()["login_cut"][tc.SID]["kind"], "repeated")
+
+    def refused_after_clear(self):
+        self.run_state()
+        self.off = lambda message: message.startswith(tc.AFTER)
+        d, rec = self.compact()
+        self.assertEqual((rec["status"], self.alerts, self.paused()["paused"]), (ka.AFTER_CLEAR_WAITS, [claude_auth.SUBJECT], False))
+        self.assertIsNotNone(self.latest())                     # the hand-off is not used up
+        return d.key, self.sent[-1][1]
+
+    def test_a_refused_message_after_the_clear_goes_in_again_with_the_hand_off(self):
+        key, message = self.refused_after_clear()
+        self.sent.clear()
+        self.assertIsNone(self.compact()[0])
+        self.assertEqual(self.sent, [])
+        self.sign_in()
+        self.compact()
+        self.assertEqual([m for _, m in self.sent], [message])
+        self.assertIsNone(self.latest())                        # consumed now
+        rec = ka.load_state()["compactions"][key]
+        self.assertEqual((rec["status"], rec["handoff_consumed"], rec["replied"]), ("compacted", True, True))
+        self.compact()
+        self.assertEqual(len(self.sent), 1)                     # once
+
+    def test_refused_on_after_the_clear_is_a_failure_and_the_hand_off_stays(self):
+        self.refused_after_clear()
+        for _ in range(2):
+            claude_auth.record_ok("test", ka.USAGE_STATE_FILE, place=claude_auth.sessions_place())
+            self.compact()
+        self.assertTrue(failstop.paused(session=tc.NEW)["paused"])       # its project's
+        self.assertIn("is still unread", self.progress())
+        self.assertEqual(len(self.alerts), 2)
+        self.assertIsNotNone(self.latest())
+
+
+for _n in [n for n in dir(tc.CompactMidRun) if n.startswith("test_")]:
+    setattr(HandOff, _n, None)
+
+
+class RunGoesOn(HandOff):
+    """A run cut off by the expired login is resumed once after the sign-in, while its session window is open."""
+
+    def cut(self):
+        self.run_state()
+        self.write([refusal(self.now)], "a")
+        ka.watch_pass(tc.SID, self.now, ka.load_state())
+        self.assertEqual((self.alerts, self.sent), ([claude_auth.SUBJECT], []))
+
+    def test_resumed_once(self):
+        self.cut()
+        self.assertIsNone(self.compact()[0])
+        self.assertEqual(self.sent, [])                         # not before the sign-in
+        self.sign_in()
+        for _ in range(3):
+            self.compact()
+            ka.watch_pass(tc.SID, ka._now(), ka.load_state())
+        texts = [m for _, m in self.sent if "the Claude login had expired" in m]
+        self.assertEqual(len(texts), 1)
+        self.assertIn(f"which ends at {ka._hm(self.run_end)}", texts[0])
+        self.assertIsNotNone(ka.run_active(tc.SID, ka._now()))     # the same run, no new start
+        self.assertEqual(len(ka.load_state()["handled"]), 1)
+
+    def test_a_run_started_in_chat_too(self):
+        self.run_state()
+        st = ka.load_state()
+        st["handled"]["window-start-x"]["kind"] = "chat"
+        ka.save_state(st)
+        self.write([refusal(self.now)], "a")
+        ka.watch_pass(tc.SID, self.now, ka.load_state())
+        self.sign_in()
+        self.compact()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_not_after_its_window(self):
+        self.cut()
+        self.sign_in()
+        d = ka.compaction_pass(tc.SID, self.run_end, tc.Armed())
+        self.assertNotEqual(getattr(d, "trigger", None), ka.CUT_TRIGGER)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(ka.login_cut(tc.SID))
+
+    def test_not_when_somebody_else_made_it_go_on_but_after_a_mere_message(self):
+        self.cut()
+        self.sign_in()
+        t = ka._now()
+        self.write([tc.keepalive_msg(t, inbox.marker(3) + " hi"), tc.assistant(t)], "a")
+        self.assertIsNotNone(ka.login_cut_due(tc.SID, t))
+        self.write([tc.owner(t, "go on"), tc.assistant(t)], "a")
+        self.assertIsNone(ka.login_cut_due(tc.SID, t))
+        self.assertIsNone(ka.login_cut(tc.SID))
+
+    def test_not_while_the_week_is_full(self):
+        self.cut()
+        self.sign_in()
+        self.usage["weekly"]["percent"] = 100.0
+        self.assertRaises(ka.NotNow, self.compact)              # send_to_idle answers it (faked here)
+        self.assertEqual((self.sent, ka.login_cut(tc.SID)), ([], None))
+
+    def test_a_chat_of_the_owner_is_left_alone(self):
+        self.write([tc.owner(self.now - MIN5), tc.assistant(self.now - MIN5, stop="tool_use"), refusal(self.now)])
+        ka.watch_pass(tc.SID, self.now, ka.load_state())
+        self.assertIsNone(ka.login_cut(tc.SID))
+
+
+for _n in [n for n in dir(HandOff) if n.startswith("test_")]:
+    setattr(RunGoesOn, _n, None)
+
+
+class StallContinue(td.Base):
+    """dispatcher: the continue of an approved stall is refused for the login."""
+
+    def test_the_stall_stays_open_and_is_continued_after_the_sign_in(self):
+        s = td.sid(1)
+        sign_in()
+        self.addCleanup(sign_in)
+        self.stalled_session(s)
+        self.scan()
+        store.decide_session(self.conn, s, "continue")
+        self.run_pass()
+        self.assertEqual(len(self.resume_calls()), 1)
+        later = td.NOW + timedelta(minutes=10)
+        self.transcript(s, [td.user("u9", td.NOW, self.work), refusal(td.NOW + timedelta(seconds=20))])
+        rep = self.run_pass(now=later)
+        self.assertEqual((len(self.resume_calls()), paused()), (1, False))
+        self.assertTrue(any(claude_auth.WAITS in x for x in rep["skip"]), rep["skip"])
+        self.assertEqual(self.alerts, [claude_auth.SUBJECT])
+        for place in (claude_auth.DEFAULT, claude_auth.OWN):
+            claude_auth.record_ok("test", ka.USAGE_STATE_FILE, later, place=place)
+        self.run_pass(now=later + timedelta(minutes=10))
+        self.assertEqual(self.resumed_sessions(), [s, s])
+        self.run_pass(now=later + timedelta(minutes=20))         # nothing new was refused: not a third time
+        self.assertEqual(len(self.resume_calls()), 2)
 
 
 if __name__ == "__main__":

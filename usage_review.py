@@ -608,10 +608,10 @@ def handle_death(st, now, rec, death):
     done = finish_review(sid, "limit" if limit else "died", now, why=death["why"]) or rec
     detail = f"session {sid} (tmux {ka.tmux_label(sid)}), attempt {attempt}: {death['why']}"
     if death["kind"] == "login":        # D-685: started again after the sign-in (quota_check waits for it), no failure
-        ka.note_login_refusal(sid, now, fresh=REVIEW_REPORT_DEADLINE)
-        when = ceil_minute(now + LOGIN_POSTPONE)
-        retry_review(st, rec, when, attempt, now)
-        ka.log(f"usage review: {label} review {sid[:8]}: {claude_auth.WAITS}; started again from {ka.berlin(when)}")
+        if ka.note_login_refusal(sid, now, fresh=REVIEW_REPORT_DEADLINE, who="usage review"):       # else reported there
+            when = ceil_minute(now + LOGIN_POSTPONE)
+            retry_review(st, rec, when, attempt, now)
+            ka.log(f"usage review: {label} review {sid[:8]}: {claude_auth.WAITS}; started again from {ka.berlin(when)}")
     elif not limit:
         fail_stop("a review session died", f"{label} review, {detail}")
     elif attempt >= MAX_ATTEMPTS:

@@ -139,6 +139,10 @@ REFRESH_OK_AGE = timedelta(minutes=2)     # /usage left the cache this young: OK
 POKE_MIN_INTERVAL = timedelta(minutes=30) # at most one token-refresh request per this (sampler + watcher + cron)
 POKE_EXPIRED_INTERVAL = timedelta(minutes=5)   # ... per this while the login is expired (D-320): a re-login shows up soon
 POKE_SLACK = timedelta(seconds=30)        # login_probe_tick runs every 5 min too: one a few seconds early still asks
+POKE_TIMEOUT = 180                        # seconds a token-refresh request may take
+POKE_TIMEOUT_WAIT = timedelta(seconds=POKE_TIMEOUT)
+POKE_POLL = 2                             # _await_poke: seconds between two looks
+LOGIN_PROBE_FAILS = "AFClaude can't tell whether the Claude login works again: its test call fails for another reason"
 LOGIN_RECHECK = timedelta(minutes=5)      # a start held for an expired login (D-685) is decided again this much later
 USAGE_STATE_FILE = os.path.join(STATE_DIR, "usage_refresh_state.json")
 HOLD_RECHECK = timedelta(minutes=15)      # re-evaluate a HOLD decision this often
@@ -677,14 +681,18 @@ def poke_auth(cwd=None, now=None, verdict=None):
     last = usage_stale.ts(st.get("poke_at"))
     interval = POKE_EXPIRED_INTERVAL - POKE_SLACK if claude_auth.is_expired(USAGE_STATE_FILE, claude_auth.DEFAULT) else POKE_MIN_INTERVAL
     if last and timedelta(0) <= now - last < interval:
+        _await_poke(st)
         return f"skipped (last token-refresh request {berlin(last)})"
     st["poke_at"] = now.isoformat()
     _save_usage_state(st)
     try:
-        r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=180)
+        r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=POKE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         record_poke(now, None)      # it may have been sent: the split lists it as unlogged
-        return f"failed: {type(e).__name__}: {e}"[:200]
+        res = f"failed: {type(e).__name__}: {e}"[:200]
+        login_probe_failed(claude_auth.DEFAULT, res, now)
+        _poke_done(now)
+        return res
     found = claude_auth.detect(r.returncode, r.stdout or "", r.stderr or "")
     try:
         o = json.loads(r.stdout or "{}")
@@ -697,9 +705,41 @@ def poke_auth(cwd=None, now=None, verdict=None):
         auth_expired("token-refresh request", found, now)
         if verdict is not None:
             verdict["found"] = found
-    elif claude_auth.succeeded(r.returncode, r.stdout or ""):
+    elif (claude_auth.succeeded(r.returncode, r.stdout or "")
+          or claude_auth.usage_limited(r.returncode, r.stdout or "", r.stderr or "")):     # turned away, but signed in
         auth_ok("token-refresh request", now)
+    else:
+        login_probe_failed(claude_auth.DEFAULT, f"rc={r.returncode} {res}", now)
+    _poke_done(now)
     return f"rc={r.returncode} {res}"
+
+
+def _poke_done(at):
+    """The token-refresh request of `at` has ended and what it says about the login is stored (_await_poke)."""
+    st = _load_usage_state()
+    st["poke_done"] = at.isoformat()
+    _save_usage_state(st)
+
+
+def _await_poke(st):
+    """Another process (the sampler and a window start run in the same second) is making the request `st` names: wait
+    until its verdict is stored, at most as long as the request may take. Without it an expired login reads as any
+    other failed usage reading and pauses."""
+    at = usage_stale.ts(st["poke_at"])
+    while st.get("poke_at") != st.get("poke_done") and timedelta(0) <= _now() - at < POKE_TIMEOUT_WAIT:
+        time.sleep(POKE_POLL)
+        st = _load_usage_state()
+
+
+def login_probe_failed(place, said, now=None):
+    """A call that should show whether `place`'s expired login works again failed for something else (`said`): that holds
+    what needs Claude, so after PROBE_FAILS_MAX in a row the owner hears what really fails, once. No pause: the hold is
+    one already, and the next probe that works ends it. Nothing while the login is not expired."""
+    import failstop
+    if claude_auth.note_probed(place, USAGE_STATE_FILE, now) == claude_auth.PROBE_FAILS_MAX:
+        failstop.fail("keepalive", LOGIN_PROBE_FAILS, f"{claude_auth.PROBE_FAILS_MAX} test calls in a row failed, and not for "
+                      f"the sign-in. The last one: {said}. Until one works, or a session answers, what needs Claude waits.",
+                      log=log, alert=alert, pause=False)
 
 
 def _refreshed(u, before, now):
@@ -1615,11 +1655,29 @@ def login_refusal(path, since):
     return claude_auth.detect(1, json.dumps({"is_error": True, "result": message_text(last), "error": last.get("error")}))
 
 
-def session_login_expired(source, found, session=None):
-    """A session of AFClaude's was refused for an expired login (`found`): stored for the folder they sign in with, and
-    the owner told once (fail_stop: no pause, D-685; a state that can't be stored pauses as any failure)."""
-    claude_auth.record_expired(source, found, USAGE_STATE_FILE, place=claude_auth.sessions_place())
+def real_reply_since(path, since):
+    """The time of the newest real model reply in the transcript `path` after `since`, or None."""
+    times = [parse_ts(e.get("timestamp")) for e in iter_entries(path) if is_real_reply(e)] if path else []
+    return max((t for t in times if t and t > since), default=None)
+
+
+def session_login_expired(source, found, session, path, who=None, place=None):
+    """A session of AFClaude's was refused for an expired login (`found`, the last turn of its transcript `path`): stored
+    for the folder they sign in with, and the owner told once (fail_stop: no pause, D-685; a state that can't be stored
+    pauses as any failure). -> True: the caller waits for the sign-in. False: the sign-in works, but this session (`who`:
+    what it stands for when each try is a new one; `place`: its folder when it is none of AFClaude's own) was refused in REFUSED_ROUNDS expiries in a row: an ordinary failure,
+    reported here once per refusal, so the caller must not wait and reports nothing more."""
+    place, at = place or claude_auth.sessions_place(), parse_ts(last_turn_message(path)["timestamp"])
+    n, new = claude_auth.note_refused(who or session, at, lambda t: real_reply_since(path, t) is not None, USAGE_STATE_FILE, place)
+    if n >= claude_auth.REFUSED_ROUNDS:
+        if new:
+            fail_stop(f"session {session[:8]} is refused for its Claude login, although the sign-in works",
+                      f"{source}: refused {n} times, each time after a sign-in that worked for other calls ({found!r}). It probably "
+                      "still holds the old sign-in: end it and start it again, then resume the automation.", session=session)
+        return False
+    claude_auth.record_expired(source, found, USAGE_STATE_FILE, place=place, again=n > 1)
     fail_stop(claude_auth.SUBJECT, claude_auth.failure_detail(found), session=session)
+    return True
 
 
 def process_env_flags(pid):
@@ -1863,16 +1921,197 @@ def note_limit_hit(sid, stall, st, now):
 LOGIN_REFUSAL_FRESH = timedelta(minutes=30)    # an older refusal in a transcript says nothing about the login now
 
 
-def note_login_refusal(sid, now, fresh=LOGIN_REFUSAL_FRESH):
+def note_login_refusal(sid, now, fresh=LOGIN_REFUSAL_FRESH, who=None):
     """D-685: the login expired during a run: the session's last turn was refused for it. Once per expiry, and never
-    for a refusal from before the last sign-in."""
+    for a refusal from before the last sign-in. -> False: that is an ordinary failure by now (session_login_expired), no wait."""
     place = claude_auth.sessions_place()
     if claude_auth.is_expired(USAGE_STATE_FILE, place):
-        return
+        return True
     since = max(now - fresh, claude_auth.cleared_at(USAGE_STATE_FILE, place) or now - fresh)
-    found = login_refusal(transcript_path(sid), since)
-    if found:
-        session_login_expired("a running session", found)
+    path = transcript_path(sid)
+    found = login_refusal(path, since)
+    return not found or session_login_expired("a running session", found, sid, path, who)
+
+
+# What an expired login cut off and nothing else repeats (D-685): the turn of a run (also one started in chat, D-417),
+# the work a message of the owner began, the message with the hand-off after a /clear. One record per session in the
+# keepalive state's "login_cut": at (the refusal), kind (CUT_OPEN; any other: done with, or its sender repeats it itself),
+# until (the end of its session window: the next regular start takes over, D-202). The compaction check plans the message
+# that makes it go on once the sign-in works, its act sends it (login_cut_due, login_cut_act): once per cut-off.
+CUT_OPEN = ("run", "message", "clear")
+LOGIN_CUT_KEPT = 10
+CUT_TRIGGER = "login"                           # the trigger of the compaction check's decision that carries it
+CUT_LIMIT_RECHECK = timedelta(minutes=15)
+INBOX_MARK = "[AFClaude inbox #"                # inbox.marker's beginning
+
+
+def login_cut(sid, st=None):
+    """The open record of `sid`'s cut-off turn, or None."""
+    cut = ((st if st is not None else load_state()).get("login_cut") or {}).get(sid)
+    return cut if isinstance(cut, dict) and cut.get("kind") in CUT_OPEN else None
+
+
+def store_login_cut(sid, kind, at, **fields):
+    """Write the record (or close it: a kind not in CUT_OPEN). A DB failure raises: the turn would be lost (D-235)."""
+    st = load_state()
+    cuts = st.setdefault("login_cut", {})
+    cuts[sid] = _jsonable(dict(fields, kind=kind, at=at))
+    for k in sorted(cuts, key=lambda k: str(cuts[k].get("at")))[:-LOGIN_CUT_KEPT]:
+        cuts.pop(k)
+    if not save_state(st):
+        raise RuntimeError(f"what the expired login cut off in {sid[:8]} could not be stored")
+
+
+def login_cut_mine(sid, path):
+    """The refused turn was a message its sender repeats after the sign-in (a start, a sprint's message): it is not
+    made to go on a second time. An open record of an earlier turn stays."""
+    if login_cut(sid) is None:
+        store_login_cut(sid, "repeated", last_turn_message(path)["timestamp"])
+
+
+def turn_work(path, mark, last=False):
+    """What followed the last entry with `mark` (a prompt, or a message handed to a running turn) in the transcript:
+    True a real reply or tool call, False none, None: no such entry. last: only when no other prompt came after it."""
+    out = None
+    for e in iter_entries(path):
+        if e.get("isSidechain") or transcript_only(e):
+            continue
+        a = e.get("attachment")
+        text = (message_text(e) if e.get("type") == "user" else
+                message_text({"message": {"content": a.get("prompt")}}) if isinstance(a, dict) else "")
+        if mark in text:
+            out = False
+        elif last and text and e.get("type") == "user":
+            out = None
+        elif out is False and is_real_reply(e):
+            out = True
+    return out
+
+
+def note_login_cut(sid, now):
+    """The session's last turn was refused for the login: store what has to go on after the sign-in (see above): its run,
+    or the message of the owner it had begun to work on. Nothing for a chat the owner is in, they see it themselves."""
+    path = transcript_path(sid)
+    if not login_refusal(path, now - LOGIN_REFUSAL_FRESH):
+        return
+    st = load_state()
+    at = parse_ts(last_turn_message(path)["timestamp"])
+    old = (st.get("login_cut") or {}).get(sid)
+    if login_cut(sid, st) or (old and parse_ts(old["at"]) >= at):
+        return
+    going = run_active(sid, now, st) is not None
+    if not going and not turn_work(path, INBOX_MARK, last=True):
+        return
+    end = parse_ts((latest_run_record(sid, st, now)[1] or {}).get("run_end")) if going else None
+    if not end or end <= now:
+        end = ((usage_cache_checked() or {}).get("session") or {}).get("resets_at")
+    if not end or end <= now:
+        end = at + afclaude_config.SESSION_LENGTH
+    store_login_cut(sid, "run" if going else "message", at, until=end)
+    log(f"{sid[:8]}: its turn was cut off by the expired login; it goes on after the sign-in, until {berlin(end)} (D-685)")
+
+
+def _went_on(sid, path, at):
+    """Somebody else made the session go on since the refusal `at`, or stopped it: its run was stopped cleanly, or it
+    answered a prompt that is neither an inbox message (that says nothing about the work cut off) nor a worker's notice."""
+    if any(t > at for t in run_marks(session_chain(sid), load_state())[1]):
+        return True
+    other = False
+    for e in iter_entries(path):
+        ts = parse_ts(e.get("timestamp"))
+        if ts is None or ts <= at or e.get("isSidechain") or transcript_only(e):
+            continue
+        text = message_text(e) if e.get("type") == "user" else ""
+        if text:
+            other = INBOX_MARK not in text and not text.lstrip().startswith("<task-notification>")
+        elif other and is_real_reply(e):
+            return True
+    return False
+
+
+def login_cut_due(sid, now):
+    """The record of what the login cut off in `sid`, when it can go on now; one that is over is closed here (its window
+    has ended, or _went_on). -> the record or None."""
+    cut = login_cut(sid)
+    if cut is None:
+        return None
+    at, until = parse_ts(cut["at"]), parse_ts(cut.get("until"))
+    if until is not None and now >= until:
+        store_login_cut(sid, "over", at)
+        progress_note(f"{sid[:8]}: the run the expired login cut off does not go on, its session window ended "
+                      f"{berlin(until)}; the next start decides (D-202, D-685)", repo=session_progress(sid)["repo"])
+        return None
+    path = transcript_path(sid)
+    if _went_on(sid, path, at):
+        if cut["kind"] == "clear":          # the refused message is in the transcript, so that answer had the hand-off
+            _after_clear_answered(sid, path, cut)
+        store_login_cut(sid, "went on", at)
+        return None
+    return cut
+
+
+def cut_text(sid, cut, now):
+    """The message that makes a cut-off turn go on. A run also gets its pace, as after a /clear."""
+    text = ("[keep-alive] Your last turn was refused because the Claude login had expired; the sign-in works again. Go on with "
+            "what that turn was doing (D-685). It may have done a part of it already: look first at what is there (files, "
+            "commits, messages), and do nothing twice. Workers and timers of yours may have been refused too: look at each "
+            "and start again what is missing.")
+    if cut["kind"] == "run":
+        text += " " + run_pace_text(sid, {"run_end": parse_ts(cut["until"])}, now, usage_cache_checked())
+    return " ".join(text.split())
+
+
+def login_cut_act(sid, now, cut):
+    """The act: send it into the idle session (send_to_idle), once; a session refused again waits for the next sign-in."""
+    import failstop
+
+    def send(plan, check):
+        u = fresh_usage(now, force=True)
+        if u is None:
+            raise NotNow("the usage could not be read", now + LOGIN_RECHECK)       # reported, or the login again
+        full = [k for k in ("session", "weekly") if ((u.get(k) or {}).get("percent") or 0) >= 100
+                and ((u.get(k) or {}).get("resets_at") or now + LOGIN_RECHECK) > now]
+        if full:                            # nothing would answer; a run is over at its limit (D-204)
+            if cut["kind"] != "clear":
+                store_login_cut(sid, "over", cut["at"])
+            raise NotNow(f"the {full[0]} limit is reached", now + CUT_LIMIT_RECHECK)
+        path = transcript_path(sid)
+        cwd = launch_cwd(None, sid, path)
+        msg = cut["msg"] if cut["kind"] == "clear" else cut_text(sid, cut, now)
+        if plan != "send-keys" and not rules_hooked(cwd):      # a resumed process of another project: its rules' command
+            rules = load_prompt("guard_respect") + " " + load_prompt("rules_command").format(rules_command=rules_command(cwd))
+            msg += " " + " ".join(rules.split()) if cut["kind"] != "clear" else ""       # that one has them
+        check(again=True)
+        sent_at = datetime.now(UTC)
+        rc, out, err = fire(sid, cwd, msg, plan, driver="auto", prompt=cut.get("prompt") or "continue")
+        log(f"login: {sid[:8]} goes on ({cut['kind']}) plan={plan} rc={rc} stderr={err.strip()[:300]!r}")
+        path = path or transcript_path(sid)
+        if rc == 0 and verify_reply(path, sent_at):
+            if cut["kind"] == "clear":
+                _after_clear_answered(sid, path, cut)
+            store_login_cut(sid, "went on", sent_at)
+            progress_note(f"{sid[:8]} goes on after the sign-in ({'its hand-off was sent again' if cut['kind'] == 'clear' else 'it was cut off by the expired login'}"
+                          ", D-685)", repo=session_progress(sid)["repo"])
+            return "sent"
+        found = login_refusal(path, sent_at) if rc == 0 else None
+        if found and session_login_expired("the message after the sign-in", found, sid, path):
+            return claude_auth.WAITS          # the record stays open
+        store_login_cut(sid, "failed", sent_at)
+        if cut["kind"] == "clear":
+            progress_note(f"{sid[:8]}: hand-off #{cut['handoff']} is still unread: type into the session \"Read your hand-off: "
+                          f"python3 tasks.py handoff show --session {sid}\"", repo=session_progress(sid)["repo"])
+        if rc == 0 and stall_info(last_turn_message(path)):
+            return "the usage limit was hit: the run is over (D-204)"
+        if not found:
+            raise failstop.Failed(f"{sid[:8]} did not go on after the sign-in",
+                                  f"rc={rc} (no reply within {VERIFY_TIMEOUT} if rc=0) {out.strip()[:200]} {err.strip()[:300]}".strip())
+        return "refused again: reported"
+    try:
+        why, done = send_to_idle(sid, now, send)
+    except failstop.Failed as e:
+        fail_stop(e.why, e.detail, session=sid)
+        return
+    log(f"login: {sid[:8]}: {done if why is None else f'not now, {why}'}")
 
 
 _WATCH_LINE = None   # watch_pass: the detection line last logged (logged when it changes)
@@ -1888,8 +2127,8 @@ def watch_pass(sid, now, st):
     if stall:
         action, detail = "LIMIT_HIT", f"{detail}; {LIMIT_HIT_NOTE}"
         note_limit_hit(sid, stall, st, now)
-    elif action == "OTHER_ERROR":
-        note_login_refusal(sid, now)
+    elif action == "OTHER_ERROR" and note_login_refusal(sid, now):
+        note_login_cut(sid, now)
     line = f"{action}: {detail}"
     if line != _WATCH_LINE:
         log(line)
@@ -3707,10 +3946,11 @@ def _first_start(pick, stall, reason, st, args, key, night):
         abort_start(pick.get("session") or "-", key, st, reason, "new", "task-manager creation failed",
                     f"{type(e).__name__}: {e}", stall=stall)
         return "failed"
-    found = None if c["reply"] else login_refusal(transcript_path(c["session"]), c["sent_at"])
-    if found:                # D-685: the session exists and has its first message; the start waits for the sign-in
+    path = transcript_path(c["session"])
+    found = None if c["reply"] else login_refusal(path, c["sent_at"])
+    # D-685: the session exists and has its first message; the start waits for the sign-in
+    if found and session_login_expired("the start of a session", found, c["session"], path):
         log(f"CREATED task-manager {c['session'][:8]} of {pick['name']!r} (tmux {c['tmux']}): {claude_auth.WAITS}")
-        session_login_expired("the start of a session", found)
         return LOGIN_WAITS
     if not stall.get("run_now") and not stall.get("refire"):   # a run-now (3b S5, D-153) and a last-stretch
         st["fires"][night] = st["fires"].get(night, 0) + 1     # top-up (D-368) are not the night's capped starts
@@ -3801,17 +4041,18 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
         if not inbox_delivered(held_ids, f"{plan}, with the start {key}"):
             errors.append((f"held inbox messages sent with the continue of {sid[:8]} not marked delivered",
                            f"messages {held_ids} went out with {key}; they would go out once more", sid))
-    if rc == 0 and insert_sids:          # a failed launch keeps it for the next start
-        result["start_insert"] = insert_sids
-        if not start_insert_consumed(insert_sids, key):
-            errors.append((f"start insert sent with the continue of {sid[:8]} not marked consumed",
-                           f"the start insert of {insert_sids} went out with {key}; it would go out once more", sid))
     if rc == 0 and note_ids:
         result["inbox_notes"] = note_ids
         if not inbox_included(note_ids, key):
             errors.append((f"inbox notes sent with the continue of {sid[:8]} not marked included",
                            f"messages {note_ids} went out with {key}; they would go out once more", sid))
     reply = verify_reply(path, sent_at) if rc == 0 else None
+    found = None if reply or rc != 0 else login_refusal(path or transcript_path(sid), sent_at)
+    if rc == 0 and insert_sids and not found:          # a failed launch or a refused turn keeps it for the next start
+        result["start_insert"] = insert_sids
+        if not start_insert_consumed(insert_sids, key):
+            errors.append((f"start insert sent with the continue of {sid[:8]} not marked consumed",
+                           f"the start insert of {insert_sids} went out with {key}; it would go out once more", sid))
     if rc == 0 and held_ids:             # D-244: each held message's marker must be in the transcript
         import inbox
         unseen = [i for i in held_ids if not (path and inbox.seen(path, offset, inbox.marker(i)))]
@@ -3839,22 +4080,36 @@ def _fire_start(sid, stall, reason, st, args, key, night, plan):
             errors.insert(0, (f"keep-alive continue of {sid[:8]} failed: {result['result']}",
                               f"plan={plan} rc={rc} (no reply within {VERIFY_TIMEOUT} after the continue if rc=0) "
                               f"stdout={out.strip()[:300]} stderr={err.strip()[:500]}" + adopted_hint(sid)))
-    found = None if reply or rc != 0 else login_refusal(path or transcript_path(sid), sent_at)
-    if found:                        # D-685: no run began, so this start is not handled: it is made again after the sign-in
+    waits = False
+    if found:                        # D-685: nobody read it
         if not stall.get("sprint"):
             errors.pop(0)            # the missing reply; whatever else went wrong is still an error
+        path = path or transcript_path(sid)
+        waits = session_login_expired("the start of a session", found, sid, path)
+        errors += _refused_start_keeps([i for i in held_ids if i not in result.get("inbox_unseen", [])], note_ids, sid, key, waits)
+    if waits:                        # no run began, so this start is not handled: it is made again after the sign-in
+        login_cut_mine(sid, path)
         if not stall.get("run_now") and not stall.get("refire"):
             st["fires"][night] -= 1
         result["result"] = LOGIN_WAITS
         log(f"start {key} of {sid[:8]}: {claude_auth.WAITS}")
-        session_login_expired("the start of a session", found)
     else:
         st["handled"][key] = result
     save_state(st)
     progress_note(f"fired continue for {sid[:8]} via {plan}: {result.get('result')} ({reason})")
     for subject, detail, *inbox_sid in errors:
         fail_stop(subject, detail, session=inbox_sid[0] if inbox_sid else None)
-    return LOGIN_WAITS if found else None
+    return LOGIN_WAITS if waits else None
+
+
+def _refused_start_keeps(held_ids, note_ids, sid, key, waits):
+    """The inbox messages that went along with a start whose turn was refused for the login: nobody read them, so the
+    repeated start takes them along again (waits), else they show why they did not arrive. -> the errors."""
+    ok = all([not ids or _inbox_act("inbox.redeliver", ids, reason=claude_auth.WAITS) for ids in
+              (held_ids if waits else [], note_ids)] + [waits or not held_ids or inbox_failed(
+                  held_ids, "the session is refused for its Claude login, although the sign-in works")])
+    return [] if ok else [(f"inbox messages sent with the refused start of {sid[:8]} not put back",
+                           f"messages {held_ids + note_ids} went out with {key}, but nobody read them", sid)]
 
 
 # ---------------------------------------------------------------- fill-up run (D-212)
@@ -4183,7 +4438,8 @@ OWNER_TYPES = "the owner typed in a terminal"   # owner_typing's reason for thos
 SUBAGENT_QUIET = timedelta(minutes=5)       # a subagent transcript written this recently: still working
 COMPACTIONS_KEPT = 30                       # st["compactions"]: the last attempts (and missed ones)
 LONG_ABOVE = timedelta(hours=1)             # above the threshold this long and never idle: noted (note_long_above)
-COMPACT_STARTED = ("running", "compacted", "failed")   # an attempt that typed into the session
+AFTER_CLEAR_WAITS = "waits-login"     # a compaction's record: cleared, its message with the hand-off was refused (D-685)
+COMPACT_STARTED = ("running", "compacted", "failed", AFTER_CLEAR_WAITS)   # an attempt that typed into the session
 SESSION_LOCK_DIR = os.environ.get("KEEPALIVE_LOCK_DIR", STATE_DIR)
 TRIGGER_TEXT = {   # trigger -> (the save prompt's why, the resume text's when)
     "run-end": ("the run is over", "right after the run ended"),
@@ -4741,6 +4997,7 @@ SAVE_WHY = {   # why there is no new hand-off: the error says it (D-234)
     "db-error": "the hand-offs could not be read",
     "stale": f"new input kept reaching the session after its hand-off ({HANDOFF_REFRESHES} hand-offs asked for "
              "again were each out of date before the /clear)",
+    LOGIN_WAITS: "the save prompt was refused, the Claude login has expired",
     "turn-busy": f"a turn that started after the hand-off (e.g. a task notification) was still running "
                  f"{COMPACT_TURN_WAIT.total_seconds() / 60:g} min later",
 }
@@ -4804,6 +5061,9 @@ def _await_save(sid, cwd, path, text, before, out, at_key, prompt):
         if h and h["id"] > before:
             log(f"compaction: {sid[:8]} saved hand-off #{h['id']} right before the compaction (D-233)")
             return dict(out, status="saved", handoff_id=h["id"], saved_at=parse_ts(h["created_at"]))
+        found = login_refusal(path, since)
+        if found:
+            return dict(out, status=LOGIN_WAITS, error=found)
         if done:
             return dict(out, status="no-handoff")
         if time.time() >= deadline:
@@ -5599,6 +5859,11 @@ def compaction_plan(sid, now, args):
     if report_late_clear(sid, now):   # review B2: a timed-out /clear that landed after all
         return None, None
     cfg = _compaction_settings()
+    if getattr(args, "arm", False) and login_cut(sid) and not automation_paused(f"{sid[:8]} after the sign-in", sid) \
+            and not login_waits(f"{sid[:8]} after the sign-in"):       # D-685: what it cut off goes on first
+        cut = login_cut_due(sid, now)
+        if cut is not None:
+            return ct.Decision(True, CUT_TRIGGER, "what the expired login cut off goes on", f"login-{cut['at']}"), (None, cut, "")
     if not cfg["compaction_enabled"]:
         _compact_log("compaction: compaction_enabled is off")
         return None, None
@@ -5657,7 +5922,10 @@ def compaction_plan(sid, now, args):
 
 def compaction_act(sid, d, path, rec, head):
     """The compaction compaction_plan found due (`d`), under the session's send lock (a start
-    typing into the session holds it: then later, the next check decides again)."""
+    typing into the session holds it: then later, the next check decides again); or what an expired
+    login cut off (login_cut_act, which takes the lock itself)."""
+    if d.trigger == CUT_TRIGGER:
+        return login_cut_act(sid, _now(), rec)
     lock = session_lock(sid)
     if lock is None:
         _COMPACT_TRIED.discard(d.key)
@@ -5744,10 +6012,10 @@ def _compaction_logged(sid, key, decision, line):
                   f"{type(e).__name__}: {e}")
 
 
-def _compaction_failed(sid, key, rec, why, detail="", steps=None, repo=None):
+def _compaction_failed(sid, key, rec, why, detail="", steps=None, repo=None, report=True):
     """The attempt failed: recorded, noted in the project's progress (`repo`; default the session's
     project: after a /clear the old id has none any more, so the flow passes it), logged, alerted
-    and paused (D-234/D-235)."""
+    and paused (D-234/D-235; report=False: its cause is reported already)."""
     import failstop
     rec.update(status="failed", error=(f"{why}: {detail}" if detail else why)[:500], done_at=datetime.now(UTC))
     if steps:
@@ -5769,7 +6037,8 @@ def _compaction_failed(sid, key, rec, why, detail="", steps=None, repo=None):
         progress_note(f"compaction of {sid[:8]} FAILED ({rec.get('trigger')}): {why}; automation paused until "
                       "the owner clears it (D-234/D-235)" + (f"; {give_back}" if give_back else ""), repo=repo)
     _compaction_logged(sid, key, "FAILED", f"{rec.get('trigger')}: {why}")
-    fail_stop(f"compaction of {sid[:8]} failed: {why}", detail)
+    if report:
+        fail_stop(f"compaction of {sid[:8]} failed: {why}", detail)
 
 
 def handoff_give_back(sid, rec, steps=None):
@@ -5785,6 +6054,45 @@ def handoff_give_back(sid, rec, steps=None):
     return (f"{new[:8]} (cleared from {sid[:8]}) goes on without its hand-off"
             + (f" #{hid}" if hid else "") + f": give it back by typing into the session \"Read your hand-off: "
             f"python3 tasks.py handoff show --session {sid}\" (it is still unconsumed)")
+
+
+def _compaction_waits_login(sid, path, d, rec, head, e, repo):
+    """The save prompt was refused for an expired login (D-685): nothing was cleared and no hand-off is missing. Its
+    record is dropped, so the check after the sign-in decides anew; a run it came in between goes on then
+    (note_login_cut), a finished one does not."""
+    if not session_login_expired("the save prompt before a /clear", e.record["save"]["error"], sid, path):
+        return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=repo, report=False)
+    if d.trigger != "mid-run":
+        login_cut_mine(sid, path)
+    forget_compaction(d.key)
+    _COMPACT_TRIED.discard(d.key)
+    _compact_log(head + f"{claude_auth.WAITS}: nothing was cleared, decided again after it ({d.trigger})")
+
+
+def _after_clear_waits(sid, d, rec, steps, h, msg, prompt, npath):
+    """The message with the hand-off after the /clear was refused for an expired login (D-685): it goes in again after
+    the sign-in (login_cut_act). The hand-off stays unconsumed until the session has answered."""
+    rec.update(status=AFTER_CLEAR_WAITS, handoff_id=h["id"], done_at=datetime.now(UTC),
+               pre_tokens=steps.get("pre_tokens") or rec["context"])
+    record_compaction(sid, d.key, rec)
+    store_login_cut(steps["new_session"], "clear", last_turn_message(npath)["timestamp"], msg=msg, prompt=prompt,
+                    key=d.key, handoff=h["id"])
+    log(f"compaction of {sid[:8]}: cleared; hand-off #{h['id']} goes into {steps['new_session'][:8]} again after the sign-in")
+
+
+def _after_clear_answered(new, path, cut):
+    """The session `new` answered after the /clear whose message with the hand-off had been refused: the compaction's
+    record is completed, as _compact_now would have."""
+    consumed = consume_handoff({"id": cut["handoff"]}, cut["key"])
+    rec = (load_state().get("compactions") or {}).get(cut["key"])
+    if rec:
+        rec.update(status="compacted", handoff_consumed=consumed, replied=True, post_tokens=first_context(path), done_at=datetime.now(UTC))
+        record_compaction(rec["session"], cut["key"], rec)
+        _compaction_logged(rec["session"], cut["key"], "COMPACT", f"{rec.get('trigger')}: cleared, goes on as {new[:8]}; hand-off "
+                           f"#{cut['handoff']} given back after the sign-in")
+    if not consumed:
+        fail_stop(f"hand-off #{cut['handoff']} of {new[:8]} not marked consumed after the reset",
+                  "it was sent; a later reset would not find a fresh one")
 
 
 def _compaction_held(d, head):
@@ -5846,6 +6154,8 @@ def _compact_now(sid, path, d, rec, head):
         except failstop.Failed as e:
             if ((e.record or {}).get("save") or {}).get("status") == "busy":    # save_before_compaction's only: nothing sent
                 return _compaction_held(d, head)
+            if ((e.record or {}).get("save") or {}).get("status") == LOGIN_WAITS:
+                return _compaction_waits_login(sid, path, d, rec, head, e, (proj or {}).get("repo"))
             return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=(proj or {}).get("repo"))
         rec["steps"] = _jsonable(steps)
         new, npath = steps["new_session"], steps["new_path"]
@@ -5866,8 +6176,12 @@ def _compact_now(sid, path, d, rec, head):
             if not inbox_included(note_ids, f"compaction {d.key}"):
                 fail_stop(f"inbox notes sent after the reset of {sid[:8]} not marked included",
                           f"messages {note_ids}; they would go out once more", session=new)   # D-244
-        consumed = consume_handoff(h, d.key)
         reply = verify_reply(npath, sent_at)
+        found = None if reply else login_refusal(npath, sent_at)
+        refused = bool(found)
+        if found and session_login_expired("the message after a /clear", found, new, npath):
+            return _after_clear_waits(sid, d, rec, steps, h, msg, after, npath)
+        consumed = not refused and consume_handoff(h, d.key)
         post = first_context(npath) if reply else None
     except Exception as e:   # noqa: BLE001 - an error (D-234/D-235): recorded, reported
         return _compaction_failed(sid, d.key, rec, f"compaction step failed: {type(e).__name__}", str(e)[:500],
@@ -5886,6 +6200,8 @@ def _compact_now(sid, path, d, rec, head):
     _compaction_logged(sid, d.key, "COMPACT", f"{d.trigger}: {d.reason}; context {rec['context'] / 1000:.0f}k, "
                        f"threshold {rec['threshold'] / 1000:.0f}k; cleared ({sizes}), goes on as {new[:8]}; "
                        f"hand-off #{h['id']} given back")
+    if refused:                     # reported by session_login_expired; the hand-off is still there
+        return None
     if not consumed:
         fail_stop(f"hand-off #{h['id']} of {sid[:8]} not marked consumed after the reset",
                   "it was sent; a later reset would not find a fresh one")
@@ -6536,8 +6852,8 @@ def sprint_send(row, sid, act, r, now, plan, args, sending):
     if verify_reply(path, sent_at):
         return ""
     found = login_refusal(path, sent_at)
-    if found:
-        session_login_expired("a sprint's message", found, sid)
+    if found and session_login_expired("a sprint's message", found, sid, path):
+        login_cut_mine(sid, path)
         _sprint_note(row["id"], **{"try": None})
         raise NotNow(claude_auth.WAITS, _now() + LOGIN_RECHECK)
     return "no-reply-within-timeout"
@@ -7178,11 +7494,31 @@ def week_goal_tick(now, args):
     return {"note": note}
 
 
+LOGIN_PROBE = "login probe"
+PROBES = ("token-refresh request", "usage read", LOGIN_PROBE)      # record_expired's sources that are fresh calls
+
+
+def session_shows_login(now):
+    """A task-manager that answered after its folder's login expired is signed in there: that ends the expiry. Not when
+    a fresh call was the one refused last: a session can live on with an old sign-in for a while."""
+    place = claude_auth.sessions_place()
+    got = claude_auth.places(claude_auth.state(USAGE_STATE_FILE))
+    rec = got.get(place) or got.get(claude_auth.UNKNOWN)
+    if rec is None or (rec.get("source") in PROBES and not rec.get("fails")):
+        return
+    for t in registry_sessions():
+        if real_reply_since(transcript_path(t["session"]), parse_ts(rec["last"])):
+            if claude_auth.record_ok("a session's answer", USAGE_STATE_FILE, now, place):
+                log(f"Claude login works again ({t['session'][:8]} answered): the 'login expired' state is cleared")
+            return
+
+
 def login_probe_tick(now, args):
     """D-685: while a login is expired, one real call per place looks for the new sign-in, so the held starts, messages
     and requests go on by themselves: the token-refresh request for the default folder (poke_auth, every
     POKE_EXPIRED_INTERVAL), one Haiku turn in AFClaude's own (hostcheck.own_login_works, every
-    claude_auth.OWN_PUSH_RETRY: no other call signs in there). An expiry nobody has told the owner of is told here."""
+    claude_auth.OWN_PUSH_RETRY: no other call signs in there); a usage limit's answer and a session that answers count
+    too (session_shows_login). An expiry nobody has told the owner of is told here."""
     st = claude_auth.state(USAGE_STATE_FILE)
     got = claude_auth.places(st)
     if not got:
@@ -7195,10 +7531,14 @@ def login_probe_tick(now, args):
         import hostcheck
         works, said = hostcheck.own_login_works()
         log(f"login probe in AFClaude's own Claude folder: {said}")
-        if not works:
-            claude_auth.note_probed(claude_auth.OWN, USAGE_STATE_FILE, now)
-        elif claude_auth.record_ok("login probe", USAGE_STATE_FILE, place=claude_auth.OWN):
-            log("Claude login works again (login probe): the 'login expired' state is cleared")
+        if works:
+            if claude_auth.record_ok("login probe", USAGE_STATE_FILE, place=claude_auth.OWN):
+                log("Claude login works again (login probe): the 'login expired' state is cleared")
+        elif works is None:
+            login_probe_failed(claude_auth.OWN, said, now)
+        else:
+            claude_auth.record_expired(LOGIN_PROBE, said, USAGE_STATE_FILE, now, claude_auth.OWN)
+    session_shows_login(now)
     if claude_auth.is_expired(USAGE_STATE_FILE):
         return {"note": claude_auth.WAITS}
     import runner
