@@ -151,9 +151,9 @@ class Tasks(Env):
             asyncio.run(ms.afclaude_ask("Which?", project="A", options=["x", "x"]))
         c = store.connect(self.db)
         try:
-            o = actions.perform(c, "decision.add", {"title": "Said", "topics": ["x"], "author": "owner",
+            o = actions.perform(c, "decision.add", {"project": "none", "title": "Said", "topics": ["x"], "author": "owner",
                                                     "words": "the owner's own words"}, actor="cli", via="cli")
-            p = actions.perform(c, "decision.add", {"title": "Prop", "topics": ["x"], "author": "task-manager",
+            p = actions.perform(c, "decision.add", {"project": "none", "title": "Prop", "topics": ["x"], "author": "task-manager",
                                                     "supersedes": [o["id"]]}, actor="cli", via="cli")
         finally:
             c.close()
@@ -697,7 +697,9 @@ class Decisions(Env):
     def test_propose_writes_a_proposal_and_find_shows_topics_and_links(self):
         """propose (Q1): the task-manager's own entry, active at once (D-322); one that supersedes an owner's entry
         is proposed and waits."""
-        r = run(ms.afclaude_decisions("propose", title="Show titles", topics=["lists", "tldr"], words="as said",
+        with self.assertRaisesRegex(ToolError, "NOT SAVED: name the project"):        # never for all by omission
+            asyncio.run(ms.afclaude_decisions("propose", title="No project", topics=["x"]))
+        r = run(ms.afclaude_decisions("propose", project="none", title="Show titles", topics=["lists", "tldr"], words="as said",
                                       interpretation="my reading"))
         self.assertEqual((r["id"], r["state"], r["topics"], r["new_topics"]), ("D-001", "active", ["lists", "tldr"],
                                                                                 ["lists", "tldr"]))
@@ -708,7 +710,7 @@ class Decisions(Env):
             a = store.audit_log(conn, 5, target_type="decision")[0]
             self.assertEqual((a["action"], a["actor"].split(":")[0], a["via"]), ("decision.add", "cli", "mcp"))     # D-330: the owner's own session
             actions.perform(conn, "decision.confirm", {"decision": "D-001"}, actor="cli", via="cli")
-            actions.perform(conn, "decision.add", {"title": "Other", "topics": ["x"], "words": "w", "author": "owner"},
+            actions.perform(conn, "decision.add", {"project": "none", "title": "Other", "topics": ["x"], "words": "w", "author": "owner"},
                             actor="cli", via="cli")
             actions.perform(conn, "decision.link", {"decision": "D-002", "to": "D-001", "kind": "refines"}, actor="cli",
                             via="cli")
@@ -720,13 +722,13 @@ class Decisions(Env):
                            "links": ["refined by D-002"]},
                           {"id": "D-002", "title": "Other", "state": "active", "topics": ["x"],
                            "links": ["refines D-001"]}])
-        r = run(ms.afclaude_decisions("propose", title="Reworded other", topics=["x"], supersedes=["D-002"]))
+        r = run(ms.afclaude_decisions("propose", project="none", title="Reworded other", topics=["x"], supersedes=["D-002"]))
         self.assertEqual((r["state"], r["supersedes"]), ("proposed", "D-002"))
         self.assertIn("waits for the owner", r["note"])
         with self.assertRaisesRegex(ToolError, "propose needs title"):
-            asyncio.run(ms.afclaude_decisions("propose", topics=["a"]))
+            asyncio.run(ms.afclaude_decisions("propose", project="none", topics=["a"]))
         with self.assertRaisesRegex(ToolError, "at least one"):
-            asyncio.run(ms.afclaude_decisions("propose", title="No topic"))
+            asyncio.run(ms.afclaude_decisions("propose", project="none", title="No topic"))
 
     def test_record_writes_the_owners_decision_against_their_message(self):
         """record (Q2 W1): an autonomous session's quote must occur in an owner message of its own session; the date
@@ -742,18 +744,18 @@ class Decisions(Env):
             conn.close()
         with mock.patch.dict(os.environ, {"CLAUDE_GUARD_DISABLE": "1", "CLAUDE_CODE_SESSION_ID": sid}):
             with self.assertRaisesRegex(ToolError, "none of the owner's messages"):
-                asyncio.run(ms.afclaude_decisions("record", title="T", topics=["x"], words="was never said"))
+                asyncio.run(ms.afclaude_decisions("record", project="none", title="T", topics=["x"], words="was never said"))
             with self.assertRaisesRegex(ToolError, "record needs title and words"):
-                asyncio.run(ms.afclaude_decisions("record", title="T", topics=["x"]))
-            r = run(ms.afclaude_decisions("record", title="Said", topics=["x"], words="a verbatim quote"))
+                asyncio.run(ms.afclaude_decisions("record", project="none", title="T", topics=["x"]))
+            r = run(ms.afclaude_decisions("record", project="none", title="Said", topics=["x"], words="a verbatim quote"))
             with self.assertRaisesRegex(ToolError, f"NOT SAVED: {r['id']}"):          # D-713: the same words again
-                asyncio.run(ms.afclaude_decisions("record", title="Said twice", topics=["x"], words="verbatim quote"))
-            again = run(ms.afclaude_decisions("record", title="Another point", topics=["y"], words="verbatim quote",
+                asyncio.run(ms.afclaude_decisions("record", project="none", title="Said twice", topics=["x"], words="verbatim quote"))
+            again = run(ms.afclaude_decisions("record", project="none", title="Another point", topics=["y"], words="verbatim quote",
                                               summary="the other point", none_touch="a different point entirely",
                                               shown=[r["id"]]))
             self.assertNotEqual(again["id"], r["id"])
             self.assertEqual((r["state"], r["source"].split(" ")[:2]), ("active", ["inbox", f"#{n}"]))
-            r2 = run(ms.afclaude_decisions("propose", title="Reword", topics=["x"], supersedes=[r["id"]]))
+            r2 = run(ms.afclaude_decisions("propose", project="none", title="Reword", topics=["x"], supersedes=[r["id"]]))
             self.assertEqual((r2["state"], r2["supersedes"]), ("proposed", r["id"]))
         conn = store.connect(self.db)
         try:
@@ -772,7 +774,7 @@ class Decisions(Env):
                 conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))
                 conn.commit()
                 with self.assertRaisesRegex(ToolError, want) as cm:
-                    asyncio.run(ms.afclaude_decisions("propose", title="T", topics=["a"]))
+                    asyncio.run(ms.afclaude_decisions("propose", project="none", title="T", topics=["a"]))
                 err = json.loads(str(cm.exception))["error"]
                 self.assertEqual((err["message"], err["kind"]), (err["next_step"], "schema"))
                 self.assertIn("AFClaude was updated" if version == "99" else "migration", err["message"])

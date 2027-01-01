@@ -129,8 +129,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            kept apart from the imported Keywords line)
     tasks.py decision topics [ID add|remove T...]   an entry's topics (D-284: free keywords, "all" allowed,
                                            keep few); without ID: every topic in use, with counts
-    tasks.py decision add --title T --topic T... --author owner|task-manager [--words W ...]
-                          [--from inbox:N|chat:S:UUID] [--supersedes ID ...]   write a decision into the DB
+    tasks.py decision add --title T --topic T... --author owner|task-manager --project NAME|none
+                          [--words W ...] [--from inbox:N|chat:S:UUID] [--supersedes ID ...]   write a decision into the DB
                                            (owner: active at once, exact --words required, D-285; task-manager:
                                            active at once, D-322; --supersedes: owner's entries it replaces,
                                            then it waits as a proposal for the owner's confirmation and they
@@ -1212,7 +1212,9 @@ def decision_write(conn, args):
 
 def gone_line(gone):
     """A removed or merged number leads to what took its place (D-706)."""
-    how = "exact duplicate, removed without asking" if gone.get("duplicate") else "approved by the owner"
+    how = ("exact duplicate, removed without asking" if gone.get("duplicate") else
+           f"contained in {gone['contained_in']}, removed without asking" if gone.get("contained_in") else
+           "approved by the owner")
     head = f"{gone['id']} was tidied away (tidy-up #{gone['proposal']}, {how})"
     head += f": {gone['new']} holds now." if gone["new"] else ": it was a one-off that is over."
     return head + (f"\nIts words then: \"{gone['words']}\"" if gone["words"] else "")
@@ -1240,18 +1242,41 @@ def decision_compact(conn, args):
                 raw = json.load(fh)
         r = act(conn, "decision.compact_add", proposals_list=raw if isinstance(raw, list) else [raw])
         for i in r["skipped"]:
-            print(f"{i}: an exact duplicate, the code removed it (D-713); its proposal was not needed")
-        return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+            print(f"{i}: removed already, another entry contains it (D-713, D-715); its proposal was not needed")
+        print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+        if r["approved"]:
+            print(f"approved without asking (none of the owner's words dropped, D-728): "
+                  f"{', '.join('#' + str(n) for n in r['approved'])}")
+        proofs = [p["id"] for p in store.decision_proposals(conn, ("open",))
+                  if p["id"] in r["added"] and decision_compaction.waiting_confirmation(p)]
+        if proofs:
+            print(f"{', '.join('#' + str(n) for n in proofs)}: a contained proof, not shown to the owner; the "
+                  "project's task-manager reads it: decision compact contained")
+        return None
+    if args.compact_cmd == "sentences":
+        with open(args.file, encoding="utf-8") as fh:
+            r = act(conn, "decision.compact_sentences", sentences=json.load(fh))
+        return print(f"replaced the sentence of {len(r['changed'])} open proposal(s)")
+    if args.compact_cmd == "by":
+        with open(args.file, encoding="utf-8") as fh:
+            r = act(conn, "decision.compact_by", by=json.load(fh))
+        return print(f"named what replaces the cut words of {len(r['changed'])} open proposal(s)")
     if args.compact_cmd == "duplicates":
         if args.dry_run:
             found = decision_compaction.duplicates(conn)
             for gone, kept in found:
                 print(f"{gone['id']} would go: {kept['id']} says all of it")
-            return print(f"{len(found)} exact duplicate(s); nothing was changed (dry run)")
-        removed = act(conn, "decision.compact_duplicates")["removed"]
+            return print(f"{len(found)} contained entr(ies); nothing was changed (dry run)")
+        out = act(conn, "decision.compact_duplicates")
+        removed = out["removed"]
+        for n, why in out["held"].items():
+            print(f"#{n} stays with the owner: {why}")
+        print(f"{len(out['approved'])} proposal(s) that drop no words of the owner approved (D-728)")
         for x in removed:
             print(f"{x['id']} removed: {x['by']} says all of it (undo on the dashboard)")
-        return print(f"{len(removed)} exact duplicate(s) removed")
+        return print(f"{len(removed)} contained entr(ies) removed")
+    if args.compact_cmd == "contained":
+        return decision_compact_contained(conn, args)
     if args.compact_cmd == "close":
         return dump(act(conn, "decision.compact_close", run=args.run))
     rows = store.decision_proposals(conn, run=args.run)
@@ -1260,6 +1285,32 @@ def decision_compact(conn, args):
     for p in rows:
         print(f"#{p['id']} run {p['run_id']} {p['status']:<8} {p['kind']:<10} {', '.join(p['before'])}  {p['reason']}")
     return print(json.dumps(decision_compaction.summary(conn, args.run)))
+
+
+def decision_compact_contained(conn, args):
+    """`decision compact contained [--confirm N | --reject N --why ...]`: the second reading of the contained
+    proofs (D-715), by the project's task-manager."""
+    import decision_compaction
+    for n, name in ((args.confirm, "decision.compact_confirm"), (args.reject, "decision.compact_decline")):
+        if n is not None:
+            r = act(conn, name, proposal=n, why=args.why)
+            return print(f"#{n}: {r['removed']} removed, {r['kept']} holds now (undo on the dashboard)"
+                         if "removed" in r else f"#{n} declined: the owner is asked (suggestion #{r['asked']})")
+    waiting = [p for p in store.decision_proposals(conn, ("open",))
+               if decision_compaction.waiting_confirmation(p)]
+    for p in waiting:
+        gone, = decision_compaction.changed_ids(p)
+        stale = decision_compaction.stale_why(conn, p)
+        print(f"#{p['id']} {gone} contained in {p['after']['by']}? {p['reason']}"
+              + (f"\nOUT OF DATE: {stale}" if stale else ""))
+        for title, did in (("goes", gone), ("stays", p["after"]["by"])):
+            print(f"\n--- {did} {title} ---\n{p['before'][did]['body'].rstrip()}")
+        print("\n--- proof ---")
+        for x in p["after"]["contained"]:
+            print(f"- {x['text']!r}\n  covered by {x['quote']!r}")
+        print()
+    return print(f"{len(waiting)} proof(s) wait for a confirmation"
+                 + (": --confirm N --why ... or --reject N --why ..." if waiting else ""))
 
 
 def run_decision(conn, args):
@@ -1587,6 +1638,9 @@ def run(conn, args):
         run_automation(conn, args)
     elif c == "driven":
         return run_driven(conn, args) or 0
+    elif c == "host":
+        import host_renew
+        return host_renew.main(conn, lambda: act(conn, "host.renew"))
     elif c == "run-now":
         return run_now(conn, args) or 0
     elif c == "sprint":
@@ -2268,6 +2322,9 @@ def parser():
     q.add_argument("--all", action="store_true", help="the ended ones too")
     dvs.add_parser("check", parents=[js], help="rows vs. the projects' task-managers and the live tmux sessions "
                                                "(exit 1 on a mismatch)")
+    p = sub.add_parser("host", help="the part of AFClaude on the server (D-692): renew")
+    hs = p.add_subparsers(dest="host_cmd", required=True)
+    hs.add_parser("renew", help="ask it to renew itself now (refused while a session works or a window start is near)")
     p = sub.add_parser("run-now", help="run now, outside the window and the budget (phase 3b S5, D-153): "
                                       "work PROJECT | continue SESSION | review | list")
     rns = p.add_subparsers(dest="run_now_cmd", required=True)
@@ -2373,8 +2430,18 @@ def parser():
     c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
     c = cps.add_parser("add", help="add proposals from a JSON file (- = stdin): one object or a list")
     c.add_argument("file")
-    c = cps.add_parser("duplicates", help="remove exact duplicates at once, without asking (D-713)")
+    c = cps.add_parser("sentences", help="replace the sentences of open proposals (D-722): the task-manager")
+    c.add_argument("file", help='JSON {"proposal number": "sentence"}')
+    c = cps.add_parser("by", help="name what replaces the words open shortenings cut (D-726): the task-manager")
+    c.add_argument("file", help='JSON {"proposal number": ["D-nnn"]}')
+    c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, and approve "
+                                          "what drops no words of the owner, without asking (D-713, D-715, D-728)")
     c.add_argument("--dry-run", action="store_true", help="only list them")
+    c = cps.add_parser("contained", help="the contained proofs to confirm (D-715): the project's task-manager")
+    g = c.add_mutually_exclusive_group()
+    g.add_argument("--confirm", type=int, metavar="N", help="every rule is covered: the entry goes")
+    g.add_argument("--reject", type=int, metavar="N", help="not sure: the owner is asked")
+    c.add_argument("--why", help="what you checked (needed with --confirm and --reject)")
     c = cps.add_parser("close", help="close a run with its summary")
     c.add_argument("run", type=int)
     c = cps.add_parser("show", parents=[js], help="the proposals and the summary")
@@ -2412,8 +2479,9 @@ def parser():
     for f in ("summary", "scope", "source", "interpretation", "date", "status", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--keyword", action="append", help="a keyword (repeat)")
-    q.add_argument("--project", help="a project, or none for all projects (default: that of the superseded "
-                                     "entries, else all projects)")
+    q.add_argument("--project", help="required: the project's name for what concerns that project only, none "
+                   "only for a rule every project follows (left out only with --supersedes: then the project of "
+                   "those entries, if they share one)")
     q.add_argument("--judge", action="append", metavar="ID=VERDICT", help="fits | refines | replaces[:QUOTE] | "
                    "conflicts, for each current decision the refused add listed (repeat)")
     q.add_argument("--none-touch", metavar="WHY", help="none of the listed ones touches this, and why (kept); "

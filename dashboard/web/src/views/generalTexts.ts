@@ -129,6 +129,7 @@ export const SETTING_TEXTS: Readonly<Record<string, Meta>> = {
   runner_timeout_deferred_start: limit("Postponed start", "a start"),
   runner_timeout_fillup: limit("Starting one more go", "a start"),
   runner_timeout_sprint: limit("Sprint messages", "a message"),
+  runner_timeout_pace: limit("Pace messages", "a message"),
   runner_timeout_compaction: limit("Clearing a chat", "a clearing"),
   runner_timeout_request: limit("Start now requests", "a request"),
   runner_timeout_inbox: limit("Delivering your messages", "a delivery"),

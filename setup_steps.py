@@ -310,7 +310,7 @@ def step_trust(env: Env) -> dict[str, Any]:
     failed = [f for f in findings if f.level == "fail"]
     if failed:
         raise StepError("AFClaude's Claude folder is not as provisioned after the login: " + "; ".join(f.text for f in failed)
-                        + ". Run `afclaude setup --reapply`, then `afclaude setup` again")
+                        + f". Run `{claudehome.REAPPLY}`, then `afclaude setup` again")
     rec = actions.claude_config_record(env.conn)
     assert rec is not None
     tpl = claudehome.load_templates()
@@ -326,7 +326,7 @@ def step_trust(env: Env) -> dict[str, Any]:
         return answer.lower() == "yes"
     if not _answer(env, "Accept these permissions for AFClaude's sessions? [yes/no]: ", check, "the permissions"):
         raise StepError("the permissions were not accepted: nothing more is set up; change claude_home/ and run "
-                        "`afclaude setup --reapply`, or run `afclaude setup` again to answer")
+                        f"`{claudehome.REAPPLY}`, or run `afclaude setup` again to answer")
     return {"mode": workroot.MODE_SEPARATE, "accepted": True, "allow": allow, "trusted": trusted}
 
 

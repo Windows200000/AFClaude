@@ -56,6 +56,7 @@ import runner_state  # noqa: E402
 EXIT_OK = 0
 EXIT_REPORTED = 3
 EXIT_USAGE = 2
+WAITS_LOGIN = "waits_login"     # the result status of a request left open until the Claude sign-in works (D-685)
 # D-659: in a container that runs out of memory the kernel ends a job (or what it started), not the runner above it
 JOB_OOM_SCORE_ADJ = 500
 OOM_SCORE_FILE = "/proc/self/oom_score_adj"
@@ -100,7 +101,7 @@ FUNCTIONS: dict[str, tuple[str, Callable[[], str]]] = {}
 # run key their plan stored) type into the session. -> the result line's status, note and next_due.
 PASS_LOG = "keepalive/keepalive.log"
 PASSES: tuple[str, ...] = ("watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
-                           "sprint", "compaction")
+                           "sprint", "pace", "compaction")
 AT_JOB = "at"               # the at-jobs (runner.JOBS "at", keyed by the scheduled job's id): at_job()
 AT_LOG = "at_shim.log"      # the at-jobs' log (the name it had under cron)
 # phase 3b S5: the run-now requests (runner.JOBS "request", keyed by the action_requests id): run_now.run(key),
@@ -397,7 +398,10 @@ TICK_HOST_CALLS: dict[str, tuple[tuple[str, str, int, int], ...]] = {
     # S9(b): the usage cache read (host.usage_cache) once for the sections and once by the last-mile slot
     "status_snapshot": (("host", "usage_cache", 30, 2),),
     # the first tmux question that hangs ends the look; the others answer at once
-    "memory_watch": (("memory_watch", "guard_kit", 30, 1), ("driven", "tmux_alive", 30, 2), ("memory_watch", "bring_back", 120, 1)),
+    "memory_watch": (("memory_watch", "guard_kit", 30, 1), ("driven", "tmux_alive", 30, 2), ("memory_watch", "bring_back", 120, 1),
+                     # the host part's renewal (host_renew.step): kit-version, one session question, is it idle, kit-renew, kit-version
+                     ("host_renew", "step", 15, 1), ("host_renew", "_ask", 15, 2), ("driven", "tmux_alive", 30, 1),
+                     ("keepalive", "owner_typing", 30, 2)),
 }
 # S6, the keep-alive watcher's ticks. The watch: the usage cache read by the detection, the last-stretch
 # plan, its next slot start and the fill-up plan (+ one spare), and the fill-up's usage refresh ahead of
@@ -417,7 +421,7 @@ TICK_HOST_CALLS.update({
                      ("keepalive", "agent_entries", 60, 2), ("keepalive", "tmux_has", 30, 3),
                      ("keepalive", "tmux_pids", 30, 2), ("host", "proc_snapshot", 30, 2),
                      ("keepalive", "owner_typing", 30, 4), ("keepalive", "fire", 120, 1)),
-    "run_readings": (("host", "usage_cache", 30, 3), ("keepalive", "refresh_usage", 120, 2),
+    "run_readings": (("host", "usage_cache", 30, 4), ("keepalive", "refresh_usage", 120, 2),
                      ("keepalive", "poke_auth", 180, 1)),
     "compaction_check": (("host", "usage_cache", 30, 2), ("keepalive", "tmux_has", 30, 1),
                          ("keepalive", "tmux_pids", 30, 1), ("keepalive", "agent_entries", 60, 1),
@@ -429,6 +433,7 @@ TICK_PICKS = ("compaction_check",)   # ticks that run pick_start's passes (PICK_
 TICK_ONCE_CALLS: dict[str, tuple[tuple[str, str, int, str | None], ...]] = {
     "watch": (("host", "usage_cache", 30, None),),           # a stored week goal: its weekly reset (week_goal_tick)
     "compaction_check": (("host", "usage_cache", 30, None), ("keepalive", "tmux_has", 30, "LONG_RUN_TMUX_MAX")),
+    "run_readings": (("keepalive", "poke_auth", 180, None),),     # an expired login (login_probe_tick; + PROBE_BUDGET)
 }
 TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     # D-288: the approved continue of an rc thread (rc_continue.send replaces the resume): the Haiku
@@ -437,6 +442,7 @@ TICK_CONSTANTS: dict[str, tuple[tuple[str, str], ...]] = {
     "prompt_watch": (("permission_prompt", "LOOK_AGAIN"), ("permission_prompt", "GO_ON_WITHIN"), ("permission_prompt", "SETTLE")),
     # waits this long for another pass, then once a day the score of the shown model error (D-684)
     "usage_review": (("usage_review", "LOCK_WAIT"), ("usage_review", "MODEL_ERROR_TIME")),
+    "run_readings": (("hostcheck", "PROBE_BUDGET"), ("hostcheck", "PROBE_KILL")),
     "host_check": (("hostcheck", "RUN_WORST_CASE"), ("models", "CHECK_BUDGET")),   # every check at its own budget (seconds)
 }
 TICK_MARGIN = timedelta(minutes=1)
@@ -477,7 +483,8 @@ def tick_min_timeout(job: str) -> timedelta:
 # turn to end twice (before the save prompt and before /clear), for the hand-off, the new session after
 # /clear and the reply to the hand-off, and types three times (the save prompt, /clear, the hand-off).
 # A sprint's act sends one message per run, as a start does, without its pick and ping (the safe side again).
-START_ACTS = ("last_stretch", "deferred_start", "fillup", "sprint")
+# The pace line (keepalive._act_pace) is one message too.
+START_ACTS = ("last_stretch", "deferred_start", "fillup", "sprint", "pace")
 COMPACTION_CONSTANTS: tuple[tuple[str, int], ...] = (("COMPACT_IDLE_WAIT", 2), ("SAVE_TIMEOUT", 1),
                                                      ("CLEAR_TIMEOUT", 1), ("VERIFY_TIMEOUT", 1))
 COMPACTION_HOST_CALLS: tuple[tuple[str, int, int], ...] = (("fire", 120, 3),)
@@ -591,8 +598,10 @@ class _Reports:
         orig = failstop.fail
 
         def spy(*a: Any, **kw: Any) -> dict[str, Any]:
-            self.subjects.append(str(a[1] if len(a) > 1 else kw.get("subject", "?")))
-            return orig(*a, **kw)
+            out: dict[str, Any] = orig(*a, **kw)
+            if not (isinstance(out, dict) and out.get("waits_login")):      # an expired login is no failure (D-685)
+                self.subjects.append(str(a[1] if len(a) > 1 else kw.get("subject", "?")))
+            return out
         failstop.fail = spy
 
 
@@ -674,7 +683,10 @@ def run(job: str, key: Optional[str] = None) -> int:
     handled = False
     try:
         if job == REQUEST_JOB:
-            note = str(importlib.import_module("run_now").run(str(key)))
+            run_now = importlib.import_module("run_now")
+            note = str(run_now.run(str(key)))
+            if note == run_now.WAITS:
+                status = WAITS_LOGIN
             code = 0
         elif job in PASSES:
             res = importlib.import_module("keepalive").runner_pass(job, key)

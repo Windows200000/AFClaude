@@ -8,6 +8,14 @@
 #                                   [--claude-config-mode shared|separate] [--claude-config-days N] [--claude-config-dir DIR]
 #                                   [--add-root DIR]... [--add-data DIR]... [--add-config-dir ID=DIR]... [--drop-data DIR]...
 #                                   [--add-repo DIR]... [--drop-repo DIR]...
+#   docker/install_host_bridge.sh --renew VERSION FINGERPRINT    (alone; docker/kit_renew.py, D-692)
+#   docker/install_host_bridge.sh --back                         (alone)
+#   docker/install_host_bridge.sh --undo                         (alone; tools/deploy.py: back to where the last of the two started)
+#     --renew   installs a newer kit without touching authorized_keys, the key, host.json or the afclaude link: the files come from
+#               the commit checked out in host.json's `repo` (never from the working folder), VERSION and FINGERPRINT (one sha256
+#               over all kit files) must be that commit's; new version folder, self-test, link `current`, memory guard replaced.
+#               Put back on failure; how it stands is in <share>/afclaude/renew.state. A kit that needs a new host.json or key is refused
+#     --back    points `current` to the older version the checkout now holds, after comparing that version folder with it
 #     An install that is already there (its authorized_keys line, its `current` link or its host.json): a --from, --bin, --data or --claude that is
 #               not given is taken from it (its own line, the `afclaude` link in ~/.local/bin or a PATH folder, host.json) and
 #               printed; a given one wins. One that can't be read, or is there twice, stops the run before anything changes and names
@@ -56,7 +64,7 @@
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
 #   1. copies the kit (host_exec.py, ka_resume.sh, docker/host-kit/afclaude_host.py as `afclaude`, the host wrapper
-#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, docker-compose, systemd-run = tool_shim.py) to <share>/afclaude/host-kit/<version>/ (share =
+#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, docker-compose, systemd-run = tool_shim.py, and kit_renew.py for the bridge's kit-renew) to <share>/afclaude/host-kit/<version>/ (share =
 #      $XDG_DATA_HOME or ~/.local/share); a version dir is never changed: a different file under an
 #      installed version means HOST_KIT_VERSION was not bumped, and the install stops
 #   2. writes <share>/afclaude/host.json (mode 0600) unless there is one that passes the kit's own check
@@ -85,6 +93,10 @@ unset PYTHONPATH PYTHONHOME      # (for the kit's files, which run by their own 
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$DIR")"
+# --renew, --back and --undo are their own program (kit_renew.py) and take no other option
+for a in "$@"; do
+  case "$a" in --renew|--back|--undo) exec python3 -I "$DIR/kit_renew.py" "$@";; esac
+done
 CCM=""; CCD=""; CCDAYS=""; CCDAYS_MAX=60; ROOTS=(); ADD_ROOTS=(); ADD_DATA=(); ADD_CFG=(); DROP_DATA=(); ADD_REPO=(); DROP_REPO=(); HJNEW=""; DATA=""; FROM="${AFCLAUDE_BRIDGE_FROM:-}"; CLAUDE_BIN=""; BINDIR=""
 GIVEN=" ${AFCLAUDE_BRIDGE_FROM:+from }"          # which of from, bin, data and claude were given (the rest: resolve_old)
 KEEP_BACKUPS=10
@@ -236,9 +248,9 @@ for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
 command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"; SRC_LIM="$DIR/host-kit/session_limit.sh"
-SRC_START="$DIR/host-kit/guard_start.py"; SRC_GUARD="$REPO/memory_guard.py"; SRC_CAP="$REPO/tools/memcap.py"; SRC_SHIM="$DIR/host-kit/tool_shim.py"
+SRC_START="$DIR/host-kit/guard_start.py"; SRC_GUARD="$REPO/memory_guard.py"; SRC_CAP="$REPO/tools/memcap.py"; SRC_SHIM="$DIR/host-kit/tool_shim.py"; SRC_RENEW="$DIR/kit_renew.py"
 [ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] && [ -f "$SRC_LIM" ] && [ -f "$SRC_START" ] && [ -f "$SRC_GUARD" ] && [ -f "$SRC_CAP" ] \
-  && [ -f "$SRC_SHIM" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM, $SRC_START, $SRC_GUARD, $SRC_CAP, $SRC_SHIM)"
+  && [ -f "$SRC_SHIM" ] && [ -f "$SRC_RENEW" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM, $SRC_START, $SRC_GUARD, $SRC_CAP, $SRC_SHIM, $SRC_RENEW)"
 VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
@@ -411,6 +423,7 @@ if [ -d "$VDIR" ]; then
     && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" && cmp -s "$SRC_START" "$VDIR/guard_start.py" \
     && cmp -s "$SRC_GUARD" "$VDIR/memory_guard.py" && cmp -s "$SRC_CAP" "$VDIR/memcap.py" \
     && cmp -s "$SRC_SHIM" "$VDIR/docker" && cmp -s "$SRC_SHIM" "$VDIR/docker-compose" && cmp -s "$SRC_SHIM" "$VDIR/systemd-run" \
+    && cmp -s "$SRC_RENEW" "$VDIR/kit_renew.py" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
   echo "kit version $VERSION already installed: $VDIR"
 else
@@ -425,6 +438,7 @@ else
   install -m 755 "$SRC_SHIM" "$STAGE/docker"
   install -m 755 "$SRC_SHIM" "$STAGE/docker-compose"
   install -m 755 "$SRC_SHIM" "$STAGE/systemd-run"
+  install -m 644 "$SRC_RENEW" "$STAGE/kit_renew.py"
 fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)

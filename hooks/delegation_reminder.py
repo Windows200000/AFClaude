@@ -26,6 +26,8 @@ lose the notes: every DB wait is BUSY s, normally far less); only a task-manager
 it (as the run notice); the notes are keyed by the session's current id (a /clear the keep-alive has not recorded yet
 delays them to its next message).
 
+D-717: and the health page's failing checks and new warnings (health_notice.py), which also come after a tool call.
+
 D-417 (docs/chat_run_plan.md step 3): when the keep-alive's watch has noted that the task-manager's chat is a run now,
 the session's next prompt (a worker's report or a timer's end runs this hook too) carries the run's pace and the
 window's end once (keepalive.note_chat_run writes the text, pace_notice deletes it), so nothing is typed for it.
@@ -35,6 +37,8 @@ notification with its result; not a background command's, a monitor's or an owne
 task-manager to update the progress first, with the age of its own last progress entry (the runners' notes don't
 count), the stages in progress and when the goals last changed (prompts/report_progress.md). One read-only query on
 a session matched by its current id; no other prompt reaches the database for it.
+
+D-698: the same way the line of the pace watch (pace_watch.take), where no tool call brought it before.
 """
 import json
 import os
@@ -217,6 +221,7 @@ def pace_notice(session, prompt):
     note = json.loads(row[0])
     text = owner_words.unwrap_paste(prompt or "").lstrip()
     if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)) \
+            or text.startswith("[keep-alive] AFClaude pace: ") \
             or datetime.fromisoformat(note["until"]) <= datetime.now(timezone.utc):
         return ""
     with store.quick_waits(BUSY):
@@ -292,6 +297,29 @@ def progress_notice(session, prompt):
         ro.close()
 
 
+def pace_line(session, prompt):
+    """D-698: the line of the pace watch waiting for this session (pace_watch.take), once. With a "[keep-alive]" message it is
+    dropped: that one brings its own pace, or is the line itself; a local command and the host check's prompt leave it."""
+    import owner_words
+    import pace_watch
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)):
+        return ""
+    line = pace_watch.take(session, db_path(), BUSY / 2)
+    return "" if text.startswith("[keep-alive]") else line
+
+
+def health_notice_text(session, prompt):
+    """D-717: the health page's changes the task-manager was not told yet (health_notice.notice), with its next
+    prompt; a local command and the host check's prompt leave them for the next one."""
+    import owner_words
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)):
+        return ""
+    import health_notice
+    return health_notice.notice(session, db_path())
+
+
 def busy(e):
     """A lock the hook did not wait out (D-331: a short note, the notice comes with a later call)."""
     text = str(e).lower()
@@ -341,6 +369,20 @@ def main():
             print(pace, file=sys.stderr)
         if pace:
             context += "\n" + pace
+        try:
+            line = pace_line(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            line = PACE_BUSY_NOTE if busy(e) else f"AFClaude: the pace line failed: {type(e).__name__}: {e}"
+            print(line, file=sys.stderr)
+        if line:
+            context += "\n" + line
+        try:
+            health = health_notice_text(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            health = f"AFClaude: the health notice failed: {type(e).__name__}: {e}"
+            print(health, file=sys.stderr)
+        if health:
+            context += "\n" + health
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": context}}))
     return 0

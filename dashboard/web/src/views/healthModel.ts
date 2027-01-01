@@ -5,7 +5,8 @@ import { ago } from "./explain.ts";
 
 /** hostcheck.py's check names (e2e runs only by name and is not shown). */
 export type CheckName = "bridge" | "kit" | "tmux" | "claude" | "logged_in" | "mcp" | "claude_version" | "doctor"
-  | "usage" | "disk" | "clock" | "owner_login" | "machine" | "working_root" | "claude_config";
+  | "usage" | "disk" | "clock" | "owner_login" | "machine" | "working_root" | "claude_config"
+  | "memory";
 export type CheckStatus = "ok" | "warn" | "fail" | "skip";
 
 export interface HostCheck {
@@ -85,6 +86,7 @@ export const CHECK_WORDS: Readonly<Record<CheckName, { readonly name: string; re
   clock: { name: "Server clock", what: "A wrong clock would start work at the wrong hours." },
   owner_login: { name: "Your own Claude sign-in", what: "The sign-in your own chats use, so they can be continued." },
   machine: { name: "Same server as set up", what: "Catches a copy of AFClaude running on another server by mistake." },
+  memory: { name: "Memory protection", what: "Stops a command of Claude's from using up the server's memory." },
   working_root: { name: "Folder for projects", what: "Where your projects live. AFClaude works only there." },
   claude_config: { name: "AFClaude's Claude settings", what: "Its own settings and safety rules for the chats it starts." },
 };
@@ -99,7 +101,7 @@ export const DISK_WORDS: Readonly<Record<Disk["place"], string>> = {
 export const PARTS: readonly { readonly id: string; readonly name: string; readonly what: string;
   readonly jobs: readonly string[] }[] = [
   { id: "start", name: "Starting work", what: "Starts what is due, at the hours you set.",
-    jobs: ["window_start", "dispatcher", "at", "fillup", "last_stretch", "deferred_start", "sprint"] },
+    jobs: ["window_start", "dispatcher", "at", "fillup", "last_stretch", "deferred_start", "sprint", "pace"] },
   { id: "watch", name: "Watching the work", what: "Notices a chat that hangs, fills up or waits for an answer.",
     jobs: ["watch", "prompt_watch", "run_readings", "compaction", "compaction_check"] },
   { id: "usage", name: "Reading your usage", what: "So that AFClaude stops in time and leaves you your share.",
@@ -178,6 +180,8 @@ const CHECK_PROBLEMS: Readonly<Record<CheckName, Omit<Problem, "id" | "level">>>
     todo: "Sign in to Claude Code on the server with your own user.", command: "claude auth login" },
   machine: { title: "This looks like another server", means: "Two copies of AFClaude could do the same work twice.",
     todo: "If you moved AFClaude, finish the move; if not, stop the copy." },
+  memory: { title: "The memory protection is not fully on", means: "A command that runs away could freeze the server.",
+    todo: "Update AFClaude's part on the server; if that changes nothing, restart the server." },
   working_root: { title: "The folder for projects is not usable", means: "No project can be worked on.",
     todo: "See that the folder exists and belongs to AFClaude's user." },
   claude_config: { title: "AFClaude's Claude settings changed", means: "Its chats may lack their safety rules.",

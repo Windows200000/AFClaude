@@ -95,7 +95,7 @@ class Capture(Proposals):
               ("task.priority", {"priority": "low"}),
               ("task.ask", {"question": "which?", "project": "alpha"}),
               ("doc.set", {"project": "alpha", "name": "goals", "text": "# new goals\n"}),
-              ("decision.add", {"title": "d2", "topics": ["x"], "author": "task-manager", "project": "alpha"}),
+              ("decision.add", {"project": "none", "title": "d2", "topics": ["x"], "author": "task-manager", "project": "alpha"}),
               ("notice.post", {"title": "n2", "text": "x", "project": None}),
               ("prompt_var.set", {"project": "alpha", "name": "v1", "value": "x"}))
 

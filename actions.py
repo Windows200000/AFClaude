@@ -523,6 +523,22 @@ def run_deliver(conn: sqlite3.Connection, ctx: Ctx, ids: Any) -> Result:
     return Result({"delivered": claimed}, claimed[0], {"delivered": []}, {"delivered": claimed})
 
 
+@action("health.tell", "health_check")
+def health_tell(conn: sqlite3.Connection, ctx: Ctx, changes: Any) -> Result:
+    """Changes of the health page reach the task-manager (health_notice.py, D-717): mark them so each is told once.
+    changes: [name, mark read before or null, new mark or null]. -> {"told": the names this call marked}. Not for
+    MCP callers."""
+    _runner_only(ctx, "health.tell")
+    if not isinstance(changes, list) or not changes or not all(
+            isinstance(c, list) and len(c) == 3 and isinstance(c[0], str)
+            and all(v is None or isinstance(v, str) for v in c[1:]) and c[1:] != [None, None] for c in changes):
+        raise ValueError("changes must be a non-empty list of [name, old mark, new mark]")
+    told = store.claim_health_told(conn, [(c[0], c[1], c[2]) for c in changes])
+    if not told:
+        return Result({"told": []}, None, None, None, changed=False)
+    return Result({"told": told}, told[0], {"told": []}, {"told": told})
+
+
 @action("proposal.alert", "proposal")
 def proposal_alert(conn: sqlite3.Connection, ctx: Ctx, ids: Any) -> Result:
     """The proposal_alert tick told the owner these open proposals waited too long: mark them so the alert
@@ -1703,7 +1719,7 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
     # the kit's version, the sessions' tmux and one start of the guard (runner_jobs.TICK_HOST_CALLS)
-    "runner_timeout_memory_watch": _num(6, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
+    "runner_timeout_memory_watch": _num(8, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
                                         "killed and fails (D-234)", "automation"),
     "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
                                            "may take before it is killed and fails (D-234)", "automation"),
@@ -1743,7 +1759,7 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_prompt_watch": _num(25, 0.5, 720, "Runner: minutes the look for a session standing still on a "
                                         "permission prompt (D-424) may take before it is killed and fails (D-234)",
                                         "automation"),
-    "runner_timeout_run_readings": _num(10, 0.5, 720, "Runner: minutes a run reading (the usage during a run, "
+    "runner_timeout_run_readings": _num(18, 0.5, 720, "Runner: minutes a run reading (the usage during a run, "
                                         "D-207) may take before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction_check": _num(15, 0.5, 720, "Runner: minutes the compaction check (D-238, and the "
                                             "long-running session check of 3c S2) may take before it is killed "
@@ -1759,6 +1775,8 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_sprint": _num(90, 90, 720, "Runner: minutes a sprint's message (its start, a resume after a "
                                   "session reset, a keep-warm ping; D-403) may take before it is killed and fails "
                                   "(D-234)", "automation"),
+    "runner_timeout_pace": _num(90, 90, 720, "Runner: minutes waking an idle session with its pace line (D-698) may take "
+                                "before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction": _num(65, 65, 720, "Runner: minutes a compaction (save, /compact, the hand-off "
                                       "back, D-238) may take before it is killed and fails (D-234)", "automation"),
     # phase 3b S5: a run-now request; the lower bound is its slowest kind's inner timeouts + 5 min (a
@@ -3448,6 +3466,44 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
     return Result(after, after["id"], before, after)
 
 
+# ---------------------------------------------------------------- the host part's renewal (host_renew.py; D-692, D-718)
+
+
+@action("host.renew", "runner_state")
+def host_renew_press(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """The owner's "Install now": the runner asks the server part to renew itself at once (host_renew.step). Refused, with
+    its reason, when the database already says it can't be now (host_renew.press_refusal); the runner looks again, sessions
+    included, before it asks. Owners, and AFClaude's own task-manager (D-712)."""
+    import host_renew
+    why = host_renew.press_refusal(conn, store._utcnow())
+    if why:
+        raise store.InvalidTransition(why)
+    before = runner_state_get(conn).get(host_renew.PRESS)
+    press = {"at": store.now_iso(), "actor": ctx.actor, "answer": None}
+    store.state_set(conn, "runner", _state_json([host_renew.PRESS]), _state_json(press), ctx.actor, ctx.via)
+    return Result(press, None, before, press)
+
+
+@action("host.renew_claim", "runner_state")
+def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
+    """Before `kit-renew`: write this version's `asked` entry, in one transaction, so that two asks at once give one call. What
+    the database says against it is asked again here: a run or a deploy may have begun since host_renew.busy looked.
+    The runner's step, not for MCP callers."""
+    _runner_only(ctx, "host.renew_claim")
+    import host_renew
+    now = store._utcnow()
+    rec, _ = host_renew.state(conn)
+    asked = store.parse_iso(str(rec["at"])) if rec and rec.get("outcome") == "asked" else None
+    if asked is not None and now - asked < host_renew.ASK_WAIT:
+        raise store.InvalidTransition("it is being installed already")
+    why = host_renew.db_busy(conn, now)
+    if why:
+        raise store.InvalidTransition(f"not now: {why}")
+    new = host_renew._entry(rec, now, at=store.iso(now), by=_short(by, "by", 200), outcome="asked", reason=None, ended=None)
+    store.state_set(conn, "runner", _state_json([host_renew.STATE]), _state_json(new), ctx.actor, ctx.via)
+    return Result(new, None, rec, new)
+
+
 # ---------------------------------------------------------------- sprints (sprint mode S1, D-403/D-404)
 #
 # docs/sprint_plan.md §2: a sprint is a stored row (store.SPRINTS_SCHEMA), at most one open per install; the owner's
@@ -4085,6 +4141,20 @@ def inbox_deliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, plan: Any
     return _inbox_change(before, after)
 
 
+@action("inbox.redeliver", "inbox")
+def inbox_redeliver(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any) -> Result:
+    """A delivered "now" message whose turn was refused for an expired Claude login (D-685): nobody read it, so it waits
+    again (why: `reason`) and goes in once more after the sign-in; a note that went along is noted again."""
+    _runner_only(ctx, "a new delivery")
+    before = store.inbox_row(conn, message_id)
+    if before["status"] == "included":
+        return _inbox_change(before, store.update_inbox(conn, before["id"], ("included",), status="noted",
+                                                        included_at=None, included_by=None))
+    after = store.update_inbox(conn, before["id"], ("delivered",), status="pending", delivered_at=None, delivered_via=None,
+                               hold=_short(reason, "reason", INBOX_REASON_MAX), hold_since=store.now_iso())
+    return _inbox_change(before, after)
+
+
 @action("inbox.include", "inbox")
 def inbox_include(conn: sqlite3.Connection, ctx: Ctx, message_ids: Any, by: Any) -> Result:
     """Noted messages went into the session with the message `by` (a start, a compaction's
@@ -4248,14 +4318,17 @@ NOTICE_JARGON = (
 )
 
 
+LINK_RE = re.compile(r"\bhttps?://[^\s<>()\[\]]+", re.I)        # a full address the owner can press (D-428)
+
+
 def notice_unreadable(title: object, text: object) -> list[str]:
     """What in an owner notice the owner can't read or act on (D-345/D-347): one line per finding,
-    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) is
-    not checked."""
+    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) and
+    a full https address (D-428) are not checked."""
     import owner_text
     out = []
     for where, value in (("title", title), ("text", text)):
-        s = owner_text.outside_blocks(str(value))
+        s = LINK_RE.sub(" ", owner_text.outside_blocks(str(value)))
         for rx, what in NOTICE_JARGON:
             m = rx.search(s)
             if m:
@@ -5494,7 +5567,8 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
         raise ValueError("give a list of proposals")
     _remove_duplicates(conn, ctx)                                   # D-713: the code does them first
     gone = {i: str(p["after"]["by"]) for p in store.decision_proposals(conn, ("approved",))
-            if p["after"].get("duplicate") for i in decision_compaction.changed_ids(p)}
+            if p["decided_by"] == decision_compaction.DUPLICATE_BY and p["kind"] == "remove"
+            for i in decision_compaction.changed_ids(p)}
     run = store.open_compaction(conn, ctx.actor)
     added, skipped = [], []
     for i, raw in enumerate(proposals_list):
@@ -5503,20 +5577,69 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
                 raise ValueError("not an object")
             ids = raw.get("ids")
             named = [store.decision_id(x) for x in ids] if isinstance(ids, list) else []
-            named += [store.decision_id(raw["by"])] if raw.get("by") else []
+            if raw.get("by") and raw.get("kind") != "shorten":
+                named.append(store.decision_id(raw["by"]))
             dupes = [x for x in named if x in gone]
             if dupes and raw.get("kind") in ("remove", "merge") and set(named) - set(dupes) <= {gone[x] for x in dupes}:
                 skipped += dupes                          # what it asks for is done already
                 continue
             if dupes:
-                raise ValueError(f"{dupes[0]} was an exact duplicate of {gone[dupes[0]]} (the code removes those "
-                                 "itself, D-713): leave it out")
+                raise ValueError(f"{dupes[0]} is gone: {gone[dupes[0]]} contains it and it was removed without "
+                                 "asking (D-713, D-715): leave it out")
             p = decision_compaction.validate(conn, raw)
         except ValueError as e:
             raise ValueError(f"proposal {i + 1} of {len(proposals_list)}: {e} (nothing was added)") from None
         added.append(store.add_decision_proposal(conn, run, p, ctx.actor))
-    out = {"run": run, "added": added, "skipped": skipped}
+    approved, _held = _approve_lossless(conn, ctx)                  # D-728
+    out = {"run": run, "added": added, "skipped": skipped, "approved": approved}
     return Result(out, run, None, out)
+
+
+@action("decision.compact_sentences", "decision")
+def decision_compact_sentences(conn: sqlite3.Connection, ctx: Ctx, sentences: Any) -> Result:
+    """Replace the reasons of open tidy-up proposals ({number: sentence}), all or none. Only the text the owner
+    reads changes (D-722, D-723), never what an approval would do."""
+    if not isinstance(sentences, dict) or not sentences:
+        raise ValueError('give an object {"number": "sentence"}')
+    waiting = {str(p["id"]): p for p in store.decision_proposals(conn, ("open",))}
+    old: dict[str, str] = {}
+    new: dict[str, str] = {}
+    for number, text in sentences.items():
+        p = waiting.get(str(number))
+        if p is None:
+            raise Conflict(f"no open tidy-up proposal #{number} (nothing was changed)")
+        try:
+            new[str(number)] = decision_compaction.check_sentence(text)
+        except ValueError as e:
+            raise ValueError(f"#{number}: {e} (nothing was changed)") from None
+        old[str(number)] = p["reason"]
+        store.set_decision_proposal_change(conn, p["id"], p["after"], new[str(number)])
+    out = {"changed": [int(n) for n in new]}
+    return Result(out, None, {"reasons": old}, {"reasons": new})
+
+
+@action("decision.compact_by", "decision")
+def decision_compact_by(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
+    """Name what replaces the words open shortenings cut ({number: [D-nnn]}), all or none. Only what the card
+    shows changes (D-726), never what an approval would do."""
+    if not isinstance(by, dict) or not by:
+        raise ValueError('give an object {"number": ["D-nnn"]}')
+    waiting = {str(p["id"]): p for p in store.decision_proposals(conn, ("open",))}
+    old: dict[str, list[str]] = {}
+    new: dict[str, list[str]] = {}
+    for number, ids in by.items():
+        p = waiting.get(str(number))
+        if p is None or p["kind"] != "shorten":
+            raise Conflict(f"no open shortening #{number} (nothing was changed)")
+        try:
+            new[str(number)] = decision_compaction.check_by(conn, ids, decision_compaction.changed_ids(p)[0])
+        except ValueError as e:
+            raise ValueError(f"#{number}: {e} (nothing was changed)") from None
+        old[str(number)] = p["after"].get("replaced_by", [])
+        store.set_decision_proposal_change(conn, p["id"], {**p["after"], "replaced_by": new[str(number)]},
+                                           p["reason"])
+    out = {"changed": [int(n) for n in new]}
+    return Result(out, None, {"replaced_by": old}, {"replaced_by": new})
 
 
 @action("decision.compact_close", "decision")
@@ -5581,7 +5704,7 @@ def _apply_proposal(conn: sqlite3.Connection, ctx: Ctx, p: Mapping[str, Any]) ->
     if p["kind"] in ("shorten", "categories", "merge"):
         did = into or ids[0]
         cur = _decision_row(conn, did)
-        changes = {k: v for k, v in after.items() if k != "into"}
+        changes = {k: v for k, v in after.items() if k not in ("into", "replaced_by")}
         if p["kind"] == "merge":
             members = [_decision_row(conn, i) for i in ids]
             for field, have in (("topics", "topics"), ("keywords", "effective_keywords")):
@@ -5606,19 +5729,16 @@ def _link_set(conn: sqlite3.Connection, did: str) -> set[tuple[str, str, str]]:
             for x in _decision_row(conn, did)["links"]}
 
 
-def _remove_duplicate(conn: sqlite3.Connection, ctx: Ctx, run: int, old: str, keep: str) -> int:
-    """Remove one exact duplicate at once (D-713), through the same code as an approval -> the proposal's number.
-    The one that stays gets its topics, search words, links and (if wider) its scope. Audited as AFClaude's, on
-    that decision, never as the owner's click."""
+def _remove_by_itself(conn: sqlite3.Connection, ctx: Ctx, p: Mapping[str, Any], audit: str,
+                      more_audit: Mapping[str, Any]) -> None:
+    """Remove the one entry of a stored `remove` proposal without the owner's approval (D-713, D-715), through the
+    same code as an approval. The one that stays gets its topics, search words, links and (if wider) its scope.
+    Audited as AFClaude's, on the owner's decision, never as the owner's click."""
     by = decision_compaction.DUPLICATE_BY
+    old, = decision_compaction.changed_ids(p)
+    keep = p["after"]["by"]
     gone, kept = _decision_row(conn, old), _decision_row(conn, keep)
-    p: dict[str, Any] = {
-        "kind": "remove", "entries": {old: gone["version"], keep: kept["version"]},
-        "before": {old: decision_compaction.view(gone), keep: decision_compaction.view(kept)},
-        "after": {"by": keep, "duplicate": True},
-        "reason": f"Every word of it is in {keep}, from the same message of yours."}
-    p["id"] = store.add_decision_proposal(conn, run, p, by)
-    # only the removed entry's own rows: undoing one of several duplicates of an entry must not take back what
+    # only the removed entry's own rows: undoing one of several removals into an entry must not take back what
     # else happened to the one that stays
     snap = store.snapshot_decisions(conn, [old])
     links = _link_set(conn, keep)
@@ -5639,15 +5759,29 @@ def _remove_duplicate(conn: sqlite3.Connection, ctx: Ctx, run: int, old: str, ke
         store.set_decision_project(conn, keep, None, by)
     added["links"] = sorted(_link_set(conn, keep) - links)
     store.set_decision_proposal(conn, p["id"], "approved", by)
-    store.add_audit(conn, by, ctx.via, "decision.compact_duplicate", "decision", p["id"],
-                    {"snapshot": snap, "added": added},
-                    {"applied": {old: None}, "kind": "remove", "removed": old, "kept": keep, "decision": "D-713"})
-    return int(p["id"])
+    store.add_audit(conn, by, ctx.via, audit, "decision", p["id"], {"snapshot": snap, "added": added},
+                    {"applied": {old: None}, "kind": "remove", "removed": old, "kept": keep, **more_audit})
+
+
+def _wrong_already(conn: sqlite3.Connection, held: set[str]) -> set[int]:
+    return {p["id"] for p in store.decision_proposals(conn, ("open",))
+            if decision_compaction.stale_why(conn, p, held)}
+
+
+def _withdraw(conn: sqlite3.Connection, went: set[str], held: set[str], wrong: set[int]) -> None:
+    """Waiting proposals that name an entry that went, or that this made wrong, are withdrawn: the owner is not
+    asked about them."""
+    by = decision_compaction.DUPLICATE_BY
+    for p in store.decision_proposals(conn, ("open", "stale")):
+        named = sorted(went & set(p["before"]))
+        why = (f"{', '.join(named)} went, another entry contains it" if named
+               else decision_compaction.stale_why(conn, p, held))
+        if why and (named or p["status"] == "open" and p["id"] not in wrong):
+            store.set_decision_proposal(conn, p["id"], "rejected", by, f"withdrawn: {why}")
 
 
 def _remove_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> list[dict[str, Any]]:
-    """Every exact duplicate goes (D-713). Waiting proposals that name one, or that this makes wrong, are
-    withdrawn: the owner is not asked about them. -> [{"id", "by", "proposal"}]."""
+    """Every entry the code proves another contains goes (D-713, D-715). -> [{"id", "by", "proposal"}]."""
     found = decision_compaction.duplicates(conn)
     if not found:
         return []
@@ -5655,27 +5789,111 @@ def _remove_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> list[dict[str, Any
     ours = conn.execute("SELECT 1 FROM decision_compactions WHERE closed_at IS NULL").fetchone() is None
     run = store.open_compaction(conn, by)
     held = decision_compaction.referenced(conn)       # waiting changes: a removal here adds or ends none
-    wrong = {p["id"] for p in store.decision_proposals(conn, ("open",))
-             if decision_compaction.stale_why(conn, p, held)}
-    out = [{"id": gone["id"], "by": kept["id"], "proposal": _remove_duplicate(conn, ctx, run, gone["id"], kept["id"])}
-           for gone, kept in found]
-    went = {x["id"] for x in out}
-    for p in store.decision_proposals(conn, ("open", "stale")):
-        named = sorted(went & set(p["before"]))
-        why = (f"{', '.join(named)} went as an exact duplicate" if named
-               else decision_compaction.stale_why(conn, p, held))
-        if why and (named or p["status"] == "open" and p["id"] not in wrong):
-            store.set_decision_proposal(conn, p["id"], "rejected", by, f"withdrawn: {why}")
+    wrong = _wrong_already(conn, held)
+    out = []
+    for first, then in found:
+        gone, kept = _decision_row(conn, first["id"]), _decision_row(conn, then["id"])
+        same = decision_compaction.same_message(gone, kept)
+        p: dict[str, Any] = {
+            "kind": "remove", "entries": {gone["id"]: gone["version"], kept["id"]: kept["version"]},
+            "before": {d["id"]: decision_compaction.view(d) for d in (gone, kept)},
+            "after": {"by": kept["id"], "duplicate" if same else "contained": True},
+            "reason": f"Every word of it is in {kept['id']}" + (", from the same message of yours." if same else ".")}
+        p["id"] = store.add_decision_proposal(conn, run, p, by)
+        _remove_by_itself(conn, ctx, p, "decision.compact_duplicate", {"decision": "D-713" if same else "D-715"})
+        out.append({"id": gone["id"], "by": kept["id"], "proposal": int(p["id"])})
+    _withdraw(conn, {x["id"] for x in out}, held, wrong)
     if ours:
         store.close_compaction(conn, run, decision_compaction.summary(conn, run))
     return out
 
 
+def _approve_lossless(conn: sqlite3.Connection, ctx: Ctx) -> tuple[list[int], dict[int, str]]:
+    """Approve every open proposal that drops none of the owner's words (D-728), one by one, each checked against
+    what the entries say by then. -> (the numbers approved, {number: why the owner is still asked})."""
+    by = decision_compaction.DUPLICATE_BY
+    own = copy.copy(ctx)
+    own.actor = by
+    approved: list[int] = []
+    held: dict[int, str] = {}
+    for number in [p["id"] for p in store.decision_proposals(conn, ("open",))]:
+        p = _proposal(conn, number)
+        if p["status"] != "open" or decision_compaction.waiting_confirmation(p) \
+                or decision_compaction.stale_why(conn, p):
+            continue
+        try:
+            why = decision_compaction.ask_why(conn, p)
+        except Exception as e:                  # D-728: what can't be computed is asked, and said
+            logging.getLogger(__name__).exception("tidy-up #%s: can't tell whether words are dropped", number)
+            why = f"it can't be computed: {e!r}"
+        if why:
+            held[number] = why
+            continue
+        snap, now = _apply_proposal(conn, own, p)
+        store.set_decision_proposal(conn, number, "approved", by)
+        store.add_audit(conn, by, ctx.via, "decision.compact_lossless", "decision", number, {"snapshot": snap},
+                        {"applied": now, "kind": p["kind"], "decision": "D-728"})
+        approved.append(number)
+    if approved:
+        _recheck_proposals(conn, own)
+    return approved, held
+
+
 @action("decision.compact_duplicates", "decision")
 def decision_compact_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> Result:
-    """Remove every exact duplicate without asking (D-713; the code decides what is one, never the caller)."""
-    out = {"removed": _remove_duplicates(conn, ctx)}
+    """Remove every entry the code proves contained (D-713, D-715) and approve every proposal that drops none of
+    the owner's words (D-728), without asking; the code decides what is one, never the caller."""
+    removed = _remove_duplicates(conn, ctx)
+    approved, held = _approve_lossless(conn, ctx)
+    out = {"removed": removed, "approved": approved, "held": held}
     return Result(out, None, None, out)
+
+
+def _waiting_proof(conn: sqlite3.Connection, proposal: Any, why: Any) -> store.Row:
+    p = _proposal(conn, proposal)
+    if p["status"] != "open" or not decision_compaction.waiting_confirmation(p):
+        raise Conflict(f"proposal #{proposal} has no contained proof that waits for a confirmation")
+    if not isinstance(why, str) or not why.strip():
+        raise ValueError("say why, after reading both entries")
+    return p
+
+
+@action("decision.compact_confirm", "decision")
+def decision_compact_confirm(conn: sqlite3.Connection, ctx: Ctx, proposal: Any, why: Any) -> Result:
+    """The second reading of a contained proof (D-715), by the project's task-manager and never the call that
+    proposed it: the proof is checked again, then the entry goes without asking the owner."""
+    p = _waiting_proof(conn, proposal, why)
+    old, = decision_compaction.changed_ids(p)
+    stale = decision_compaction.stale_why(conn, p)
+    if stale:
+        raise Conflict(f"proposal #{proposal} is out of date: {stale}")
+    decision_compaction.check_proof(conn, _decision_row(conn, old), _decision_row(conn, p["after"]["by"]),
+                                    p["after"]["contained"])
+    held = decision_compaction.referenced(conn)
+    wrong = _wrong_already(conn, held)
+    _remove_by_itself(conn, ctx, p, "decision.compact_contained",
+                      {"decision": "D-715", "confirmed_by": ctx.actor, "why": why.strip()})
+    _withdraw(conn, {old}, held, wrong)
+    out = {"proposal": p["id"], "status": "approved", "removed": old, "kept": p["after"]["by"]}
+    return Result(out, p["id"], None, out)
+
+
+@action("decision.compact_decline", "decision")
+def decision_compact_decline(conn: sqlite3.Connection, ctx: Ctx, proposal: Any, why: Any) -> Result:
+    """The second reading says no (or isn't sure): the owner is asked as for any suggestion, the one that
+    already waited if there is one."""
+    p = _waiting_proof(conn, proposal, why)
+    old = p["after"].get("replaces")
+    waits = any(x["id"] == old for x in store.decision_proposals(conn, ("open",)))
+    if waits:
+        store.set_decision_proposal(conn, p["id"], "rejected", decision_compaction.DUPLICATE_BY,
+                                    f"withdrawn: not confirmed, #{old} stays")
+    else:
+        after = {k: v for k, v in p["after"].items() if k not in ("contained", "replaces")}
+        store.set_decision_proposal_change(conn, p["id"], after,
+                                           f"{p['reason']} Not removed by itself: {why.strip()}")
+    out = {"proposal": p["id"], "asked": old if waits else p["id"]}
+    return Result(out, p["id"], {"after": p["after"]}, {**out, "why": why.strip()})
 
 
 @action("decision.compact_reject", "decision")
@@ -5714,7 +5932,8 @@ def decision_compact_undo(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> 
     if p["status"] != "approved":
         raise Conflict(f"proposal #{proposal} is {p['status']}, not approved")
     row = next((a for a in store.audit_log(conn, 20, "decision", p["id"])
-                if a["action"] in ("decision.compact_approve", "decision.compact_duplicate")), None)
+                if a["action"] in ("decision.compact_approve", "decision.compact_duplicate",
+                                   "decision.compact_contained", "decision.compact_lossless")), None)
     if row is None:
         raise store.NotFound(f"no audit record of the approval of #{proposal}")
     for did, was in row["after"]["applied"].items():
@@ -5722,11 +5941,12 @@ def decision_compact_undo(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> 
         now = None if d is None else d["body_sha256"] + "|" + ",".join(d["topics"] + d["effective_keywords"])
         if now != was:
             raise Conflict(f"{did} was changed after the approval: undo would lose that change")
-    if p["after"].get("duplicate"):        # first: the one that stayed may have to give its scope and slug back
+    itself = p["decided_by"] == decision_compaction.DUPLICATE_BY
+    if itself and p["kind"] == "remove":   # first: the one that stayed may have to give its scope and slug back
         _take_back(conn, ctx, p["after"]["by"], row["before"]["added"])
     store.restore_decisions(conn, row["before"]["snapshot"], ctx.actor)
     conn.execute("DELETE FROM decision_replaced WHERE proposal_id = ?", (p["id"],))
-    if p["after"].get("duplicate"):                   # the owner keeps both: never asked, never removed again
+    if itself:                                        # the owner keeps both: never asked, never removed again
         store.set_decision_proposal(conn, p["id"], "rejected", ctx.actor)
         return Result({"proposal": p["id"], "status": "rejected", "stale": _recheck_proposals(conn, ctx)}, p["id"],
                       {"status": "approved"}, {"status": "rejected"})
@@ -5842,8 +6062,8 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     supersedes are deleted when it is confirmed. `author` is
     always given (no default). At least one topic (D-284). The id is the next D-NNN from the DB alone (no
     id parameter, never the file's numbers); the slug (default: from the title) is unique per project;
-    project None: the project of the entries it supersedes, else install-wide ("none" says install-wide;
-    permissions.decision_home). The result's "where" names the place."""
+    project None: the project of the entries it supersedes; without one, or if they differ, refused ("none"
+    says install-wide; permissions.decision_home). The result's "where" names the place."""
     store._enum(author, store.DECISION_AUTHORS, "author")
     quotes = _quotes(words)
     autonomous = author == "owner" and decision_autonomous(conn, ctx)
@@ -8987,7 +9207,9 @@ class StateComponent:
 STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive", "runner:keepalive", ("handled", "fires", "limit_hits", "run_stops", "compactions",
                                                       "window_pings", "window_starts", "cleared",
-                                                      "pace_notes")),       # keepalive.note_chat_run -> the prompt hook
+                                                      "pace_notes",         # keepalive.note_chat_run -> the prompt hook
+                                                      "pace_watch", "pace_lines",    # keepalive.pace_watch_tick -> the hooks
+                                                      "login_cut")),        # one row per session (keepalive.store_login_cut)
     StateComponent("keepalive.deferred", "runner:keepalive"),        # one row per postponed window start
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
     # the watcher passes under the resident runner (phase 3a S6): acts = the act run each pass's plan

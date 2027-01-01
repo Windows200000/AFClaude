@@ -718,7 +718,8 @@ class TriageRetry(FakeHaiku):
         self.fail_with(1, LOGIN_OUT)
         m = self.post("Pause the run")
         self.assertEqual(self.run_pass(self.NOW), {"held": 1})
-        r = self.assert_retrying(m, 1, self.NOW + iw.backoff(1))
+        self.assertEqual(self.alerts.pop()[0], claude_auth.SUBJECT)            # told, no pause (D-685)
+        r = self.assert_retrying(m, 0, self.NOW + iw.backoff(5))
         self.assertTrue(r["hold"].startswith(iw.HOLD_LOGIN), r["hold"])
         self.assertTrue(claude_auth.is_expired(ka.USAGE_STATE_FILE))          # the dashboard shows it (D-320)
         self.assertEqual(self.run_pass(self.NOW + timedelta(seconds=30)), {"held": 1})
@@ -729,19 +730,22 @@ class TriageRetry(FakeHaiku):
         self.assertEqual((self.row(m["id"])["status"], len(self.fired)), ("delivered", 1))
         self.assertEqual((self.alerts, failstop.paused()["paused"]), ([], False))
 
-    def test_login_still_expired_at_the_backoff_is_probed_and_at_the_cap_pauses_everything(self):
+    def test_an_expired_login_is_waited_for_without_calls_a_cap_or_a_pause(self):
+        """D-685: however long it lasts; a message that comes meanwhile waits too, and both go in after the sign-in."""
         self.addCleanup(testenv.managed_project("PA", SID))
         self.fail_with(1, LOGIN_OUT)
         m = self.post()
-        t = self.NOW
-        for n in range(1, iw.TRIAGE_ATTEMPTS_MAX + 1):
-            self.assertEqual(self.run_pass(t), {"held": 1})
-            t += iw.backoff(n)
-        self.assertEqual(self.run_pass(t), {"failed": 1})
-        r = self.row(m["id"])
-        self.assertEqual(r["status"], "error")
-        self.assertEqual([a[0] for a in self.alerts], [f"AFClaude STOPPED: {claude_auth.SUBJECT}"])
-        self.assertTrue(failstop.paused()["paused"])                          # install-wide, as for any login failure
+        for n in range(iw.TRIAGE_ATTEMPTS_MAX + 5):
+            self.assertEqual(self.run_pass(self.NOW + timedelta(hours=n)), {"held": 1})
+        later = self.post("And this one?")
+        self.assertEqual(self.run_pass(self.NOW + timedelta(hours=n)), {"held": 2})
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([self.row(x["id"])["status"] for x in (m, later)], ["pending", "pending"])
+        self.assertEqual([a[0] for a in self.alerts], [claude_auth.SUBJECT])   # one message for the whole expiry
+        self.assertFalse(failstop.paused()["paused"])
+        ka.auth_ok("login probe")
+        self.works("now")
+        self.assertEqual(self.run_pass(self.NOW + timedelta(hours=n, seconds=30)), {"now": 2, "delivered": 2})
 
     def test_the_limit_waits_for_its_reset_without_counting_calls(self):
         self.fail_with(1, limit_out())

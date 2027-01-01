@@ -33,7 +33,7 @@ export type ServerDemoState = typeof SERVER_STATES[number]["id"];
 const MINUTE = 60_000;
 const GB = 1e9;
 const CHECK_NAMES: readonly CheckName[] = ["claude", "logged_in", "tmux", "bridge", "kit", "mcp", "disk",
-  "claude_version", "usage", "clock", "working_root", "claude_config"];
+  "claude_version", "usage", "clock", "working_root", "claude_config", "memory"];
 /** name, minutes since it ran, minutes until the next (null: only when needed) */
 const JOBS: readonly (readonly [string, number, number | null])[] = [
   ["window_start", 310, 530], ["dispatcher", 4, 6], ["watch", 1, 1], ["sampler", 9, 6], ["stall_scan", 1, 2],

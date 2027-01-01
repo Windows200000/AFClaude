@@ -73,6 +73,7 @@ export const REGISTRY: readonly Described[] = [
   {"key": "runner_timeout_deferred_start", "section": "automation", "type": "number", "important": false, "default": 95, "min": 95, "max": 720},
   {"key": "runner_timeout_fillup", "section": "automation", "type": "number", "important": false, "default": 90, "min": 90, "max": 720},
   {"key": "runner_timeout_sprint", "section": "automation", "type": "number", "important": false, "default": 90, "min": 90, "max": 720},
+  {"key": "runner_timeout_pace", "section": "automation", "type": "number", "important": false, "default": 90, "min": 90, "max": 720},
   {"key": "runner_timeout_compaction", "section": "automation", "type": "number", "important": false, "default": 65, "min": 65, "max": 720},
   {"key": "runner_timeout_request", "section": "automation", "type": "number", "important": false, "default": 90, "min": 90, "max": 720},
   {"key": "runner_timeout_inbox", "section": "automation", "type": "number", "important": false, "default": 5, "min": 0.5, "max": 720},

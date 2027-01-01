@@ -20,6 +20,7 @@ from unittest import mock
 import testenv  # noqa: F401  (before any AFClaude module)
 import actions
 import export
+import claude_auth
 import export_quickview as qv
 import failstop
 import host
@@ -107,6 +108,8 @@ class Base(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.clear_pause()
+        self.signed_in()
+        self.addCleanup(self.signed_in)
         with store.transaction(self.conn):
             self.conn.execute("DELETE FROM host_checks")
         testenv.clear_settings()
@@ -114,6 +117,10 @@ class Base(unittest.TestCase):
 
     def clear_pause(self):
         actions.perform(self.conn, "automation.set", {"paused": False, "reason": ""}, actor="cli", via="cli")
+
+    def signed_in(self):
+        for place in (claude_auth.DEFAULT, claude_auth.OWN):
+            claude_auth.record_ok("test", place=place)
 
     def paused(self):
         return failstop.paused()
@@ -585,12 +592,12 @@ class NoKit(Base):
 
 class PreStart(Base):
     def test_a_blocking_fail_holds_the_start_and_pauses(self):
-        self.stub(claude_auth_status=done(0, json.dumps({"loggedIn": False})))
+        self.stub(tmux_check=done(1, "", "no server"))
         with mock.patch.object(hostcheck, "mcp_tools", lambda argv, timeout: ["a"]):
             why = hostcheck.run_pre_start(self.conn)
-        self.assertIn("logged_in: Claude Code on the host is not logged in", why)
+        self.assertIn("tmux: ", why)
         self.assertTrue(self.paused()["paused"])
-        self.assertEqual(self.alerts, ["AFClaude STOPPED: host check logged_in failed"])
+        self.assertEqual(self.alerts, ["AFClaude STOPPED: host check tmux failed"])
         self.assertEqual(set(self.rows()), {c.name for c in hostcheck.CHECKS if c.blocking})   # only the blocking subset ran
 
     def test_all_blocking_checks_passing_lets_the_start_go(self):
@@ -674,11 +681,13 @@ class PreStart(Base):
         """K6 review L5: the database failing at the same time must not turn the HOLD into a postpone."""
         self.stub(claude_auth_status=done(0, json.dumps({"loggedIn": False})))
         with mock.patch.object(hostcheck, "mcp_tools", lambda argv, timeout: ["a"]), self.db_down(), \
+                mock.patch.object(claude_auth, "record_expired", lambda *a, **kw: {}), \
                 mock.patch.object(failstop, "_set_pause", lambda component, reason, project=None: "DBError: disk I/O error"):
             why = hostcheck.run_pre_start(self.conn)
         self.assertIn("logged_in: Claude Code on the host is not logged in", why)
         self.assertTrue(why.endswith("[the results could not be recorded: DBError: disk I/O error]"), why)
-        self.assertEqual(self.alerts, ["AFClaude STOPPED: host check logged_in failed"])   # the pause could not be set
+        # the login state could not be stored either: a failure as any other, and its pause could not be set
+        self.assertEqual(self.alerts, ["AFClaude STOPPED: " + claude_auth.SUBJECT])
 
     def test_a_db_error_with_every_check_passing_is_raised(self):
         self.stub()

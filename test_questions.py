@@ -65,14 +65,14 @@ class Env(unittest.TestCase):
         self.conn.commit()
 
     def owner_entry(self, title="Short titles", **kw):
-        return self.do("decision.add", title=title, topics=["lists"], author="owner", words=OWNER_WORDS,
+        return self.do("decision.add", project="none", title=title, topics=["lists"], author="owner", words=OWNER_WORDS,
                        summary=kw.pop("summary", "Titles stay short."), **kw)
 
     def proposal(self, title="Reworded titles", supersedes=None, **kw):
         """A task-manager entry that changes an owner's one (D-322: only that waits as a proposal)."""
         if supersedes is None:
             supersedes = [self.owner_entry(f"Base of {title}")["id"]]
-        return self.do("decision.add", title=title, topics=["lists"], author="task-manager",
+        return self.do("decision.add", project="none", title=title, topics=["lists"], author="task-manager",
                        summary=kw.pop("summary", "A merged rewording."), supersedes=supersedes, **kw)
 
     def question_of(self, did):
@@ -155,7 +155,7 @@ class Decide(Env):
     def test_an_active_task_manager_entry_needs_no_question(self):
         """D-322: the task-manager's own entry is active at once; no question, nothing to confirm or drop."""
         self.task_manager(SID)
-        p = self.do("decision.add", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
+        p = self.do("decision.add", project="none", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
         self.assertEqual(p["state"], "active")
         self.assertIsNone(self.question_of(p["id"]))
         self.assertNotIn("question", p)
@@ -170,7 +170,7 @@ class Decide(Env):
 
     def test_an_older_confirm_question_is_refused_and_closable(self):
         """A question about an active task-manager entry (made before D-322) is not decided any more."""
-        p = self.do("decision.add", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
+        p = self.do("decision.add", project="none", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
         e = self.entry(p["id"])
         q = store.ask_question(self.conn, "Confirm this?", None, None, "Confirm", ["confirm", "drop"], p["id"])
         self.conn.commit()
@@ -527,9 +527,9 @@ class DeployPath(unittest.TestCase):
         self.assertEqual(store.get_meta(conn, "schema_version"), str(store.SCHEMA_VERSION))   # no bump
         actions.perform(conn, "doc.append", {"project": "P", "name": "progress", "text": "- deploy\n"},
                         actor="cli", via="cli")
-        o = actions.perform(conn, "decision.add", {"title": "Said", "topics": ["x"], "author": "owner",
+        o = actions.perform(conn, "decision.add", {"project": "none", "title": "Said", "topics": ["x"], "author": "owner",
                                                    "words": "the owner's own words"}, actor="cli", via="cli")
-        p = actions.perform(conn, "decision.add", {"title": "Prop", "topics": ["x"], "author": "task-manager",
+        p = actions.perform(conn, "decision.add", {"project": "none", "title": "Prop", "topics": ["x"], "author": "task-manager",
                                                    "supersedes": [o["id"]]}, actor="cli", via="cli")
         self.assertEqual(store.open_decision_question(conn, p["id"])["id"], p["question"])
         store.connect(self.path).close()                         # a second connect changes nothing, raises nothing

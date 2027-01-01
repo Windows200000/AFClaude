@@ -12,8 +12,14 @@ Kinds: remove (entries that are fully overtaken, by `by`, or over), merge (sever
 its number), shorten (title, words, interpretation, summary of one), categories (topics and keywords of one).
 A removed or merged number is never given out again and leads to what took its place (store.decision_successor).
 
-Exact duplicates (exact_duplicate, D-713) are no proposal the owner decides: the code removes them itself
-(actions.decision_compact_duplicates, also first thing in compact_add), with Undo on the page.
+An entry that another one entirely contains goes without asking the owner (D-713, D-715), with Undo on the page:
+proven by the code (exact_duplicate: the same message; contained_by_words: another message), which removes it
+itself (actions.decision_compact_duplicates, also first thing in compact_add), or a `remove` proposal with a
+`contained` proof (check_proof), which the project's task-manager confirms in a second call of its own. Until
+then it is not shown to the owner; declined, it is an ordinary proposal.
+
+A shortening, merge or category change whose card says none of the owner's words are dropped is approved by the
+code too (ask_why, D-728), with Undo on the page; never one that was rejected or undone.
 """
 from __future__ import annotations
 
@@ -31,13 +37,34 @@ KINDS = ("remove", "merge", "shorten", "categories")
 TEXT_FIELDS = ("title", "words", "interpretation", "summary")
 MEANING = TEXT_FIELDS + ("state", "status", "supersedes", "type", "project_id")
 CATEGORY_FIELDS = ("topics", "keywords")
-UNDO_DAYS, UNDO_MAX = 7, 30             # approved proposals the page still shows with Undo
+UNDO_DAYS, UNDO_MAX = 7, 30             # the page shows with Undo: a week; of the owner's approvals at most 30
 PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
 WORD_RE, APOSTROPHE_RE = re.compile(r"\w+"), re.compile("['\u2019]")
 PIECE_RE = re.compile(r'"?\s\.\.\.\s"?')
-GLOBAL_NOTE = "This decision holds for all projects: it uses context in every project."
-DUPLICATE_BY = "AFClaude"               # who removes an exact duplicate (D-713): never an owner's click
+GLOBAL_NOTE = "It applies to every project."
+SENTENCE_MAX = 160                      # a proposal's reason is the one sentence the owner reads (D-722, D-723)
+NUMBER_RE = re.compile(r"\b[DM]-\d+\b")
+ITSELF_SENTENCE = "An entry that another one already says in full was removed."
+MOVED_RUN = 3                           # fewer words in a row found elsewhere prove nothing (D-722)
+CONTEXT_UNDER, CONTEXT = 5, 4           # a dropped stretch of fewer words stands with this many around it
+PASSAGE_WHOLE = 200                     # words of a holder this long or shorter stand whole (D-726)
+PASSAGE_MIN = 60                        # a shorter passage takes a neighbour, to be understood
+PASSAGE_WORDS = 30                      # a stretch with no punctuation is cut into this many words
+HELD_WORDS = 5                          # fewer dropped words found in another entry prove no holder
+COMMON = frozenset("a about all also an and any are as at be been but by can do does for from get has have i if in "
+                   "into is it its just like me my no not of on one only or our should so some than that the "
+                   "them then there these they this to up was we what when where which will with would you your".split())
+DUPLICATE_BY = "AFClaude"               # who removes a contained entry (D-713, D-715): never an owner's click
+ALONE_WORDS = 8                         # words of another message prove nothing when shorter (D-715)
+# a quote that starts like this answers or continues something: its meaning hangs on its own question
+ANSWER_STARTS = frozenset("yes yeah yep ok okay no nope sure fine b c d both either neither same that thats this "
+                          "these those it its and but or also then so exactly correct agreed".split())
+# what a covering quote of the owner's words must not lose: numbers, a negation, and these (D-715)
+NEGATIONS = frozenset("not never no nor none nothing without dont cant cannot wont doesnt didnt isnt arent "
+                      "shouldnt mustnt neednt".split())
+LIMITERS = frozenset("only except unless".split())
+POINTER_RE = re.compile(r"\(same message as D-\d+\)")      # a recorder's note inside the words, nothing of the owner's
 LABELS = {"title": "Title", "words": "Your words", "interpretation": "Claude's reading", "summary": "Summary",
           "topics": "Topics", "keywords": "Search words"}
 HEADINGS = {"remove": "Remove", "merge": "Merge", "shorten": "Shorten", "categories": "Better categories"}
@@ -121,26 +148,53 @@ def referenced(conn: sqlite3.Connection) -> set[str]:
             for i in decisions.supersedes_ids(d["supersedes"])}
 
 
+def check_sentence(text: object) -> str:
+    """A proposal's reason: the one plain sentence its card shows (D-722, D-723) -> it, or ValueError."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("a proposal needs a plain reason: one short sentence for the owner")
+    text = " ".join(text.split())
+    if len(text) > SENTENCE_MAX:
+        raise ValueError(f"the reason is one short sentence of at most {SENTENCE_MAX} characters, not {len(text)}")
+    if NUMBER_RE.search(text):
+        raise ValueError("the reason is read without the other entry: no decision numbers in it")
+    return text
+
+
+def check_by(conn: sqlite3.Connection, value: Any, own: str) -> list[str]:
+    """The entries a shortening names as replacing what it cuts (D-726): each current and not `own`."""
+    found = list(dict.fromkeys(store.decision_id(i) for i in _clean_list(value, "by")))
+    if not found:
+        raise ValueError("by: a list of the decisions that replace what is cut")
+    for i in found:
+        if i == own:
+            raise ValueError("an entry can't replace itself")
+        _entry(conn, i)
+    return found
+
+
 def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]:
     """An agent's proposal -> {kind, entries: {id: version}, before: {id: view}, after, reason}, or ValueError.
     raw: {"kind", "reason", "ids": [...], and by kind: remove "by" | "over": true; merge "into" + "after";
     shorten / categories "after"}; "longer_because" when the new text is longer."""
-    unknown = sorted(set(raw) - {"kind", "ids", "reason", "by", "over", "into", "after", "longer_because"})
+    unknown = sorted(set(raw) - {"kind", "ids", "reason", "by", "over", "into", "after", "longer_because",
+                                 "contained"})
     if unknown:
         raise ValueError(f"unknown field(s) {', '.join(unknown)}")
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {'|'.join(KINDS)}")
-    reason = raw.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError("a proposal needs a plain reason")
+    reason = check_sentence(raw.get("reason"))
     ids = [store.decision_id(i) for i in _clean_list(raw.get("ids"), "ids")]
     if not ids or (kind == "merge" and len(ids) < 2) or (kind in ("shorten", "categories") and len(ids) != 1):
         raise ValueError("merge takes two or more ids, shorten and categories exactly one, remove one or more")
     rows = {i: _entry(conn, i) for i in ids}
+    proof = raw.get("contained")
+    if proof is not None and (kind != "remove" or len(ids) != 1 or not raw.get("by") or raw.get("over")):
+        raise ValueError("a contained proof belongs to remove, with exactly one id and by")
     taken = _open_ids(conn)
+    replaces = _replaceable(conn, ids[0], store.decision_id(raw["by"])) if proof is not None else None
     for i in ids:
-        if i in taken:
+        if i in taken and replaces is None:
             raise ValueError(f"{i} is already in open proposal #{taken[i]}: one entry, one open proposal")
     if kind in ("remove", "merge"):
         held = referenced(conn) & set(ids)
@@ -151,8 +205,10 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
         raise ValueError("after must be an object")
     if kind != "merge" and raw.get("into") is not None:
         raise ValueError("into belongs to merge")
-    if kind != "remove" and (raw.get("by") is not None or raw.get("over")):
-        raise ValueError("by and over belong to remove")
+    if kind not in ("remove", "shorten") and raw.get("by") is not None:
+        raise ValueError("by belongs to remove and shorten")
+    if kind != "remove" and raw.get("over"):
+        raise ValueError("over belongs to remove")
     after: dict[str, Any] = {}
     if kind == "remove":
         if after_raw:
@@ -167,10 +223,14 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
                 raise ValueError("an entry can't overtake itself")
             newer = _entry(conn, by)
             for d in rows.values():
-                if str(newer["date"] or "")[:10] < str(d["date"] or "")[:10]:
+                if proof is None and str(newer["date"] or "")[:10] < str(d["date"] or "")[:10]:
                     raise ValueError(f"{by} is older than {d['id']}: only a later entry overtakes one")
                 if newer["project_id"] not in (None, d["project_id"]):
                     raise ValueError(f"{by} is another project's: it can't overtake {d['id']}")
+            if proof is not None:
+                after["contained"] = check_proof(conn, rows[ids[0]], newer, proof)
+                if replaces is not None:
+                    after["replaces"] = replaces
             rows[by] = newer
             after["by"] = by
     elif kind == "merge":
@@ -196,9 +256,11 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
             raise ValueError("nothing changes")
         if cur["words"] and "words" in after and not after["words"]:
             raise ValueError("the owner's words are shortened, never dropped")
+        if raw.get("by") is not None:                   # only named on the card, an approval doesn't use it
+            after["replaced_by"] = check_by(conn, raw["by"], ids[0])
     before = {i: view(d) for i, d in rows.items()}
     p = {"kind": kind, "entries": {i: before[i]["version"] for i in before}, "before": before, "after": after,
-         "reason": reason.strip()}
+         "reason": reason}
     if kind in ("shorten", "merge"):
         _no_lost_ids(p)
         if chars_saved(p) < 0:
@@ -207,6 +269,75 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
                 raise ValueError("the new text is longer than the old: give longer_because")
             p["reason"] = f"{p['reason']} Longer because: {longer.strip()}"
     return p
+
+
+def waiting_confirmation(p: Mapping[str, Any]) -> bool:
+    """A proposal with a contained proof nobody has confirmed or declined yet (D-715): not the owner's to decide."""
+    return isinstance(p["after"].get("contained"), list) and p["decided_by"] != DUPLICATE_BY
+
+
+def _replaceable(conn: sqlite3.Connection, goes: str, stays: str) -> int | None:
+    """The open remove or merge proposal about exactly this pair, which a proof may stand beside (its number)."""
+    found = [p for p in store.decision_proposals(conn, ("open",)) if goes in changed_ids(p)]
+    if len(found) == 1 and found[0]["kind"] in ("remove", "merge") and not waiting_confirmation(found[0]) \
+            and set(changed_ids(found[0])) <= {goes, stays}:
+        return int(found[0]["id"])
+    return None
+
+
+def _limits(text: str) -> set[str]:
+    words = _flat(text).split()
+    return {"not" if w in NEGATIONS else w for w in words
+            if w in NEGATIONS or w in LIMITERS or any(c.isdigit() for c in w)}
+
+
+def check_proof(conn: sqlite3.Connection, goes: Mapping[str, Any], stays: Mapping[str, Any],
+                proof: Any) -> list[dict[str, str]]:
+    """Whether a `contained` proof is complete (D-715) -> its pairs, or ValueError. Every sentence of the words,
+    summary, interpretation and scope of `goes` is listed with the quote of `stays` that covers it. The owner's
+    words are only covered by the owner's words; an interpretation of `stays` binds nobody (D-176), so it covers
+    nothing but an interpretation."""
+    gone, kept = goes["id"], stays["id"]
+    goes = {**goes, "words": POINTER_RE.sub("", str(goes["words"] or "")).strip() or None}
+    if goes["project_id"] != stays["project_id"] and stays["project_id"] is not None:
+        raise ValueError(f"{kept} holds for fewer projects than {gone}")
+    if goes["author"] == "owner" and stays["author"] != "owner":
+        raise ValueError(f"{gone} is the owner's: only an owner's entry can contain it")
+    if goes["state"] != "active" or stays["state"] != "active":
+        raise ValueError(f"{gone} and {kept} must both be fully active")
+    if gone in _left_alone(conn):
+        raise ValueError(f"{gone} stays: the owner kept it, a change that waits names it, or a conflict is open")
+    replaced = _own(goes["supersedes"])           # "none (sharpens D-139)" replaces nothing
+    if replaced and not replaced.lower().startswith("none") and replaced != stays["supersedes"]:
+        raise ValueError(f"{gone} replaces something {kept} doesn't")
+    if not isinstance(proof, list) or not proof or not all(
+            isinstance(x, dict) and set(x) == {"text", "quote"}
+            and all(isinstance(v, str) and v.strip() for v in x.values()) for x in proof):
+        raise ValueError('contained must be a list of {"text": ..., "quote": ...}')
+    fields = ("words", "summary", "interpretation", "scope")
+    covered: dict[str, list[str]] = {f: [] for f in fields}
+    for x in proof:
+        text, quote = x["text"].strip(), x["quote"].strip()
+        home = [f for f in fields if _own(goes[f]) and words_within(text, goes[f])]
+        if not home:
+            raise ValueError(f"contained: {gone} doesn't say {text!r}")
+        if not any(_own(stays[f]) and words_within(quote, stays[f]) for f in fields):
+            raise ValueError(f"contained: the quote {quote!r} doesn't stand in {kept}")
+        lost = _limits(text) - _limits(quote)
+        if lost and "words" in home:
+            raise ValueError(f"contained: the quote for {text!r} loses {', '.join(sorted(lost))}")
+        for f in home:
+            may = ("words",) if f == "words" and goes["author"] == "owner" else \
+                fields if f == "interpretation" else ("words", "summary", "scope")
+            if any(_own(stays[g]) and words_within(quote, stays[g]) for g in may):
+                covered[f].append(text)
+    for f in fields:
+        for sentence in (_sentences(str(goes[f])) if _own(goes[f]) else []):
+            said = "".join(sentence).strip()
+            if _flat(said).strip() and not any(words_within(said, t) for t in covered[f]):
+                raise ValueError(f"contained: no quote of {kept} is given that may cover this of {gone}'s {f}: "
+                                 f"{said!r}")
+    return [{"text": x["text"].strip(), "quote": x["quote"].strip()} for x in proof]
 
 
 def _no_lost_ids(p: Mapping[str, Any]) -> None:
@@ -234,7 +365,36 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any], named: set[str] | 
     return None
 
 
-# ---------------------------------------------------------------- exact duplicates (D-713)
+def ask_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
+    """Why the owner is still asked about an open, up to date proposal; None: its card says none of their words
+    are dropped and the code may approve it itself (D-728). Never a removal. An error in here is for the caller:
+    what can't be computed is asked."""
+    after, before = p["after"], p["before"]
+    if p["kind"] == "remove":
+        return "it removes an entry"
+    if _dropped(p):
+        return "words of yours are dropped"
+    ids = changed_ids(p)
+    kept = before[after.get("into") or ids[0]]
+    olds = [_norm(_said(before[i], "words")) for i in ids]
+    if "words" in after and dropped_pieces(_said(after, "words"), [w for w in olds if w]):
+        return "its new words of yours hold words that stood in none of the old ones"
+    stays = _norm(_said({**kept, **after}, "words"))
+    if any(dropped_pieces(_said(before[i], "words"), [stays]) for i in ids):
+        return "your words would not all stay among your words"
+    if kept["project_id"] is None and any(before[i]["project_id"] is not None for i in ids):
+        return "it would hold for more projects than before"
+    if referenced(conn) & set(ids) or any(not c["resolved_at"] and {c["newer"], c["older"]} & set(ids)
+                                          for c in store.decision_conflicts(conn)):
+        return "a conflict or a change that waits for you names it"
+    if any(a["action"] == "decision.compact_undo" for a in store.audit_log(conn, 20, "decision", p["id"])) or any(
+            x["kind"] == p["kind"] and x["decided_by"] != DUPLICATE_BY and set(changed_ids(x)) & set(ids)
+            for x in store.decision_proposals(conn, ("rejected",))):
+        return "you rejected or undid this before"
+    return None
+
+
+# ---------------------------------------------------------------- contained, proven by the code (D-713, D-715)
 
 @functools.lru_cache(maxsize=4096)
 def message_of(source: object) -> str | None:
@@ -247,9 +407,14 @@ def _flat(text: str) -> str:
     return f" {' '.join(WORD_RE.findall(APOSTROPHE_RE.sub('', text.lower())))} "
 
 
-def _pieces(text: object) -> list[str]:
+def _pieces(text: object) -> tuple[str, ...]:
     """The excerpts of a quote (pieces joined by " ... "), each flat."""
-    return [f for f in map(_flat, PIECE_RE.split(str(text or ""))) if f.strip()]
+    return _flat_pieces(str(text or ""))
+
+
+@functools.lru_cache(maxsize=8192)
+def _flat_pieces(text: str) -> tuple[str, ...]:
+    return tuple(f for f in map(_flat, PIECE_RE.split(text)) if f.strip())
 
 
 def words_within(words: object, other: object) -> bool:
@@ -263,21 +428,44 @@ def _own(value: object) -> str | None:
     return None if text.rstrip(".").lower() in ("", "none") else text
 
 
-def exact_duplicate(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
-    """Whether `d` is an exact duplicate of `other` (D-713): both the owner's, from the same message, every word of
-    d's in other's, and d has no reading, summary, scope or supersedes with something of its own."""
+def _all_said(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Both the owner's and active, every word of d's in other's, and d has no reading, summary, scope or
+    supersedes with something of its own."""
     if d["id"] == other["id"] or d["author"] != "owner" or other["author"] != "owner":
         return False
-    if d["state"] != "active" or other["state"] != "active":
-        return False
-    said = message_of(d["source"])
-    if said is None or said != message_of(other["source"]) or not words_within(d["words"], other["words"]):
+    if d["state"] != "active" or other["state"] != "active" or not words_within(d["words"], other["words"]):
         return False
     theirs = [t for t in (other[f] for f in ("words", "summary", "interpretation", "scope")) if _own(t)]
     for f in ("summary", "interpretation", "scope"):
         if _own(d[f]) and not any(words_within(d[f], t) for t in theirs):
             return False
     return not _own(d["supersedes"]) or d["supersedes"] == other["supersedes"]
+
+
+def same_message(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    said = message_of(d["source"])
+    return said is not None and said == message_of(other["source"])
+
+
+def stands_alone(words: object) -> bool:
+    """Whether a quote says something without the question it may answer: no bare answer, no short fragment."""
+    pieces = _pieces(words)
+    return bool(pieces) and all(len(p.split()) >= ALONE_WORDS and p.split()[0] not in ANSWER_STARTS
+                                and not p.split()[0].isdigit() for p in pieces)
+
+
+def exact_duplicate(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether `d` is an exact duplicate of `other` (D-713): from the same message, and all of it said there."""
+    return same_message(d, other) and _all_said(d, other)
+
+
+def contained(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether the code can prove that `other` entirely contains `d` (D-715): an exact duplicate, or all of it
+    said in another message's entry that holds for at least the same projects, by words that stand alone."""
+    if same_message(d, other):
+        return _all_said(d, other)
+    return (bool(d["source"]) and bool(other["source"]) and stands_alone(d["words"])
+            and other["project_id"] in (None, d["project_id"]) and _all_said(d, other))
 
 
 def _says_more(d: Mapping[str, Any]) -> tuple[bool, bool, bool, int]:
@@ -287,7 +475,7 @@ def _says_more(d: Mapping[str, Any]) -> tuple[bool, bool, bool, int]:
 
 
 def _left_alone(conn: sqlite3.Connection) -> set[str]:
-    """Entries the code never removes: the owner said no (rejected, or undone), a waiting change names them, or a
+    """Entries never removed without asking: the owner said no (rejected, or undone), a waiting change names them, or a
     conflict is open."""
     out = referenced(conn)
     for p in store.decision_proposals(conn, ("rejected",)):
@@ -300,19 +488,17 @@ def _left_alone(conn: sqlite3.Connection) -> set[str]:
 
 
 def duplicates(conn: sqlite3.Connection) -> list[tuple[store.Row, store.Row]]:
-    """[(goes, stays)] of every exact duplicate among the current entries. One that holds for a project only stays
-    for a global one only by becoming global (nothing gets narrower); between two projects neither goes."""
+    """[(goes, stays)] of every entry among the current ones that the code proves another contains. One that holds
+    for a project only stays for a global one of the same message only by becoming global (nothing gets narrower);
+    between two projects neither goes."""
     rows = store.list_decision_entries(conn, decisions.CURRENT)
     skip = _left_alone(conn)
     better: dict[str, list[store.Row]] = {}
-    said: dict[str | None, list[store.Row]] = {}
-    for d in rows:
-        said.setdefault(message_of(d["source"]), []).append(d)
     for d in rows:
         if d["id"] in skip:
             continue
-        found = [o for o in said[message_of(d["source"])] if exact_duplicate(d, o)
-                 and not (exact_duplicate(o, d) and _says_more(o) < _says_more(d))
+        found = [o for o in rows if contained(d, o)
+                 and not (contained(o, d) and _says_more(o) < _says_more(d))
                  and (d["project_id"] is None or o["project_id"] in (None, d["project_id"]))]
         if found:
             better[d["id"]] = found
@@ -705,16 +891,228 @@ def _new_body(p: Mapping[str, Any]) -> str:
         supersedes=new["supersedes"])
 
 
-def card(p: Mapping[str, Any]) -> dict[str, Any]:
-    """One proposal for the page: `lines` say what changes (the owner's words first), `rows` show only that,
-    `full` holds the whole old and new texts."""
+def _norm(text: str) -> list[str]:
+    """The words of a text for comparing: no case, no punctuation, no spaces."""
+    return [w for t in _tokens(text) if (w := re.sub(r"\W+", "", t).casefold())]
+
+
+def _stands(words: list[str], targets: Sequence[list[str]]) -> bool:
+    n = len(words)
+    return any(t[i:i + n] == words for t in targets for i in range(len(t) - n + 1))
+
+
+def dropped_pieces(text: str, targets: Sequence[list[str]]) -> list[list[list[Any]]]:
+    """What of `text` stands in none of `targets` (each the words of one text that stays): [[[text, gone]]], one
+    list per piece. Words count as moved only as a run of MOVED_RUN in order, as a whole short sentence or as a
+    whole unchanged text; anything else is shown. A short piece stands with the words around it."""
+    tokens: list[str] = []
+    word_at: list[int] = []                 # the token of each word
+    words: list[str] = []
+    sentences: list[tuple[int, int]] = []
+    for sentence in _sentences(text):
+        start = len(words)
+        for t in sentence:
+            w = re.sub(r"\W+", "", t).casefold()
+            if w:
+                word_at.append(len(tokens))
+                words.append(w)
+            tokens.append(t)
+        sentences.append((start, len(words)))
+    if not words or words in targets:
+        return []
+    moved: set[int] = set()
+    for i in range(len(words) - MOVED_RUN + 1):
+        if _stands(words[i:i + MOVED_RUN], targets):
+            moved.update(range(i, i + MOVED_RUN))
+    for a, b in sentences:
+        if 2 <= b - a < MOVED_RUN and _stands(words[a:b], targets):
+            moved.update(range(a, b))
+    windows: list[list[int]] = []           # [first word, behind the last]
+    i = 0
+    while i < len(words):
+        if i in moved:
+            i += 1
+            continue
+        end = i
+        while end < len(words) and end not in moved:
+            end += 1
+        around = CONTEXT if end - i < CONTEXT_UNDER else 0
+        lo, hi = max(0, i - around), min(len(words), end + around)
+        if windows and lo <= windows[-1][1]:
+            windows[-1][1] = hi
+        else:
+            windows.append([lo, hi])
+        i = end
+    gone = {word_at[k] for k in range(len(words)) if k not in moved}
+    out = []
+    for lo, hi in windows:
+        first = word_at[lo - 1] + 1 if lo else 0            # with the punctuation that stands alone
+        last = word_at[hi] if hi < len(words) else len(tokens)
+        parts: list[list[Any]] = []
+        for k in range(first, last):
+            struck = k in gone
+            body = tokens[k].lstrip()
+            space = tokens[k][:len(tokens[k]) - len(body)]
+            if parts and parts[-1][1] == struck:
+                parts[-1][0] += tokens[k]
+                continue
+            if parts and not parts[-1][1]:          # a space between the two is never struck through
+                parts[-1][0] += space
+                parts.append([body, struck])
+            else:
+                parts.append([body if struck else tokens[k], struck])
+        parts[0][0], parts[-1][0] = parts[0][0].lstrip(), parts[-1][0].rstrip()
+        out.append([x for x in parts if x[0]])
+    return out
+
+
+def _said(v: Mapping[str, Any], f: str) -> str:
+    """A text field of an entry: "" for none, for a reading "none." and for a recorder's note in the words."""
+    text = POINTER_RE.sub("", str(v.get(f) or "")).strip()
+    return "" if f != "words" and text.rstrip(".").lower() == "none" else text
+
+
+def _dropped(p: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The owner's words that are in the old entries and in no entry afterwards (D-722) -> [{"who": "yours",
+    "pieces"}] or []. What Claude wrote is never listed, dropped or not (D-725)."""
+    before, after = p["before"], p["after"]
+    if p["kind"] == "categories":
+        return []
+    by = after.get("by")
+    kept_id = by if p["kind"] == "remove" else after.get("into") or next(iter(before))
+    kept: dict[str, Any] = {}
+    if kept_id:
+        kept = {**before[kept_id], **({} if by else after)}
+    targets = [w for f in (*TEXT_FIELDS, "scope") if (w := _norm(_said(kept, f)))]
+    pieces: list[list[list[Any]]] = []
+    for i in changed_ids(p):
+        pieces += [x for x in dropped_pieces(_said(before[i], "words"), targets) if x not in pieces]
+    return [{"who": "yours", "pieces": pieces}] if pieces else []
+
+
+def _chunks(text: str) -> list[str]:
+    """The text cut into sentences, a long one at its commas, and what has none into runs of words."""
+    out: list[str] = []
+    for sentence in _sentences(text):
+        parts = ["".join(sentence)]
+        if len(parts[0]) > PASSAGE_WHOLE:
+            parts = re.split(r"(?<=[,;:])(?=\s)", parts[0])
+        for part in parts:
+            if len(part) > PASSAGE_WHOLE:
+                tokens = _TOKEN.findall(part)
+                out += ["".join(tokens[i:i + PASSAGE_WORDS]) for i in range(0, len(tokens), PASSAGE_WORDS)]
+            else:
+                out.append(part)
+    return out
+
+
+def _passage(words: str, going: Sequence[str]) -> list[str]:
+    """The stretches of a holder's words that take the place of the `going` texts (D-726): the whole of a short
+    quote; else, for each sentence that goes, the one that shares most with it (words in a row, else two words
+    that say something). Nothing shared: the words from their start, cut when long."""
+    if len(words) <= PASSAGE_WHOLE:
+        return [words] if words else []
+    chunks = _chunks(words)
+    norms = [_norm(c) for c in chunks]
+    seen: dict[str, int] = {}
+    for n in norms:
+        for w in set(n):
+            seen[w] = seen.get(w, 0) + 1
+    chosen: set[int] = set()
+    for text in going:
+        for part in _chunks(text):
+            mine = _norm(part)
+            runs = {tuple(mine[i:i + MOVED_RUN]) for i in range(len(mine) - MOVED_RUN + 1)}
+            scores = []
+            for n in norms:
+                run = sum(tuple(n[i:i + MOVED_RUN]) in runs for i in range(len(n) - MOVED_RUN + 1))
+                shared = set(mine) & set(n) - COMMON
+                score = run * 2 + sum(1 / seen[w] for w in shared)
+                scores.append(score if run or len(shared) >= 2 else 0)
+            if scores and max(scores) > 0:
+                chosen.add(scores.index(max(scores)))
+    if not chosen:
+        tokens = _TOKEN.findall(words)
+        while len("".join(tokens)) > PASSAGE_WHOLE and len(tokens) > 1:
+            tokens.pop()
+        cut = "".join(tokens).strip()
+        return [cut if cut == words.strip() else cut + " ..."]
+    for i in sorted(chosen):
+        lo = hi = i
+        while len("".join(chunks[lo:hi + 1]).strip()) < PASSAGE_MIN and (lo or hi < len(chunks) - 1):
+            if lo:
+                lo -= 1
+            else:
+                hi += 1
+        chosen.update(range(lo, hi + 1))
+    spans: list[list[int]] = []             # [first chunk, behind the last]
+    for i in sorted(chosen):
+        if spans and spans[-1][1] == i:
+            spans[-1][1] = i + 1
+        else:
+            spans.append([i, i + 1])
+    return [("... " if a else "") + "".join(chunks[a:b]).strip() + (" ..." if b < len(chunks) else "")
+            for a, b in spans]
+
+
+def _replaced_by(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What takes the place of what goes (D-726) -> [{"kind": "replaced"|"already", "title", "pieces"}]: `by`
+    of a remove, the entry a merge leaves, and for a shortened entry the ones its proposal names (`by`), else
+    every other current one (`others`) that holds the words it loses, all of them. No holder named or found:
+    nothing, none is guessed."""
+    before, after = p["before"], p["after"]
+    if p["kind"] in ("remove", "merge"):
+        hid = after.get("by") if p["kind"] == "remove" else after["into"]
+        if not hid:
+            return []
+        holder = before[hid] if p["kind"] == "remove" else {**before[hid], **after}
+        words = _said(holder, "words")
+        olds = [before[i] for i in changed_ids(p) if i != hid]      # what comes to the holder from elsewhere
+        going = [t for v in olds if (t := _said(v, "words"))] or \
+                [t for v in olds for f in ("summary", "interpretation") if (t := _said(v, f))]
+        there = [w for f in (("words",) if any(_said(v, "words") for v in olds) else TEXT_FIELDS)
+                 if (w := _norm(_said(holder, f)))]
+        same = bool(going) and not any(dropped_pieces(t, there) for t in going)
+        return [{"kind": "already" if same else "replaced", "title": holder["title"],
+                 "pieces": _passage(words, going)}]
+    if p["kind"] != "shorten" or "words" not in after:
+        return []
+    (i, old), = before.items()
+    stays = [_norm(str(after["words"] or ""))]
+    lost = ["".join(t for t, struck in parts if struck)          # sentence by sentence: each has its own holder
+            for s in _sentences(_said(old, "words")) for parts in dropped_pieces("".join(s), stays)]
+    by_id = {o["id"]: o for o in others}
+    if after.get("replaced_by"):                                # one that is no longer current gets no line
+        return [{"kind": "replaced", "title": o["title"], "pieces": _passage(_said(o, "words"), lost)}
+                for h in after["replaced_by"] if (o := by_id.get(h))]
+    found: dict[str, list[str]] = {}
+    for text in lost:
+        mine = _norm(text)
+        holders = [o for o in others if o["id"] != i and len(mine) >= HELD_WORDS
+                   and (old["project_id"] == o["project_id"] or o["project_id"] is None)
+                   and _stands(mine, [_norm(_said(o, "words"))])]
+        if not holders:
+            return []
+        best = max(holders, key=lambda o: (str(o["date"] or ""), str(o["id"])))
+        found.setdefault(best["id"], []).append(text)
+    return [{"kind": "already", "title": by_id[h]["title"], "pieces": _passage(_said(by_id[h], "words"), texts)}
+            for h, texts in found.items()]
+
+
+def card(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """One proposal for the page: `sentence`, the owner's words `dropped` and what they are `replaced_by` are
+    all that stands open (D-722, D-725, D-726); `lines`, `rows` and `full` are the closed rest. `others`: the
+    current entries, among which a shortened entry's lost words are looked for. `repeats` is always empty
+    (the preview reads it)."""
     after, before = p["after"], p["before"]
     ids = changed_ids(p)
     by = after.get("by")
     rows: list[dict[str, Any]] = []
+    itself = p["status"] == "approved" and p["decided_by"] == DUPLICATE_BY and p["kind"] == "remove"
     if p["kind"] == "remove":
-        what = f"{ids[0]} goes away: {by} says all of it. Exact duplicate, removed without asking." if after.get(
-            "duplicate") else f"{', '.join(ids)} goes away: " + (f"{by} says what holds now." if by
+        what = f"{ids[0]} goes away: {by} says all of it. " + (
+            "Exact duplicate, removed without asking." if after.get("duplicate") else
+            f"Contained in {by}, removed without asking.") if itself else f"{', '.join(ids)} goes away: " + (f"{by} says what holds now." if by
                                                    else "it was a one-off that is over.")
         count = sum(len(_tokens(str(before[i]["words"] or ""))) for i in ids)
         mine = [_word(t) for i in ids for t in _tokens(str(before[i]["words"] or ""))]
@@ -741,10 +1139,14 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
     elif p["kind"] == "categories":
         full += [{"title": f"{LABELS[f]} after approval", "text": ", ".join(after[f])}
                  for f in CATEGORY_FIELDS if f in after]
-    heading = "Exact duplicate" if after.get("duplicate") else HEADINGS[p["kind"]]
+    heading = "Exact duplicate" if after.get("duplicate") else f"Contained in {by}" if itself else HEADINGS[p["kind"]]
+    sentence = ITSELF_SENTENCE if itself else \
+        re.split(r" (?:Longer because|Not removed by itself):", p["reason"])[0]
+    stands = None if p["kind"] == "remove" else before[after.get("into") or ids[0]]
     return {"id": p["id"], "kind": p["kind"], "heading": heading, "what": what, "lines": lines,
-            "reason": p["reason"],
-            "global_note": GLOBAL_NOTE if any(before[i]["project_id"] is None for i in ids) else None,
+            "reason": p["reason"], "sentence": sentence, "dropped": _dropped(p), "repeats": [],
+            "replaced_by": _replaced_by(p, others),
+            "global_note": GLOBAL_NOTE if stands and stands["project_id"] is None else None,
             "rows": rows, "full": full, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"]}
 
 
@@ -756,21 +1158,25 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
     waiting, done, recent = [], [], []
     by_code = 0
     named = referenced(conn)
+    others = store.list_decision_entries(conn, decisions.CURRENT)
     week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
+    rows = [p for p in rows if p["status"] == "approved" or not waiting_confirmation(p)]
     for p in rows:
         if p["status"] == "open":
             why = stale_why(conn, p, named)               # a read: the write paths record it (recheck)
-            waiting.append(card({**p, "status": "stale" if why else "open", "stale_why": why}))
+            waiting.append(card({**p, "status": "stale" if why else "open", "stale_why": why}, others))
         elif p["status"] == "stale":
-            waiting.append(card(p))
+            waiting.append(card(p, others))
         elif p["status"] == "approved":
             done.append(chars_saved(p))
             by_code += p["decided_by"] == DUPLICATE_BY      # no decision of the owner's: not in "N of M decided"
             if str(p["decided_at"]) >= week_ago:
                 recent.append(p)
     recent.sort(key=lambda p: str(p["decided_at"]), reverse=True)
+    mine = [p for p in recent if p["decided_by"] != DUPLICATE_BY][UNDO_MAX:]     # the code's all keep their Undo
+    recent = [p for p in recent if p not in mine]
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) - by_code + rejected,
+    return {"open": waiting, "approved": [card(p, others) for p in recent], "done": len(done) - by_code + rejected,
             "total": len(rows) - by_code, "saved": sum(done)}
 
 

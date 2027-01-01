@@ -729,6 +729,13 @@ CREATE TABLE IF NOT EXISTS host_checks (
 CREATE TRIGGER IF NOT EXISTS host_checks_version AFTER UPDATE ON host_checks FOR EACH ROW
 WHEN NEW.version IS OLD.version
 BEGIN UPDATE host_checks SET version = OLD.version + 1 WHERE name = NEW.name; END;
+-- D-717: what the task-manager was told about the health page (health_notice.py): a check's name, or
+-- backup:<source>; mark = "<fail|warn>:<since>". A solved failure's row is deleted once that was told.
+CREATE TABLE IF NOT EXISTS health_told (
+    name    TEXT PRIMARY KEY,
+    mark    TEXT NOT NULL,
+    told_at TEXT NOT NULL              -- UTC
+);
 """
 
 # ---- the scheduled DB backups (phase 5c B3, docs/phase5c_plan.md §3.1a, D-287; backup.py). Additive, no
@@ -5010,6 +5017,12 @@ def list_agent_runs(conn: sqlite3.Connection, project_id: int | None = None, ope
     return [_run_dict(r) for r in conn.execute(sql + f" ORDER BY id DESC LIMIT {int(limit)}", args)]
 
 
+def subagent_spans(conn: sqlite3.Connection, since: datetime) -> list[tuple[str, str]]:
+    """(started_at, ended_at) of the subagents started since then that have ended, oldest first."""
+    return [(r[0], r[1]) for r in conn.execute("SELECT started_at, ended_at FROM agent_runs WHERE kind='subagent' AND "
+                                               "ended_at IS NOT NULL AND started_at>=? ORDER BY started_at", (iso(since),))]
+
+
 def start_agent_run(conn: sqlite3.Connection, project_id: int | None, session: str, agent_id: str | None, kind: str,
               task_id: int | None = None) -> Row:
     """Open an agent_runs row (a subagent: session = its parent's, agent_id; a driven session: agent_id NULL)."""
@@ -5855,6 +5868,24 @@ def mark_host_checks_alerted(conn: sqlite3.Connection, names: Sequence[str], at:
     """The current episodes of these checks were alerted (put_host_check keeps it until the status changes)."""
     for name in names:
         conn.execute("UPDATE host_checks SET alerted_at=? WHERE name=? AND alerted_at IS NULL", (at, name))
+
+
+def claim_health_told(conn: sqlite3.Connection, changes: Sequence[tuple[str, str | None, str | None]]) -> list[str]:
+    """Move each (name, mark read before, new mark; None: no row) on, only if health_told still holds the mark read
+    before: -> the names this call moved (a change another caller told first is not among them)."""
+    moved = []
+    for name, old, new in changes:
+        if new is None:
+            n = conn.execute("DELETE FROM health_told WHERE name=? AND mark=?", (name, old)).rowcount
+        elif old is None:
+            n = conn.execute("INSERT OR IGNORE INTO health_told(name, mark, told_at) VALUES (?, ?, ?)",
+                             (name, new, now_iso())).rowcount
+        else:
+            n = conn.execute("UPDATE health_told SET mark=?, told_at=? WHERE name=? AND mark=?",
+                             (new, now_iso(), name, old)).rowcount
+        if n:
+            moved.append(name)
+    return moved
 
 
 def host_check_rows(conn: sqlite3.Connection) -> list[Row]:
@@ -7074,6 +7105,12 @@ def set_decision_proposal(conn: sqlite3.Connection, number: int, status: str, by
                                   None if status == "open" else by, number))
 
 
+def set_decision_proposal_change(conn: sqlite3.Connection, number: int, after: Mapping[str, Any],
+                                 reason: str) -> None:
+    conn.execute("UPDATE decision_proposals SET after = ?, reason = ? WHERE id = ?",
+                 (json.dumps(dict(after), ensure_ascii=False), reason, number))
+
+
 def set_decision_replaced(conn: sqlite3.Connection, old: str, new: str | None, number: int) -> None:
     conn.execute("INSERT OR REPLACE INTO decision_replaced(old_id, new_id, proposal_id, at) VALUES (?, ?, ?, ?)",
                  (old, new, number, now_iso()))
@@ -7095,10 +7132,11 @@ def decision_successor(conn: sqlite3.Connection, decision: object) -> Row | None
         if n is None:
             break
         new = n[0]
-    p = conn.execute("SELECT before, after FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
+    p = conn.execute("SELECT before, after, decided_by FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
     words = json.loads(p[0]).get(did, {}).get("words") if p else None
-    dup = bool(p and json.loads(p[1]).get("duplicate"))
-    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": dup}
+    after = json.loads(p[1]) if p else {}
+    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": bool(after.get("duplicate")),
+            "contained_in": after.get("by") if p and p[2] == "AFClaude" else None}      # gone without asking
 
 
 def snapshot_decisions(conn: sqlite3.Connection, ids: Sequence[str]) -> Row:
