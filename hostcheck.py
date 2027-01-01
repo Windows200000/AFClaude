@@ -214,11 +214,26 @@ def check_kit(ctx: Ctx) -> Result:
         return Result("warn", f"the installed host kit {info['kit_version']} is older than this code's "
                       f"{getattr(host, 'HOST_KIT_VERSION')}: AFClaude runs as before, but what needs the new kit is off"
                       + ("; the memory protection waits for the kit install"
-                         if int(info["kit_version"]) < getattr(host, "GUARD_KIT") else ""),
+                         if int(info["kit_version"]) < getattr(host, "GUARD_KIT") else "")
+                      + ". " + _kit_words(ctx, info),
                       KIT_FIX, kit_version=str(info["kit_version"]))
     n = len(info.get("commands") or [])
     return Result("ok", f"host kit {info['kit_version']} ({n} commands), files and repo path match this code",
                   kit_version=str(info["kit_version"]))
+
+
+def check_memory(ctx: Ctx) -> Result:
+    """The memory protection on the server, in the words per state and platform (host_renew.memory_state; the plan's sections 3
+    and 4). Never a fail: a guard that is gone is memory_watch's to pause and alert."""
+    import host_renew
+    status, words = host_renew.memory_state(ctx.conn, ctx.kit, host_renew.platform())
+    return Result(status, words)
+
+
+def _kit_words(ctx: Ctx, info: dict[str, Any]) -> str:
+    """The server part's own state in the plan's words, with what its renewal did (host_renew.describe)."""
+    import host_renew
+    return host_renew.describe(info, host_renew.state(ctx.conn)[0], host_renew.platform())
 
 
 def check_tmux(ctx: Ctx) -> Result:
@@ -790,6 +805,7 @@ CHECKS: tuple[Check, ...] = (
     Check("clock", False, 20, check_clock),
     Check("owner_login", False, 5, check_owner_login),
     Check("machine", False, 5, check_machine),
+    Check("memory", False, 40, check_memory),
     Check("working_root", False, 60, check_working_root),
     Check("claude_config", False, 120, check_claude_config),
     Check("e2e", False, 300, check_e2e, scheduled=False),
@@ -839,7 +855,7 @@ def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: b
     for c in CHECKS:
         if c not in chosen:
             continue
-        if ctx.gate is not None:
+        if ctx.gate is not None and not (c.name == "memory" and _no_server_part()):
             out.append(Outcome(c.name, c.blocking, "skip", f"not run: {ctx.gate}", "", 0, None))
             continue
         o = execute(c, ctx)
@@ -847,6 +863,12 @@ def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: b
         if c.name in ("bridge", "kit") and o.status == "fail":
             ctx.gate = f"the {c.name} check failed"
     return out
+
+
+def _no_server_part() -> bool:
+    """Kubernetes: there is no server part, and the memory check says so also when the bridge checks failed (D-696)."""
+    import host_renew
+    return host_renew.platform() == "kubernetes"
 
 
 def summary(results: list[Outcome], what: str = "all") -> str:
@@ -972,8 +994,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         rows.sort(key=lambda r: order.get(r["name"], 99))
         print(render(rows) or "no host check has run yet")
         return 0
+    if args == ["renew"]:
+        import tasks
+        run: Callable[[list[str]], Any] = getattr(tasks, "main")
+        return int(run(["host", "renew"]) or 0)
     if args[:1] != ["check"]:
-        print("usage: hostcheck.py check [name ...] [--blocking] | status   "
+        print("usage: hostcheck.py check [name ...] [--blocking] | status | renew   "
               f"(names: {', '.join(c.name for c in CHECKS)})", file=sys.stderr)
         return 2
     service = os.environ.get("AFCLAUDE_SERVICE")

@@ -3221,6 +3221,40 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
     return Result(after, after["id"], before, after)
 
 
+# ---------------------------------------------------------------- the host part's renewal (host_renew.py; D-692, D-718)
+
+
+@action("host.renew", "runner_state")
+def host_renew_press(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """The owner's "Install now": the runner asks the server part to renew itself at once (host_renew.step). Refused, with
+    its reason, when the database already says it can't be now (host_renew.press_refusal); the runner looks again, sessions
+    included, before it asks. Owners, and AFClaude's own task-manager (D-712)."""
+    import host_renew
+    why = host_renew.press_refusal(conn, store._utcnow())
+    if why:
+        raise store.InvalidTransition(why)
+    before = runner_state_get(conn).get(host_renew.PRESS)
+    press = {"at": store.now_iso(), "actor": ctx.actor, "answer": None}
+    runner_state_put(conn, {host_renew.PRESS: press}, actor=ctx.actor, via=ctx.via)
+    return Result(press, None, before, press)
+
+
+@action("host.renew_claim", "runner_state")
+def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
+    """Before `kit-renew`: write this version's `asked` entry, in one transaction, so that two asks at once give one call.
+    The runner's step, not for MCP callers."""
+    _runner_only(ctx, "host.renew_claim")
+    import host_renew
+    now = store._utcnow()
+    rec, _ = host_renew.state(conn)
+    asked = store.parse_iso(str(rec["at"])) if rec and rec.get("outcome") == "asked" else None
+    if asked is not None and now - asked < host_renew.ASK_WAIT:
+        raise store.InvalidTransition("it is being installed already")
+    new = host_renew._entry(rec, now, at=store.iso(now), by=_short(by, "by", 200), outcome="asked", reason=None, ended=None)
+    runner_state_put(conn, {host_renew.STATE: new}, actor=ctx.actor, via=ctx.via)
+    return Result(new, None, rec, new)
+
+
 # ---------------------------------------------------------------- sprints (sprint mode S1, D-403/D-404)
 #
 # docs/sprint_plan.md §2: a sprint is a stored row (store.SPRINTS_SCHEMA), at most one open per install; the owner's
