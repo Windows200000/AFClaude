@@ -5416,6 +5416,40 @@ def _older(a: Any, b: Any) -> bool:
     return x[1] < y[1]
 
 
+def _refuse_duplicate(conn: sqlite3.Connection, ctx: Ctx, words: str | None, source: str | None, summary: str | None,
+                      going: set[str]) -> None:
+    """D-713: the same words of the same message are not recorded twice. A summary of its own says that it is
+    another point of the same answer."""
+    said = decision_compaction.message_of(source)
+    if said is None:
+        return
+    found: list[tuple[store.Row, str]] = []
+    for d in store.decision_said(conn, decisions.CURRENT):
+        theirs = decision_compaction.message_of(d["source"])
+        # either source may go on after the message ("chat S 25.12. 04:04; the second line")
+        if d["id"] in going or theirs is None or not (
+                theirs == said or theirs.startswith(said + "; ") or said.startswith(theirs + "; ")):
+            continue
+        if summary and summary.strip() != str(d["summary"] or "").strip():
+            continue
+        if decision_compaction.words_within(words, d["words"]):
+            found.append((d, "these words stand completely in it"))
+        elif decision_compaction.words_within(d["words"], words):
+            found.append((d, "the new words hold all of its words: extend that one instead of adding a second "
+                             "(an owner's quote itself is not edited)"))
+    if not found:
+        return
+    seen = read_filter(conn, ctx.actor, ctx.actor_session, "decisions", [d for d, _ in found],
+                       lambda d: d["project_id"], public_global=True)
+    for d, why in found:
+        if d in seen:
+            raise ValueError(
+                f"NOT SAVED: {d['id']} \"{d['title']}\" is from the same message: {why}. Add what is missing to "
+                f"{d['id']} (search words: tasks.py decision keywords {d['id']} add ...; an interpretation: "
+                f"decision edit {d['id']} --interpretation ..., which on an owner's entry only the owner may). If this "
+                "really is another point of the same answer, repeat with a summary that says which.")
+
+
 @action("decision.add", "decision")
 def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, author: Any,
                  words: Any = None, summary: Any = None, scope: Any = None, source: Any = None,
@@ -5470,6 +5504,9 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
     pid = permissions.decision_home(conn, project, sup)
+    if author == "owner":
+        _refuse_duplicate(conn, ctx, f["words"], ev.label if ev is not None else f["source"], f["summary"],
+                          set(sup) | {i for i, (v, _) in verdicts.items() if v == "replaces"})
     near = _judge_gate(conn, ctx, {"title": t, "words": f["words"], "summary": f["summary"], "keywords": kws,
                                    "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup)
     replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup)

@@ -736,13 +736,15 @@ def decision_full(d: Mapping[str, Any]) -> dict[str, Any]:
       "supersedes names theirs). record (title, topics, words = the owner's quote(s) from one message of this "
       "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
       "owner's. Close entries not judged are listed: repeat with judged={id: verdict}, or none_touch=why plus "
-      "shown=[ids]. resolve (id, other, keep = id|both, words = the owner's), "
+      "shown=[ids]. The same words of one message are refused "
+      "a second time (summary: which other point). resolve (id, other, keep = id|both, words = the owner's), "
       "ask (id, other, note): a conflict still open. judge (id newer, judged={older: verdict}): two saved. " + decisions.HOW_FULL)
 async def afclaude_decisions(action: Literal["find", "show", "propose", "record", "resolve", "judge", "ask", "area"],
                              keywords: Optional[list[str]] = None,
                              id: Optional[str] = None, full: bool = False, all: bool = False,
                              title: Optional[str] = None, topics: Optional[list[str]] = None,
                              words: Optional[str | list[str]] = None, scope: Optional[str] = None,
+                             summary: Optional[str] = None,
                              interpretation: Optional[str] = None, project: Optional[str] = None,
                              supersedes: Optional[list[str]] = None, ref: Optional[str] = None,
                              judged: Optional[dict[str, str]] = None, none_touch: Optional[str] = None,
@@ -791,7 +793,7 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             if not title or not words:
                 raise ValueError("record needs title and words (the owner's exact quote)")
             r = act(conn, "decision.add", title=title, topics=topics, author="owner", words=words,
-                    scope=scope, interpretation=interpretation, keywords=keywords, project=project, ref=ref,
+                    summary=summary, scope=scope, interpretation=interpretation, keywords=keywords, project=project, ref=ref,
                     **judging)
             return out(compact({"id": r["id"], "title": r["title"], "state": r["state"], "date": r["date"],
                                 "replaced": r.get("replaced"), "conflict_questions": r.get("conflict_questions"),

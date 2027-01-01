@@ -371,7 +371,8 @@ ANSWERS = "1 ok 2 ofc, applies to all projects 3 yh fair, this behaviour should 
 class Duplicates(Env):
     def entry(self, words, said, project="AFClaude", **kw):
         """An owner's entry from the message `said`, stored whatever is close to it (what happened then)."""
-        with mock.patch.object(actions, "_judge_gate", return_value=[]):
+        with mock.patch.object(actions, "_judge_gate", return_value=[]), \
+                mock.patch.object(actions, "_refuse_duplicate"):
             return self.add(words=words, source=f"chat s {said}", project=project, **kw)
 
     def pairs(self):
@@ -498,6 +499,59 @@ class Duplicates(Env):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             tasks.main(["--db", self.db, "decision", "compact", *args])
         return out.getvalue()
+
+
+class Recording(Env):
+    """D-713: the same words of one message are not recorded twice."""
+    WHOLE, PART = PAIRS["465"][1], PAIRS["465"][0]
+
+    def said(self, words, said="chat s 25.12. 04:04", **kw):
+        with mock.patch.object(actions, "_judge_gate", return_value=[]):
+            return self.add(words=words, source=said, **kw)
+
+    def refused(self, words, holder, **kw):
+        with self.assertRaisesRegex(ValueError, f"NOT SAVED: {holder}"):
+            self.said(words, **kw)
+
+    def test_every_real_pair_is_refused_both_ways(self):
+        for n, (part, whole) in enumerate(PAIRS.values()):
+            said = f"chat s 25.12. 04:0{n}"
+            keep = self.said(whole, said)
+            self.refused(part, keep, said=said)
+            self.refused(part.upper() + " !", keep, said=said)
+            short = self.said(part, f"chat t 25.12. 04:0{n}")
+            why = "stand completely" if n == 0 else "extend that one"           # D-653's pair: the same words
+            with self.assertRaisesRegex(ValueError, f"{short} .*{why}"):
+                self.said(whole, f"chat t 25.12. 04:0{n}")
+        self.refused(PAIRS["653"][0], "D-001", said="chat s 25.12. 04:00; the second line")
+
+    def test_what_is_recorded(self):
+        keep = self.said(self.WHOLE, summary="tooltips say more")
+        self.said(self.PART, "chat s 26.12. 10:00")                              # another message
+        self.said("something the entry does not hold")                           # another point, other words
+        self.refused(self.PART, keep, summary="tooltips say more")               # the same summary says nothing
+        self.said(self.PART, summary="keywords explain themselves")              # which point
+        self.add(words=self.PART, author="task-manager", source="chat s 25.12. 04:04",
+                 judged={d["id"]: "fits" for d in store.list_decision_entries(self.conn)})
+
+    def test_a_knowing_replacement_is_recorded(self):
+        keep = self.said(self.WHOLE)
+        with mock.patch.object(actions, "_judge_gate", return_value=[]):
+            new = self.add(words=self.PART, source="chat s 25.12. 04:04", judged={keep: f"replaces:{self.PART}"})
+        self.assertIsNone(self.get(keep))
+        self.assertIsNotNone(self.get(new))
+
+    def test_the_command_refuses_too(self):
+        keep = self.said(self.WHOLE)
+        argv = ["--db", self.db, "decision", "add", "--author", "owner", "--title", "Again", "--topic", "x",
+                "--words", self.PART, "--source", "chat s 25.12. 04:04"]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                code = tasks.main(argv)
+            except SystemExit as e:
+                code = e.code
+        self.assertTrue(code)
+        self.assertIn(f"NOT SAVED: {keep}", err.getvalue())
 
 
 class Migration(Env):

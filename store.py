@@ -6123,6 +6123,15 @@ def decision_quotes(conn: sqlite3.Connection) -> list[str]:
     return out
 
 
+def decision_said(conn: sqlite3.Connection, states: Sequence[str]) -> list[Row]:
+    """The owner's current entries with their words and where they were said (what decision.add compares a new
+    quote with, D-713). One query: it runs while the write lock is held."""
+    marks = ", ".join("?" * len(states))
+    return [dict(r) for r in conn.execute(
+        "SELECT id, title, words, summary, source, project_id FROM decisions WHERE author = 'owner' AND words IS NOT "
+        f"NULL AND state IN ({marks}) ORDER BY id", list(states))]
+
+
 # ---- tidying the store (D-706): the rows; the rules are decision_compaction.py's, the writes actions.py's
 def decision_proposals(conn: sqlite3.Connection, statuses: Iterable[str] | None = None,
                        run: int | None = None) -> list[Row]:
