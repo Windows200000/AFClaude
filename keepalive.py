@@ -139,8 +139,7 @@ REFRESH_OK_AGE = timedelta(minutes=2)     # /usage left the cache this young: OK
 POKE_MIN_INTERVAL = timedelta(minutes=30) # at most one token-refresh request per this (sampler + watcher + cron)
 POKE_EXPIRED_INTERVAL = timedelta(minutes=5)   # ... per this while the login is expired (D-320): a re-login shows up soon
 POKE_SLACK = timedelta(seconds=30)        # login_probe_tick runs every 5 min too: one a few seconds early still asks
-POKE_TIMEOUT = 180                        # seconds a token-refresh request may take
-POKE_TIMEOUT_WAIT = timedelta(seconds=POKE_TIMEOUT)
+POKE_TIMEOUT_WAIT = timedelta(seconds=180)  # as long as poke_auth's request may take (its timeout; runner_jobs declares it)
 POKE_POLL = 2                             # _await_poke: seconds between two looks
 LOGIN_PROBE_FAILS = "AFClaude can't tell whether the Claude login works again: its test call fails for another reason"
 LOGIN_RECHECK = timedelta(minutes=5)      # a start held for an expired login (D-685) is decided again this much later
@@ -686,7 +685,7 @@ def poke_auth(cwd=None, now=None, verdict=None):
     st["poke_at"] = now.isoformat()
     _save_usage_state(st)
     try:
-        r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=POKE_TIMEOUT)
+        r = host.run_on_host(POKE_ARGV, input=POKE_PROMPT, cwd=cwd or host.repo_dir(), env=SCRUBBED_ENV, timeout=180)
     except (OSError, subprocess.TimeoutExpired, ValueError) as e:
         record_poke(now, None)      # it may have been sent: the split lists it as unlogged
         res = f"failed: {type(e).__name__}: {e}"[:200]
