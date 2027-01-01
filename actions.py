@@ -2822,8 +2822,8 @@ placeholders = prompts.placeholders     # the {placeholder} names of a template 
 
 
 def check_prompt(name: object, body: object) -> str:
-    """An override must keep the default's placeholder set (literal braces doubled) and
-    render with dummy values. -> the default text."""
+    """An override must keep the default's placeholder set (literal braces doubled; the prompt's
+    optional variables may be left out) and render with dummy values. -> the default text."""
     default = prompt_default(name)
     assert isinstance(name, str)
     try:
@@ -2837,9 +2837,9 @@ def check_prompt(name: object, body: object) -> str:
     want, have = prompts.variables(reg), placeholders(body)     # the registry's: system + project variables
     if have is None:
         raise ValueError("unbalanced braces: write literal braces as {{ and }}")
-    if have != want:
+    if not prompts.fits(reg, have):
         raise ValueError(f"placeholders must be exactly those of the default {sorted(want)}; "
-                         f"missing {sorted(want - have)}, unknown {sorted(have - want)}")
+                         f"missing {sorted(want - have - set(prompts.PROMPTS[reg].optional))}, unknown {sorted(have - want)}")
     try:
         body.format(**{p: "x" for p in have})
     except (KeyError, IndexError, ValueError, AttributeError) as e:
@@ -2979,7 +2979,7 @@ def prompt_defaults_sync(conn: sqlite3.Connection, ctx: Ctx) -> Result:
         outdated = None if default_sha is None or o["base_sha256"] is None else o["base_sha256"] != default_sha
         store.mark_override_base_outdated(conn, o["name"], outdated)
         reg = o["name"][:-3]
-        if reg in prompts.PROMPTS and placeholders(o["body"]) != prompts.variables(reg):
+        if reg in prompts.PROMPTS and not prompts.fits(reg, placeholders(o["body"])):
             unfit.append(reg)       # every send of it fails (prompts.StaleOverride): the CLI alerts now
     after = {"changed": changed, "total_files": len(files), "code_version": code_version}
     return Result({**after, "unfit_overrides": unfit}, "prompt_defaults", None, after, changed=bool(changed))

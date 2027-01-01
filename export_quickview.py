@@ -933,6 +933,11 @@ def _sprint_next(row, act, paused, now):
     return (f"waiting for your extra reset, {text}" if waiting else text), at
 
 
+def _free(aim):
+    """Why a sprint ends below the usual week target (D-683), "" when it doesn't."""
+    return f" ({aim.held:g}% stays free for you)" if aim.held else ""
+
+
 def sprint_view(now):
     """The open sprint as the pages show it (sprint plan §3.7), or None: {status, project, mode, end, next, at}, the
     words plain. Read-only: the act is the one the runner's plan stored (keepalive.plan_sprint_act), never planned
@@ -946,9 +951,9 @@ def sprint_view(now):
             return None
         name = next(p["name"] for p in store.list_projects(conn) if p["id"] == row["project_id"])
         sid = next((t["session"] for t in store.task_managers(conn) if t["project_id"] == row["project_id"]), None)
-        target = actions.get_setting(conn, "last_stretch_target_pct")
     finally:
         conn.close()
+    aim = ka.sprint_aim(row, None, now)
     act = sid and (ka.load_watch().get("acts") or {}).get(ka.act_name("sprint", sid))
     if act and act["key"].split(":")[:2] != ["sprint", str(row["id"])]:      # left over from an earlier sprint
         act = None
@@ -960,12 +965,14 @@ def sprint_view(now):
         reset = f"the weekly reset{'' if reset > now else ', which was due'} {_sprint_time(reset, now)}"
     else:
         reset = "the weekly reset"
-    mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {target:g}% full, or at {reset}"
+    mode, end = SPRINT_MODES[row["mode"]], f"ends when your week is {aim.top:g}% full{_free(aim)}, or at {reset}"
     if row["mode"] == "extra_reset":
         if row["extra_reset_at"]:
             mode = "filling your week again after the extra reset"
         else:
             end = f"ends after your extra reset and a second full week, or at {reset}"
+            if aim.held:
+                end = f"waits for your extra reset when your week is {aim.top:g}% full{_free(aim)}; {end}"
     return {"status": row["status"], "project": name, "mode": mode, "end": end, "next": text, "at": at}
 
 

@@ -76,6 +76,7 @@ import string
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timezone
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,6 +94,7 @@ class Prompt:
     project: tuple[str, ...] = ()    # PROJECT_VARS names: the project's values
     used_by: str = ""                # who sends it (F8 shows it, D-111)
     derived: tuple[str, ...] = ()    # DERIVED names: filled by code from the settings when the prompt is rendered, never by a sender
+    optional: tuple[str, ...] = ()   # those of `system` an override may leave out: they came later, an older edit goes on (D-227)
 
 
 @dataclass(frozen=True)
@@ -105,7 +107,8 @@ class ProjectVar:
 PROMPTS: dict[str, Prompt] = {
     "continue": Prompt(("progress", "reason"), used_by="keepalive start / slot; dispatcher stall continue"),
     "fillup": Prompt(("progress", "reason", "remaining", "reset"), used_by="keepalive fill-up run"),
-    "last_mile": Prompt(("last_stretch_target_pct", "progress", "reason"), used_by="keepalive last-stretch slot"),
+    "last_mile": Prompt(("finish_short", "finish_why", "last_stretch_target_pct", "progress", "reason"),
+                        used_by="keepalive last-stretch slot", optional=("finish_short", "finish_why")),
     "run_sprint": Prompt(("progress", "reason"), used_by="keepalive sprint job: a sprint's start (D-403)"),
     "sprint_resume": Prompt(("progress", "reason"), used_by="keepalive sprint job: after a session reset (D-403)"),
     "prompt_refused": Prompt((), used_by="permission_prompt.watch_pane: a permission prompt was refused from outside (D-424)"),
@@ -114,7 +117,8 @@ PROMPTS: dict[str, Prompt] = {
     "sprint_end": Prompt(("line",), used_by="keepalive sprint job: the sprint is over (D-404)"),
     "run_pace": Prompt(("end", "last_hour"), used_by="keepalive.run_pace_text, inserted in every start"),
     "run_chain": Prompt(("next", "until"), used_by="keepalive.run_pace_text, a chained start"),
-    "run_last_stretch": Prompt(("aim_min", "pace", "target"), used_by="keepalive.run_pace_text, a start in the last stretch"),
+    "run_last_stretch": Prompt(("aim_min", "finish", "finish_short", "pace", "target"), optional=("finish", "finish_short"),
+                               used_by="keepalive.run_pace_text, a start in the last stretch"),
     "chat_run_pace": Prompt(("pace", "reason", "started"), used_by="keepalive.note_chat_run: a chat has become a run (D-417); "
                             "the UserPromptSubmit hook adds it to the session's next prompt, once"),
     "session_end_save": Prompt(("session", "tasks", "why"), used_by="keepalive save prompt before the /clear (D-328)"),
@@ -176,6 +180,16 @@ PROMPTS: dict[str, Prompt] = {
                             "without a permanent way (permission_log.open_insert, D-425)"),
     "nightly_task": Prompt(("name", "report", "title"), used_by="head of a nightly task brief"),
     "usage_haiku": Prompt(("gaps", "n", "name", "prompts", "totals"), used_by="usage_sampler Haiku judge"),
+}
+
+# System variables with their own help and examples (D-615): what they are, without and with a date set for a full week
+# (D-681; week_goal.finish_words fills them).
+SYSTEM_HELP: dict[str, str] = {
+    "finish": 'by when the week is filled: "the weekly reset", or "the date set for a full week (Sun 3.1. 24:00)"',
+    "finish_short": 'the same in short, for a second mention: "the reset", or "that date"',
+    "finish_why": 'why the week is filled now, the start of a sentence: "The weekly usage limit resets soon and the remaining '
+                  'quota would expire unused", or "The owner wants this week\'s usage full by Sun 3.1. 24:00, before the '
+                  'weekly reset, and that is soon"',
 }
 
 # D-197: what a project fills. Values are text. goals_location / progress_location / questions_location are words inside
@@ -434,9 +448,9 @@ def _text(name: str, ov: Mapping[str, str]) -> str:
     if body is None:
         return default(name)
     want, have = variables(name), placeholders(body)
-    if have != want:
+    if not fits(name, have):
         detail = ("unbalanced braces" if have is None
-                  else f"missing {sorted(want - have)}, unknown {sorted(have - want)}")
+                  else f"missing {sorted(want - have - set(PROMPTS[name].optional))}, unknown {sorted(have - want)}")
         raise StaleOverride(f"the override of prompt {name} no longer fits its variables ({detail}); the default "
                             f"changed since the edit: `python3 prompts.py override diff {name}`, then edit or "
                             f"`override reset {name}`")
@@ -477,6 +491,13 @@ DERIVED: dict[str, Callable[[], str]] = {"memo_dir": memo_dir}
 def variables(name: str) -> set[str]:
     spec = PROMPTS[check_name(name)]
     return set(spec.system) | set(spec.project) | set(spec.derived)
+
+
+def fits(name: str, have: Optional[set[str]]) -> bool:
+    """Whether a text with the placeholders `have` (placeholders(): None = unbalanced) can be sent as `name`: exactly its
+    variables, the optional ones or not."""
+    want = variables(name)
+    return have is not None and want - set(PROMPTS[name].optional) <= have <= want
 
 
 def _render(name: str, project_values: Optional[Mapping[str, str]], system: Mapping[str, object],
@@ -627,8 +648,8 @@ def bundle_in(conn: sqlite3.Connection, kind: str, project_values: Optional[Mapp
 def override_status(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Every current override: name, version, who/when, `base_outdated` (the stored flag, refreshed at
     each deploy's prompt.defaults_sync: None = unknown), `default_changed` (live: the default file is not
-    the one the edit was made against), `fits` (the override still has exactly its prompt's variables;
-    False means every send of it fails, StaleOverride). Read-only."""
+    the one the edit was made against), `fits` (the override still has exactly its prompt's variables, but for
+    the optional ones; False means every send of it fails, StaleOverride). Read-only."""
     import hashlib
     import store
     out: list[dict[str, Any]] = []
@@ -641,7 +662,7 @@ def override_status(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         if known:
             row["default_changed"] = (r["base_sha256"] is not None and r["base_sha256"]
                                       != hashlib.sha256(default(reg).encode()).hexdigest())
-            row["fits"] = placeholders(r["body"]) == variables(reg)
+            row["fits"] = fits(reg, placeholders(r["body"]))
         out.append(row)
     return out
 
@@ -665,7 +686,7 @@ def override_diff(conn: sqlite3.Connection, name: str) -> str:
 def preview_system(project_path: Optional[str], given: Mapping[str, object], declared: set[str]) -> dict[str, Any]:
     """The system variables a preview (the CLI, the MCP tool) fills itself where `declared` has them:
     the tool paths for the project's directory, the session_stop_pct and last_stretch_target_pct
-    settings; `given` overrides
+    settings, the words for a week without a set date (week_goal.finish_words); `given` overrides
     them, and anything else stays for the strict render."""
     import importlib
     config: Any = importlib.import_module("afclaude_config")
@@ -674,6 +695,9 @@ def preview_system(project_path: Optional[str], given: Mapping[str, object], dec
         auto["session_stop_pct"] = f"{float(config.setting('session_stop_pct')):g}"
     if "last_stretch_target_pct" in declared:
         auto["last_stretch_target_pct"] = f"{config.last_stretch_target():g}"
+    if declared & set(SYSTEM_HELP):
+        import week_goal
+        auto.update(week_goal.finish_words(None, timezone.utc))
     if "rules_command" in declared:
         auto["rules_command"] = rules_command(project_path)
     out = {k: v for k, v in auto.items() if k in declared}
@@ -939,7 +963,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             sys.stdout.write(bundle(a.kind, values, insert=a.insert, hooked=a.hooked, manager=a.manager,
                                     **preview_system(proj["path"] if proj and proj["path"] else None, dict(a.set),
                                                    {"afclaude_dir", "tools", "session_stop_pct",
-                                                    "last_stretch_target_pct"})))
+                                                    "last_stretch_target_pct", *SYSTEM_HELP})))
         elif a.cmd == "override":
             _override_cli(a)
         elif a.cmd == "set-var":
