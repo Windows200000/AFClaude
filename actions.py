@@ -515,6 +515,22 @@ def run_deliver(conn: sqlite3.Connection, ctx: Ctx, ids: Any) -> Result:
     return Result({"delivered": claimed}, claimed[0], {"delivered": []}, {"delivered": claimed})
 
 
+@action("health.tell", "health_check")
+def health_tell(conn: sqlite3.Connection, ctx: Ctx, changes: Any) -> Result:
+    """Changes of the health page reach the task-manager (health_notice.py, D-717): mark them so each is told once.
+    changes: [name, mark read before or null, new mark or null]. -> {"told": the names this call marked}. Not for
+    MCP callers."""
+    _runner_only(ctx, "health.tell")
+    if not isinstance(changes, list) or not changes or not all(
+            isinstance(c, list) and len(c) == 3 and isinstance(c[0], str)
+            and all(v is None or isinstance(v, str) for v in c[1:]) and c[1:] != [None, None] for c in changes):
+        raise ValueError("changes must be a non-empty list of [name, old mark, new mark]")
+    told = store.claim_health_told(conn, [(c[0], c[1], c[2]) for c in changes])
+    if not told:
+        return Result({"told": []}, None, None, None, changed=False)
+    return Result({"told": told}, told[0], {"told": []}, {"told": told})
+
+
 @action("proposal.alert", "proposal")
 def proposal_alert(conn: sqlite3.Connection, ctx: Ctx, ids: Any) -> Result:
     """The proposal_alert tick told the owner these open proposals waited too long: mark them so the alert
