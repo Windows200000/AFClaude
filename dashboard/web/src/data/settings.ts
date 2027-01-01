@@ -9,9 +9,11 @@ import { accountTiles, type AccountData } from "../views/account.ts";
 import { GeneralSettings, type GeneralActions, type GeneralData } from "../views/general.ts";
 import { changedByYou, onPage, type Held, type Setting } from "../views/generalModel.ts";
 import { LoadState } from "../views/loadState.ts";
+import { visiblePeople } from "../views/peopleModel.ts";
 import { SettingsBoard, type BoardData, type BoardPage, type TileName } from "../views/settingsBoard.ts";
 import type { Role } from "../views/types.ts";
 import { useLoaded } from "./load.ts";
+import { peopleState, readPeople, type Read as PeopleRead } from "./people.ts";
 import { UNBUILT } from "./projects.ts";
 import type { BoardScreen, Screen, ScreenContext } from "./screen.ts";
 
@@ -57,21 +59,25 @@ export interface BoardRead {
   readonly passkeys: readonly PasskeyView[];
   /** Null: the reader has no tile that shows settings. */
   readonly settings: SettingsResponse | null;
+  /** Null: the reader has no People tile. */
+  readonly people: PeopleRead | null;
 }
 
 const OF_SETTINGS: ReadonlySet<TileName> = new Set(["general", "signin"]);
 
 /** Reads what the reader's tiles show, and nothing for a tile they don't have. */
 export async function readBoard(api: Client["api"], tiles: readonly TileName[]): Promise<ApiResult<BoardRead>> {
-  const [projects, history, account, passkeys, settings] = await Promise.all([
+  const [projects, history, account, passkeys, settings, people] = await Promise.all([
     api.projects(null), api.history(null, { limit: AUDIT_READ }), api.account_overview(null), api.account_passkeys(null),
-    tiles.some((name) => OF_SETTINGS.has(name)) ? api.settings(null) : null]);
+    tiles.some((name) => OF_SETTINGS.has(name)) ? api.settings(null) : null,
+    tiles.includes("people") ? readPeople(api) : null]);
   if (!projects.ok) return projects;
   if (!history.ok) return history;
   if (!account.ok) return account;
   if (!passkeys.ok) return passkeys;
   if (settings !== null && !settings.ok) return settings;
-  return { ok: true, value: { projects: projects.value, history: history.value, account: account.value,
+  if (people !== null && !people.ok) return people;
+  return { ok: true, value: { people: people === null ? null : people.value, projects: projects.value, history: history.value, account: account.value,
     passkeys: passkeys.value.passkeys, settings: settings === null ? null : settings.value } };
 }
 
@@ -121,12 +127,22 @@ function configTile(settings: readonly Setting[]): NonNullable<BoardData["genera
   return { changed, state: count === 0 ? "None changed" : `${count} changed` };
 }
 
+/** Who is in what, as the People page orders them: a patch per project, all of it for an owner. */
+function peopleTile(read: PeopleRead): NonNullable<BoardData["people"]> {
+  const state = peopleState(read);
+  const colors = new Map(state.projects.map((project) => [project.id, project.color]));
+  return visiblePeople(state).map((person) => ({ name: person.name,
+    patches: person.owner ? [{ color: null, looks: false }]
+      : person.grants.map((grant) => ({ color: colors.get(grant.project) ?? null, looks: grant.role === "viewer" })) }));
+}
+
 export function boardData(read: BoardRead, role: Role, now: string, timeZone: string): BoardData {
   const settings = read.settings === null ? null : read.settings.settings.map(settingOf);
   return {
     colors: read.projects.projects.map((project) => project.color),
     audit: auditTile(read, now, timeZone),
     account: accountTile(read, role, now, timeZone),
+    ...(read.people === null ? {} : { people: peopleTile(read.people) }),
     ...(settings === null ? {} : { signin: signinTile(settings), general: configTile(settings) }),
   };
 }

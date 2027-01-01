@@ -574,7 +574,7 @@ export function PeoplePage(props: { readonly data: PeopleData; readonly actions:
       data.invites.map((invite) => h(InviteRow, { key: invite.id, ctx, invite }))),
     owner && people.length === 1 && data.invites.length === 0
       ? muted("Only you so far.", "Invite someone to let them in; nobody gets in without it.") : null,
-    !owner ? null : h("section", { className: "pl-computers" }, [
+    !owner || data.computersElsewhere === true ? null : h("section", { className: "pl-computers" }, [
       h("div", { className: "pl-section" }, [
         h("h2", null, note("span", "So Claude Code on other machines can use AFClaude too, each with its own rights.", {},
           "Computers")),
