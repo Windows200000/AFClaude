@@ -1,8 +1,8 @@
 // The Decisions page over made-up data: the actions change it here, and each can be taken back.
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { Decision, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
-import { BARE, headline, inForce, inScope, mayAdd, mayEdit, running, dismissKey, type Settled } from "../views/decisionModel.ts";
+import type { Decision, DecisionId, DecisionsActions, DecisionsData, Talk } from "../views/decisionModel.ts";
+import { BARE, decisionId, headline, inForce, inScope, mayAdd, mayEdit, running, dismissKey, type Settled } from "../views/decisionModel.ts";
 import { compose, typoParts } from "../views/typoModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
@@ -21,13 +21,13 @@ export interface Held {
 
 export type RecordAction =
   | { readonly kind: "add"; readonly project: string | null; readonly words: string }
-  | { readonly kind: "talk"; readonly id: number; readonly text: string }
-  | { readonly kind: "answer"; readonly id: number }
-  | { readonly kind: "revert" | "close" | "retry" | "take" | "keep"; readonly id: number }
-  | { readonly kind: "word"; readonly id: number; readonly at: number; readonly how: Settled["how"];
+  | { readonly kind: "talk"; readonly id: DecisionId; readonly text: string }
+  | { readonly kind: "answer"; readonly id: DecisionId }
+  | { readonly kind: "revert" | "close" | "retry" | "take" | "keep"; readonly id: DecisionId }
+  | { readonly kind: "word"; readonly id: DecisionId; readonly at: number; readonly how: Settled["how"];
     readonly word?: string }
   | { readonly kind: "settle"; readonly change: string; readonly accept: boolean }
-  | { readonly kind: "confirm"; readonly id: number; readonly accept: boolean }
+  | { readonly kind: "confirm"; readonly id: DecisionId; readonly accept: boolean }
   | { readonly kind: "fix"; readonly project?: string | null }
   | { readonly kind: "fixStep" }
   | { readonly kind: "takeAll" }
@@ -36,7 +36,7 @@ export type RecordAction =
   | { readonly kind: "tidyDecide"; readonly project: string; readonly suggestion: number; readonly accept: boolean }
   | { readonly kind: "tidyUndo"; readonly project: string; readonly suggestion: number }
   | { readonly kind: "offer"; readonly project: string; readonly start: boolean }
-  | { readonly kind: "global"; readonly id: number; readonly accept: boolean }
+  | { readonly kind: "global"; readonly id: DecisionId; readonly accept: boolean }
   | { readonly kind: "undo" };
 
 /** How the made-up AFClaude changes a decision over what was written; a question changes nothing. */
@@ -49,7 +49,7 @@ export function answered(words: string, text: string): { readonly words: string;
   return { words: `${words} ${added}`, reply: "Changed. I added it at the end." };
 }
 
-function withTalk(data: DecisionsData, id: number, talk: Partial<Talk>): DecisionsData {
+function withTalk(data: DecisionsData, id: DecisionId, talk: Partial<Talk>): DecisionsData {
   const old = data.talks[id] ?? { messages: [], before: null };
   return { ...data, talks: { ...data.talks, [id]: { ...old, ...talk } } };
 }
@@ -63,7 +63,7 @@ const rewritten = (data: DecisionsData, old: Decision, next: Partial<Decision>):
 
 /** Settles fixes of one decision: `how` says what becomes of each still open (nothing: it stays open). The
  * words change at once; the fix goes when none is left open. */
-function settled(data: DecisionsData, id: number,
+function settled(data: DecisionsData, id: DecisionId,
   how: (at: number, to: string) => Settled | undefined): DecisionsData {
   const fix = data.fixes[id];
   const old = data.decisions.find((item) => item.id === id);
@@ -93,11 +93,11 @@ function settled(data: DecisionsData, id: number,
 }
 
 /** Takes every fix of one decision that is still open. */
-const fixed = (data: DecisionsData, id: number): DecisionsData =>
+const fixed = (data: DecisionsData, id: DecisionId): DecisionsData =>
   settled(data, id, (_, to) => ({ how: "taken", word: to }));
 
 /** Looks one decision over: a fix, a failure (the first time only) or nothing. */
-function checked(data: DecisionsData, id: number, again: boolean): DecisionsData {
+function checked(data: DecisionsData, id: DecisionId, again: boolean): DecisionsData {
   const old = data.decisions.find((item) => item.id === id);
   if (old === undefined) return data;
   let found = typoFix(old.words, again);
@@ -183,7 +183,8 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   const undoable = (next: DecisionsData): Held => ({ data: next, before: data });
   if (action.kind === "add") {
     if (!mayAdd(data, action.project)) return held;
-    const decision: Decision = { ...BARE, id: Math.max(0, ...data.decisions.map((item) => item.id)) + 1,
+    const top = Math.max(0, ...data.decisions.map((item) => Number(item.id.slice(2))));
+    const decision: Decision = { ...BARE, id: decisionId(top + 1),
       title: headline(action.words), words: action.words, by: { name: "You", you: true }, project: action.project,
       source: "Typed on this page", at: data.now };
     return undoable({ ...data, decisions: [decision, ...data.decisions], done: { what: "added", decision } });
@@ -201,7 +202,7 @@ export function applyRecord(held: Held, action: RecordAction): Held {
     return { data: { ...next, run: { ...run, at } }, before: held.before };
   }
   if (action.kind === "takeAll") {
-    const next = Object.keys(data.fixes).map(Number).reduce(fixed, data);
+    const next = Object.keys(data.fixes).reduce(fixed, data);
     return undoable({ ...next, done: { what: "taken", decision: null } });
   }
   if (action.kind === "settle") {

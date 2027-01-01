@@ -64,6 +64,14 @@ export interface AccountSession {
 }
 
 /**
+ * Something said or noted later, word for word as stored.
+ */
+export interface Also {
+  readonly label: string;
+  readonly words: string;
+}
+
+/**
  * GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).
  */
 export interface ApiSchemaResponse {
@@ -108,6 +116,76 @@ export interface CreationOptions {
   readonly authenticatorSelection: PasskeySelection;
   readonly attestation: "direct";
   readonly extensions: PasskeyExtensionsAsked;
+}
+
+export interface DecisionItem {
+  readonly id: string;
+  readonly title: string;
+  readonly project: number | null;
+  readonly at: string | null;
+  readonly by: string;
+  readonly you: boolean;
+  readonly topics: readonly string[];
+  readonly keywords: readonly string[];
+  readonly proposed: boolean;
+  readonly replaced: "all" | "part" | null;
+  readonly hits: readonly Hit[];
+}
+
+export interface DecisionParams {
+  readonly id: string;
+}
+
+export interface DecisionProject {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+  readonly can_write: boolean;
+}
+
+/**
+ * GET /api/v1/decisions/{id}.
+ */
+export interface DecisionResponse {
+  readonly id: string;
+  readonly title: string;
+  readonly words: string;
+  readonly also: readonly Also[];
+  readonly rule: string | null;
+  readonly reading: string | null;
+  readonly scope: string | null;
+  readonly by: string;
+  readonly you: boolean;
+  readonly project: number | null;
+  readonly keywords: readonly string[];
+  readonly topics: readonly string[];
+  readonly source: string | null;
+  readonly status: string | null;
+  readonly supersedes: string | null;
+  readonly proposed: boolean;
+  readonly confirmed: Stamp | null;
+  readonly before: string | null;
+  readonly changed: Stamp | null;
+  readonly at: string | null;
+  readonly lines: readonly Line[];
+}
+
+export interface DecisionsParams {
+  readonly project?: number | null;
+  readonly q?: string | null;
+  readonly before?: string | null;
+  readonly limit?: number;
+}
+
+/**
+ * GET /api/v1/decisions: newest first. `total`: how many matched (filters and q), whatever the page.
+ */
+export interface DecisionsResponse {
+  readonly projects: readonly DecisionProject[];
+  readonly items: readonly DecisionItem[];
+  readonly total: number;
+  readonly next_before: string | null;
 }
 
 export interface DoneOut {
@@ -191,11 +269,32 @@ export interface HistoryResponse {
 }
 
 /**
+ * Where a searched word was found: the field's name and a piece of it.
+ */
+export interface Hit {
+  readonly label: string;
+  readonly text: string;
+}
+
+/**
  * GET /api/v1/projects/{project}/lately: what was done, newest first.
  */
 export interface LatelyResponse {
   readonly items: readonly DoneOut[];
   readonly next_before: number | null;
+}
+
+/**
+ * One decision that touches this one. `title` null: it is no longer kept.
+ */
+export interface Line {
+  readonly kind: "replaces" | "refines" | "needs" | "conflicts" | "names";
+  readonly out: boolean;
+  readonly part: string | null;
+  readonly id: string;
+  readonly title: string | null;
+  readonly text: string | null;
+  readonly project: number | null;
 }
 
 /**
@@ -685,6 +784,11 @@ export interface SetupStatusResponse {
   readonly status: "open" | "done";
 }
 
+export interface Stamp {
+  readonly at: string;
+  readonly by: string;
+}
+
 /**
  * POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that
  * ask for it. Exactly two of password, code (with its kind) and passkey (the answer to
@@ -806,6 +910,8 @@ export const ENDPOINTS = {
   account_sessions_end_others: { method: "POST", path: "/api/v1/account/sessions/end-others", access: "session", role: "signed_in", idempotent: false },
   account_device_forget: { method: "POST", path: "/api/v1/account/devices/forget", access: "session", role: "signed_in", idempotent: false },
   account_devices_forget_all: { method: "POST", path: "/api/v1/account/devices/forget-all", access: "session", role: "signed_in", idempotent: false },
+  decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
+  decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
   projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
@@ -862,6 +968,8 @@ export interface EndpointTypes {
   readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
   readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
   readonly account_devices_forget_all: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
+  readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
+  readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };

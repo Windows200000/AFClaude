@@ -277,7 +277,7 @@ Sizes are worker turns. Every step: its page test, the TS tests, `test_dashboard
 | S3 | `read_views.py` (project references, phases, order and lineup, threads, problems), import-boundary test, `topbar` | `read_views.py`, `pages/topbar.py`, `data/topbar.ts`, `shell.ts` | 70 | S2 |
 | S4 | Home: questions, proposals, threads, notices, past, login and backup banner | `pages/home.py`, `data/home.ts` | 80 | S6, S7 |
 | S5 | Home: usage, Holding until, owner tiles, plan, lineup, Last run (after S2 and S4) | same | 60 | S6, S7 |
-| S6 | Decisions: parsers, list, entry, server search; the view's string ids | `pages/decisions.py`, `data/decisions.ts`, `decisionModel.ts`, `decisions.ts`, `preview/recordsDemo.ts`, `recordSamples.ts` | 80 | S4, S5, S7 |
+| S6 | Decisions: parsers, list, entry, server search; the view's string ids (built 1.1.) | `pages/decisions.py`, `data/decisions.ts`, `decisionModel.ts`, `decisions.ts`, `preview/recordsDemo.ts`, `recordSamples.ts` | 80 | S4, S5, S7 |
 | S7 | Projects list and page: blocks, phases, lately, goals, suggestions; colours for the Colours page | `pages/projects.py`, `data/projects.ts` | 70 | S4 to S6 |
 | S7b | documents: the `doc` endpoint and the repository Markdown mirror | `pages/docs.py`, `project_docs.py` | 60 | S8; live |
 | S8 | Priority, Chats, `requests/{id}` | `pages/priority.py`, `pages/chats.py`, their adapters | 70 | S7b |
