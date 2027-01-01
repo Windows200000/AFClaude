@@ -720,6 +720,7 @@ MATRIX: dict[str, Perm] = {
     # D-706/D-707: agents add proposals (nothing changes by that); approve, reject and undo are the owner's
     "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_close": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
+    "decision.compact_duplicates": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_approve": OWNER,
     "decision.compact_reject": OWNER,
     "decision.compact_undo": OWNER,

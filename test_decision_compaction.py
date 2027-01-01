@@ -348,6 +348,158 @@ class Cli(Env):
         self.assertIn('"remove": 1', self.run_cli("close", "1"))
 
 
+# the real cases of 1.1.2027 (D-713), the long quotes shortened: (what goes, what holds it), one message each
+PAIRS = {
+    "653": ("I think u keep forgetting to update progress, maybe that needs to be wired in with a hook....",
+            "I think u keep forgetting to update progress, maybe that needs to be wired in with a hook"),
+    "465": ("Maybe a good way is that the text uses keywords, and then keywords have their own explanation.",
+            "The tooltips should somwtimes say more. Maybe a good way is that the text uses keywords, and then "
+            "keywords have their own explanation. A good example is for each phase"),
+    "474": ("the claude ones shouldnt have the extra colored edge",
+            "In recipe box for the replies the claude ones shouldnt have the extra colored edge, just be on the left"),
+    "475": ("The signin and setup should be especially playful",
+            "The signin and setup should be especially playful, turning down the modesty and snappiness"),
+    "521": ('there needs to be more space above the finfer" ... "react more like a drop, than just shaky edge',
+            "there needs to be more space above the finfer for fat fingers. And it should react more like a drop, "
+            "than just shaky edge."),
+}
+ROADMAP = ("On the roadmap next o multi account support, also multi server support. This must always be an "
+           "isolated env.")                                            # holds D-481 and D-482
+ANSWERS = "1 ok 2 ofc, applies to all projects 3 yh fair, this behaviour should be explained in tooltips on highlight"
+
+
+class Duplicates(Env):
+    def entry(self, words, said, project="AFClaude", **kw):
+        """An owner's entry from the message `said`, stored whatever is close to it (what happened then)."""
+        with mock.patch.object(actions, "_judge_gate", return_value=[]):
+            return self.add(words=words, source=f"chat s {said}", project=project, **kw)
+
+    def pairs(self):
+        """Every real duplicate -> {what goes: what stays}."""
+        want = {}
+        for n, (part, whole) in enumerate(PAIRS.values()):
+            said = f"25.12. 04:0{n}"
+            keep = self.entry(whole, said, project="none" if n == 0 else "AFClaude")
+            want[self.entry(part, said)] = keep
+        keep = self.entry(ROADMAP, "25.12. 06:01")
+        for part in ("On the roadmap next o multi account support, also multi server support.",
+                     "This must always be an isolated env."):
+            want[self.entry(part, "25.12. 06:01")] = keep
+        return want
+
+    def others(self):
+        """What looks alike and is none."""
+        for n in range(4):                                  # D-642..645: one answer, each its own summary
+            self.entry(ANSWERS, "25.12. 19:56", summary=f"Answer to point {n}")
+        self.entry("1 ok", "04.10. 18:00", summary="x")     # D-146 / D-183: two messages
+        self.entry("1 ok", "04.10. 23:00")
+        self.entry("The model back-calculates its variance. The review only improves the model.", "04.10. 19:00")
+        self.entry("The review only improves the model.", "04.10. 19:00", summary="what the review may do")  # D-142
+
+    def found(self):
+        return {g["id"]: k["id"] for g, k in dc.duplicates(self.conn)}
+
+    def run_it(self, **who):
+        return self.do("decision.compact_duplicates", **(who or AGENT))["removed"]
+
+    def test_the_real_list_and_nothing_else(self):
+        self.others()
+        want = self.pairs()
+        self.assertEqual(self.found(), want)
+        self.assertEqual({x["id"]: x["by"] for x in self.run_it()}, want)
+        self.assertEqual(self.found(), {})
+        for old, keep in want.items():
+            self.assertIsNone(self.get(old))
+            self.assertEqual(store.decision_successor(self.conn, old)["new"], keep)
+            self.assertIn("removed without asking", tasks.gone_line(store.decision_successor(self.conn, old)))
+        audit = [a for a in store.audit_log(self.conn, 100) if a["action"] == "decision.compact_duplicate"]
+        self.assertEqual({(a["actor"], a["after"]["decision"]) for a in audit}, {("AFClaude", "D-713")})
+        self.assertEqual(len(audit), len(want))
+        with mock.patch.object(actions, "_judge_gate", return_value=[]):
+            self.assertGreater(self.add(title="next", words="something else entirely"), max(want))    # never reused
+
+    def test_the_page_marks_them_and_undo_keeps_them(self):
+        keep = self.entry(ROADMAP, "25.12. 06:01", keywords=["roadmap"])
+        a = self.entry("This must always be an isolated env.", "25.12. 06:01", keywords=["isolation"])
+        b = self.entry("also multi server support.", "25.12. 06:01", keywords=["server"])
+        self.do("decision.link", decision=a, to=self.entry("unrelated words", "26.12. 10:00"), kind="refines",
+                **OWNER)
+        links, words = len(self.get(keep)["links"]), sorted(self.get(keep)["effective_keywords"])
+        self.run_it()
+        self.assertEqual(len(self.get(keep)["links"]), links + 1)
+        self.assertLessEqual({"isolation", "server"}, set(self.get(keep)["effective_keywords"]))
+        page = dc.page(self.conn)
+        self.assertEqual((page["open"], page["done"], page["total"]), ([], 0, 0))
+        cards = {c["what"].split()[0]: c for c in page["approved"]}
+        self.assertEqual(set(cards), {a, b})
+        self.assertIn("Exact duplicate, removed without asking", cards[a]["what"])
+        for did in (a, b):                                  # the first one first: not blocked by the second
+            r = self.do("decision.compact_undo", proposal=cards[did]["id"], **OWNER)
+            self.assertEqual(r["status"], "rejected")
+        self.assertEqual(self.get(a)["words"], "This must always be an isolated env.")
+        self.assertEqual(len(self.get(a)["links"]), 1)
+        self.assertEqual((len(self.get(keep)["links"]), sorted(self.get(keep)["effective_keywords"])), (links, words))
+        self.assertEqual((self.found(), self.run_it(), dc.page(self.conn)["open"]), ({}, [], []))
+
+    def test_waiting_suggestions_for_them_are_withdrawn_whichever_stays(self):
+        x, y = self.two()
+        keep = self.entry(ROADMAP, "25.12. 06:01", date="2026-01-01")
+        old = self.entry("This must always be an isolated env.", "25.12. 06:01", date="2026-01-01")
+        ns = self.propose(remove(keep, old), remove(x, y))          # the suggestion keeps the other one
+        self.assertIsNone(self.get(old))                            # compact_add does them first
+        self.assertEqual((len(ns), self.status(ns[0])), (1, "open"))   # only the other one is left to ask
+        self.assertIsNotNone(self.get(keep))
+
+    def test_a_suggestion_already_waiting_goes_from_the_open_list(self):
+        keep = self.entry(ROADMAP, "25.12. 06:01", date="2026-01-01")
+        old = self.entry("This must always be an isolated env.", "25.12. 06:01", date="2026-01-01")
+        with mock.patch.object(dc, "duplicates", return_value=[]):
+            n, = self.propose(remove(old, keep))
+        self.run_it()
+        self.assertEqual(self.status(n), "rejected")
+        self.assertEqual(dc.page(self.conn)["open"], [])
+        self.assertEqual(self.do("decision.compact_add", proposals_list=[remove(old, keep)], **AGENT)["skipped"],
+                         [old])
+
+    def test_an_owner_rejection_is_kept(self):
+        keep = self.entry(ROADMAP, "25.12. 06:01", date="2026-01-01")
+        old = self.entry("This must always be an isolated env.", "25.12. 06:01", date="2026-01-01")
+        with mock.patch.object(dc, "duplicates", return_value=[]):
+            n, = self.propose(remove(old, keep))
+        self.do("decision.compact_reject", proposal=n, **OWNER)
+        self.assertEqual(self.found(), {})
+
+    def test_nothing_gets_narrower(self):
+        keep = self.entry(ROADMAP, "25.12. 06:01", interpretation="servers come after accounts")
+        old = self.entry("This must always be an isolated env.", "25.12. 06:01", project="none")
+        self.run_it()
+        self.assertIsNone(self.get(keep)["project_id"])
+        n = next(p["id"] for p in store.decision_proposals(self.conn) if old in p["before"])
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.assertEqual(self.get(keep)["project_id"], self.project["id"])
+        self.assertIsNone(self.get(old)["project_id"])
+
+    def test_between_two_projects_neither_goes(self):
+        store.add_project(self.conn, "Other", None, self.tmp)
+        self.conn.commit()
+        self.entry("This must always be an isolated env.", "25.12. 06:01")
+        self.entry("This must always be an isolated env.", "25.12. 06:01", project="Other")
+        self.assertEqual(self.found(), {})
+
+    def test_the_command_and_its_dry_run(self):
+        want = self.pairs()
+        out = self.cli("duplicates", "--dry-run")
+        self.assertEqual(sum(" would go: " in line for line in out.splitlines()), len(want))
+        self.assertEqual(self.found(), want)
+        self.assertIn(f"{len(want)} exact duplicate(s) removed", self.cli("duplicates"))
+        self.assertEqual(self.found(), {})
+
+    def cli(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tasks.main(["--db", self.db, "decision", "compact", *args])
+        return out.getvalue()
+
+
 class Migration(Env):
     def test_a_database_that_gets_the_tables_is_backed_up_first(self):
         self.conn.execute("DROP TABLE decision_proposals")

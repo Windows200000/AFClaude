@@ -11,6 +11,9 @@ store.py's (decision_compactions, decision_proposals, decision_replaced).
 Kinds: remove (entries that are fully overtaken, by `by`, or over), merge (several into `into`, which keeps
 its number), shorten (title, words, interpretation, summary of one), categories (topics and keywords of one).
 A removed or merged number is never given out again and leads to what took its place (store.decision_successor).
+
+Exact duplicates (exact_duplicate, D-713) are no proposal the owner decides: the code removes them itself
+(actions.decision_compact_duplicates, also first thing in compact_add), with Undo on the page.
 """
 from __future__ import annotations
 
@@ -30,7 +33,10 @@ CATEGORY_FIELDS = ("topics", "keywords")
 UNDO_DAYS, UNDO_MAX = 7, 30             # approved proposals the page still shows with Undo
 PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
+WORD_RE, APOSTROPHE_RE = re.compile(r"\w+"), re.compile("['\u2019]")
+PIECE_RE = re.compile(r'"?\s\.\.\.\s"?')
 GLOBAL_NOTE = "This decision holds for all projects: it uses context in every project."
+DUPLICATE_BY = "AFClaude"               # who removes an exact duplicate (D-713): never an owner's click
 LABELS = {"title": "Title", "words": "Your words", "interpretation": "Claude's reading", "summary": "Summary",
           "topics": "Topics", "keywords": "Search words"}
 HEADINGS = {"remove": "Remove", "merge": "Merge", "shorten": "Shorten", "categories": "Better categories"}
@@ -226,6 +232,92 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- exact duplicates (D-713)
+
+def message_of(source: object) -> str | None:
+    """Which message of the owner a source names (without what a tidy-up appended); None: none."""
+    return re.sub(r"; (merged from |words shortened with ).*$", "", str(source or "")).strip() or None
+
+
+def _flat(text: str) -> str:
+    """The words alone: case, spaces and punctuation aside, padded so that only whole words match."""
+    return f" {' '.join(WORD_RE.findall(APOSTROPHE_RE.sub('', text.lower())))} "
+
+
+def _pieces(text: object) -> list[str]:
+    """The excerpts of a quote (pieces joined by " ... "), each flat."""
+    return [f for f in map(_flat, PIECE_RE.split(str(text or ""))) if f.strip()]
+
+
+def words_within(words: object, other: object) -> bool:
+    """Every piece of `words` stands completely in one piece of `other`."""
+    mine, theirs = _pieces(words), _pieces(other)
+    return bool(mine) and all(any(p in t for t in theirs) for p in mine)
+
+
+def _own(value: object) -> str | None:
+    text = str(value or "").strip()
+    return None if text.rstrip(".").lower() in ("", "none") else text
+
+
+def exact_duplicate(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether `d` is an exact duplicate of `other` (D-713): both the owner's, from the same message, every word of
+    d's in other's, and d has no reading, summary, scope or supersedes with something of its own."""
+    if d["id"] == other["id"] or d["author"] != "owner" or other["author"] != "owner":
+        return False
+    if d["state"] != "active" or other["state"] != "active":
+        return False
+    said = message_of(d["source"])
+    if said is None or said != message_of(other["source"]) or not words_within(d["words"], other["words"]):
+        return False
+    theirs = [t for t in (other[f] for f in ("words", "summary", "interpretation", "scope")) if _own(t)]
+    for f in ("summary", "interpretation", "scope"):
+        if _own(d[f]) and not any(words_within(d[f], t) for t in theirs):
+            return False
+    return not _own(d["supersedes"]) or d["supersedes"] == other["supersedes"]
+
+
+def _says_more(d: Mapping[str, Any]) -> tuple[bool, bool, bool, int]:
+    """Of two identical entries the greatest stays: reading, summary, all projects, then the older number."""
+    return (bool(_own(d["interpretation"])), bool(_own(d["summary"])), d["project_id"] is None,
+            -int(str(d["id"])[2:]))
+
+
+def _left_alone(conn: sqlite3.Connection) -> set[str]:
+    """Entries the code never removes: the owner said no (rejected, or undone), a waiting change names them, or a
+    conflict is open."""
+    out = _referenced(conn)
+    for p in store.decision_proposals(conn, ("rejected",)):
+        if p["kind"] in ("remove", "merge") and p["decided_by"] != DUPLICATE_BY:
+            out |= set(changed_ids(p))
+    for c in store.decision_conflicts(conn):
+        if not c["resolved_at"]:
+            out |= {c["newer"], c["older"]}
+    return out
+
+
+def duplicates(conn: sqlite3.Connection) -> list[tuple[store.Row, store.Row]]:
+    """[(goes, stays)] of every exact duplicate among the current entries. One that holds for a project only stays
+    for a global one only by becoming global (nothing gets narrower); between two projects neither goes."""
+    rows = store.list_decision_entries(conn, decisions.CURRENT)
+    skip = _left_alone(conn)
+    better: dict[str, list[store.Row]] = {}
+    for d in rows:
+        if d["id"] in skip:
+            continue
+        found = [o for o in rows if exact_duplicate(d, o)
+                 and not (exact_duplicate(o, d) and _says_more(o) < _says_more(d))
+                 and (d["project_id"] is None or o["project_id"] in (None, d["project_id"]))]
+        if found:
+            better[d["id"]] = found
+    out = []
+    for d in rows:
+        stays = [o for o in better.get(d["id"], []) if o["id"] not in better]
+        if stays:
+            out.append((d, max(stays, key=_says_more)))
+    return out
+
+
 # ---------------------------------------------------------------- what the reviewing agent reads
 
 def _block(d: Mapping[str, Any]) -> str:
@@ -290,7 +382,9 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
     """One proposal for the page: plain words, before and after with the differences marked."""
     after, before = p["after"], p["before"]
     ids = changed_ids(p)
-    if p["kind"] == "remove":
+    if after.get("duplicate"):
+        what = f"{ids[0]} goes away: {after['by']} says all of it. Exact duplicate, removed without asking."
+    elif p["kind"] == "remove":
         what = f"{', '.join(ids)} goes away: " + (f"{after['by']} says what holds now." if after.get("by")
                                                    else "it was a one-off that is over.")
     elif p["kind"] == "merge":
@@ -308,7 +402,8 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
                 old = "\n".join(f"{i}: {v[f]}" for i, v in before.items() if v[f])
             left, right = diff(old, _shown(after[f]))
             rows.append({"label": LABELS[f], "before": left, "after": right})
-    return {"id": p["id"], "kind": p["kind"], "heading": HEADINGS[p["kind"]], "what": what, "reason": p["reason"],
+    heading = "Exact duplicate" if after.get("duplicate") else HEADINGS[p["kind"]]
+    return {"id": p["id"], "kind": p["kind"], "heading": heading, "what": what, "reason": p["reason"],
             "global_note": GLOBAL_NOTE if any(before[i]["project_id"] is None for i in ids) else None,
             "fields": rows, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"],
             "entries": [{"id": i, "title": v["title"], "full": v["body"], "overtakes": i == after.get("by")}
@@ -318,8 +413,10 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
 def page(conn: sqlite3.Connection) -> dict[str, Any]:
     """The dashboard's "Tidy up decisions": the open proposals (a stale one says so and can only be
     rejected), the approved ones of the last week, newest first (undo), and the progress."""
-    rows = store.decision_proposals(conn)
+    rows = [p for p in store.decision_proposals(conn)          # a withdrawn one is never shown
+            if not (p["status"] == "rejected" and p["decided_by"] == DUPLICATE_BY)]
     waiting, done, recent = [], [], []
+    by_code = 0
     week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
     for p in rows:
         if p["status"] == "open":
@@ -329,12 +426,13 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
             waiting.append(card(p))
         elif p["status"] == "approved":
             done.append(chars_saved(p))
+            by_code += p["decided_by"] == DUPLICATE_BY      # no decision of the owner's: not in "N of M decided"
             if str(p["decided_at"]) >= week_ago:
                 recent.append(p)
     recent.sort(key=lambda p: str(p["decided_at"]), reverse=True)
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) + rejected,
-            "total": len(rows), "saved": sum(done)}
+    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) - by_code + rejected,
+            "total": len(rows) - by_code, "saved": sum(done)}
 
 
 # ---------------------------------------------------------------- an approval's writes (inside its transaction)
