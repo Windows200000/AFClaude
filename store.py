@@ -1289,6 +1289,38 @@ CREATE TABLE IF NOT EXISTS decision_coverage (
     PRIMARY KEY (ref, part)
 );
 """
+# Tidying the store (D-706, D-707; decision_compaction.py): a run, its proposals, and where a removed or merged
+# number leads. Additive: no version bump.
+DECISION_COMPACT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS decision_compactions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at  TEXT NOT NULL,
+    started_by  TEXT NOT NULL,
+    closed_at   TEXT,
+    summary     TEXT                  -- JSON, written at the close
+);
+CREATE TABLE IF NOT EXISTS decision_proposals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      INTEGER NOT NULL REFERENCES decision_compactions(id),
+    kind        TEXT NOT NULL CHECK (kind IN ('remove', 'merge', 'shorten', 'categories')),
+    entries     TEXT NOT NULL,        -- JSON {id: version when proposed}
+    before      TEXT NOT NULL,        -- JSON {id: the entry as it was}
+    after       TEXT NOT NULL,        -- JSON: the change
+    reason      TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'rejected', 'stale')),
+    stale_why   TEXT,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL,
+    decided_at  TEXT,
+    decided_by  TEXT
+);
+CREATE TABLE IF NOT EXISTS decision_replaced (
+    old_id      TEXT PRIMARY KEY,     -- a number that is never used again
+    new_id      TEXT,                 -- what took its place (NULL: a one-off that is over)
+    proposal_id INTEGER NOT NULL,
+    at          TEXT NOT NULL
+);
+"""
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
 DECISION_STATES = ("proposed", "active", "partial", "done", "superseded")
@@ -1742,6 +1774,8 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
         if not backed_up:
             _backup_v3(conn)   # (a v2 database was just backed up by _migrate_v3)
     before = _stored_version(conn)
+    if before is not None and not backed_up:
+        _backup_before_compaction(conn)
     conn.executescript(SCHEMA)
     conn.executescript(TELEMETRY_SCHEMA)
     conn.executescript(RUNNER_SCHEMA)
@@ -1761,6 +1795,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(REFUSALS_SCHEMA)
     conn.executescript(ROLES_SCHEMA)
     conn.executescript(DECISION_CONFLICTS_SCHEMA)
+    conn.executescript(DECISION_COMPACT_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -1786,6 +1821,13 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
                      "WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)",
                      (str(SCHEMA_VERSION),))
+
+
+def _backup_before_compaction(conn: sqlite3.Connection) -> None:
+    """A database that gets the tidy-up tables (D-706) is copied first to <db>.precompaction-<utc>.bak."""
+    path = _db_file(conn)
+    if path and not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_proposals'").fetchone():
+        _backup_copy(conn, path, "precompaction")
 
 
 def _stored_version(conn: sqlite3.Connection) -> int | None:
@@ -6073,8 +6115,129 @@ def decision_marks(d: Mapping[str, Any]) -> list[str]:
 
 
 def decision_quotes(conn: sqlite3.Connection) -> list[str]:
-    """Every entry's quoted words (what coverage lays over an owner's message)."""
-    return [r[0] for r in conn.execute("SELECT words FROM decisions WHERE words IS NOT NULL")]
+    """Every entry's quoted words (what coverage lays over an owner's message), with the words as they were
+    before an approved tidy-up removed, merged or shortened them: the original message stays covered."""
+    out = [r[0] for r in conn.execute("SELECT words FROM decisions WHERE words IS NOT NULL")]
+    for p in decision_proposals(conn, ("approved",)):
+        out += [v["words"] for v in p["before"].values() if v.get("words") and v["words"] not in out]
+    return out
+
+
+# ---- tidying the store (D-706): the rows; the rules are decision_compaction.py's, the writes actions.py's
+def decision_proposals(conn: sqlite3.Connection, statuses: Iterable[str] | None = None,
+                       run: int | None = None) -> list[Row]:
+    """The tidy-up proposals, oldest first, their JSON decoded."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_proposals'").fetchone():
+        return []
+    want = None if statuses is None else set(statuses)
+    out = []
+    for r in conn.execute("SELECT * FROM decision_proposals ORDER BY id"):
+        if (want is None or r["status"] in want) and (run is None or r["run_id"] == run):
+            d = dict(r)
+            for k in ("entries", "before", "after"):
+                d[k] = json.loads(d[k])
+            out.append(d)
+    return out
+
+
+def open_compaction(conn: sqlite3.Connection, by: str) -> int:
+    """The run proposals are added to: the open one, else a new one."""
+    r = conn.execute("SELECT id FROM decision_compactions WHERE closed_at IS NULL ORDER BY id DESC").fetchone()
+    if r is not None:
+        return int(r[0])
+    return _rowid(conn.execute("INSERT INTO decision_compactions(started_at, started_by) VALUES (?, ?)",
+                               (now_iso(), by)))
+
+
+def close_compaction(conn: sqlite3.Connection, run: int, summary: Mapping[str, Any]) -> None:
+    n = conn.execute("UPDATE decision_compactions SET closed_at = ?, summary = ? WHERE id = ? AND closed_at IS NULL",
+                     (now_iso(), json.dumps(dict(summary)), run)).rowcount
+    if not n:
+        raise NotFound(f"no open tidy-up run {run}")
+
+
+def add_decision_proposal(conn: sqlite3.Connection, run: int, p: Mapping[str, Any], by: str) -> int:
+    return _rowid(conn.execute(
+        "INSERT INTO decision_proposals(run_id, kind, entries, before, after, reason, created_at, created_by) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (run, p["kind"], *(json.dumps(p[k], ensure_ascii=False) for k in ("entries", "before", "after")),
+         p["reason"], now_iso(), by)))
+
+
+def set_decision_proposal(conn: sqlite3.Connection, number: int, status: str, by: str,
+                          why: str | None = None) -> None:
+    conn.execute("UPDATE decision_proposals SET status = ?, stale_why = ?, decided_at = ?, decided_by = ? "
+                 "WHERE id = ?", (status, why, None if status == "open" else now_iso(),
+                                  None if status == "open" else by, number))
+
+
+def set_decision_replaced(conn: sqlite3.Connection, old: str, new: str | None, number: int) -> None:
+    conn.execute("INSERT OR REPLACE INTO decision_replaced(old_id, new_id, proposal_id, at) VALUES (?, ?, ?, ?)",
+                 (old, new, number, now_iso()))
+
+
+def decision_successor(conn: sqlite3.Connection, decision: object) -> Row | None:
+    """What took a removed or merged number's place: {"id": the old one, "new": the entry that holds now or
+    None, "proposal": N, "words": the old entry's words}; None if the number was never tidied away."""
+    did = decision_id(decision)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'decision_replaced'").fetchone():
+        return None
+    r = conn.execute("SELECT new_id, proposal_id FROM decision_replaced WHERE old_id = ?", (did,)).fetchone()
+    if r is None:
+        return None
+    new, seen = r[0], {did}
+    while new is not None and new not in seen:
+        seen.add(new)
+        n = conn.execute("SELECT new_id FROM decision_replaced WHERE old_id = ?", (new,)).fetchone()
+        if n is None:
+            break
+        new = n[0]
+    p = conn.execute("SELECT before FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
+    words = json.loads(p[0]).get(did, {}).get("words") if p else None
+    return {"id": did, "new": new, "proposal": r[1], "words": words}
+
+
+def snapshot_decisions(conn: sqlite3.Connection, ids: Sequence[str]) -> Row:
+    """The raw rows of `ids` with their topics, and every link and conflict that touches one of them (an
+    approval's undo record, kept in its audit row)."""
+    marks = ", ".join("?" * len(ids))
+    two = list(ids) * 2
+    return {"ids": list(ids),
+            "rows": [dict(r) for r in conn.execute(f"SELECT * FROM decisions WHERE id IN ({marks})", list(ids))],
+            "topics": [list(r) for r in conn.execute(
+                f"SELECT decision_id, topic FROM decision_topics WHERE decision_id IN ({marks})", list(ids))],
+            "links": [list(r) for r in conn.execute(
+                f"SELECT from_id, to_id, kind FROM decision_links WHERE from_id IN ({marks}) OR to_id IN ({marks})",
+                two)],
+            "conflicts": [dict(r) for r in conn.execute(
+                f"SELECT * FROM decision_conflicts WHERE newer IN ({marks}) OR older IN ({marks})", two)]}
+
+
+def restore_decisions(conn: sqlite3.Connection, snap: Mapping[str, Any], by: str) -> None:
+    """Put a snapshot_decisions() back: the same numbers, their rows, topics, links and conflicts."""
+    ids = list(snap["ids"])
+    marks = ", ".join("?" * len(ids))
+    versions = dict(conn.execute(f"SELECT id, version FROM decisions WHERE id IN ({marks})", ids).fetchall())
+    conn.execute(f"DELETE FROM decision_links WHERE from_id IN ({marks}) OR to_id IN ({marks})", ids * 2)
+    conn.execute(f"DELETE FROM decision_conflicts WHERE newer IN ({marks}) OR older IN ({marks})", ids * 2)
+    conn.execute(f"DELETE FROM decision_topics WHERE decision_id IN ({marks})", ids)
+    conn.execute(f"DELETE FROM decisions WHERE id IN ({marks})", ids)
+    for row in snap["rows"]:
+        r = {**row, "version": max(int(row["version"]), int(versions.get(row["id"], 0))) + 1,
+             "updated_at": now_iso(), "updated_by": by}
+        conn.execute(f"INSERT INTO decisions({', '.join(r)}) VALUES ({', '.join('?' * len(r))})", list(r.values()))
+    conn.executemany("INSERT INTO decision_topics(decision_id, topic) VALUES (?, ?)", snap["topics"])
+    conn.executemany("INSERT OR IGNORE INTO decision_links(from_id, to_id, kind) SELECT ?1, ?2, ?3 WHERE "
+                     "EXISTS (SELECT 1 FROM decisions WHERE id = ?1) AND "
+                     "EXISTS (SELECT 1 FROM decisions WHERE id = ?2)", snap["links"])
+    for c in snap["conflicts"]:
+        conn.execute(f"INSERT OR REPLACE INTO decision_conflicts({', '.join(c)}) "
+                     f"VALUES ({', '.join('?' * len(c))})", list(c.values()))
+    for did in ids:
+        if has_decisions_fts(conn):
+            conn.execute("DELETE FROM decisions_fts WHERE id = ?", (did,))
+        if get_decision_entry(conn, did) is not None:
+            _decision_refresh(conn, did)
 
 
 def decision_coverage_marks(conn: sqlite3.Connection) -> set[tuple[str, str]]:
@@ -6499,6 +6662,17 @@ def _kw_match(term: str, keyword: str) -> bool:
     return False
 
 
+def with_successors(conn: sqlite3.Connection, terms: Sequence[str]) -> list[str]:
+    """A search for a removed or merged number also searches for what took its place (D-706)."""
+    out = list(terms)
+    for t in terms:
+        if DECISION_ID_RE.match(str(t).strip().upper()):
+            gone = decision_successor(conn, str(t).strip().upper())
+            if gone and gone["new"]:
+                out.append(gone["new"])
+    return out
+
+
 def find_decision_entries(conn: sqlite3.Connection, terms: Sequence[str],
                           states: Iterable[str] | None = None) -> list[Row]:
     """The decisions matching any of `terms`, best first: those with a matching keyword or topic (most
@@ -6508,6 +6682,7 @@ def find_decision_entries(conn: sqlite3.Connection, terms: Sequence[str],
     terms = [" ".join(str(t).split()) for t in terms if str(t).strip()]
     if not terms:
         raise ValueError("find needs at least one keyword")
+    terms = with_successors(conn, terms)              # a tidied-away number finds what took its place (D-706)
     rows = list_decision_entries(conn, states)
     text_rank: dict[str, float] = {}
     if has_decisions_fts(conn):
