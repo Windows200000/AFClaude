@@ -1135,8 +1135,12 @@ def gone_line(gone):
 
 
 def decision_compact(conn, args):
-    """`decision compact list|add|close|show`: what the reviewing agent uses (prompts/decision_compaction.md)."""
+    """`decision compact brief|list|add|close|show`: the reviewing agent's brief (the prompt decision_compaction, with the
+    owner's edits) and what it uses."""
     import decision_compaction
+    if args.compact_cmd == "brief":
+        import prompts
+        return print(prompts.bundle("decision_compaction"))
     if args.compact_cmd == "list":
         parts = decision_compaction.portions(conn, args.size)
         if args.part is None:
@@ -2257,6 +2261,7 @@ def parser():
     q.add_argument("--limit", type=int, default=10, help="entries shown (default 10; 0 = all)")
     q = dcs.add_parser("compact", help="tidy the decision store: proposals the owner approves one by one (D-706)")
     cps = q.add_subparsers(dest="compact_cmd", required=True)
+    cps.add_parser("brief", help="the reviewing agent's task, to be followed to the letter")
     c = cps.add_parser("list", help="what to review, in portions")
     c.add_argument("--part", type=int, help="portion to print (none: how many there are)")
     c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
