@@ -4,5 +4,4 @@
 export const NOT_DONE: readonly string[] = [
   "Someone without a role sees an empty dashboard",
   "No cards on the other pages",
-  "Each project's own clearing point, its context colour and what a fresh start costs",
 ];
