@@ -97,7 +97,8 @@ function Diff(props: { readonly before: string; readonly after: string }) {
       note("div", LINE_TIPS[line.kind], {}, [
         h("span", { className: "pr-sign", "aria-hidden": "true" }, SIGNS[line.kind]),
         h("span", { className: "unseen" }, line.kind === "same" ? "" : `${line.kind}: `),
-        h("span", { className: "pr-line-text" }, line.text),
+        // a template's doubled braces are single ones in what Claude gets
+        h("span", { className: "pr-line-text" }, line.text.replace(/\{\{|\}\}/g, (two) => two[0]!)),
       ]))));
 }
 

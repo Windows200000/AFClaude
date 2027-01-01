@@ -62,7 +62,29 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                 # 15 = 14 + the refusing hooks in every start and tmux-refuse (D-424)
                 "15": {"whitelist": "0e1b2e96076914bb", "host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
-                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                       "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+                # 16 = 15 + the memory protection (D-659, D-667): session_limit.sh, the two local hooks, the guard and its start, `guard-ensure`, --push-only
+                "16": {"whitelist": "e390a5a123012fed", "host_exec.py": "c6af88bc0dedf7d04e8e524f8a10b1748721110b34494e904a1e301e9f09af35",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                       "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                       "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                       "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                       "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                       "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                       "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                       "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"},  # public-check: allow (sha256 pin)
+                # 17 = 16 + the config dir's settings.json may switch off what no session uses (D-703)
+                "17": {"whitelist": "e390a5a123012fed", "host_exec.py": "e9140c30323997290b5b816395ba02e8643e0b2b72028aba2f7c47536a81e1bd",  # public-check: allow (sha256 pin)
+                       "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                       "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                       "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                       "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                       "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                       "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                       "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                       "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                       "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
@@ -186,9 +208,8 @@ class HostJson(TempDir):
         share = os.path.join(self.tmp, "share")
         kit = os.path.join(share, "host-kit", "7")
         os.makedirs(kit)
-        for name in ("host_exec.py", "ka_resume.sh"):
-            shutil.copy(os.path.join(os.path.dirname(HOST_EXEC) if name == "host_exec.py" else HERE, name), kit)
-        shutil.copy(os.path.join(os.path.dirname(HOST_EXEC), "afclaude_host.py"), os.path.join(kit, "afclaude"))
+        for name, rel in host.KIT_FILES:
+            shutil.copy(os.path.join(HERE, rel), os.path.join(kit, name))
         write_json(os.path.join(share, "host.json"), self.config())
         return share, os.path.join(kit, "host_exec.py")
 
@@ -589,8 +610,8 @@ class InstallScript(unittest.TestCase):
         # a copy of the checkout's kit sources: the script finds them next to itself
         self.src = os.path.join(self.tmp, "src")
         os.makedirs(os.path.join(self.src, "docker", "host-kit"))
-        for rel in ("docker/install_host_bridge.sh", "docker/host-kit/host_exec.py", "docker/host-kit/afclaude_host.py",
-                    "ka_resume.sh"):
+        os.makedirs(os.path.join(self.src, "tools"))
+        for rel in ("docker/install_host_bridge.sh", *(rel for _, rel in host.KIT_FILES)):
             shutil.copy(os.path.join(HERE, rel), os.path.join(self.src, rel))
         self.share = os.path.join(self.home, ".local", "share", "afclaude")
 
@@ -907,7 +928,7 @@ class InstallScript(unittest.TestCase):
         # a newer kit is installed first; the next install's final check fails -> link and file as before
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "17"', 'HOST_KIT_VERSION = "99"')
         # the stub ssh-keygen cannot read the key from authorized_keys: the line check fails
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
@@ -925,7 +946,7 @@ class InstallScript(unittest.TestCase):
         the link are back, nothing is left over."""
         self.assertEqual(self.run_install().returncode, 0)
         before_lines, before_link = self.lines(), os.readlink(os.path.join(self.share, "host-kit", "current"))
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "17"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         real, once = shutil.which("mv"), os.path.join(self.tmp, "mv-failed")
@@ -1049,7 +1070,7 @@ class InstallScript(unittest.TestCase):
         """The owner's step at K5 part 2a's merge: a host with kit 6 (two files, no wrapper, no bin link) gets 14 beside it:
         host.json and the key line stay, version 6 stays as it was, `current` moves, the wrapper is installed and linked."""
         kits = os.path.join(self.share, "host-kit")
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "6"')
+        self.patch_kit('HOST_KIT_VERSION = "17"', 'HOST_KIT_VERSION = "6"')
         self.assertEqual(self.run_install().returncode, 0)
         six = os.path.join(kits, "6")
         os.unlink(os.path.join(six, "afclaude"))                           # kit 6 had no wrapper
@@ -1061,8 +1082,8 @@ class InstallScript(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "docker", "host-kit", "host_exec.py"), os.path.join(self.src, "docker", "host-kit"))
         r = self.run_install(args=["--data", self.data])                   # the install of the checkout with kit 8
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(os.readlink(os.path.join(kits, "current")), "15")
-        self.assertEqual(sorted(os.listdir(os.path.join(kits, "15"))), ["afclaude", "host_exec.py", "ka_resume.sh"])
+        self.assertEqual(os.readlink(os.path.join(kits, "current")), "17")
+        self.assertEqual(sorted(os.listdir(os.path.join(kits, "17"))), sorted(n for n, _ in host.KIT_FILES))
         self.assertEqual({n: open(os.path.join(six, n), "rb").read() for n in os.listdir(six)}, before6)
         with open(os.path.join(self.share, "host.json"), "rb") as fh:
             self.assertEqual(fh.read(), conf)
@@ -1071,7 +1092,7 @@ class InstallScript(unittest.TestCase):
         cur = os.path.join(kits, "current", "host_exec.py")
         env = {"SSH_ORIGINAL_COMMAND": "kit-version", "PATH": os.environ["PATH"], "HOME": self.home}
         info = json.loads(subprocess.run([cur], env=env, capture_output=True, text=True, timeout=60).stdout)
-        self.assertEqual((info["kit_version"], sorted(info["files"])), ("15", ["afclaude", "host_exec.py", "ka_resume.sh"]))
+        self.assertEqual((info["kit_version"], sorted(info["files"])), ("17", sorted(n for n, _ in host.KIT_FILES)))
 
     def test_a_failure_after_the_wrapper_link_is_made_puts_the_old_link_back(self):
         """K5: the final check fails after the bin link was switched: it points where it did before (or is gone)."""
@@ -1384,7 +1405,7 @@ class InstallScript(unittest.TestCase):
 
     def test_a_stopped_change_of_an_install_leaves_no_new_folder(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "17"', 'HOST_KIT_VERSION = "99"')
         before, hj = self.tree(), self.host_json()
         d2 = os.path.join(self.tmp, "d2")
         r = self.run_install("--add-data", d2, "--add-root", d2 + "/r", args=["--data", self.data])
@@ -1434,7 +1455,7 @@ class InstallScript(unittest.TestCase):
 
     def test_what_could_not_be_put_back_is_named_and_not_called_undone(self):
         self.assertEqual(self.run_install().returncode, 0)
-        self.patch_kit('HOST_KIT_VERSION = "15"', 'HOST_KIT_VERSION = "99"')
+        self.patch_kit('HOST_KIT_VERSION = "17"', 'HOST_KIT_VERSION = "99"')
         stub = os.path.join(self.tmp, "bin")
         os.mkdir(stub)
         write_json(os.path.join(stub, "ssh-keygen"),
@@ -1453,7 +1474,7 @@ LEGACY_EXEC = os.path.join(HERE, "docker", "host_exec.py")
 # change of it replaces that bridge at once. It is
 # removed only after the owner removed the old line (docs/phase5b_plan.md K2).
 LEGACY_SHA256 = "17bf10ba51fd04dc33c95c20ef00db0dd4622cf663281f893aeec6e236fb5b81"
-KIT_ONLY = [["kit-version"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
+KIT_ONLY = [["kit-version"], ["guard-ensure"], ["host-config", "get"], ["tmux-check"], ["tmux-refuse", "afc-00000000"], ["df"],
             ["clock"], ["sessions", "default"], ["transcripts", "default", "--changed-since", "0"],
             ["doc-files", "read", "/x", "PROGRESS.md"], ["claude", "auth", "status"], ["claude", "doctor"]]
 
@@ -1485,7 +1506,7 @@ class LegacyBridge(unittest.TestCase):
     def test_a_new_kit_command_is_known_to_the_legacy_list(self):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
-                         {"kit-version", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
+                         {"kit-version", "guard-ensure", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
                           "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):

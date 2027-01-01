@@ -269,10 +269,11 @@ def decide(*, now: datetime, session_pct: Optional[float], session_reset: Option
            in_night: bool, in_last_stretch: bool, next_start: Optional[datetime],
            user_active: bool, user_recheck: Optional[datetime],
            budget_fallback: Callable[[], Optional[float]],
-           week_target: Optional[float] = None) -> dict[str, Any]:
+           week_target: Optional[float] = None, week_cap: Optional[float] = None) -> dict[str, Any]:
     """The fill-up decision for the current session window (pure). week_target: in the last
     stretch, the weekly % it fills to (D-368, last_stretch_target_pct): the fill-up's weekly cost
-    must also fit below it. -> dict status (off | none | skip | wait | hold | done | fire), reason,
+    must also fit below it. week_cap: the weekly % no fill-up may pass, at night either (a stored week goal's top,
+    so that its reserve stays free, D-682, D-683). -> dict status (off | none | skip | wait | hold | done | fire), reason,
     key, recheck_at and the plan numbers (plan())."""
     if not enabled:
         return {"status": "off", "reason": "fillup_enabled is off"}
@@ -314,6 +315,9 @@ def decide(*, now: datetime, session_pct: Optional[float], session_reset: Option
             and out["cost"] > week_target - weekly_pct + BUDGET_SLACK:
         return res("skip", f"weekly cost {out['cost']:.1f}% exceeds what is left to the week target "
                            f"{week_target:g}% ({week_target - weekly_pct:.1f}%, D-368)")
+    if week_cap is not None and weekly_pct is not None and out["cost"] > week_cap - weekly_pct:
+        return res("skip", f"weekly cost {out['cost']:.1f}% exceeds what is left to the week goal's {week_cap:g}% "
+                           f"({week_cap - weekly_pct:.1f}%, D-683)")
     if run_active:
         return res("wait", "the run is still going", now + timedelta(minutes=1))
     if now < out["start"]:

@@ -1,0 +1,103 @@
+// "Tidy up decisions" (D-706 to D-711) as plain data. The suggestion's shape follows what the temporary page gets
+// (decision_compaction.card), so that the API can hand it over as it is. The preview fills it with made-up
+// data.
+//
+// When the popup offers a tidy-up is the SERVER'S job (the task-manager's rules, D-711); this page only shows
+// `DecisionsData.offers` while they are there, and tells the server the answer. The popup opens on whatever page
+// is open, so the server has to hand the offers over with what every page loads. Expected from the server:
+//   - at the first time the decisions are over the limit (the point where Claude no longer gets all the owner's
+//     exact words at a start);
+//   - again only after they were at least 10% below the limit in between and then went over it again;
+//   - otherwise at the earliest 30 days after the last tidy-up, and only if the decisions have grown by at least
+//     15% since;
+//   - never twice within 14 days;
+//   - once per person and occasion: one that was answered does not come back for that occasion.
+//
+// Who approves (also the server's job): who may write a project's decisions approves its suggestions and may
+// start a tidy-up (D-192); what holds for all projects, only owners (D-708).
+
+export type TidyKind = "remove" | "merge" | "shorten" | "categories";
+export const TIDY_KINDS: readonly TidyKind[] = ["remove", "merge", "shorten", "categories"];
+export const KIND_WORDS: Readonly<Record<TidyKind, string>> = {
+  remove: "Remove", merge: "Merge", shorten: "Shorten", categories: "Better categories",
+};
+/** A sign beside each kind's word, so that the kinds never differ by colour alone. */
+export const KIND_SIGNS: Readonly<Record<TidyKind, string>> = {
+  remove: "✕", merge: "⇉", shorten: "✂", categories: "#",
+};
+
+/** A run of text and whether it differs from the other side. */
+export type Piece = readonly [boolean, string];
+
+export interface Suggestion {
+  readonly id: number;
+  readonly kind: TidyKind;
+  /** What it does, in one sentence. */
+  readonly what: string;
+  readonly reason: string;
+  /** Set when it changes a decision that holds for every project. */
+  readonly globalNote: string | null;
+  readonly fields: readonly { readonly label: string; readonly before: readonly Piece[];
+    readonly after: readonly Piece[] }[];
+  /** Characters the entries get shorter by. */
+  readonly saved: number;
+  readonly status: "open" | "stale" | "approved" | "rejected";
+  readonly staleWhy: string | null;
+  /** The entries as they read in full, before. */
+  readonly entries: readonly { readonly id: string; readonly title: string; readonly full: string;
+    readonly overtakes: boolean }[];
+  readonly decidedAt: string | null;
+}
+
+export interface Tidy {
+  /** While Claude reads: what it is on. */
+  readonly run: { readonly doing: string } | null;
+  /** The last run's suggestions. */
+  readonly suggestions: readonly Suggestion[];
+}
+
+export const NO_TIDY: Tidy = { run: null, suggestions: [] };
+
+export interface Offer {
+  /** The project it is about (`keyOf`). */
+  readonly project: string;
+  readonly occasion: "limit" | "reminder";
+  /** For "reminder": how much the decisions grew since the last tidy-up, in percent. */
+  readonly grown: number | null;
+}
+
+export type TidyState = "idle" | "reading" | "waiting" | "done";
+
+/** Open suggestions, stale ones too: those still to be decided, in the run's order. */
+export const openOnes = (tidy: Tidy): readonly Suggestion[] =>
+  tidy.suggestions.filter((one) => one.status === "open" || one.status === "stale");
+
+/** Approved ones, the newest first: each can be undone for a week. */
+export const approvedOnes = (tidy: Tidy, now: string): readonly Suggestion[] =>
+  tidy.suggestions.filter((one) => one.status === "approved" && one.decidedAt !== null
+    && Date.parse(now) - Date.parse(one.decidedAt) < 7 * 86_400_000)
+    .sort((a, b) => Date.parse(b.decidedAt!) - Date.parse(a.decidedAt!));
+
+export const savedBy = (tidy: Tidy): number =>
+  tidy.suggestions.reduce((sum, one) => sum + (one.status === "approved" ? one.saved : 0), 0);
+
+export function tidyState(tidy: Tidy): TidyState {
+  if (tidy.run !== null) return "reading";
+  if (openOnes(tidy).length > 0) return "waiting";
+  return tidy.suggestions.length > 0 ? "done" : "idle";
+}
+
+/** When the last one was decided. */
+export const lastDecided = (tidy: Tidy): string | null =>
+  tidy.suggestions.reduce<string | null>((last, one) => one.decidedAt !== null
+    && (last === null || Date.parse(one.decidedAt) > Date.parse(last)) ? one.decidedAt : last, null);
+
+export const count = (n: number): string => n.toLocaleString("en-GB");
+
+export const suggestions = (n: number): string => n === 1 ? "1 suggestion" : `${n} suggestions`;
+
+/** A global decision's size, in plain words. */
+export function sizeWords(text: string): string {
+  const lines = Math.max(1, Math.ceil(text.length / 60));
+  return `${count(text.length)} characters, about ${lines === 1 ? "1 line" : `${lines} lines`} of text`;
+}

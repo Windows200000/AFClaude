@@ -177,6 +177,7 @@ PROMPTS: dict[str, Prompt] = {
     "refusals_open": Prompt(("refused", "tools"), used_by="a run's first message, naming the refused permission prompts "
                             "without a permanent way (permission_log.open_insert, D-425)"),
     "nightly_task": Prompt(("name", "report", "title"), used_by="head of a nightly task brief"),
+    "decision_compaction": Prompt((), used_by="the agent that tidies up the decisions: `tasks.py decision compact brief` (D-706)"),
     "usage_haiku": Prompt(("gaps", "n", "name", "prompts", "totals"), used_by="usage_sampler Haiku judge"),
 }
 
@@ -367,6 +368,8 @@ BUNDLES: dict[str, Bundle] = {
     "nightly_task": Bundle((Part(prompt="nightly_task"),), flat=False,
                            used_by="nightly_tasks.brief: the head of a nightly task's brief"),
     # Haiku judges: a single prompt, no tail
+    "decision_compaction": Bundle((Part(prompt="decision_compaction"),), flat=False,
+                                  used_by="tasks.py decision compact brief: the brief of the agent that tidies up the decisions (D-706)"),
     "usage_haiku": Bundle((Part(prompt="usage_haiku"),), flat=False, used_by="usage_sampler Haiku judge"),
     "inbox_triage": Bundle((Part(prompt="inbox_triage"),), flat=False, used_by="inbox_worker Haiku triage"),
 }

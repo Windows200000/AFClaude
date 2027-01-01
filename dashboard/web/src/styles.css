@@ -9618,3 +9618,236 @@ span.pr-chip[data-marked="true"] {
 @media (min-width: 640px) {
   .si-group { grid-template-columns: 2fr 1fr 1.5fr auto; }
 }
+
+/* ---- tidying up decisions, and global ones (views/tidy.ts, globalDecisions.ts, D-706 to D-711) -------- */
+:root {
+  /* one colour per kind of suggestion, none a status colour; white text over 4.5:1 on each */
+  --kind-remove: #b0286f;
+  --kind-merge: #0b7285;
+  --kind-shorten: #6a45ef;
+  --kind-categories: #8a5a1f;
+}
+
+.tidy-panel,
+.tidy-review,
+.tidy-one,
+.tidy-group,
+.dec-cats,
+.tidy-fields,
+.tidy-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.tidy-panel {
+  gap: 0.8rem;
+}
+
+.tidy-review,
+.tidy-one,
+.tidy-group {
+  gap: 1rem;
+}
+
+.tidy-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  font-weight: 650;
+}
+
+.tidy-state--idle {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.tidy-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 14px;
+}
+
+.tidy-bar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.tidy-bar i {
+  display: block;
+  width: var(--share);
+  height: 100%;
+  background: var(--accent);
+}
+
+.tidy-views,
+.tidy-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tidy-nav {
+  justify-content: space-between;
+}
+
+.tidy-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.tidy-kind--remove { background: var(--kind-remove); }
+.tidy-kind--merge { background: var(--kind-merge); }
+.tidy-kind--shorten { background: var(--kind-shorten); }
+.tidy-kind--categories { background: var(--kind-categories); }
+
+.tidy-group-head {
+  margin: 0;
+  font-size: 14px;
+}
+
+/* one suggestion: no box, set apart by room and a line above; its kind's colour is its chip and its line */
+.tidy-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.6rem;
+  min-width: 0;
+  padding-top: 0.8rem;
+  border-top: 3px solid var(--kind, var(--border));
+  overflow-wrap: anywhere;
+}
+
+.tidy-item--remove { --kind: var(--kind-remove); }
+.tidy-item--merge { --kind: var(--kind-merge); }
+.tidy-item--shorten { --kind: var(--kind-shorten); }
+.tidy-item--categories { --kind: var(--kind-categories); }
+
+.tidy-item p,
+.tidy-field-name,
+.tidy-full pre,
+.global-card p,
+.global-card h3 {
+  margin: 0;
+}
+
+.tidy-what {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tidy-warn {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--status-warn);
+}
+
+.tidy-field-name {
+  font-size: 14px;
+}
+
+.tidy-side p {
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  white-space: pre-line;
+  line-height: 1.6;
+}
+
+/* never colour alone: struck through before, underlined after (C5) */
+.tidy-side del {
+  text-decoration: line-through 2px var(--status-error);
+}
+
+.tidy-side ins {
+  padding: 0 0.15rem;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--status-ok) 28%, transparent);
+  text-decoration: underline 2px;
+  text-underline-offset: 3px;
+}
+
+.tidy-fold {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.tidy-folded {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 0.8rem;
+  min-width: 0;
+}
+
+.tidy-full pre {
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* an open fold stays filled, in the project's colour (D-544) */
+.tidy-fold > .tooltip > button {
+  --flow-fill: var(--p-fill, var(--accent));
+  --flow-ink: var(--p-on, var(--on-accent));
+}
+
+.tidy-fold > .tooltip > button[aria-expanded="true"] {
+  color: var(--p-on, var(--on-accent));
+}
+
+.tidy-fold.dec-cat {
+  align-items: stretch;
+}
+
+.dec-cat > .tooltip {
+  display: block;
+}
+
+.dec-cat > .tooltip > button {
+  width: 100%;
+  min-height: 44px;
+  font-size: 15px;
+  text-align: left;
+}
+
+/* the waiting global decision: the one box here, on the page itself */
+.global-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.9rem 1rem;
+  border: 2px solid var(--waiting);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+
+.global-head {
+  color: var(--waiting);
+  font-size: 13px;
+}
+
+.global-title {
+  font-size: 17px;
+  font-weight: 700;
+}

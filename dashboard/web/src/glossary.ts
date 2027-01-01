@@ -8,7 +8,7 @@ import { h, type ComponentChildren } from "preact";
 export const MAX_KEYWORDS_SHOWN = 5;
 
 export type KeywordId = "afclaude" | "highlight" | "run" | "nextRun" | "session" | "cache" | "context"
-  | "taskManager" | "phase" | "task" | "review" | "decision" | "sprint" | "passkey";
+  | "taskManager" | "phase" | "task" | "review" | "decision" | "tidyUp" | "sprint" | "passkey";
 
 export interface Ref {
   readonly kw: KeywordId;
@@ -185,6 +185,9 @@ export const GLOSSARY: Readonly<Record<KeywordId, Entry>> = {
   decision: { name: "decision", forms: [],
     purpose: "Keeps choices stable, so none is forgotten or slowly drifts.",
     how: "Yours change only with your yes. Two that clash must be resolved." },
+  tidyUp: { name: "tidying up", forms: [],
+    purpose: "Keeps what Claude reads at a start short enough to hold your words.",
+    how: "Claude suggests, you approve each change one by one; undo works for a week." },
   sprint: { name: "sprint", forms: [],
     purpose: "For using up your week fast.",
     how: "Claude works without pauses until the week is full, holding back before a session limit." },

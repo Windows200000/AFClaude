@@ -2,6 +2,13 @@
 import { BARE, type Author, type Change, type Decision, type DecisionsData } from "../views/decisionModel.ts";
 import type { HomeData } from "../views/types.ts";
 import { sample } from "./samples.ts";
+import { doubles, tidyOf, waitingDecision, type Effects } from "./tidySamples.ts";
+
+/** The popup's two occasions: Home's list of states has them too (it comes on any page). */
+export const OFFER_STATES = [
+  { id: "offer-limit", label: "Popup: the decisions got too long" },
+  { id: "offer-reminder", label: "Popup: a while since the last tidy-up" },
+] as const;
 
 export const DECISION_STATES = [
   { id: "normal", label: "A normal day" },
@@ -9,6 +16,11 @@ export const DECISION_STATES = [
   { id: "many", label: "500 decisions" },
   { id: "empty", label: "Nothing yet" },
   { id: "guest", label: "A guest who may only look" },
+  { id: "tidy-reading", label: "Tidy up: Claude is reading" },
+  { id: "tidy-waiting", label: "Tidy up: suggestions wait" },
+  { id: "tidy-done", label: "Tidy up: all decided" },
+  ...OFFER_STATES,
+  { id: "global", label: "A global decision waits" },
 ] as const;
 
 export type DecisionState = (typeof DECISION_STATES)[number]["id"];
@@ -221,6 +233,33 @@ export function decisionSample(state: DecisionState): DecisionsData {
       : "All 340 old rides to be imported are in kilometres, and converting them rounds every one.",
     at: before(base.now, 5 * HOUR),
   }] : [];
-  return { now: base.now, timeZone: base.timeZone, role: base.role, projects: base.projects, decisions: shown,
-    changes, talks: {}, run: null, fixes: {}, done: null };
+  const data: DecisionsData = { now: base.now, timeZone: base.timeZone, role: base.role, projects: base.projects,
+    decisions: shown, changes, talks: {}, run: null, fixes: {}, done: null };
+  return withTidy(data, state).data;
+}
+
+/** The tidy-up, popup and global states on top of a normal day; `effects`: what approving does to the sample. */
+export function withTidy(data: DecisionsData, state: DecisionState): { data: DecisionsData; effects: Effects } {
+  const top = Math.max(0, ...data.decisions.map((item) => item.id));
+  const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 4)] : [];
+  if (state === "tidy-reading") {
+    return { data: { ...data, tidy: { garden: { run: { doing: "the second of three groups (data)" }, suggestions: [] } } },
+      effects: {} };
+  }
+  if (state === "offer-limit" || state === "offer-reminder") {
+    // two projects are due at "limit": one popup all the same
+    return { data: { ...data, offers: state === "offer-limit"
+      ? [{ project: "garden", occasion: "limit", grown: null }, { project: "recipes", occasion: "limit", grown: null }]
+      : [{ project: "garden", occasion: "reminder", grown: 18 }] }, effects: {} };
+  }
+  if (state === "tidy-waiting" || state === "tidy-done" || state === "guest") {
+    const more = { ...data, decisions: [...data.decisions, ...doubles(data.now, top + 1), ...waits] };
+    const made = tidyOf(more, state === "tidy-done" ? "done" : "waiting");
+    // what was approved is gone from the list
+    const gone = new Set((made.tidy["garden"]?.suggestions ?? []).filter((one) => one.status === "approved")
+      .flatMap((one) => made.effects[one.id]?.gone ?? []));
+    return { data: { ...more, tidy: made.tidy, decisions: more.decisions.filter((item) => !gone.has(item.id)) },
+      effects: made.effects };
+  }
+  return { data: { ...data, decisions: [...data.decisions, ...waits] }, effects: {} };
 }

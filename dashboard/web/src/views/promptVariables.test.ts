@@ -29,3 +29,9 @@ test("D-615: every {placeholder} of every prompt says what it stands for and giv
     }
   }
 });
+
+test("the tidy-up's task reads with single braces in its JSON example", () => {
+  const found = parts(readFileSync(new URL("decision_compaction.md", PROMPTS), "utf8"));
+  const text = found!.map((part) => "name" in part ? `{${part.name}}` : part.text).join("");
+  assert.ok(text.includes('{"kind": "remove"') && !text.includes("{{"));
+});

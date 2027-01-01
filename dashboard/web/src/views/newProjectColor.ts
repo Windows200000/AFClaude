@@ -5,7 +5,7 @@
 // Closing halfway leaves nothing open: the shared colour chosen so far stays, and without one of their own the
 // reader sees that.
 import { h } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { hexToRgb, judge, suggest, type CheckId } from "../colorMath.ts";
 import { ColorPicker, shortReasons, useMode } from "../colorPicker.ts";
 import { Dialog } from "../components/dialog.ts";
@@ -21,34 +21,6 @@ import type { Project, Role } from "./types.ts";
 export const unasked = <P extends { readonly id: string }>(colors: Colors, projects: readonly P[],
     known: ReadonlySet<string>): P | undefined =>
   colors.onlyMe ? projects.find((project) => !known.has(project.id)) : undefined;
-
-/** A popup that nobody asked for must not land on what is being typed, nor on another popup. */
-export function busy(doc: Document | undefined): boolean {
-  if (doc === undefined) return false;
-  const at = doc.activeElement as (HTMLElement & { readonly type?: string }) | null | undefined;
-  const typing = at !== null && at !== undefined && (at.localName === "textarea"
-    || (at.localName === "input" && !["button", "checkbox", "radio", "range", "submit"].includes(at.type ?? ""))
-    || at.isContentEditable === true);
-  return typing || (doc.querySelector?.("dialog[open]") ?? null) !== null;
-}
-
-/** How long nothing must be in the way before such a popup opens. */
-export const CALM_MS = 900;
-
-/** `waiting`, once a calm moment has come for it; until then null. */
-export function useCalmMoment(waiting: string | null): string | null {
-  const [calm, setCalm] = useState<string | null>(null);
-  useEffect(() => {
-    if (waiting === null) return undefined;
-    const timer = setInterval(() => {
-      if (busy(globalThis.document)) return;
-      clearInterval(timer);
-      setCalm(waiting);
-    }, CALM_MS);
-    return () => clearInterval(timer);
-  }, [waiting]);
-  return calm === waiting ? calm : null;
-}
 
 export function NewProjectColor(props: {
   /** The new project, with the shared colour it has so far: the furthest from the others. */

@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Tidying the decision store (D-706, D-707, D-709, D-710): proposals, the owner's approval, numbers, undo."""
+import contextlib
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from datetime import timedelta
+from unittest import mock
+
+import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
+import actions
+import decision_compaction as dc
+import decisions as dec
+import host
+import inbox_api
+import store
+import tasks
+from testenv import SID
+
+OWNER = dict(actor="owner", via="dashboard")
+AGENT = dict(actor=f"agent:{SID}:x", via="cli", autonomous=True, session=SID)
+OLD = "the export button is always green so that I can find it, at most 3 clicks away"
+NEW = "make the export button red from now on"
+
+
+class Env(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="afc-tidy-")
+        self.db = os.path.join(self.tmp, "afclaude.db")
+        self.conn = store.connect(self.db, create=True)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(self.conn.close)
+        self.project = store.add_project(self.conn, "AFClaude", None, host.repo_dir())
+        store.update_project(self.conn, self.project["id"], manager_session=SID)
+        self.conn.commit()
+
+    def do(self, name, *, actor="cli", via="cli", autonomous=False, session=None, **params):
+        return actions.perform(self.conn, name, params, actor=actor, via=via, autonomous=autonomous, session=session)
+
+    def add(self, title="Export button colour", words=OLD, **kw):
+        kw.setdefault("author", "owner")
+        kw.setdefault("topics", ["buttons"])
+        kw.setdefault("keywords", ["export"])
+        return self.do("decision.add", title=title, words=words, **kw)["id"]
+
+    def get(self, did):
+        return store.get_decision_entry(self.conn, did)
+
+    def propose(self, *ps, **who):
+        return self.do("decision.compact_add", proposals_list=list(ps), **(who or AGENT))["added"]
+
+    def approve(self, n):
+        return self.do("decision.compact_approve", proposal=n, **OWNER)
+
+    def status(self, n):
+        return next(p["status"] for p in store.decision_proposals(self.conn) if p["id"] == n)
+
+    def two(self):
+        """D-001 (old) and D-002, which says something else about the same point."""
+        a = self.add(date="2026-01-01")
+        b = self.add("Export button red", NEW, date="2026-02-01", judged={a: "refines"})
+        return a, b
+
+
+def remove(a, b, **kw):
+    return {"kind": "remove", "ids": [a], "by": b, "reason": "red replaced green", **kw}
+
+
+def shorten(did, **after):
+    return {"kind": "shorten", "ids": [did], "reason": "filler cut",
+            "after": after or {"words": "export button always green so that I can find it, at most 3 clicks away"}}
+
+
+class Validation(Env):
+    def refused(self, p, text):
+        with self.assertRaisesRegex(ValueError, text):
+            self.propose(p)
+        self.assertEqual(store.decision_proposals(self.conn), [])
+
+    def test_what_is_refused(self):
+        a, b = self.two()
+        self.refused(remove("D-099", b), "unknown decision D-099")
+        self.refused(remove(b, a), "only a later entry overtakes")
+        self.refused({"kind": "remove", "ids": [a], "reason": "x"}, "over: true")
+        self.refused(shorten(a, words=OLD + " really and truly"), "longer_because")
+        self.refused(shorten(a, words=None), "never dropped")
+        self.refused(shorten(a, words=OLD), "nothing changes")
+        self.refused(dict(shorten(a), reason=" "), "plain reason")
+        self.refused({"kind": "merge", "ids": [a, b], "into": a, "reason": "x", "after": {"title": "t"}},
+                     "words of all merged")
+
+    def test_a_lost_reference_is_refused(self):
+        a = self.add(interpretation="as in D-284: few topics")
+        self.refused(shorten(a, interpretation="few topics"), "loses the reference.*D-284")
+
+    def test_one_entry_one_open_proposal_and_all_or_nothing(self):
+        a, b = self.two()
+        self.propose(remove(a, b))
+        with self.assertRaisesRegex(ValueError, "already in open proposal"):
+            self.propose(shorten(a))
+        with self.assertRaisesRegex(ValueError, "proposal 2 of 2"):
+            self.propose(shorten(b, words="red export button"), shorten("D-099"))
+        self.assertEqual(len(store.decision_proposals(self.conn)), 1)
+
+
+class Approval(Env):
+    def test_agents_add_and_never_approve(self):
+        a, b = self.two()
+        n = self.propose(remove(a, b))[0]
+        for who in (AGENT, dict(actor=f"task-manager:{SID}", via="mcp", autonomous=True, session=SID),
+                    dict(actor="cli", via="cli"), dict(actor="owner", via="cli")):
+            for verb in ("approve", "reject"):
+                with self.assertRaises((actions.Forbidden, actions.Proposed), msg=(who, verb)):
+                    self.do(f"decision.compact_{verb}", proposal=n, **who)
+        self.assertEqual(self.status(n), "open")
+        self.assertIsNotNone(self.get(a))
+
+    def test_every_step_writes_an_audit_row(self):
+        a, b = self.two()
+        n = self.propose(remove(a, b))[0]
+        self.approve(n)
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.do("decision.compact_reject", proposal=n, **OWNER)
+        self.do("decision.compact_close", run=1, **AGENT)
+        names = [r["action"] for r in store.audit_log(self.conn, 50, "decision")]
+        for verb in ("add", "approve", "undo", "reject", "close"):
+            self.assertIn(f"decision.compact_{verb}", names)
+
+    def test_reject_changes_nothing(self):
+        a, b = self.two()
+        n = self.propose(remove(a, b))[0]
+        before = self.get(a)
+        self.do("decision.compact_reject", proposal=n, **OWNER)
+        self.assertEqual((self.status(n), self.get(a)), ("rejected", before))
+        with self.assertRaises(actions.Conflict):
+            self.approve(n)
+
+    def test_remove_keeps_the_number_and_moves_links_and_coverage(self):
+        a, b = self.two()
+        c = self.add("Export file name", "name the export after the day", judged={a: "fits", b: "fits"},
+                     date="2026-03-01")
+        self.do("decision.link", decision=c, to=a, kind="requires")
+        self.approve(self.propose(remove(a, b))[0])
+        self.assertIsNone(self.get(a))
+        self.assertIn(f"requires {b}", [store.link_text(x) for x in self.get(c)["links"]])
+        self.assertEqual(store.decision_successor(self.conn, a)["new"], b)
+        self.assertEqual(store.decision_successor(self.conn, a)["words"], OLD)
+        self.assertIn(OLD, store.decision_quotes(self.conn))
+        self.assertIn(b, [d["id"] for d in store.find_decision_entries(self.conn, [a])])
+        self.do("decision.delete", decision=c, reason="x")
+        self.assertEqual(store.next_decision_id(self.conn), "D-004")
+        with mock.patch.dict(os.environ, {"AFCLAUDE_DB": self.db}), contextlib.redirect_stdout(io.StringIO()) as out:
+            tasks.main(["--db", self.db, "decision", "show", a])
+        self.assertIn(f"{b} holds now", out.getvalue())
+        self.assertIn(OLD, out.getvalue())
+        self.assertIn(NEW, out.getvalue())
+
+    def test_merge_keeps_one_number_and_moves_the_open_conflict(self):
+        a = self.add(date="2026-01-01")
+        b = self.add("Export button size", "the export button is large", date="2026-01-02", topics=["size"],
+                     keywords=["big"], judged={a: "fits"})
+        c = self.add("Export button blue", "make the export button blue", date="2026-02-01",
+                     judged={a: "conflicts", b: "fits"})
+        qid = next(x for x in store.decision_conflicts(self.conn) if not x["resolved_at"])["question_id"]
+        words = "export button always green and large so that I can find it, at most 3 clicks"
+        self.approve(self.propose({"kind": "merge", "ids": [a, b], "into": b, "reason": "same button",
+                                   "after": {"title": "Export button look", "words": words}})[0])
+        d = self.get(b)
+        self.assertEqual((d["title"], d["words"]), ("Export button look", words))
+        self.assertIn(f"merged from {a}; words shortened with the owner's approval", d["source"])
+        self.assertIn(d["source"], d["body"])
+        self.assertEqual(sorted(d["topics"]), ["buttons", "size"])
+        self.assertEqual(sorted(d["effective_keywords"]), ["big", "export"])
+        self.assertEqual(store.decision_open_conflicts(d), [c])
+        self.assertIn(words, store.get_task(self.conn, qid)["blocked_question"])
+        self.assertIsNone(self.get(a))
+        self.assertEqual(store.decision_successor(self.conn, a)["new"], b)
+        self.assertIn(OLD, store.decision_quotes(self.conn))
+
+    def test_shorten_says_so_and_the_original_message_stays_covered(self):
+        a = self.add()
+        self.approve(self.propose(shorten(a))[0])
+        d = self.get(a)
+        self.assertIn("words shortened with the owner's approval", d["source"])
+        self.assertIn("words shortened", d["body"])
+        self.assertIn(OLD, store.decision_quotes(self.conn))
+
+    def test_categories(self):
+        a = self.add()
+        self.approve(self.propose({"kind": "categories", "ids": [a], "reason": "a server rule too",
+                                   "after": {"topics": ["buttons", "backend"], "keywords": ["download"]}})[0])
+        d = self.get(a)
+        self.assertEqual((d["topics"], d["effective_keywords"]), (["buttons", "backend"], ["download"]))
+        self.assertNotIn("shortened", d["source"] or "")
+
+    def test_the_brief_is_the_prompt_with_a_readable_example(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tasks.main(["decision", "compact", "brief"])
+        text = out.getvalue()
+        self.assertIn("You change nothing", text)
+        example = text.split("```json")[1].split("```")[0]
+        self.assertEqual([p["kind"] for p in json.loads(example)], ["remove", "remove", "merge", "shorten", "categories"])
+
+    def test_the_page_offers_undo_for_a_week(self):
+        a = self.add()
+        b = self.add(judged={a: "fits"})
+        first, second = self.propose(shorten(a))[0], self.propose(shorten(b))[0]
+        self.approve(second)
+        self.conn.execute("UPDATE decision_proposals SET decided_at = ? WHERE id = ?",
+                          (store.iso_ms(store._utcnow() - timedelta(days=1)), second))
+        self.approve(first)
+        self.assertEqual([c["id"] for c in dc.page(self.conn)["approved"]], [first, second])
+        self.conn.execute("UPDATE decision_proposals SET decided_at = ? WHERE id = ?",
+                          (store.iso_ms(store._utcnow() - timedelta(days=8)), second))
+        page = dc.page(self.conn)
+        self.assertEqual(([c["id"] for c in page["approved"]], page["done"]), ([first], 2))
+
+    def test_new_search_words_do_not_make_a_text_proposal_stale(self):
+        a = self.add()
+        n = self.propose(shorten(a))[0]
+        self.do("decision.keywords", decision=a, op="add", keywords=["download"])
+        self.approve(n)
+        self.assertIn("download", self.get(a)["effective_keywords"])
+        b = self.add("Export file name", "name the export after the day", judged={a: "fits"})
+        m = self.propose({"kind": "categories", "ids": [b], "reason": "found faster", "after": {"keywords": ["day"]}})[0]
+        self.do("decision.keywords", decision=b, op="add", keywords=["date"])
+        with self.assertRaisesRegex(actions.Conflict, "out of date"):
+            self.approve(m)
+
+    def test_a_changed_entry_makes_the_proposal_stale(self):
+        a = self.add()
+        n = self.propose(shorten(a))[0]
+        self.do("decision.edit", decision=a, title="Export button shade")
+        self.assertEqual(dc.page(self.conn)["open"][0]["status"], "stale")
+        with self.assertRaisesRegex(actions.Conflict, "out of date"):
+            self.approve(n)
+        self.do("decision.compact_reject", proposal=n, **OWNER)
+
+    def test_approving_one_marks_what_it_breaks(self):
+        a, b = self.two()
+        first, second = self.propose(remove(a, b), shorten(b, words="red export button"))
+        self.assertEqual(self.approve(second)["stale"], [first])
+        self.assertEqual(self.status(first), "stale")
+
+    def test_undo_brings_everything_back(self):
+        a, b = self.two()
+        c = self.add("Export file name", "name the export after the day", judged={a: "fits", b: "fits"})
+        self.do("decision.link", decision=c, to=a, kind="requires")
+        keep = {i: dc.view(self.get(i)) for i in (a, b, c)}
+        links = {i: sorted(store.link_text(x) for x in self.get(i)["links"]) for i in (a, b, c)}
+        n = self.propose(remove(a, b))[0]
+        self.approve(n)
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.assertEqual(self.status(n), "open")
+        for i in (a, b, c):
+            self.assertEqual(dict(dc.view(self.get(i)), version=0), dict(keep[i], version=0), i)
+            self.assertEqual(sorted(store.link_text(x) for x in self.get(i)["links"]), links[i])
+        self.assertIsNone(store.decision_successor(self.conn, a))
+        self.approve(n)
+
+    def test_undo_of_a_shorten_and_refused_after_a_later_change(self):
+        a = self.add()
+        n = self.propose(shorten(a))[0]
+        self.approve(n)
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.assertEqual(self.get(a)["words"], OLD)
+        self.approve(n)
+        self.do("decision.edit", decision=a, title="Export button shade")
+        with self.assertRaisesRegex(actions.Conflict, "changed after"):
+            self.do("decision.compact_undo", proposal=n, **OWNER)
+
+    def test_the_run_closes_with_counts_and_characters(self):
+        a, b = self.two()
+        self.propose(remove(a, b))
+        r = self.do("decision.compact_close", run=1, **AGENT)
+        self.assertEqual(r["by_kind"], {"remove": 1})
+        self.assertGreaterEqual(r["saveable"], len(OLD))
+
+
+class Dashboard(Env):
+    def call(self, method, path, body=None, key="k"):
+        keyfile = os.path.join(self.tmp, "key")
+        with open(keyfile, "w") as fh:
+            fh.write("k")
+        raw = None if body is None else json.dumps(body).encode()
+        headers = {"x-afclaude-key": key, "content-type": "application/json", "content-length": str(len(raw or b""))}
+        with mock.patch.object(store, "connect", lambda *a, **k: self._real(self.db)):
+            r = inbox_api.handle(method, path, headers, raw, keyfile, mock.Mock())
+        return r.status_code, json.loads(r.body)
+
+    def setUp(self):
+        super().setUp()
+        self._real = store.connect
+
+    def test_the_owner_sees_and_decides_behind_the_key(self):
+        a, b = self.two()
+        n = self.propose(remove(a, b))[0]
+        self.assertEqual(self.call("GET", inbox_api.TIDY, key="wrong")[0], 401)
+        self.assertEqual(self.call("POST", f"{inbox_api.TIDY}/{n}/approve", {}, key="wrong")[0], 401)
+        code, page = self.call("GET", inbox_api.TIDY)
+        self.assertEqual((code, page["total"], page["done"]), (200, 1, 0))
+        card = page["open"][0]
+        self.assertIn("goes away", card["what"])
+        self.assertEqual(card["global_note"], dc.GLOBAL_NOTE)
+        self.assertIn(OLD, card["entries"][0]["full"])
+        code, r = self.call("POST", f"{inbox_api.TIDY}/{n}/approve", {})
+        self.assertEqual((code, r["page"]["done"], r["page"]["open"]), (200, 1, []))
+        self.assertIsNone(self.get(a))
+        self.assertEqual(self.call("POST", f"{inbox_api.TIDY}/{n}/approve", {})[0], 409)
+        self.assertEqual(self.call("POST", f"{inbox_api.TIDY}/{n}/undo", {})[0], 200)
+        self.assertIsNotNone(self.get(a))
+
+    def test_the_differences_are_marked(self):
+        a = self.add()
+        self.propose(shorten(a))
+        f = dc.page(self.conn)["open"][0]["fields"][0]
+        self.assertEqual(f["label"], "Your words")
+        self.assertIn("the", "".join(t for changed, t in f["before"] if changed))
+        self.assertEqual("".join(t for _, t in f["before"]), OLD)
+
+    def test_the_page_has_the_section(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        for text in ('id="s-tidy" hidden', "Tidy up decisions", "loadTidy();", "api/decisions/tidy"):
+            self.assertIn(text, page)
+
+
+class Cli(Env):
+    def run_cli(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tasks.main(["--db", self.db, "decision", "compact", *argv])
+        return out.getvalue()
+
+    def test_list_add_show_close(self):
+        a, b = self.two()
+        self.assertIn("1 portion", self.run_cli("list"))
+        self.assertIn(f"## {a}", self.run_cli("list", "--part", "1"))
+        path = os.path.join(self.tmp, "p.json")
+        with open(path, "w") as fh:
+            json.dump(remove(a, b), fh)
+        self.assertIn("added proposal(s) #1", self.run_cli("add", path))
+        self.assertNotIn(f"## {a}", self.run_cli("list", "--part", "1"))
+        self.assertIn("#1 run 1 open", self.run_cli("show"))
+        self.assertIn('"remove": 1', self.run_cli("close", "1"))
+
+
+class Migration(Env):
+    def test_a_database_that_gets_the_tables_is_backed_up_first(self):
+        self.conn.execute("DROP TABLE decision_proposals")
+        self.conn.commit()
+        store.init(self.conn)
+        self.assertEqual(len([f for f in os.listdir(self.tmp) if ".precompaction-" in f]), 1)
+        store.init(self.conn)
+        self.assertEqual(len([f for f in os.listdir(self.tmp) if ".precompaction-" in f]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
