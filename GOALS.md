@@ -48,6 +48,8 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 
 Side work:
 - [~] Decision store: conflicts are never simply accepted (live 25.12.); left: repair of the stored entries, start list for every project (D-602)
+- [x] Start list shorter and with the owner's words, exact duplicates of decisions refused, week goal with a reserve (D-681, D-682), no more pause when a session is merely busy or the backup holds the database: live 01.01. 06:58
+- [~] Light/dark change in the new dashboard: the light page stands too low (D-699); being fixed
 - [x] Quickview status page (`export_quickview.py`, `quickview/`), 29.09. Follow-up: the export should read GOALS.md + OPEN_QUESTIONS.md + the task inbox instead of parsing PROGRESS.md
 - [x] Limit-ratio monitoring (`limit_ratio.py`), 29.09.:: how fast session % vs weekly % rise, per user, split AFClaude vs user; surfaced on the quickview for window planning
 - [x] Task-manager usage report (`usage_report.py`), 29.09.: per-subagent + session tokens, deltas via --record/--last
