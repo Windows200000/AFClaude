@@ -582,6 +582,8 @@ WAY_KIT="${WAY##*-kit}"
 if [ -n "$WAY" ] && [ "$WAY_KIT" != "$VERSION" ] && [ -d "$KITS/$WAY_KIT" ]; then
   echo "  the way back to kit $WAY_KIT (host.json as it was, then the link):"
   echo "    cp -p $WAY $HOSTJSON && ln -sfn $WAY_KIT $KITS/current"
+  echo "  and after that the memory guard of kit $VERSION, which an older kit does not know and would leave running:"
+  echo "    python3 $VDIR/guard_start.py stop"
 fi
 OLD="$(LC_ALL=C grep -ac ' afclaude-host-bridge$' "$AK" || true)"
 if [ "$OLD" != 0 ]; then
