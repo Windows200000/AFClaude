@@ -102,6 +102,7 @@ import txsource  # the reader switch (K4): transcripts and the session registry 
 import manager_launch  # D-260: a project's task-manager model / effort
 import remote_control  # D-269: Remote Control per session category
 import prompts  # phase 4a: the prompt registry (prompts/*.md)
+import week_goal  # D-681: the week full by a set date (pure)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 UTC = timezone.utc
@@ -212,6 +213,8 @@ def session_message(name, repo=None, manager=True, insert=None, hooked=False, **
         fields.setdefault("rules_command", rules_command(repo))
     if name == "last_mile":      # D-368: the week target the slot fills to (a DB failure raises: no thinner text)
         fields.setdefault("last_stretch_target_pct", f"{afclaude_config.last_stretch_target():g}")
+        # by when: the weekly reset; before a week goal the slot passes its own words (last_stretch_act, D-681)
+        fields = {**week_goal.finish_words(None, BERLIN), **fields}
     return prompts.bundle(name, None, insert=insert, hooked=hooked, manager=manager,
                           session_stop_pct=session_stop_pct(), **prompts.tool_vars(repo), **fields)
 
@@ -891,6 +894,17 @@ def week_top(u, now):
     """The weekly % the week of the usage `u` is filled to: week_aim's top, without a reset time the week target."""
     reset = ((u or {}).get("weekly") or {}).get("resets_at")
     return week_aim(reset, now).top if reset else afclaude_config.last_stretch_target()
+
+
+def sprint_aim(row, r, now):
+    """What the sprint `row` fills the week to (week_goal.Aim: top, held): the week target, or the top of a stored week
+    goal, whose reserve stops a sprint too (D-683). The week is the one of the reading `r` (sprint.Reading, None: not
+    read), else the row's; with neither known a stored goal's own, so that the reserve holds."""
+    reset = (r.week_reset if r is not None else None) or parse_ts(row["weekly_reset_at"])
+    if reset is None:
+        g = afclaude_config.week_goal()
+        reset = g.cycle_reset if g is not None else now
+    return week_aim(reset, now)
 
 
 def last_mile_hours(weekly_pct, resets_at=None, now=None):
@@ -2184,11 +2198,12 @@ def last_stretch_act(sid, now, st, args, p):
     if not d["go"]:
         return max(d.get("recheck_at") or now + LAST_MILE_RECHECK, now + timedelta(seconds=POLL_SECONDS)) \
             if d.get("postpone") else now + LAST_MILE_RECHECK
+    words = week_goal.finish_words(d["goal"] if d.get("phase") == "before" else None, BERLIN)
     fired = handle_fire(sid, {"uuid": key, "timestamp": now, "prompt": "last_mile", "budget": d["text"],
                               "headroom": d.get("headroom"), "owner_check": True,
                               "refire": p.get("refire"),   # D-368: a top-up (its own cap, not the night's)
                               "pick": True,       # the project: pick_start (3b S4)
-                              **({"fields": {"last_stretch_target_pct": f"{d['top']:g}"}} if d.get("top") else {}),  # D-681
+                              **({"fields": {"last_stretch_target_pct": f"{d['top']:g}", **words}} if d.get("top") else {}),  # D-681
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
                         d["reason"], st, args)
@@ -2571,10 +2586,13 @@ def run_pace_text(sid, stall, now, u):
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
     end = stall.get("run_end") or claude_reset
     if in_last_mile(now, u or {"weekly": {}}):     # D-389: the week pace, instead of filling the window
-        t = week_top(u, now)
-        text = load_prompt("run_last_stretch").format(
-            target=f"{t:g}", pace=last_stretch_pace_text(now, u),
-            aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
+        t, week_reset = week_top(u, now), ((u or {}).get("weekly") or {}).get("resets_at")
+        A = week_aim(week_reset, now) if week_reset else None
+        body = load_prompt("run_last_stretch")
+        text = body.format(
+            target=f"{t:g}", pace=last_stretch_pace_text(now, u, named="finish" in (prompts.placeholders(body) or ())),
+            aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}",
+            **week_goal.finish_words(A.goal if A and A.phase == "before" else None, BERLIN))
     else:
         text = load_prompt("run_pace").format(end=_hm(end), last_hour=_hm(end - fillup.CACHE_HOUR))
         need = needed_pace_text(now, end, u)
@@ -2596,18 +2614,20 @@ def _load_advice(load):
     return "more parallel workers than a normal run"
 
 
-# after the pace before a week goal (D-681): the standing text around it (prompts/run_last_stretch.md) names the reset
+# after the pace before a week goal (D-681), when the text around it doesn't name the goal: an owner's edit of
+# prompts/run_last_stretch.md from before its {finish}, and --decide
 GOAL_PACE = " The date set for a full week ({at}) counts here, not the weekly reset."
 
 
-def last_stretch_pace_text(now, u, detail=False):
+def last_stretch_pace_text(now, u, detail=False, named=False):
     """D-389: the last stretch's pace in one sentence (fillup.last_stretch_pace): the weekly % still
     to fill, by when (the reset, or a week goal before it (week_aim), - fillup.PACE_AIM_BEFORE), the
     resulting weekly %/h and what that
     means for the worker load, measured against a typical past run (the median session-%/h of the
     recent runs x the session-to-week ratio; a failure to read either raises, D-235). The continue
     message of a last-stretch start carries it, --decide with detail=True (how the typical run's
-    rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX)."""
+    rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX).
+    named: the text around it says what the week is filled for (GOAL_PACE is then left out)."""
     import fillup
     w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
     A = week_aim(w["resets_at"], now) if w.get("resets_at") else None
@@ -2631,7 +2651,7 @@ def last_stretch_pace_text(now, u, detail=False):
              f"its limit." if p["session_short"] else "")
     return (f"Pace: +{p['fill']:.0f}% ({p['weekly_pct']:.0f}% to {t:g}%) by {_hm(p['aim'])} "
             f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}"
-            + (GOAL_PACE.format(at=_hm(A.aim)) if goal else ""))
+            + (GOAL_PACE.format(at=_hm(A.aim)) if goal and not named else ""))
 
 
 # ---------------------------------------------------------------- window-start ping (D-277)
@@ -5983,7 +6003,7 @@ def sprint_next(row, sid, now):
     used = parse_ts(row["extra_reset_at"])
     if used and (rec.lifted is None or rec.lifted < used):
         rec = sprint.lift(rec, used)
-    look = sprint.look_due(row, rec.last, seen.cached, afclaude_config.last_stretch_target(), now)
+    look = sprint.look_due(row, rec.last, seen.cached, sprint_aim(row, seen.cached, now).top, now)
     if not look:            # else the live reading decides, on the reading before it
         rec = sprint.observe(rec, seen, now)
     _sprint_keep(row["id"], old, rec)
@@ -6145,7 +6165,8 @@ def _sprint_rules(row, sid, r):
         _sprint_perform("sprint.update", row, weekly_reset_at=moved.isoformat())
         log(f"sprint #{row['id']}: the week's reset is at {berlin(moved)} now (was {berlin(parse_ts(row['weekly_reset_at']))})")
         row = dict(row, weekly_reset_at=moved.isoformat())
-    d = sprint.end_decision(row, r, rec.last, afclaude_config.last_stretch_target())
+    A = sprint_aim(row, r, r.at)
+    d = sprint.end_decision(row, r, rec.last, A.top, A.held)
     if d.action == "continue":
         new = sprint.learn(rec, r)
         _sprint_keep(row["id"], rec, new)
@@ -6154,7 +6175,7 @@ def _sprint_rules(row, sid, r):
         return
     repo = session_progress(sid)["repo"]
     if d.action == "week_full":
-        title, text = sprint_full_notice(r.week_pct, parse_ts(row["weekly_reset_at"]))
+        title, text = sprint_full_notice(r.week_pct, parse_ts(row["weekly_reset_at"]), A.held)
         _sprint_perform("notice.post_once", row, title=title, text=text, source=f"sprint:{row['id']}:week-full")
         _sprint_perform("sprint.update", row, status=d.status)
     elif d.action == "extra_reset_seen":
@@ -6176,12 +6197,16 @@ def _day(t):
     return f"{t.day}.{t.month}. at {t:%H:%M}"
 
 
-def sprint_full_notice(week_pct, week_reset):
-    """The owner's notice when an extra-reset sprint has filled the week (D-404, D-345): (title, text)."""
+def sprint_full_notice(week_pct, week_reset, reserve_pct=0.0):
+    """The owner's notice when an extra-reset sprint has filled the week (D-404, D-345): (title, text). reserve_pct: what
+    the owner keeps free, when that is why it stopped there (D-683); the extra reset starts the week over, so what is
+    left of it goes with it."""
+    kept = (f" It stops there because you keep {reserve_pct:g}% free for yourself; what you haven't used of that is gone "
+            "once you use the extra reset." if reserve_pct else "")
     ends = (f"If it isn't used before the week's normal reset on the {_day(week_reset)}, the sprint ends there." if week_reset
             else "If it isn't used before the week's normal reset, the sprint ends there.")
     return ("Week full: use your extra reset to continue the sprint",
-            f"The sprint has filled this week's usage to {week_pct:.0f}% and now waits for your extra reset.\n"
+            f"The sprint has filled this week's usage to {week_pct:.0f}% and now waits for your extra reset.{kept}\n"
             f"What it means: no new work starts until then. {ends}\n"
             "What you can do: use the extra reset in your Claude account. The sprint notices it within about five minutes "
             "and goes on by itself until the week is full again.")
@@ -6242,9 +6267,10 @@ def _sprint_stop(row):
 def _sprint_line(row, r, now):
     """sprint.status_line for the row on the reading `r` (§3.3): what every message of the job carries."""
     import sprint
+    A = sprint_aim(row, r, now)
     return sprint.status_line(now=now, session_pct=r.session_pct,
                               session_reset=r.session_reset if r.session_reset and r.session_reset > now else None,
-                              week_pct=r.week_pct, target_pct=afclaude_config.last_stretch_target(), stop_pct=_sprint_stop(row),
+                              week_pct=r.week_pct, target_pct=A.top, reserve_pct=A.held, stop_pct=_sprint_stop(row),
                               final_pct=float(afclaude_config.setting("sprint_final_hour_pct")), mode=row["mode"],
                               sprint_id=row["id"], waiting=row["status"] == "waiting_extra_reset")
 
@@ -6912,7 +6938,6 @@ def week_goal_tick(now, args):
     usage cache only while a goal is stored, and only a reading taken since it was set counts."""
     import actions
     import store
-    import week_goal
     try:
         g = afclaude_config.week_goal()
         if g is None:

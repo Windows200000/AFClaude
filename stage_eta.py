@@ -33,6 +33,9 @@ required/(total available-user usage)".
                         stretch fills what is left (100 - weekly % - the user's forecast during it)
                         in its slot starts; later weeks the same from 0%. A session window's
                         weekly cost = ratio x 100 (limit_ratio.preferred_ratio via pacing).
+                        A stored week goal (D-681, week_goal.Aim) changes the running week only: up to
+                        the goal's time its nights and last stretch aim there, then at the reset, both up
+                        to its top and with the threshold lowered by the reserve (D-682), as pacing does.
                         Design chats (D-266, D-325): the gate's forecast is the user's other use +
                         the owner's design chats (pacing.forecast_gate, as the live gate), and the
                         design chats are AFClaude work too: their steady weekly amount (D-264,
@@ -102,6 +105,7 @@ sys.path.insert(0, HERE)
 import schedule  # noqa: E402
 import store  # noqa: E402
 import telemetry  # noqa: E402
+import week_goal  # noqa: E402
 
 UTC = timezone.utc
 WEEK = timedelta(days=7)
@@ -148,6 +152,7 @@ class Gate:
     pacing_min_gap; the live session window (its % and reset) if one is open; design_week = the
     design chats' steady weekly % (D-264/D-266: in the gate's forecast and AFClaude capacity) and
     design_forecast = pacing's forecast of them (None: design_week spread evenly).
+    aim = what the running week is paced toward (pacing's, D-681; None or one without a goal: the reset).
     sources = where each input came from (the tooltip)."""
     weekly_pct: Optional[float]
     resets_at: Optional[datetime]
@@ -166,6 +171,7 @@ class Gate:
     sprint_project: Optional[str] = None       # its project: the "sprint" slots serve only that one's stages
     measured_week: Optional[float] = None      # AFClaude's real weekly %, robustly averaged: later weeks' capacity
     measured_weeks: int = 0                    # the closed weeks behind it
+    aim: Optional[week_goal.Aim] = None        # a stored week goal: for the running week only
 
 
 @dataclass(frozen=True)
@@ -178,10 +184,10 @@ class Slot:
 
 # ------------------------------------------------------------------ pacing (reused, not duplicated)
 
-def _last_mile_hours(weekly_pct: float, ratio: float, setting: str | float) -> float:
+def _last_mile_hours(weekly_pct: float, ratio: float, setting: str | float, quota: float = 100.0) -> float:
     import pacing
-    fn = cast(Callable[[float, float, Any], float], pacing.last_mile_hours)
-    return float(fn(weekly_pct, ratio, setting))
+    fn = cast(Callable[[float, float, Any, float], float], pacing.last_mile_hours)
+    return float(fn(weekly_pct, ratio, setting, quota))
 
 
 def _full_session_cost(ratio: float) -> float:
@@ -303,49 +309,64 @@ def _sprint_week(g: Gate, target: float, t0: datetime, w0: float, reset: datetim
 
 def _week(g: Gate, t0: datetime, w0: float, reset: datetime, fc: Forecast, live: bool) -> list[Slot]:
     """AFClaude's slots in [t0, reset) with the week at w0 % at t0; this week (live) under an open sprint: the
-    sprint's (_sprint_week), the night gate doesn't decide then. An extra reset is not predicted."""
+    sprint's (_sprint_week), the night gate doesn't decide then. An extra reset is not predicted. Before a week goal
+    (g.aim) first the way to the goal, then on to the reset with what the week is at by then."""
     if live and g.sprint_target is not None:
         return _sprint_week(g, g.sprint_target, t0, w0, reset, fc)
-    if w0 >= 100:
+    A = g.aim if live and g.aim is not None and g.aim.active else week_goal.Aim(reset, 100.0, 0.0, "none", reset)
+    if A.phase != "before" or not t0 < A.aim < reset:
+        return _way(g, t0, w0, reset, fc, live, replace(A.after(), aim=reset), t0)
+    out = _way(g, t0, w0, reset, fc, live, A, t0)
+    w = w0 + fc(t0, A.aim) + sum(s.sessions for s in out) * _full_session_cost(g.ratio)
+    # a session window that starts right at the goal belongs to the way after it
+    return out + _way(g, A.aim, w, reset, fc, live, A.after(), A.aim - timedelta(microseconds=1))
+
+
+def _way(g: Gate, t0: datetime, w0: float, reset: datetime, fc: Forecast, live: bool, A: week_goal.Aim,
+         first: datetime) -> list[Slot]:
+    """AFClaude's slots from t0 (w0 %) to A.aim, up to A's top: the nights the gate lets run (the session-window starts
+    after `first`), then the last stretch."""
+    if w0 >= A.limit:
         return []
     full = _full_session_cost(g.ratio)
+    thr = max(g.threshold - A.reserve_pct, 0.0) if A.reserve_pct else g.threshold
 
     def nights(lm: datetime) -> tuple[list[Slot], float]:
         out, used = [], 0.0
-        for s, win in schedule.session_slots(t0, lm, g.sched):
+        for s, win in schedule.session_slots(first, lm, g.sched):
             ws = w0 + fc(t0, s) + used
-            if ws >= 100:
+            if ws >= A.limit:
                 break
             cost = full
             if live and g.session_pct is not None and g.session_resets_at is not None and g.session_resets_at > s:
                 cost = g.ratio * max(100.0 - g.session_pct, 0.0)
-            cost = min(cost, 100.0 - ws)
+            cost = min(cost, A.limit - ws)
             if g.forecast is not None:
-                ok = ws + cost + fc(s, reset) <= g.threshold
-            else:   # pacing's straight line: threshold x the elapsed share of the week at the window end
-                end = min(win.end, reset)
-                ok = ws + cost <= g.threshold * min(max((end - (reset - WEEK)) / WEEK, 0.0), 1.0)
+                ok = ws + cost + fc(s, A.aim) <= thr
+            else:   # pacing's straight line: threshold x the elapsed share of the way at the window end
+                start, end = reset - WEEK, min(win.end, A.aim)
+                ok = ws + cost <= thr * (min(max((end - start) / (A.aim - start), 0.0), 1.0) if A.aim > start else 1.0)
             if ok and cost > g.min_gap:
                 out.append(Slot(s, cost / full, "night"))
                 used += cost
         return out, used
 
     # the last stretch's length depends on the week at its start, which the nights before it change
-    h = _last_mile_hours(w0, g.ratio, g.lm_setting)
+    h = _last_mile_hours(w0, g.ratio, g.lm_setting, A.quota)
     for _ in range(4):
-        lm = max(reset - timedelta(hours=h), t0) if h > 0 else reset
+        lm = max(A.aim - timedelta(hours=h), t0) if h > 0 else A.aim
         night, used = nights(lm)
-        h2 = _last_mile_hours(min(w0 + fc(t0, lm) + used, 100.0), g.ratio, g.lm_setting)
+        h2 = _last_mile_hours(min(w0 + fc(t0, lm) + used, 100.0), g.ratio, g.lm_setting, A.quota)
         if h2 == h:
             break
         h = h2
-    lm = max(reset - timedelta(hours=h), t0) if h > 0 else reset
+    lm = max(A.aim - timedelta(hours=h), t0) if h > 0 else A.aim
     night, used = nights(lm)
     out = list(night)
     if h > 0:
-        left = max(100.0 - (w0 + fc(t0, lm) + used) - fc(lm, reset), 0.0) / full
+        left = max(A.limit - (w0 + fc(t0, lm) + used) - fc(lm, A.aim), 0.0) / full
         at = lm
-        while left > EPS and at < reset:
+        while left > EPS and at < A.aim:
             x = min(1.0, left)
             out.append(Slot(at, x, "last_stretch"))
             left -= x
@@ -755,11 +776,16 @@ def gate_inputs(usage: Optional[Mapping[str, Any]], now: datetime) -> Gate:
     reset = _ts(w.get("resets_at")) if isinstance(w.get("resets_at"), str) else w.get("resets_at")
     sreset = _ts(s.get("resets_at")) if isinstance(s.get("resets_at"), str) else s.get("resets_at")
     wp, sp = w.get("percent"), s.get("percent")
+    aim: Optional[week_goal.Aim] = None if reset is None else afclaude_config.week_aim(reset, now, ratio)     # D-681
+    sources = {"ratio": rsrc, "forecast": fsrc, "threshold": thr_src if setting == "auto" else tsrc}
+    if aim is not None and aim.active and aim.goal is not None:
+        sources["goal"] = (f"this week is filled up to {aim.top:g}%"
+                           + (f" by {week_goal.time_words(aim.goal, BERLIN)}" if aim.phase == "before" else "")
+                           + (f", {aim.held:g}% stays free until the weekly reset" if aim.held else ""))
     return Gate(float(wp) if isinstance(wp, (int, float)) else None, reset, ratio, thr, fc, schedule.load(),
                 afclaude_config.last_mile_setting(), float(params.get("min_gap", 1.0)),
                 float(sp) if isinstance(sp, (int, float)) else None, sreset,
-                {"ratio": rsrc, "forecast": fsrc, "threshold": thr_src if setting == "auto" else tsrc},
-                float(getattr(rates, "design_week", 0.0) or 0.0), dfc)
+                sources, float(getattr(rates, "design_week", 0.0) or 0.0), dfc, aim=aim)
 
 
 def sample_rows(now: datetime) -> list[dict[str, Any]]:
@@ -812,7 +838,7 @@ def gather(conn: sqlite3.Connection, usage: Optional[Mapping[str, Any]], now: Op
     sp = store.open_sprint(conn)
     # while its project is paused the sprint doesn't act and holds nothing back (D-422): the normal plan then
     if sp is not None and not (store.get_project_pause(conn, int(sp["project_id"])) or {}).get("paused"):
-        target = float(afclaude_config.last_stretch_target())
+        target = float(g.aim.top if g.aim is not None else afclaude_config.last_stretch_target())     # D-683
         name = str((store.get_project(conn, int(sp["project_id"])) or {})["name"])
         g = replace(g, sprint_target=target, sprint_project=name, sources={**g.sources, "sprint":
                     f"a sprint of {name} is open: every session window back to back until the week is at "

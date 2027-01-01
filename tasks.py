@@ -1742,16 +1742,17 @@ def sprint_status_lines(conn):
         lines.append("(no open sprint)")
     else:
         now = datetime.now(timezone.utc)
-        s_pct = w_pct = s_reset = None
+        s_pct = w_pct = s_reset = r = None
         try:
             r = sprint.reading_from_usage(ka.usage_cache_checked() or {}, now)
             s_pct, s_reset, w_pct = r.session_pct, r.session_reset, r.week_pct
         except Exception as e:  # noqa: BLE001 - shown as what it is: a display, not a decision
             lines.append(f"usage NOT READ ({type(e).__name__}: {str(e)[:200]})")
         stop = cur["stop_pct"] if cur["stop_pct"] is not None else actions.get_setting(conn, "sprint_session_stop_pct")
+        aim = ka.sprint_aim(cur, r, now)        # D-683: a kept reserve stops the sprint too
         lines.append(sprint.status_line(
             now=now, session_pct=s_pct, session_reset=s_reset, week_pct=w_pct,
-            target_pct=actions.get_setting(conn, "last_stretch_target_pct"), stop_pct=stop,
+            target_pct=aim.top, reserve_pct=aim.held, stop_pct=stop,
             final_pct=actions.get_setting(conn, "sprint_final_hour_pct"), mode=cur["mode"], sprint_id=cur["id"]))
         lines.append(f"  {cur['status']}, since {berlin(cur['started_at'])} by {cur['started_by']}")
     for r in store.list_sprints(conn, 5):

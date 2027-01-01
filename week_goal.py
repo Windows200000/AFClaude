@@ -77,6 +77,12 @@ class Aim:
         return FULL - self.reserve_pct
 
     @property
+    def held(self) -> float:
+        """The reserve, when it is what ends the filling (the top is not the usual week target), else 0: the texts name
+        it as the reason."""
+        return self.reserve_pct if self.active and self.top >= self.quota else 0.0
+
+    @property
     def limit(self) -> float:
         """The weekly % no run may pass: the top while a goal is stored, else the week itself."""
         return self.top if self.active else FULL
@@ -89,6 +95,26 @@ class Aim:
     def after(self) -> "Aim":
         """The same goal once its time has passed: on toward the reset, the reserve still kept (D-683)."""
         return replace(self, aim=self.reset, phase="after") if self.phase == "before" else self
+
+
+# ---------------------------------------------------------------- its words
+
+def time_words(at: datetime, tz: tzinfo) -> str:
+    """The goal's time as the owner says it: "Sun 3.1. 24:00" (00:00 belongs to the day it ends), "Sun 3.1. 20:30"."""
+    t = at.astimezone(tz)
+    day_of, clock = (t.date() - timedelta(days=1), "24:00") if (t.hour, t.minute) == (0, 0) else (t.date(), f"{t:%H:%M}")
+    return f"{day_of:%a} {day_of.day}.{day_of.month}. {clock}"
+
+
+def finish_words(goal: Optional[datetime], tz: tzinfo) -> dict[str, str]:
+    """What the last-stretch prompts call the time the week is filled by (prompts.SYSTEM_HELP): the weekly reset, or the
+    goal while it is ahead (None: no goal, or it has passed)."""
+    if goal is None:
+        return {"finish": "the weekly reset", "finish_short": "the reset",
+                "finish_why": "The weekly usage limit resets soon and the remaining quota would expire unused"}
+    at = time_words(goal, tz)
+    return {"finish": f"the date set for a full week ({at})", "finish_short": "that date",
+            "finish_why": f"The owner wants this week's usage full by {at}, before the weekly reset, and that is soon"}
 
 
 # ---------------------------------------------------------------- the stored row
@@ -155,10 +181,10 @@ def fate(goal: Goal, reset: Optional[datetime], now: datetime) -> Fate:
 
 
 def reserve_pct(goal: Goal, ratio: Ratio) -> float:
-    """The reserve in weekly %: a number of sessions follows the measured ratio at each decision (D-141)."""
+    """The reserve in weekly %: a number of sessions follows the measured ratio at each decision (D-141), to a tenth."""
     if goal.unit == "pct" or not goal.reserve:
         return goal.reserve
-    return min(goal.reserve * 100.0 * (ratio() if callable(ratio) else ratio), FULL)
+    return min(round(goal.reserve * 100.0 * (ratio() if callable(ratio) else ratio), 1), FULL)
 
 
 def resolve(goal: Optional[Goal], reset: datetime, now: datetime, ratio: Ratio, top: float) -> Aim:

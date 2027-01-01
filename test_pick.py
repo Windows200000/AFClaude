@@ -23,6 +23,7 @@ import testenv  # noqa: E402  (hermetic DB / data dir)
 import actions  # noqa: E402
 import keepalive as ka  # noqa: E402
 import store  # noqa: E402
+import week_goal  # noqa: E402
 
 UTC = timezone.utc
 SID_A = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -40,6 +41,9 @@ def _worst_last_stretch_pace():
     rows = [{"start": f"2026-10-{d:02d}", "rate_pct_per_h": 55.5} for d in range(1, 11)]
     with mock.patch.object(ka, "_fillup_ratio", return_value=0.123), mock.patch.object(ka, "_fillup_rows", return_value=rows):
         return ka.last_stretch_pace_text(NOW, u) + ka.GOAL_PACE.format(at="00:00 CET")      # + before a week goal (D-681)
+
+
+WORST_FINISH = week_goal.finish_words(datetime(2026, 12, 30, 23, 0, tzinfo=UTC), ka.BERLIN)      # before a week goal
 
 
 WORST_LAST_STRETCH_PACE = _worst_last_stretch_pace()
@@ -514,7 +518,7 @@ class Prompts(unittest.TestCase):
             return {
                 "continue": sm("continue", reason="window start, " + "r" * 300, insert=self.PACE, **tv),
                 "fillup": sm("fillup", reason="x" * 300, remaining="12.5", reset="00:00 CEST", insert=self.PACE, **tv),
-                "last_mile": sm("last_mile", reason="x" * 300, insert=WORST_LAST_STRETCH_PACE + self.PACE, **tv),
+                "last_mile": sm("last_mile", reason="x" * 300, **WORST_FINISH, insert=WORST_LAST_STRETCH_PACE + self.PACE, **tv),
                 "manager_first_start": sm("manager_first_start", project="x" * 64, path=self.OTHER, desc="d" * 600,
                                           insert=self.PACE, **tv),
                 "compact_after": sm("compact_after", resume="H" * 6000, hooked=False, repo=self.OTHER),
@@ -633,7 +637,7 @@ class Prompts(unittest.TestCase):
     def test_a_last_stretch_first_start_leaves_room_for_a_description(self):
         # D-368/D-389: the run-pace part of a first start is at its longest with the last-stretch text (in
         # place of run_pace.md) and the chain (keepalive.run_pace_text); a long description still fits
-        pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+        pace = " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE, **WORST_FINISH),
                          ka.load_prompt("run_chain").format(next="00:00 CET", until="00:00 CET")])
         first = ka.session_message("manager_first_start", project="x" * 64, path="/p", desc="d" * 4000,
                                    progress="/p/PROGRESS.md", insert=pace, hooked=False, repo=self.OTHER)
@@ -649,7 +653,7 @@ class FirstStartDescription(Base):
         return ka.first_start_message(name, path, desc, ka.run_pace_text("", {}, NOW, None) if insert is None else insert)
 
     def worst_pace(self):
-        return " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE),
+        return " ".join([ka.load_prompt("run_last_stretch").format(target="99", aim_min="15", pace=WORST_LAST_STRETCH_PACE, **WORST_FINISH),
                          ka.load_prompt("run_chain").format(next="00:00 CEST", until="00:00 CEST")])
 
     def test_a_long_description_is_saved(self):
