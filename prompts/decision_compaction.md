@@ -9,23 +9,31 @@ and can lose a rule for good, so **when in doubt, don't propose**.
    (`decision compact list --part N`). Entries that belong together may sit in different portions.
 2. Before you propose anything about an entry, read what relates to it: `decision show D-NNN`, `decision find WORDS`.
 3. Add proposals: `python3 tasks.py decision compact add FILE.json` (one object or a list; a refused one adds
-   nothing and says why). An entry can be in one open proposal only.
-4. At the end: `python3 tasks.py decision compact show` and `decision compact close RUN`. Report the counts.
+   nothing and says why). If one of a list is refused, none of the list is added: correct that one and send the whole
+   list again. An entry can be in one open proposal only.
+4. At the end: `python3 tasks.py decision compact show` and `decision compact close RUN`. Report the counts,
+   and separately what you left alone because two entries really contradict each other: that is never a proposal, the
+   owner has to settle it (D-588). A later message that only narrows or replaces an earlier one is no contradiction.
 
 ## The rules
 - **Nothing that still holds may get lost.** Check every sentence of the old text against the new one.
-- The purpose ("so that ...", "because ...") and every limit, number, exception, condition and D-number stay.
+- The purpose ("so that ...", "because ...") and every limit, number, exception, condition and D-number stay
+  (a text that loses a D-number the old one named is refused).
 - Words: only the owner's own words, shortened. You may cut greetings, repetition, filler and asides and use clear
-  abbreviations. No new words that change the meaning, no new claims, no tidying of a "maybe" into an order or back.
+  abbreviations, and do so wherever it saves something (D-710). No new words that change the meaning, no new claims,
+  no tidying of a "maybe" into an order or back.
   Lengthening a text needs `longer_because`.
 - **remove**: only an entry that is fully overtaken. A later entry overtakes an older one only where it really says
   something else about the same point; adding to it, narrowing it or repeating part of it is not enough (then
   consider merge, or leave both). A one-off that is over (a single run, a single request that was carried out and
-  sets no rule) counts as overtaken: `"over": true`.
+  sets no rule) counts as overtaken: `"over": true`. The same words stored twice: remove the one that says less or
+  covers fewer projects, `by` the other.
 - **merge**: only entries about the same thing, of the same project. `into` is the id that stays (an owner's entry
   if one of them is). Its words carry everything from all of them; where they differ, the newer one holds.
-- **shorten**: title (at most 80 characters, says where it is relevant, never the rule), words, interpretation,
-  summary (`null` drops interpretation or summary when it adds nothing to the words).
+  Several messages in one text: a line break between them. Topics, search words and links of all are kept by themselves.
+- **shorten**: title (at most 80 characters, says where it is relevant, never the rule: "Hints: number of
+  keyword explanations", not "Hints: at most 5 explanations"), words, interpretation, summary (`null` drops
+  interpretation or summary when it adds nothing to the words). Fields left out of `after` stay as they are.
 - **categories**: few topics, reuse the ones in use (`decision topics`; D-284), never invent one for a single entry.
   A rule that says what the server does gets `backend` too, whatever else it is about (D-665). Search words:
   what someone would search for when the entry matters to them.
