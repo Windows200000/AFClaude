@@ -30,8 +30,9 @@ export interface PriorityData {
 }
 
 export interface PriorityActions {
-  reorder(order: readonly Leaf[]): void;
-  mark(project: string, on: boolean): void;
+  /** false: nothing was changed, so the page says nothing of a change. */
+  reorder(order: readonly Leaf[]): void | false;
+  mark(project: string, on: boolean): void | false;
 }
 
 export interface PriorityProps {
@@ -234,7 +235,7 @@ export function PriorityPage(props: PriorityProps) {
   /** Where the row with the first piece of what was moved is now, for the words and the focus. */
   const reorder = (row: Row, taken: Stretch, to: number): void => {
     const next = moved(leaves, taken, to);
-    if (next === leaves) return;
+    if (next === leaves || actions.reorder(next) === false) return;
     const first = leaves[taken.start]!;
     const at = next.indexOf(first);
     const after = rowsOf(next, opened);
@@ -252,7 +253,6 @@ export function PriorityPage(props: PriorityProps) {
     setUndo({ before: leaves, words: `${whose} moved` });
     focus.current = found.key;
     settle(next);
-    actions.reorder(next);
   };
 
   /** The areas on top that `next` takes away flow out where they stand. */
@@ -352,7 +352,7 @@ export function PriorityPage(props: PriorityProps) {
     // the section on top comes and goes: the pressed thing stays under the finger once the page is scrolled
     const pressed = event.currentTarget as HTMLElement | null;
     const at = pressed?.getBoundingClientRect?.().top;
-    actions.mark(id, on);
+    if (actions.mark(id, on) === false) return;
     setFresh(on ? id : null);
     setSaid(on ? `${of(id).name} is highlighted and runs first.` : `${of(id).name} is no longer highlighted.`);
     if (pressed !== null && at !== undefined && window.scrollY > 80) {

@@ -64,6 +64,12 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   notice_put_away: { id: 1 },
   topbar: { paused: false, runner: "idle", why: null, for_you: 0, can_pause: true, login_expired_since: null,
     backup_failing_since: null, state_at: null },
+  priority: { projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }],
+    pieces: [{ id: "1/4", project: 1, phase_id: "4", phase_name: "Measure", task: null }] },
+  chats: { owner: { stopped: [], more_stopped: 0, rules: [] }, sessions: [], paused: false, unread: [] },
+  chats_finished: { sessions: [], next_before: null },
+  request: { id: 1, kind: "work_on_now", status: "started", asked_at: "2026-10-01T10:00:00.000Z",
+    handled_at: "2026-10-01T10:00:02.000Z", tmux: "afc-balcony-task-manager", reason: null },
   decisions: {
     projects: [{ id: 1, name: "Garden planner", color: "#19838f", highlighted: false, can_write: true }],
     items: [{ id: "D-001", title: "Dates as words", project: 1, at: "2027-03-01T10:00:00Z", by: "sample", you: true,
