@@ -5104,8 +5104,9 @@ def _proposal(conn: sqlite3.Connection, number: Any) -> store.Row:
 def _recheck_proposals(conn: sqlite3.Connection, ctx: Ctx) -> list[int]:
     """Every open proposal an earlier write made wrong is marked stale. -> their numbers."""
     out = []
+    named = decision_compaction.referenced(conn)
     for p in store.decision_proposals(conn, ("open",)):
-        why = decision_compaction.stale_why(conn, p)
+        why = decision_compaction.stale_why(conn, p, named)
         if why:
             store.set_decision_proposal(conn, p["id"], "stale", ctx.actor, why)
             out.append(p["id"])
@@ -5279,13 +5280,16 @@ def _remove_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> list[dict[str, Any
     by = decision_compaction.DUPLICATE_BY
     ours = conn.execute("SELECT 1 FROM decision_compactions WHERE closed_at IS NULL").fetchone() is None
     run = store.open_compaction(conn, by)
-    wrong = {p["id"] for p in store.decision_proposals(conn, ("open",)) if decision_compaction.stale_why(conn, p)}
+    held = decision_compaction.referenced(conn)       # waiting changes: a removal here adds or ends none
+    wrong = {p["id"] for p in store.decision_proposals(conn, ("open",))
+             if decision_compaction.stale_why(conn, p, held)}
     out = [{"id": gone["id"], "by": kept["id"], "proposal": _remove_duplicate(conn, ctx, run, gone["id"], kept["id"])}
            for gone, kept in found]
     went = {x["id"] for x in out}
     for p in store.decision_proposals(conn, ("open", "stale")):
         named = sorted(went & set(p["before"]))
-        why = f"{', '.join(named)} went as an exact duplicate" if named else decision_compaction.stale_why(conn, p)
+        why = (f"{', '.join(named)} went as an exact duplicate" if named
+               else decision_compaction.stale_why(conn, p, held))
         if why and (named or p["status"] == "open" and p["id"] not in wrong):
             store.set_decision_proposal(conn, p["id"], "rejected", by, f"withdrawn: {why}")
     if ours:
