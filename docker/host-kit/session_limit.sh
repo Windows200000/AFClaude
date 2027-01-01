@@ -8,7 +8,7 @@
 #                          env -i, and none can raise it
 #   RLIMIT_CORE 0, hard    no core dumps. With the odd number of KB the hook hands over (SIGNED) the two are also the mark by which
 #                          memory_guard.py knows a process of a session that has nothing else left of it
-#   PATH                   this folder first: `docker` and `systemd-run` are tool_shim.py, which hands the limit on
+#   PATH                   this folder first: `docker`, `docker-compose` and `systemd-run` are tool_shim.py, which hands the limit on
 #   TMUX_TMPDIR            _AFCLAUDE_TMUX of that line: a session's tmux has servers of its own, which have the limits; in
 #                          the default server a command would run with none, beside the owner's (tmux -S reaches that one)
 # It prints nothing when it works. A limit that can't be set ends the shell, so the command does not run (D-235).
