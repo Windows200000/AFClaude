@@ -44,12 +44,12 @@ and can lose a rule for good, so **when in doubt, don't propose**.
 ## The format
 ```json
 [
- {"kind": "remove", "ids": ["D-012"], "by": "D-340", "reason": "..."},
- {"kind": "remove", "ids": ["D-020"], "over": true, "reason": "..."},
- {"kind": "merge", "ids": ["D-030", "D-044"], "into": "D-044", "reason": "...",
-  "after": {"title": "...", "words": "...", "interpretation": "..."}},
- {"kind": "shorten", "ids": ["D-051"], "reason": "...", "after": {"words": "...", "summary": null}},
- {"kind": "categories", "ids": ["D-060"], "reason": "...",
-  "after": {"topics": ["ui", "backend"], "keywords": ["..."]}}
+ {{"kind": "remove", "ids": ["D-012"], "by": "D-340", "reason": "..."}},
+ {{"kind": "remove", "ids": ["D-020"], "over": true, "reason": "..."}},
+ {{"kind": "merge", "ids": ["D-030", "D-044"], "into": "D-044", "reason": "...",
+  "after": {{"title": "...", "words": "...", "interpretation": "..."}}}},
+ {{"kind": "shorten", "ids": ["D-051"], "reason": "...", "after": {{"words": "...", "summary": null}}}},
+ {{"kind": "categories", "ids": ["D-060"], "reason": "...",
+  "after": {{"topics": ["ui", "backend"], "keywords": ["..."]}}}}
 ]
 ```

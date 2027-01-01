@@ -196,6 +196,15 @@ class Approval(Env):
         self.assertEqual((d["topics"], d["effective_keywords"]), (["buttons", "backend"], ["download"]))
         self.assertNotIn("shortened", d["source"] or "")
 
+    def test_the_brief_is_the_prompt_with_a_readable_example(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            tasks.main(["decision", "compact", "brief"])
+        text = out.getvalue()
+        self.assertIn("You change nothing", text)
+        example = text.split("```json")[1].split("```")[0]
+        self.assertEqual([p["kind"] for p in json.loads(example)], ["remove", "remove", "merge", "shorten", "categories"])
+
     def test_the_page_offers_undo_for_a_week(self):
         a = self.add()
         b = self.add(judged={a: "fits"})
