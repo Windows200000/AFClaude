@@ -109,7 +109,7 @@ TRIAGE_RETRY_MARGIN = timedelta(minutes=2)  # a triage held at a usage limit is 
 # that fails again counts). An expired login is no failure at all (D-685): no call while it lasts, no cap.
 TRIAGE_BACKOFF = (1, 3, 10, 30, 60)
 TRIAGE_ATTEMPTS_MAX = 20
-HOLD_LOGIN = "triage failed: the Claude login has expired"   # prefix of the hold of a triage waiting for a login
+HOLD_LOGIN = claude_auth.WAITS             # prefix of the hold of a triage waiting for the login
 LIMIT_KINDS = ("session", "weekly", "")     # the usage limits a triage waits for ("": a plain "hit your limit")
 ACTIVE_WINDOW = timedelta(minutes=10)     # D-252: a request this recent: the task-manager is active, no triage
 # a held "now" message is an error this long after its deadline (the next session-window start) if

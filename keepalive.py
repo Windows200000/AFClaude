@@ -4609,7 +4609,7 @@ def last_activity(path):
 def replied_since(path, since):
     """The session answered a message typed at `since` and finished that turn (idle again; a
     transcript-only entry after the answer is no new turn, last_turn_message)."""
-    last = last_turn_message(path) if path else None
+    last = last_turn_message(path) if path and os.path.exists(path) else None
     ts = _entry_ts(last)
     return bool(last and last.get("type") == "assistant" and ts and ts >= since - timedelta(seconds=5)
                 and session_idle(path))
