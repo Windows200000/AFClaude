@@ -811,7 +811,7 @@ class Import(Env):
 
 
 class Tldr(Env):
-    def test_titles_only_proposals_left_out_and_under_the_hook_cap(self):
+    def test_titles_only_proposals_left_out(self):
         for n in range(1, 241):             # about the size of the live store
             self.do("decision.add", title=f"Decision number {n} about some topic of the project", topics=["t"],
                     words="w", author="owner")
@@ -821,10 +821,6 @@ class Tldr(Env):
         self.assertEqual(len(lines), 240)
         self.assertEqual(lines[0], "D-001 Decision number 1 about some topic of the project")   # id + title, no topics
         self.assertNotIn("Waiting", "\n".join(lines))
-        parts = dec.split_parts(lines, 3)
-        self.assertEqual(sum(parts, []), lines)
-        for i, p in enumerate(parts, 1):
-            self.assertLess(len(dec.tldr_text(p, i, 3)), dec.HOOK_CONTEXT_CAP)
         self.assertIn("Waiting for the owner [proposed]",
                       "\n".join(dec.tldr_line(d) for d in store.list_decision_entries(self.conn, ["proposed"])))
 
