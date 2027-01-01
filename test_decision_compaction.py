@@ -117,6 +117,17 @@ class Approval(Env):
         self.assertEqual(self.status(n), "open")
         self.assertIsNotNone(self.get(a))
 
+    def test_every_step_writes_an_audit_row(self):
+        a, b = self.two()
+        n = self.propose(remove(a, b))[0]
+        self.approve(n)
+        self.do("decision.compact_undo", proposal=n, **OWNER)
+        self.do("decision.compact_reject", proposal=n, **OWNER)
+        self.do("decision.compact_close", run=1, **AGENT)
+        names = [r["action"] for r in store.audit_log(self.conn, 50, "decision")]
+        for verb in ("add", "approve", "undo", "reject", "close"):
+            self.assertIn(f"decision.compact_{verb}", names)
+
     def test_reject_changes_nothing(self):
         a, b = self.two()
         n = self.propose(remove(a, b))[0]
