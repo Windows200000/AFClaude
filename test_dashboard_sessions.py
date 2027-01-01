@@ -522,6 +522,11 @@ OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "auth_stepup_passkey_be
                "auth_passkey_confirm", "account_passkeys", "account_passkey_rename", "account_passkey_remove")
 
 
+# a put-away names its item in the body and answers 404 for one that isn't the caller's to see: sent with an id
+# nobody has, so 404 means the role let it through (a real one: test_dashboard_page_postbox)
+NO_SUCH_ITEM = {"postbox_put_away": '{"id": 999999}', "notice_put_away": '{"id": 999999, "seen_at": null}'}
+
+
 @unittest.skipIf(bool(SKIP), SKIP)
 class RoleMatrix(unittest.TestCase):
     """W9: every endpoint × every kind of principal against its declared role."""
@@ -536,6 +541,15 @@ class RoleMatrix(unittest.TestCase):
                                     lambda conn, uid: {"label": "made up", "kind": "person", "revoked_at": None})
         patched.start()
         self.addCleanup(patched.stop)
+        # a handler that reads the grants itself (people: owners and project managers only, D-192) needs the ones
+        # the made-up principal's role stands for
+        grants = [{"user_id": p.user_id, "scope": "owner" if p.role == "owner" else "project",
+                   "project_id": None if p.role == "owner" else 1, "level": None if p.role == "owner" else p.role,
+                   "source": "manual"} for p in PRINCIPALS.values() if p.kind == "person" and p.role is not None]
+        held = mock.patch.object(store, "list_grants", lambda conn, user_id=None, project_id=None:
+                                 [g for g in grants if user_id is None or g["user_id"] == user_id])
+        held.start()
+        self.addCleanup(held.stop)
 
         class Fake:
             async def authenticate(self, request):
@@ -579,9 +593,11 @@ class RoleMatrix(unittest.TestCase):
                 if ep.method == "GET":
                     r = self.c.get(ep.path)
                 else:
-                    r = self.c.request(ep.method, ep.path, content="{}", headers={
+                    r = self.c.request(ep.method, ep.path, content=NO_SUCH_ITEM.get(ep.name, "{}"), headers={
                         "Content-Type": "application/json", "Origin": PUBLIC, "X-CSRF-Token": "tok"})
-                self.assertEqual(r.status_code, self.expected(ep, who), (ep.name, who, r.text))
+                want = self.expected(ep, who)
+                self.assertEqual(r.status_code, 404 if want == 200 and ep.name in NO_SUCH_ITEM else want,
+                                 (ep.name, who, r.text))
 
     def test_unknown_role_refused_in_the_table(self):
         with self.assertRaises(ValueError):
@@ -641,7 +657,7 @@ class RealRows(DbCase):
         if ep.method == "GET":
             return self.get(who, ep.path)
         token = sessions.csrf_token(self.raws[who]) if who != "nobody" else "x"
-        return self.client(who).request(ep.method, ep.path, content="{}", headers={
+        return self.client(who).request(ep.method, ep.path, content=NO_SUCH_ITEM.get(ep.name, "{}"), headers={
             "Content-Type": "application/json", "Origin": PUBLIC, "X-CSRF-Token": token})
 
     # who -> the role `me` shows; a person is the only kind with one
@@ -669,7 +685,8 @@ class RealRows(DbCase):
                 if ep.name in OWN_SIGN_IN and want == 200:   # these users have no sign-in: test_dashboard_account
                     continue
                 r = self.call(who, ep)
-                self.assertEqual(r.status_code, want, (ep.name, who, r.text))
+                self.assertEqual(r.status_code, 404 if want == 200 and ep.name in NO_SUCH_ITEM else want,
+                                 (ep.name, who, r.text))
 
     def test_me_shows_the_highest_role_and_nobody_for_a_revoked_or_unknown_user(self):
         for who, role in self.ROLES.items():

@@ -336,6 +336,8 @@ class Boundary(unittest.TestCase):
             # settings.py and server.py read settings, whose one source of values and defaults is actions.py; postbox.py is the
             # one page that writes: a user's own put-away marks, through actions.py (D-635, D-634)
             also = {"actions"} if os.path.basename(path) in ("settings.py", "server.py", "postbox.py") else set()
+            if os.path.basename(path) == "server.py":
+                also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
             more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED - also
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
 
@@ -347,6 +349,14 @@ class Boundary(unittest.TestCase):
                     and isinstance(n.value, ast.Name) and n.value.id == "actions"}
             self.assertEqual(used, {"settings"}, name)
             self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "actions"], [])
+
+    def test_the_server_page_takes_only_the_host_name_from_identity(self):
+        with open(os.path.join(HERE, "dashboard", "pages", "server.py")) as f:
+            tree = ast.parse(f.read())
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name) and n.value.id == "identity"}
+        self.assertEqual(used, {"host_name"})
+        self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "identity"], [])
 
     def test_loading_read_views_loads_no_writer_or_model_module(self):
         code = "import sys, json; import dashboard.read_views; print(json.dumps(sorted(sys.modules)))"
