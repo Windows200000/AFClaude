@@ -12,7 +12,8 @@ import { TidyOfferPopup } from "./tidy.ts";
 import { FOR_ALL, waitingGlobal, type DecisionsActions, type DecisionsData } from "./decisionModel.ts";
 import { Decisions } from "./decisions.ts";
 import { byTopic } from "./globalDecisions.ts";
-import { approvedOnes, openOnes, savedBy, sizeWords, tidyState, NO_TIDY } from "./tidyModel.ts";
+import { approvedOnes, openOnes, savedBy, sizeWords, tidyState, NO_TIDY, type Suggestion } from "./tidyModel.ts";
+import { COMMON_CARDS, GARDEN_CARDS } from "../preview/tidyCards.ts";
 
 const nothing = (): void => {};
 const ACTIONS = new Proxy({}, { get: () => nothing }) as DecisionsActions;
@@ -76,9 +77,9 @@ test("checking goes one at a time at the next open one, or all by kind", async (
   const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
   await view.press(view.button("Check suggestions"));
   assert.ok(view.text().includes("1 of 5") && view.text().includes("become one entry"));
-  assert.ok(!view.text().includes("more search words"), "one at a time");
+  assert.ok(!view.text().includes("Search words: +2"), "one at a time");
   await view.press(view.button("All by kind"));
-  assert.ok(view.text().includes("more search words"));
+  assert.ok(view.text().includes("Search words: +2, -1"));
   assert.ok(view.text().includes("Merge (1)") && view.text().includes("Shorten (2)"));
 });
 
@@ -184,4 +185,67 @@ test("what holds for all is folded by topic, with how many there are", () => {
   const html = drawn(data, FOR_ALL);
   assert.ok(!html.includes("data-decision"), "folded at the start");
   assert.ok(html.includes(`Safety (${topics.find(([topic]) => topic === "safety")![1].length})`));
+});
+
+const every = (): Suggestion[] => [...GARDEN_CARDS, ...COMMON_CARDS].map((spec, at) =>
+  ({ ...spec.card, id: at + 1, status: "open", staleWhy: null, decidedAt: null }));
+
+/** One suggestion, drawn as the only one that waits. */
+async function review(one: Suggestion) {
+  const data = { ...held("tidy-waiting").data, tidy: { garden: { run: null, suggestions: [one] } } };
+  const view = mount(h(Decisions, { data, actions: ACTIONS, start: "garden" }));
+  await view.press(view.button("Check suggestions"));
+  const all = () => view.root.all();
+  const tags = (name: string) => all().filter((node) => node.localName === name).map((node) => node.textContent);
+  return { view, all, tags };
+}
+const titled = (title: string): Suggestion =>
+  every()[[...GARDEN_CARDS, ...COMMON_CARDS].findIndex((spec) => spec.titles[0] === title)]!;
+
+test("every case says first what happens to the owner's words", () => {
+  for (const one of every()) assert.match(one.lines[0]!, /words|sentence/i, one.lines[0]);
+  const types = new Set(every().flatMap((one) => one.rows.map((row) => row.type)));
+  assert.deepEqual([...types].sort(), ["diff", "entry", "from", "gone", "list", "lost", "note"]);
+});
+
+test("a summary that goes is one line, shown by a press", async () => {
+  const { view, tags } = await review(titled("Nothing loud before nine"));
+  assert.deepEqual(tags("li").slice(0, 2), ["Your words stay exactly as they are",
+    "Claude's summary goes, it repeats your words"]);
+  assert.ok(!view.text().includes("night events wait"));
+  await view.press(view.button("Claude's summary goes (48 characters)"));
+  assert.ok(tags("del").some((text) => text.includes("night events wait")));
+});
+
+test("a long unchanged stretch is folded and opens; what goes is crossed out", async () => {
+  const { view, tags } = await review(titled("Nothing that costs money"));
+  assert.ok(tags("del").some((text) => text.includes("I think I mentioned this before somewhere.")));
+  const fold = view.root.all().find((node) => node.localName === "button" && /words unchanged/.test(node.textContent))!;
+  assert.ok(!view.text().includes("I had one of those"));
+  await view.press(fold);
+  assert.ok(view.text().includes("I had one of those"));
+});
+
+test("a merge marks each piece with its number and shows what is lost", async () => {
+  const { view, tags } = await review(titled("Water in the morning"));
+  assert.ok(view.text().includes("[D-025]") && view.text().includes("[D-026]"));
+  assert.ok(tags("del").some((text) => text.includes("Go and look up how others do it.")));
+  const kept = await review(titled("A copy before every import"));
+  assert.ok(kept.view.text().includes("Nothing of your words is lost."));
+});
+
+test("markup in a text is shown as text", async () => {
+  const one: Suggestion = { ...titled("Nothing loud before nine"),
+    rows: [{ type: "diff", label: "Your words", parts: [["same", "<b>bold</b>"], ["ins", "<img src=x>"]] }] };
+  const { view, all } = await review(one);
+  assert.ok(view.text().includes("<b>bold</b><img src=x>"));
+  assert.ok(!all().some((node) => node.localName === "img"));
+});
+
+test("alone it is one screen with both buttons outside the text that scrolls", async () => {
+  const { all } = await review(titled("Nothing that costs money"));
+  const item = all().find((node) => node.localName === "article")!;
+  assert.match(item.className, /tidy-item--alone/);
+  const acts = all().find((node) => node.className.includes("tidy-acts"))!;
+  assert.equal(acts.parentNode === item, true);
 });

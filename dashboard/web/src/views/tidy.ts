@@ -3,7 +3,7 @@
 // who may write the project's decisions (D-192), of owners only where they hold for all (D-708).
 // Made for doing a few on the phone and going on later: what was decided leaves, so it opens at the next one.
 import { h } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useCalmMoment } from "../components/calm.ts";
 import { Dialog } from "../components/dialog.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -14,7 +14,7 @@ import { FOR_ALL, mayAdd, type DecisionsActions, type DecisionsData } from "./de
 import { note } from "./explain.ts";
 import {
   approvedOnes, count, KIND_SIGNS, KIND_WORDS, lastDecided, NO_TIDY, openOnes, savedBy, suggestions, TIDY_KINDS,
-  tidyState, type Offer, type Piece, type Suggestion, type TidyKind,
+  tidyState, type Offer, type Part, type Row, type Suggestion, type TidyKind,
 } from "./tidyModel.ts";
 
 const KIND_TIPS: Readonly<Record<TidyKind, string>> = {
@@ -29,15 +29,6 @@ function Kind(props: { readonly kind: TidyKind; readonly count?: number }) {
     h("span", { key: "sign", "aria-hidden": "true" }, KIND_SIGNS[props.kind]),
     h("span", { key: "word" }, props.count === undefined ? KIND_WORDS[props.kind]
       : `${KIND_WORDS[props.kind]} (${props.count})`),
-  ]);
-}
-
-/** One side of a change: what differs is crossed out (before) or underlined and filled (after). */
-function Side(props: { readonly label: string; readonly parts: readonly Piece[]; readonly tag: "del" | "ins" }) {
-  return h("div", { className: "tidy-side" }, [
-    h("span", { className: "dec-label" }, props.label),
-    h("p", null, props.parts.length === 0 ? "(empty)"
-      : props.parts.map(([differs, text], at) => differs ? h(props.tag, { key: at }, text) : text)),
   ]);
 }
 
@@ -57,39 +48,96 @@ export function Fold(props: { readonly label: string; readonly tip: string; read
   ]);
 }
 
+/** A long stretch nothing happens in: a press shows it. */
+function Unchanged(props: { readonly label: string; readonly text: string }) {
+  const [open, setOpen] = useState(false);
+  return open ? h("span", null, props.text) : h(Tooltip, { text: "Shows this stretch; nothing in it changes.",
+    control: true, children: h("button", { type: "button", className: "tidy-more", "aria-expanded": "false",
+      onClick: () => setOpen(true) }, props.label) });
+}
+
+const parts = (list: readonly Part[]) => list.map((part, at) => part[0] === "same" ? part[1]
+  : part[0] === "fold" ? h(Unchanged, { key: at, label: `… ${part[2]} words unchanged …`, text: part[1] })
+    : h(part[0], { key: at }, part[1]));
+
+const ROW_TIPS: Readonly<Record<"diff" | "from" | "lost" | "entry" | "list", string>> = {
+  diff: "What goes is crossed out, what is new is underlined; the rest stays.",
+  from: "The text as it would read. The number before each piece says which decision it comes from.",
+  lost: "These words would stand nowhere in the merged decision.",
+  entry: "A whole decision, short: the one that goes, or the one that says what holds now.",
+  list: "These only help to find the decision; what was decided stays.",
+};
+
+function Change(props: { readonly row: Row }) {
+  const row = props.row;
+  const name = (label: string) => row.type === "gone" || row.type === "note" ? null
+    : note("h4", ROW_TIPS[row.type], { key: "name", className: "tidy-field-name" }, label);
+  const text = (children: unknown) => h("p", { key: "text", className: "tidy-text" }, children as never);
+  switch (row.type) {
+    case "diff":
+      return h("div", { className: "tidy-field" }, [name(row.label), text(parts(row.parts))]);
+    case "gone":
+      return h(Fold, { label: row.label, tip: "Shows what goes.", children: () => text(h("del", null, row.text)) });
+    case "from":
+      return h("div", { className: "tidy-field" }, [name(row.label), text(row.pieces.map(([from, piece], at) =>
+        h("span", { key: at }, [at === 0 ? null : " ", h("b", { className: "tidy-from" }, `[${from}]`), " ",
+          from === "new" ? h("ins", null, piece.trim()) : piece.trim()])))]);
+    case "lost":
+      return h("div", { className: "tidy-field" }, [name(row.label),
+        text(row.texts.map((gone, at) => [at === 0 ? null : " … ", h("del", { key: at }, gone)]))]);
+    case "note":
+      return h("p", { className: "tidy-note" }, row.text);
+    case "list":
+      return h("div", { className: "tidy-field" }, [name(row.label), text([
+        ...row.removed.map((word) => h("del", { key: `-${word}` }, word)),
+        ...row.added.map((word) => h("ins", { key: `+${word}` }, word)),
+      ].flatMap((one, at) => at === 0 ? [one] : [", ", one]))]);
+    case "entry":
+      return h("div", { className: "tidy-field" }, [name(row.label), h("p", { key: "title" }, row.title),
+        text([h("b", { className: "tidy-from" }, `${row.what}: `), row.text,
+          row.more === "" ? null : h(Unchanged, { label: "… more …", text: row.more })])]);
+  }
+}
+
 function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActions; readonly project: string;
   readonly may: boolean; readonly done?: boolean;
   /** Under a heading that says the kind already. */
-  readonly grouped?: boolean }) {
+  readonly grouped?: boolean;
+  /** Alone on the screen: its text scrolls, Approve and Reject stay at its foot. */
+  readonly alone?: boolean;
+  readonly onDecided?: () => void }) {
   const { one, actions, project } = props;
   const stale = one.status === "stale";
-  return h("article", { className: `tidy-item tidy-item--${one.kind}`, "data-part": "", "data-suggestion": one.id }, [
-    props.grouped === true ? null : h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
-    h("p", { key: "what", className: "tidy-what" }, one.what),
-    h("p", { key: "why", className: "dec-note" }, one.reason),
-    one.globalNote === null ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
-    !stale ? null : h("p", { key: "stale", className: "tidy-warn" },
-      `Out of date: ${one.staleWhy ?? "it changed since"}. It can only be rejected.`),
-    props.done === true ? null : h("div", { key: "fields", className: "tidy-fields" }, one.fields.map((field) =>
-      h("div", { key: field.label, className: "tidy-field" }, [
-        h("h4", { className: "tidy-field-name" }, field.label),
-        h(Side, { label: "Before", parts: field.before, tag: "del" }),
-        h(Side, { label: "After", parts: field.after, tag: "ins" }),
-      ]))),
-    props.done === true ? null : h(Fold, { key: "full", label: one.entries.length === 1 ? "Full old entry"
-      : `Full old entries (${one.entries.length})`, tip: "Shows each entry as it reads now, everything it carries.",
-    children: () => one.entries.map((entry) => h("div", { key: entry.id, className: "tidy-full" }, [
-      h("p", { className: "dec-how" }, `${entry.id}${entry.overtakes ? " (says what holds now)" : ""}: ${entry.title}`),
-      h("pre", null, entry.full),
-    ])) }),
-    !props.may ? null : h("div", { key: "acts", className: "dec-buttons" }, props.done === true
+  const decide = (accept: boolean) => {
+    actions.tidyDecide(project, one.id, accept);
+    props.onDecided?.();
+  };
+  return h("article", { className: `tidy-item tidy-item--${one.kind}${props.alone === true ? " tidy-item--alone" : ""}`,
+    "data-part": "", "data-suggestion": one.id }, [
+    h("div", { key: "body", className: "tidy-body" }, [
+      props.grouped === true ? null : h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
+      note("ul", "What approving would change. The first line is about your own words.",
+        { key: "lines", className: "tidy-lines" }, one.lines.map((line) => h("li", { key: line }, line))),
+      note("p", "Which decisions this is about, by their numbers.", { key: "what", className: "dec-note" }, one.what),
+      !stale ? null : h("p", { key: "stale", className: "tidy-warn" },
+        `Out of date: ${one.staleWhy ?? "it changed since"}. It can only be rejected.`),
+      props.done === true ? null : one.rows.map((row, at) => h(Change, { key: `row ${at}`, row })),
+      note("p", "Why Claude suggests this.", { key: "why", className: "dec-note" }, one.reason),
+      one.globalNote === null ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
+      h(Fold, { key: "full", label: "Show both in full", tip: "The whole texts, as they read now and after.",
+        children: () => one.full.map((side) => h("div", { key: side.title, className: "tidy-full" }, [
+          h("p", { className: "dec-how" }, side.title),
+          h("pre", null, side.text),
+        ])) }),
+    ]),
+    !props.may ? null : h("div", { key: "acts", className: "dec-buttons tidy-acts" }, props.done === true
       ? [h(Button, { label: "Undo", quiet: true, tip: "Takes the approval back: the entries read as before. For a week.",
         onClick: () => actions.tidyUndo(project, one.id) })]
       : [stale ? null : h(Button, { key: "yes", label: "Approve",
         tip: "Does it now, without waiting for the others. It can be undone for a week.",
-        onClick: () => actions.tidyDecide(project, one.id, true) }),
+        onClick: () => decide(true) }),
       h(Button, { key: "no", label: "Reject", quiet: true, tip: "Says no. The entries stay as they are.",
-        onClick: () => actions.tidyDecide(project, one.id, false) })]),
+        onClick: () => decide(false) })]),
   ]);
 }
 
@@ -103,6 +151,9 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   const open = openOnes(tidy);
   const index = Math.max(0, Math.min(at, open.length - 1));
   const decided = tidy.suggestions.length - open.length;
+  const top = useRef<HTMLDivElement>(null);
+  // the next one starts at its top (its own text is drawn anew, so it is not scrolled)
+  const toTop = () => setTimeout(() => top.current?.scrollIntoView?.({ block: "start" }), 0);
   const card = (one: Suggestion, grouped = false) =>
     h(Card, { key: one.id, one, actions, project, may, grouped });
   const choice = (label: string, on: boolean, tip: string, press: () => void) => h(Tooltip, { text: tip,
@@ -125,15 +176,16 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
       return own.length === 0 ? null : h("section", { key: kind, className: "tidy-group" }, [
         h("h3", { className: "tidy-group-head" }, h(Kind, { kind, count: own.length })),
         ...own.map((one) => card(one, true))]);
-    }) : h("div", { key: "one", className: "tidy-one" }, [
+    }) : h("div", { key: "one", className: "tidy-one", ref: top }, [
       open.length < 2 ? null : h("div", { key: "nav", className: "tidy-nav" }, [
         h(Button, { label: "Previous", quiet: true, tip: "Goes back one, without deciding anything.",
-          onClick: () => setAt(Math.max(0, index - 1)) }),
+          onClick: () => { setAt(Math.max(0, index - 1)); toTop(); } }),
         note("span", "Which of the open ones you look at.", {}, `${index + 1} of ${open.length}`),
         h(Button, { label: "Next", quiet: true, tip: "Skips this one for now; it stays open.",
-          onClick: () => setAt(Math.min(open.length - 1, index + 1)) }),
+          onClick: () => { setAt(Math.min(open.length - 1, index + 1)); toTop(); } }),
       ]),
-      open.length === 0 ? null : card(open[index]!),
+      open.length === 0 ? null
+        : h(Card, { key: open[index]!.id, one: open[index]!, actions, project, may, alone: true, onDecided: toTop }),
     ]),
   ]);
 }
