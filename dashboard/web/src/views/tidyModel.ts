@@ -40,7 +40,9 @@ export type Row =
   | { readonly type: "list"; readonly label: string; readonly added: readonly string[];
     readonly removed: readonly string[] }
   | { readonly type: "entry"; readonly label: string; readonly title: string; readonly what: string;
-    readonly text: string; readonly more: string };
+    readonly text: string;
+    /** Of the one that goes: Claude's other texts, each with its name. */
+    readonly also: readonly (readonly [string, string])[] };
 
 /** What the server says about one suggestion. */
 export interface CardData {
