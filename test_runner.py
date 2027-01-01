@@ -1144,6 +1144,14 @@ class Misc(Base):
         self.assertEqual(runner.next_tick(runner.JOBS["prune_logs"], t), datetime(2026, 10, 20, 3, 17, tzinfo=UTC))
         self.assertEqual(runner.next_tick(runner.JOBS["usage_review"], START), START + 60 * MIN)
 
+    def test_the_jobs_that_write_and_pause_never_start_in_the_same_second(self):
+        """1.1.2027 04:40:00: the daily backup, the dispatcher and the docs import at once. A daily job and the
+        quickview start on the whole minute; the scans and the import have a second of their own."""
+        own = ("stall_scan", "dispatcher", "docs_import", "status_snapshot", "wal_check", "compaction_check")
+        seconds = {n: runner.JOBS[n].offset.total_seconds() % 60 for n in own}
+        self.assertEqual(len(set(seconds.values())), len(own), seconds)
+        self.assertNotIn(0.0, seconds.values())
+
     def test_job_validation(self):
         with self.assertRaises(ValueError):
             runner.Job("runner", 1, every=MIN)

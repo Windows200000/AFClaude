@@ -506,7 +506,8 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
     (mid_run_hold()), None = it may. Order: no requests, below the threshold, a run using it (a
     mid-run compaction if neither mid_run_hold, busy nor the cache stop it, else held), busy, the
     cache (about to be) expired, then run-end (at once) or idle (IDLE_AFTER since the last
-    request)."""
+    request). missed: the cache expired before a compaction, also while the session was busy or a run that
+    could have been compacted mid-run used it."""
     last = state.get("last_request_at")
     if state.get("context") is None or not isinstance(last, datetime):
         return Decision(False, None, "no request in the transcript yet")
@@ -523,9 +524,10 @@ def decide(now: datetime, state: Mapping[str, Any], *, run_using: bool, run_ende
             return Decision(True, "mid-run", f"the context passed the threshold {thr / 1000:.0f}k during the run "
                                              "(D-307)", key)
         return Decision(False, None, "a keep-alive run is using the session"
-                        + ("" if why == MID_RUN_UNCHECKED else f" (no mid-run compaction: {why})"), key)
+                        + ("" if why == MID_RUN_UNCHECKED else f" (no mid-run compaction: {why})"), key,
+                        missed=not mid_run_hold and now >= expires)
     if busy:
-        return Decision(False, None, busy, key)
+        return Decision(False, None, busy, key, missed=now >= expires)
     if now >= expires - SEND_MARGIN:
         return Decision(False, None, f"the prompt cache expired{'' if now >= expires else ' too soon'} "
                                      f"({expires.astimezone(BERLIN):%H:%M}): a compaction now would re-read the "

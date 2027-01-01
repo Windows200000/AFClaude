@@ -343,8 +343,9 @@ class ShortTransactions(Base):
             if sid == SID2:
                 raise sqlite3.OperationalError("disk I/O error")
             return real(conn, sid, *a)
-        with mock.patch.object(stalled, "FLUSH_SECONDS", 0.0), mock.patch.object(store, "add_hit", add_hit):
-            with self.assertRaises(sqlite3.OperationalError):
+        with mock.patch.object(stalled, "FLUSH_SECONDS", 0.0), mock.patch.object(store, "add_hit", add_hit), \
+                mock.patch.object(store, "_sleep"):
+            with self.assertRaises(store.DBUnavailable):        # after store.retrying's tries
                 self.scan()
         self.assertFalse(self.conn.in_transaction)              # rolled back: the lock is free
         first = self.sess(SID)                                  # the batch before: committed, consistent
@@ -356,6 +357,49 @@ class ShortTransactions(Base):
         self.assertEqual((st["new_hits"], st["sessions"], st["stalled"]), (1, 3, 2))
         self.assertEqual(self.sess(SID2)["last_scanned_offset"], os.path.getsize(self.path(SID2)))
         self.assertEqual(self.sess(sids[2])["stalled"], 0)
+
+
+class LockedDatabase(Base):
+    """1.1.2027 04:40: another writer held the lock for longer than one wait (BUSY_TIMEOUT), and the dispatcher's
+    scan, the one write with a single try, crashed and paused automation."""
+    def locked(self, release_after):
+        """Another connection holds the write lock until the scan's `release_after`-th pause between two tries
+        (None: for good). -> (the pauses, what the scan raised or returned, its stderr)."""
+        import contextlib
+        import io
+        self.write([U1, A1, S1])
+        path = self.conn.execute("PRAGMA database_list").fetchone()["file"]
+        other = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        pauses, err = [], io.StringIO()
+
+        def pause(seconds):
+            pauses.append(seconds)
+            if len(pauses) == release_after:
+                other.execute("ROLLBACK")
+        self.conn.execute("PRAGMA busy_timeout=20")
+        with mock.patch.object(store, "_sleep", pause), mock.patch.object(stalled, "LOCK_WAIT_LOGGED", 0.0), \
+                contextlib.redirect_stderr(err):
+            try:
+                out = self.scan()
+            except store.DBUnavailable as e:
+                out = e
+        return pauses, out, err.getvalue()
+
+    def test_the_scan_waits_for_the_lock_and_says_so(self):
+        pauses, st, err = self.locked(2)
+        self.assertEqual(pauses, list(store.RETRY_DELAYS[:2]))
+        self.assertEqual((st["new_hits"], st["new_sessions"]), (1, 1))         # written once, though tried three times
+        self.assertEqual(len(store.session_history(self.conn, SID)), 1)
+        self.assertIn("WARN: a batch of the stall scan took", err)
+
+    def test_a_lock_that_stays_is_an_error(self):
+        pauses, e, _ = self.locked(None)
+        self.assertEqual(pauses, list(store.RETRY_DELAYS))
+        self.assertIsInstance(e, store.DBUnavailable)
+        self.assertEqual(e.kind, "locked")
+        self.assertFalse(self.conn.in_transaction)
 
 
 class CLI(Base):
