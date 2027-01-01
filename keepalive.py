@@ -4538,8 +4538,12 @@ def inputs_since(path, since):
     return sorted(out, key=lambda x: x[0])
 
 
-def save_text(sid, trigger="run-end"):
+def save_text(sid, trigger="run-end", cwd=None):
+    """The save prompt. It asks for the decision categories only where the next start loads them: in a session whose
+    `cwd` gets the start list (rules_hooked, as decisions.hook_output)."""
     return " ".join(load_prompt("session_end_save").format(session=sid, tasks=TASKS_PY,
+                                                           categories=load_prompt("session_end_save_categories")
+                                                           if rules_hooked(cwd) else "",
                                                            why=TRIGGER_TEXT[trigger][0]).split())
 
 
@@ -4596,7 +4600,7 @@ def save_before_compaction(sid, cwd, path, trigger="run-end"):
     except Exception as e:   # noqa: BLE001 - an error (D-234): no save prompt, the start is aborted
         log(f"compaction: {sid[:8]}'s hand-offs unreadable ({type(e).__name__}: {e}); no save prompt")
         return dict(out, status="db-error", error=f"{type(e).__name__}: {e}"[:200])
-    res = _await_save(sid, cwd, path, save_text(sid, trigger), before, dict(out), "sent_at", "session_end_save")
+    res = _await_save(sid, cwd, path, save_text(sid, trigger, cwd), before, dict(out), "sent_at", "session_end_save")
     if res["status"] != "no-handoff":
         return res
     log(f"compaction: {sid[:8]} answered the save prompt without a new hand-off (newest #{before}, "
@@ -5624,6 +5628,8 @@ def _compact_now(sid, path, d, rec, head):
                 raise failstop.Failed("the message after the /clear leaves no room for the hand-off",
                                       f"{room} bytes of the {TMUX_LINE_MAX} are left, at least {HANDOFF_ROOM_MIN} are "
                                       "needed: the prompts or the project's values are too long; nothing was cleared")
+            rec["room"] = room                 # `handoff write` compares the hand-off with it (store.handoff_size)
+            record_compaction(sid, d.key, dict(rec, status="running"))
             insert, h, steps = compact_with_handoff(sid, cwd, path, d.trigger, proj["progress"], before_follow, room)
         except failstop.Failed as e:
             return _compaction_failed(sid, d.key, rec, e.why, e.detail, e.record, repo=(proj or {}).get("repo"))

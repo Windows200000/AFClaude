@@ -5300,15 +5300,23 @@ def _carry_notes(carried: Sequence[str], new: list[str], drop_raw: object) -> li
     return out
 
 
+def _gets_start_list(conn: sqlite3.Connection, project_id: int) -> bool:
+    """Only a session started in this checkout's root gets the start list (decisions.hook_output)."""
+    import host
+    r = conn.execute("SELECT path FROM projects WHERE id=?", (project_id,)).fetchone()
+    return bool(r and r["path"]) and os.path.realpath(r["path"]) == os.path.realpath(host.repo_dir())
+
+
 def _handoff_categories(conn: sqlite3.Connection, names: Sequence[str], project_id: int | None) -> list[str]:
     """The hand-off's categories as the decisions spell them; one no decision has is a ValueError, and so is none
-    from the task-manager of a project that has current decisions of its own (D-705: at least one)."""
+    from the task-manager of a project that has current decisions of its own and whose sessions get the start list,
+    which loads them (D-705: at least one)."""
     used = decision_topic_counts(conn)
     out = list(dict.fromkeys(decision_topic(n) for n in names))
     unknown = [n for n in out if n not in used]
     if unknown:
         raise ValueError(f"categories: no decision has the category {', '.join(unknown)} (in use: {', '.join(used)})")
-    if not out and project_id is not None and conn.execute(
+    if not out and project_id is not None and _gets_start_list(conn, project_id) and conn.execute(
             "SELECT 1 FROM decisions WHERE project_id=? AND state IN ('active', 'partial') LIMIT 1", (project_id,)).fetchone():
         raise ValueError("categories needs at least one: the decision categories you are working in, whose decisions "
                          f"are loaded right after the /clear (in use: {', '.join(used)})")
@@ -5410,6 +5418,23 @@ def render_handoff(h: Mapping[str, Any]) -> str:
     """A hand-off as one line of text (the continue message is typed with tmux send-keys), always whole. A field
     an older hand-off lacks is left out."""
     return _render_handoff(h, h.get("body") or {})
+
+
+HANDOFF_FITS = 10_000       # bytes: what the save prompt asks for, used when no /clear measured the line's room
+
+
+def handoff_size(conn: sqlite3.Connection, h: Mapping[str, Any]) -> str:
+    """How long the saved hand-off is in the message after the /clear (the carried working notes included), and
+    whether it fits there: against the room the running /clear of its session measured (the keepalive state's
+    "compactions", keepalive.compaction_act), else HANDOFF_FITS."""
+    size = len(render_handoff(h).encode())
+    recs = [json.loads(v) for k, v in state_rows(conn, "keepalive").items() if json.loads(k)[0] == "compactions"]
+    now = [r for r in recs if r.get("session") == h["session_id"] and r.get("status") == "running" and r.get("room")]
+    room = int(max(now, key=lambda r: str(r.get("at")))["room"]) if now else HANDOFF_FITS
+    if size <= room:
+        return f"{size:,} characters, it fits the message after the /clear ({room:,})"
+    return (f"{size:,} characters, TOO LONG for the message after the /clear ({room:,}): you would have to load it with "
+            "a command. Write it again shorter, or drop old working notes (drop_working_notes)")
 
 
 def handoff_order(h: Mapping[str, Any], full_cmd: str) -> str:

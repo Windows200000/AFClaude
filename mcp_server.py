@@ -626,8 +626,8 @@ async def afclaude_rule(action: Literal["add", "list", "rm"], scope: Optional[Li
 
 @tool("Write your hand-off (D-144/D-328): when the AFClaude keep-alive asks you to save your work before "
       "a /clear, record a SHORT structured note for your cleared self; it is given back right after. summary (2-3 sentences, required); done, in_progress, next_steps (lists of "
-      "short items); categories (required, at least one: the decision topics you are working in, their decisions are "
-      "loaded after the /clear); owner_messages (verbatim); in_flight (exact branches, worktrees, commits, paths); "
+      "short items); categories (when the save prompt asks, at least one: the decision topics you are working in, their "
+      "decisions are loaded after the /clear); owner_messages (verbatim); in_flight (exact branches, worktrees, commits, paths); "
       "held_workers (D-340: '<agent id>: <task>, branch <b>' each); lessons; "
       "working_notes (exact commands, gotchas; carried over, drop_working_notes: numbers of obsolete ones; a "
       "`tests:` note is required); open_question_ids (AFClaude task ids of open "
@@ -656,10 +656,11 @@ async def afclaude_handoff(summary: str, done: Optional[list[str]] = None, in_pr
         if len(sid) != 36:
             sid = cli.resolve_session(conn, sid)
         h = act(conn, "handoff.write", session_id=sid, body=body, project=project)
+        size = store.handoff_size(conn, h)
     finally:
         conn.close()
     return out(compact({"id": h["id"], "session_id": h["session_id"], "project_id": h["project_id"],
-                        "created": bt(h["created_at"]), "working_notes": len(h["body"]["working_notes"]),
+                        "created": bt(h["created_at"]), "working_notes": len(h["body"]["working_notes"]), "size": size,
                         "saved": "HANDOFF SAVED"}))
 
 
@@ -739,8 +740,13 @@ def touched(conn: sqlite3.Connection, entries: Sequence[Mapping[str, Any]] = (),
     return start_list.category_note(conn, w.session, w.agent_id, entries, topics)
 
 
+def kept(conn: sqlite3.Connection, *ids: str) -> list[dict[str, Any]]:
+    """The decisions with these ids that are still there."""
+    return [d for d in (store.get_decision_entry(conn, i) for i in ids) if d is not None]
+
+
 @tool("The owner's decisions (D-242). find (keywords/topics; all: also done, superseded, proposed): lines only, "
-      "NOT enough to act on: full=true or show (id) first. area (topics): their current entries in full. propose "
+      "NOT enough to act on: full=true or show (id) first. area (topics): their current entries, short, in pages (page, after). propose "
       "(title, topics, words?, keywords?, project?, supersedes?): your own, active at once (waits for the owner if "
       "supersedes names theirs). record (title, topics, words = the owner's quote(s) from one message of this "
       "session; ref only if several match, or inbox:N of their answer click, words = the option's text): the "
@@ -757,19 +763,21 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
                              judged: Optional[dict[str, str]] = None, none_touch: Optional[str] = None,
                              shown: Optional[list[str]] = None,
                              other: Optional[str] = None, keep: Optional[str] = None,
-                             note: Optional[str] = None) -> str:
+                             note: Optional[str] = None, page: int = 1, after: Optional[str] = None) -> str:
     conn = db()
     try:
         judging: dict[str, Any] = {"judged": judged, "none_touch": none_touch, "shown": shown}
         if action == "resolve":
             if not id or not other or not keep:
                 raise ValueError("resolve needs id, other and keep")
-            return out(act(conn, "decision.resolve", decision=id, other=other, keep=keep, words=words, ref=ref))
+            r = act(conn, "decision.resolve", decision=id, other=other, keep=keep, words=words, ref=ref)
+            return out(compact(dict(r, categories=touched(conn, kept(conn, id, other)))))
         if action == "judge":
             if not id or not judged or len(judged) != 1:
                 raise ValueError("judge needs id (the newer entry) and judged={older id: verdict}, one pair")
             (old, verdict), = judged.items()
-            return out(act(conn, "decision.judge", decision=id, other=old, verdict=verdict))
+            r = act(conn, "decision.judge", decision=id, other=old, verdict=verdict)
+            return out(compact(dict(r, categories=touched(conn, kept(conn, id)))))
         if action == "ask":
             if not id or not other:
                 raise ValueError("ask needs id and other")
@@ -782,7 +790,9 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             unknown = [t for t in topics if not any(t in d["topics"] for d in seen)]
             if unknown:
                 raise ValueError(f"no decision has the topic {', '.join(unknown)}")
-            return decisions.area_text(seen, topics)
+            w = who(conn)
+            read, problem = start_list.seen_by(conn, w.session, w.agent_id)
+            return decisions.area_text(seen, topics, page, after, read) + (f"\n{problem}" if problem else "")
         if action == "propose":
             if not title:
                 raise ValueError("propose needs title")
@@ -821,9 +831,6 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
             res_show: dict[str, Any] = dict(decision_full(d), note=FULL_NOTICE)
             if gone:
                 res_show["replaced"] = gone
-            note_of = touched(conn, [d])
-            if note_of:
-                res_show["categories"] = note_of
             return out(res_show)
         hits = visible(conn, "decisions", store.find_decision_entries(conn, keywords or [],
                                                                       None if all else ("active", "partial")),
@@ -833,9 +840,6 @@ async def afclaude_decisions(action: Literal["find", "show", "propose", "record"
         if len(hits) > len(listed):
             res["more"] = [d["id"] for d in hits[len(listed):]]
         res["note"] = FULL_NOTICE if full else EXPAND_NOTICE
-        note_of = touched(conn, listed)
-        if note_of:
-            res["categories"] = note_of
         return out(res)
     finally:
         conn.close()

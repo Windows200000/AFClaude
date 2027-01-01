@@ -67,6 +67,7 @@ import sqlite3
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+from collections.abc import Sequence
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -394,20 +395,13 @@ def check_title(title: str) -> None:
                            f"call with a shorter title; nothing else changes and nothing is cut.\n{HOW_FULL}")
 
 
-def area_text(entries: list[dict[str, Any]], topics: list[str]) -> str:
-    """All current decisions of the topics in full (words and keywords), its length at the top (D-602).
-    `entries`: every entry the caller may see."""
-    of = [d for d in entries if set(d["topics"]) & set(topics)]
-    now = sorted((d for d in of if d["state"] in CURRENT), key=lambda d: d["id"])
-    blocks = ["\n".join([d["body"], f"- (keywords: {', '.join(d['effective_keywords'])})",
-                         *[f"- ({m})" for m in store.decision_marks(d)]]) for d in now]
-    text = "\n\n".join(blocks)
-    head = [f"Area {', '.join(topics)}: {len(now)} current decisions, {len(text)} characters (about "
-            f"{len(text) // 4} tokens). All of them follow."]
-    waiting = sorted(d["id"] for d in of if d["state"] == "proposed")
-    if waiting:
-        head.append(f"Not in force and not shown (proposed): {', '.join(waiting)}.")
-    return "\n".join(head) + "\n\n" + text
+def area_text(entries: list[dict[str, Any]], topics: list[str], page: int = 1, after: Optional[str] = None,
+              seen: Sequence[str] = ()) -> str:
+    """One page of the topics' current decisions, short (start_list.area_page). `entries`: every entry the caller may
+    see."""
+    now = [d for d in entries if d["state"] in CURRENT]
+    waiting = sorted(d["id"] for d in entries if d["state"] == "proposed" and set(d["topics"]) & set(topics))
+    return start_list.area_page(now, {d["id"]: tldr_line(d) for d in now}, topics, page, after, seen, waiting)
 
 
 # ---------------------------------------------------------------- judging a new entry (D-588, D-593)
@@ -839,6 +833,22 @@ def rules_hooked(cwd: str) -> bool:
         return False
 
 
+def start_list_now(conn: sqlite3.Connection, directory: str, of: int) -> start_list.StartList:
+    """The start list a session started now in `directory` gets over `of` hook parts."""
+    entries = store.list_decision_entries(conn, CURRENT)
+    work, why = start_list.categories_in_work(conn, directory)
+    return start_list.build(entries, {d["id"]: tldr_line(d) for d in entries}, work, of, why)
+
+
+def words_room(conn: sqlite3.Connection, directory: str, of: Optional[int] = None) -> dict[str, int]:
+    """How full the start list is, in characters of exact words (D-711: exact words dropping out, wanted > shown, is
+    the limit at which the tidy-up is offered): {"wanted": all it would carry, "shown": what it does, "limit": what
+    there is room for, "parts"}. `of`: the hook parts, by default the ones `directory` is set up with."""
+    of = start_list.hook_parts(directory) if of is None else of
+    got = start_list_now(conn, directory, of)
+    return {"wanted": got.wanted, "shown": got.words, "limit": got.limit, "parts": of}
+
+
 def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optional[str] = None,
                 project_dir: Optional[str] = None) -> Optional[dict[str, Any]]:
     """The SessionStart hook's JSON for part `part` of `of`, or None (nothing injected): another
@@ -853,9 +863,7 @@ def hook_output(part: int, of: int, hook_input: dict[str, Any], db_path: Optiona
     try:
         conn = store.connect(db_path)
         try:
-            entries = store.list_decision_entries(conn, CURRENT)
-            work, why = start_list.categories_in_work(conn, str(cwd))
-            chunk = start_list.build(entries, {d["id"]: tldr_line(d) for d in entries}, work, of, why).parts[part - 1]
+            chunk = start_list_now(conn, str(cwd), of).parts[part - 1]
         finally:
             conn.close()
         if not chunk:

@@ -14,7 +14,7 @@ subagent from its parent and a /clear'd session from the id the MCP server start
 
     identity_hook.py brief   PreToolUse, matcher Agent|Write: as below, for a worker's brief
 
-A brief or a merge that names decisions (named_decisions), by the main thread: the call gets the reminder for the
+A brief or a merge that names decisions (named_decisions; not one only quoted, nor a commit), by the main thread: the call gets the reminder for the
 decision categories this session has not loaded (D-705, start_list.py) as additionalContext, once per category; it
 decides nothing. Only such a call reads the database.
 
@@ -36,8 +36,10 @@ CLI_RE = re.compile(r"\b(tasks|keepalive|usage_report|limit_ratio|runner|project
                     r"telemetry|compact_timing|deploy|export_quickview|questions|setup|runner_state|change_manifest)\.py\b"
                     r"|(?:^|[;&|(/\s])afclaude\s+(?:tasks|machine|keepalive|usage-report|prompts|runner|hook)\b")
 NAMED_RE = re.compile(r"\bD-\d{3,}\b")
-MERGE_RE = re.compile(r"\bgit\b[^;&|\n]*\smerge\b")
-BRIEF_RE = re.compile(r"(?:>\s*|\btee\s+(?:-a\s+)?)[\"']?[^\s\"';&|]*brief[^\s\"';&|]*", re.I)
+MERGE_RE = re.compile(r"[\s({]*(?:\w+=\S*\s+)*git(?:\s+-[Cc]\s+\S+|\s+--\S+)*\s+merge(?=\s|$)")
+BRIEF_RE = re.compile(r"(?:^|/)briefs/[^/]+$")                        # a path in a folder `briefs`
+TARGET_RE = re.compile(r"(?:>\s*|\btee\s+(?:-a\s+)?)[\"']?([^\s\"'<>;&|]+)")     # the file a command writes
+HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$", re.S | re.M)
 REWRITE_MODES = ("auto", "bypassPermissions")   # payload["permission_mode"] values where the Bash rewrite is safe
 # A subagent's decision writes and proposal reviews get the id in every mode (D-619): without it a task-manager's
 # worker would record what counts at once. There the rewritten command may be asked about (or refused), which is
@@ -72,23 +74,60 @@ def mcp_output(payload: dict) -> dict | None:
     return _updated(dict(clean, **{STAMP_KEY: stamp}))
 
 
+def _commands(cmd: str) -> list[tuple[str, str]]:
+    """The simple commands of a Bash line (split outside quotes), each as (the command, the same with its heredocs'
+    bodies)."""
+    bodies: list[str] = []
+
+    def cut(m: re.Match) -> str:
+        bodies.append(m.group(4))
+        return f"<<{m.group(2)}\0{len(bodies) - 1}\0{m.group(3)}"
+    out, start, quote, i = [], 0, "", 0
+    cmd = HEREDOC_RE.sub(cut, cmd)
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c in ";&|\n":
+            out.append(cmd[start:i])
+            start = i + 1
+        i += 1
+    return [(re.sub("\0\\d+\0", "", x), re.sub("\0(\\d+)\0", lambda m: f"\n{bodies[int(m.group(1))]}\n", x))
+            for x in out + [cmd[start:]]]
+
+
+def _unquoted(text: str) -> str:
+    """Without what it quotes: lines starting with `>` and "..." within a line."""
+    return re.sub(r'"[^"\n]*"', '""', re.sub(r"(?m)^\s*>.*$", "", text))
+
+
 def named_decisions(payload: dict) -> str | None:
     """The text of a main-thread call that hands work on or takes it in and names decisions: an Agent prompt, a
-    brief written (Write, or Bash into a path with `brief`), a git merge. None for every other call."""
+    brief written (a file in a folder `briefs`, by Write or a heredoc), a git merge with its message. A number that
+    is only quoted there doesn't count. None for every other call."""
     tool_input = payload.get("tool_input")
     if payload.get("agent_id") or not isinstance(tool_input, dict):
         return None
     name = payload.get("tool_name")
-    words = None
+    words: object = None
     if name == "Agent":
         words = tool_input.get("prompt")
-    elif name == "Write" and "brief" in str(tool_input.get("file_path")).lower():
+    elif name == "Write" and BRIEF_RE.search(str(tool_input.get("file_path"))):
         words = tool_input.get("content")
-    elif name == "Bash":
-        cmd = tool_input.get("command")
-        if isinstance(cmd, str) and (MERGE_RE.search(cmd) or BRIEF_RE.search(cmd)):
-            words = cmd
-    return words if isinstance(words, str) and NAMED_RE.search(words) else None
+    elif name == "Bash" and isinstance(tool_input.get("command"), str) and NAMED_RE.search(tool_input["command"]):
+        found = []
+        for cmd, full in _commands(tool_input["command"]):
+            if MERGE_RE.match(cmd):
+                found.append(full)                   # the message is quoted for the shell only
+            elif any(BRIEF_RE.search(p) for p in TARGET_RE.findall(cmd)):
+                found.append(_unquoted(full[len(cmd):] if full.startswith(cmd) else full))
+        return "\n".join(found) if NAMED_RE.search("\n".join(found)) else None
+    words = _unquoted(words) if isinstance(words, str) else ""
+    return words if NAMED_RE.search(words) else None
 
 
 def _category_note(session: str, words: str) -> str | None:

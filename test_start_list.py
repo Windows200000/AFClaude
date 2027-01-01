@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,8 @@ SID = "abcdef01-2345-4678-9abc-def012345678"
 
 def entry(n, topics, words="w" * 50, keywords=("k1", "k2")):
     return {"id": f"D-{n:03d}", "topics": list(topics), "words": f'"{words}"' if words else None,
-            "effective_keywords": list(keywords)}
+            "effective_keywords": list(keywords), "type": "owner", "state": "active", "status": "active",
+            "summary": f"sum {n}", "interpretation": f"int {n}", "conflicts": []}
 
 
 def built(entries, categories=(), of=12, **kw):
@@ -126,6 +128,115 @@ class Build(unittest.TestCase):
         self.assertIn("never the rule", head)
 
 
+    def test_it_warns_while_one_part_is_spare(self):
+        """Before anything drops out; the number of parts is the hook's own, whatever it is."""
+        es = [entry(n, ["ui"], words=None, keywords=["x" * 70]) for n in range(1, 130)]
+        used = len([p for p in built(es, of=12).parts if p])
+        self.assertEqual(used, 2)
+        for of, warned in ((2, True), (3, True), (4, False), (20, False)):
+            got = built(es, of=of)
+            self.assertEqual((len(got.parts), "START LIST NEARLY FULL" in "\n".join(got.parts[0])), (of, warned), of)
+            self.assertEqual(got.cut, 0)
+
+    def test_how_many_characters_of_words_are_wanted_shown_and_possible(self):
+        es = [entry(n, ["db"], "w" * 200) for n in range(1, 150)] + [entry(900, ["ui"], "u" * 77)]
+        got = built(es, of=40)
+        self.assertEqual((got.wanted, got.words, got.limit), (149 * 200, 149 * 200, sl.WORDS_MAX))
+        self.assertEqual(built(es, ["ui"], of=40).wanted, 149 * 200 + 77)
+        got = built(es, of=3)                                                    # the parts are the limit
+        self.assertEqual((got.wanted, got.limit), (149 * 200, got.words))
+        self.assertLess(got.words, got.wanted)
+        with mock.patch.object(sl, "WORDS_MAX", 5_000):                          # the limit itself is
+            got = built(es, of=40)
+        self.assertEqual((got.words, got.limit), (5_000, 5_000))
+
+    def test_the_parts_come_from_the_hooks_own_number(self):
+        n = sl.hook_parts(dec.HERE)
+        self.assertGreaterEqual(n, 12)
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, ".claude"))
+
+            def settings(parts):
+                with open(os.path.join(d, ".claude", "settings.json"), "w") as f:
+                    json.dump({"hooks": [f'python3 "$X/decisions.py" hook --part {p} --of {of}' for p, of in parts]}, f)
+            settings([(p, 20) for p in range(1, 21)])
+            self.assertEqual(sl.hook_parts(d), 20)
+            for bad in ([], [(1, 2)], [(1, 2), (2, 3)]):
+                settings(bad)
+                with self.subTest(bad), self.assertRaisesRegex(ValueError, "parts 1 to N"):
+                    sl.hook_parts(d)
+
+
+def heads(entries):
+    return {d["id"]: f"{d['id']} Title {d['id']}" for d in entries}
+
+
+class AreaPages(unittest.TestCase):
+    """`decision area TOPIC`: short, in pages the model sees whole."""
+    ES = [entry(n, ["db"], f"<{n}>" + "w" * 400) for n in range(1, 250)]
+
+    def pages(self, entries=None, topics=("db",), seen=()):
+        entries = self.ES if entries is None else entries
+        out, page, after = [], 1, None
+        while True:
+            out.append(sl.area_page(entries, heads(entries), topics, page, after, seen))
+            m = re.search(r"read the next page: `python3 tasks.py decision area \S+ --page (\d+) --after (\S+)`", out[-1])
+            if m is None:
+                return out
+            page, after = int(m.group(1)), m.group(2)
+
+    def test_each_page_fits_and_names_the_next(self):
+        got = self.pages()
+        self.assertEqual(len(got), 4)
+        for i, p in enumerate(got, 1):
+            self.assertLessEqual(len(p), 28_000)
+            self.assertTrue(p.startswith(f"Area db, page {i} of 4"), p[:60])
+        ids = re.findall(r"^(D-\d+) Title", "\n".join(got), re.M)
+        self.assertEqual(ids, [d["id"] for d in self.ES])                        # all, once, in order
+        self.assertIn("That was all of it.", got[-1])
+
+    def test_loaded_only_once_every_page_was_seen_whole(self):
+        got = self.pages()
+        self.assertEqual(sl.loaded(got)[0], {"db"})
+        for n in range(4):
+            self.assertEqual(sl.loaded(got[:n] + got[n + 1:])[0], set(), n)      # one is missing
+        self.assertEqual(sl.loaded(got[:3] + [got[3][:900]])[0], set())          # cut by a pipe
+        self.assertEqual(sl.loaded(got[:3] + [got[3].replace("www\"", "\"", 1)])[0], set())
+        self.assertEqual(sl.loaded(got[:3] + ["before\n" + got[3] + "\nafter"])[0], {"db"})
+
+    def test_an_entry_is_short_and_says_more_only_where_the_words_are_not_all(self):
+        es = [entry(1, ["db"], "the rule"), entry(2, ["db"], None), dict(entry(3, ["db"], "old rule"), status="active; part 2 replaced"),
+              dict(entry(4, ["db"], "partly"), state="partial"), dict(entry(5, ["db"], "mine"), type="task-manager")]
+        text, = self.pages(es)
+        self.assertIn('\nD-001 Title D-001 | "the rule"\nD-002 Title D-002\n  status: active\n  summary: sum 2\n  interpretation: int 2\n',
+                      text)
+        self.assertIn('| "old rule"\n  status: active; part 2 replaced\n  summary: sum 3\n', text)
+        self.assertIn('| "partly"\n  status: active\n  summary: sum 4\n', text)
+        self.assertIn('D-005 Title D-005 (the task-manager\'s own) | "mine"', text)
+        self.assertNotIn("sum 1", text)
+
+    def test_what_the_session_has_read_is_only_named(self):
+        es = [entry(1, ["db"], "one"), entry(2, ["db", "ui"], "two"), entry(3, ["db"], "three")]
+        start = sl.text(built(es).parts[0], 1, 12)                               # the words of D-002 are not in it (ui)
+        text, = self.pages(es, seen=[start])
+        self.assertIn("not repeated: D-001, D-003.", text)
+        self.assertIn('| "two"', text)
+        ui, = self.pages(es, ["ui"])
+        text, = self.pages(es, seen=[ui])
+        self.assertIn("not repeated: D-002.", text)
+        text, = self.pages([dict(es[0], words='"one, changed"'), *es[1:]], seen=[start])
+        self.assertIn('"one, changed"', text)                                    # not what it has read
+        text, = self.pages([dict(es[0], status="active; half replaced"), *es[1:]], seen=[start])
+        self.assertIn("half replaced", text)
+
+    def test_a_page_needs_the_one_before(self):
+        for page, after in ((2, None), (1, "D-001"), (0, None)):
+            with self.subTest(page=page), self.assertRaisesRegex(ValueError, "--after"):
+                sl.area_page(self.ES, heads(self.ES), ["db"], page, after)
+        with self.assertRaisesRegex(ValueError, "D-001 is too long for a page"):
+            self.pages([entry(1, ["db"], "w" * 30_000)])
+
+
 class Db(unittest.TestCase):
     """The hook, the hand-off's field and the reminder against a database."""
     def setUp(self):
@@ -155,6 +266,10 @@ class Db(unittest.TestCase):
         p = mock.patch.object(keepalive, "transcript_path", lambda sid, conn=None: self.path)
         p.start()
         self.addCleanup(p.stop)
+
+    def hooked(self, text):
+        return {"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "SessionStart",
+                                                     "content": [text]}}
 
     def handoff(self, **kw):
         return store.add_handoff(self.conn, SID, dict({"summary": "s", "working_notes": ["tests: none"]}, **kw))
@@ -209,8 +324,51 @@ class Db(unittest.TestCase):
         self.assertIsNone(self.note(["D-001", "D-003"]))             # one of its categories is loaded
         self.assertIn("session: compaction.", self.note(topics=["compaction", "keep-alive"]))    # written into
         self.handoff(categories=["dashboard"])
-        self.says({"type": "attachment", "attachment": {"content": [self.start()]}})
+        self.says(self.hooked(self.start()))
         self.assertIsNone(self.note(["D-002"]))
+
+    def test_a_preview_or_a_quoted_line_is_not_loaded(self):
+        area = dec.area_text(store.list_decision_entries(self.conn), ["backup"])
+        self.handoff(categories=["backup"])
+        for seen in ("<persisted-output>\nOutput too large (39.6KB). Preview (first 2KB):\n" + area,
+                     area.splitlines()[0], "Area backup: 3 current decisions, 4000 characters", self.start(),
+                     "a report: " + area.replace("\n", "\\n"),
+                     {"type": "assistant", "message": {"content": [{"type": "text", "text": area}]}}):
+            self.says(seen)
+            self.assertIn("session: backup.", self.note(["D-003"]), str(seen)[:80])
+        self.says(area)
+        self.assertIsNone(self.note(["D-003"]))
+        self.says({"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "text", "text": area}]}]}})
+        self.assertIsNone(self.note(["D-003"]))
+
+    def test_the_numbers_for_the_tidy_up_offer(self):
+        room = dec.words_room(self.conn, dec.HERE)
+        want = len("clear at its own point") + len("backups go to the block volume")
+        self.assertEqual(room, {"wanted": want, "shown": want, "limit": sl.WORDS_MAX, "parts": sl.hook_parts(dec.HERE)})
+        self.assertEqual(dec.words_room(self.conn, dec.HERE, of=20)["parts"], 20)
+
+    def test_a_project_without_a_start_list_needs_no_category(self):
+        """Only this checkout's sessions get the start list: elsewhere nothing would load what it names."""
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        store.add_project(self.conn, "other", path=other)
+        actions.perform(self.conn, "decision.add", dict(title="Its rule", topics=["backup"], words="a rule of its own",
+                        author="owner", project="other", none_touch="another project", shown=["D-003"]), actor="cli", via="cli")
+        h = store.add_handoff(self.conn, SID, {"summary": "s", "working_notes": ["tests: none"]}, "other")
+        self.assertEqual(h["body"]["categories"], [])
+
+    def test_the_write_says_how_long_it_is_and_whether_it_fits(self):
+        out = self.cli_of("handoff", "write", "--session", SID, "--json",
+                          json.dumps({"summary": "s", "categories": ["backup"], "working_notes": ["tests: none"]}))
+        h = store.list_handoffs(self.conn, SID)[0]
+        size = len(store.render_handoff(h).encode())
+        self.assertIn(f"; {size:,} characters, it fits the message after the /clear (10,000)): HANDOFF SAVED", out)
+        h = self.handoff(categories=["backup"], working_notes=["tests: " + "x" * 480 + str(i) for i in range(21)])
+        self.assertIn("TOO LONG for the message after the /clear (10,000)", store.handoff_size(self.conn, h))
+        with store.transaction(self.conn):                                       # the running /clear measured its room
+            store.state_set(self.conn, "keepalive", json.dumps(["compactions", "k"]), json.dumps(
+                {"session": SID, "status": "running", "room": 13_500, "at": "2027-01-01T04:00:00+00:00"}), "runner:keepalive", "runner")
+        self.assertIn("it fits the message after the /clear (13,500)", store.handoff_size(self.conn, h))
 
     def test_a_compaction_starts_anew(self):
         area = dec.area_text(store.list_decision_entries(self.conn), ["backup"])
@@ -231,20 +389,32 @@ class Db(unittest.TestCase):
         self.assertIsNone(sl.note_for_text(self.conn, SID, None, "no decision here"))
 
     def cli(self, *argv):
+        return self.cli_of("decision", *argv)
+
+    def cli_of(self, *argv):
         out = io.StringIO()
         who = identity.Identity("task-manager:" + SID, "task-manager", session=SID)
         with contextlib.redirect_stdout(out), mock.patch.object(tasks, "who", lambda conn: who):
-            self.assertEqual(tasks.main(["--db", self.db, "decision", *argv]), 0)
+            self.assertEqual(tasks.main(["--db", self.db, *argv]), 0)
         return out.getvalue()
 
-    def test_the_commands_say_it(self):
-        self.assertIn("Categories not loaded in this session: backup.", self.cli("show", "D-003"))
-        self.assertIn("Categories not loaded in this session: dashboard.", self.cli("find", "tile"))
+    def test_recording_and_changing_say_it_looking_up_does_not(self):
+        for argv in (("show", "D-003"), ("find", "tile"), ("area", "backup")):
+            self.assertNotIn("Categories not loaded", self.cli(*argv))
         out = self.cli("add", "--title", "Backup hour", "--topic", "backup", "--topic", "scheduling", "--author",
                        "task-manager", "--none-touch", "another thing", "--shown", "D-003")
         self.assertIn("Categories not loaded in this session: backup, scheduling.", out)
+        self.assertIn("Categories not loaded in this session: dashboard.", self.cli("topics", "D-002", "add", "db"))
         self.says(self.cli("area", "backup"))
-        self.assertNotIn("Categories not loaded", self.cli("show", "D-003"))
+        self.assertNotIn("Categories not loaded", self.cli("topics", "D-003", "add", "db"))
+
+    def test_an_area_leaves_out_what_the_start_list_gave(self):
+        self.says(self.hooked(self.start()))
+        self.assertIn("not repeated: D-003.", self.cli("area", "backup"))
+        os.unlink(self.path)
+        out = self.cli("area", "backup")
+        self.assertIn('"backups go to the block volume"', out)
+        self.assertIn("Could not check what this session has read already, so nothing is left out", out)
 
     def test_the_mcp_tool_says_it(self):
         import mcp_server as ms
@@ -256,19 +426,32 @@ class Db(unittest.TestCase):
 
 class Hook(unittest.TestCase):
     """identity_hook.py: a brief or a merge that names decisions."""
+    def text(self, name, **inp):
+        return identity_hook.named_decisions({"tool_name": name, "tool_input": inp})
+
     def test_which_calls_are_looked_at(self):
-        text = identity_hook.named_decisions
-        self.assertEqual(text({"tool_name": "Bash", "tool_input": {"command": "git merge x -m 'Merge x (D-701)'"}}),
-                         "git merge x -m 'Merge x (D-701)'")
-        self.assertIsNotNone(text({"tool_name": "Bash", "tool_input": {"command": "cat > /d/briefs/x.md <<E\nD-701\nE"}}))
-        self.assertIsNotNone(text({"tool_name": "Agent", "tool_input": {"prompt": "build D-701"}}))
-        self.assertIsNotNone(text({"tool_name": "Write", "tool_input": {"file_path": "/d/briefs/x.md", "content": "D-701"}}))
+        merge = "git -C /x merge --no-ff x -m 'Merge x (D-701)'"
+        self.assertEqual(self.text("Bash", command="cd /x && " + merge), " " + merge)
+        self.assertIn("D-701", self.text("Bash", command="git merge x -m \"$(cat <<'E'\nIt's x (D-701)\nE\n)\""))
+        self.assertIn("D-701", self.text("Bash", command="cat > /d/briefs/x.md <<'E'\nbuild D-701\nE"))
+        self.assertIsNotNone(self.text("Agent", prompt="build D-701"))
+        self.assertIsNotNone(self.text("Write", file_path="/d/briefs/x.md", content="D-701"))
         for name, inp in (("Bash", {"command": "git log --grep D-701"}), ("Bash", {"command": "git merge x"}),
                           ("Write", {"file_path": "/d/notes.md", "content": "D-701"}), ("Agent", {"prompt": "no id"}),
                           ("Bash", {"command": None}), ("Read", {"file_path": "D-701"})):
             with self.subTest(name, inp=inp):
-                self.assertIsNone(text({"tool_name": name, "tool_input": inp}))
-        self.assertIsNone(text({"tool_name": "Agent", "agent_id": "a1", "tool_input": {"prompt": "build D-701"}}))
+                self.assertIsNone(self.text(name, **inp))
+        self.assertIsNone(identity_hook.named_decisions({"tool_name": "Agent", "agent_id": "a1", "tool_input": {"prompt": "build D-701"}}))
+
+    def test_not_a_commit_nor_quoted_text_nor_a_file_named_brief(self):
+        for cmd in ("git commit -m 'Merge the brief (D-701)'", "git merge x; git commit -qm 'D-701'",
+                    "git commit -qm \"$(cat <<'E'\ngit merge x (D-701)\nE\n)\"", "echo 'git merge x D-701'",
+                    "echo D-701 > brief.txt", "cat > /d/brief-x.md <<E\nD-701\nE",
+                    "cat > /d/briefs/x.md <<E\nthey said \"as in D-701\"\n> D-702\nE", "cat /d/briefs/x.md; echo D-701"):
+            with self.subTest(cmd):
+                self.assertIsNone(self.text("Bash", command=cmd))
+        self.assertIsNone(self.text("Write", file_path="/d/brief.md", content="D-701"))
+        self.assertIsNone(self.text("Agent", prompt='the page says "see D-701"\n> D-702'))
 
     def test_the_note_is_context_and_decides_nothing(self):
         pay = {"tool_name": "Agent", "session_id": SID, "tool_input": {"prompt": "build D-701"}}
