@@ -374,7 +374,8 @@ HOW_CORE = ("Decisions (in AFClaude work only, never record on your own elsewher
             "words as keywords; a conflict is settled only by the owner. Full rules: afclaude_decisions, or "
             "`tasks.py decision add --help`.")
 HOW_FULL = ("Writing a decision: record each thing the owner states at once, every part, in their exact, whole "
-            "words. A 'maybe' of theirs is a wish to carry out (\"do it\", said politely): going against "
+            "words. A message that only asks something is no decision: answer it, store nothing (a question that "
+            "carries a wish or a rule is one). A 'maybe' of theirs is a wish to carry out (\"do it\", said politely): going against "
             "it is a conflict; it is open only where they add that something else might be better or that Claude may "
             "find something better. Title: a few words on where it is relevant (area, thing), never the "
             f"rule, at most {TITLE_MAX} characters. Good: 'Export button colour'. Bad: 'The export button is "
