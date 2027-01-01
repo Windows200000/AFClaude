@@ -1430,8 +1430,9 @@ SETTINGS: dict[str, Setting] = {
                         "figure (stage_eta.py --share measures a trailing-window estimate for the review)",
                         "budget"),
     "usage_abnormal_periods": Setting([], _periods, "Periods that are no measure of a normal week (D-693, e.g. a "
-                                      "usage promotion), as [{start, end, reason}]: the stage ETAs leave the "
-                                      "weeks they touch out of the measured weeks", section="budget", kind="periods"),
+                                      "usage promotion), as [{start, end, reason}]: the night gate's forecast for the "
+                                      "time after one, the shown model error and the stage ETAs leave out the weeks "
+                                      "they touch", section="budget", kind="periods"),
     "pacing_idle_min": _num(60, 0, 1440, "Yield to the user: after their last activity AFClaude waits this "
                             "many minutes before it starts (a hold postpones to then)", "budget"),
     "pacing_min_gap": _num(1, 0, 50, "Night gate: no run if the budget for it is at most this many weekly %",

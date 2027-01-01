@@ -36,6 +36,14 @@ recorded run rows, else a fire until the next prompt in an AFClaude session or t
 idle) are left out. PREDICTOR_DEFAULTS, overridden by the user model's "predictor" object. Needs
 >= MIN_FORECAST_HOURS (72) of covered hours, else the straight line above is used.
 
+Abnormal periods (D-693: the setting usage_abnormal_periods, e.g. a usage promotion; read by
+stage_eta.abnormal_periods, as the stage ETAs): for a time after one, the forecast learns from the last 4
+closed weeks that overlap none (older ones fill in), and says so. While one is running, the time until its
+end is forecast from all weeks as ever, the time after it from the normal weeks (Profile.until / .after).
+In a week a period lies in, the part after it uses the rate forecast alone: the use so far is no measure
+for the weekly budget. Without a normal week: after the period no forecast (the straight line), during it
+the running measure for both parts; the source text says which.
+
 Design chats (D-266, D-264): the owner's own chats with the task-manager outside runs count as
 AFClaude usage, tracked as their own category. Usage outside runs is split per sample interval
 by the weighted tokens of AFClaude's own sessions vs the other sessions (usage_sampler's
@@ -728,7 +736,9 @@ class Profile(list):
     info; both with the runs started in chat, fired_rows), design_weeks (the closed weeks it was
     measured over) and design_used (the open cycle's design chats so far, the runs started in them
     too: already in the weekly %, AFClaude's usage, D-308). All the
-    rest is the user's OTHER use; design chats are separate (D-266)."""
+    rest is the user's OTHER use; design chats are separate (D-266). While an abnormal period runs (D-693):
+    until = its end, after = the Profile for the time from then on (None: the same). weeks_note says in plain
+    words which weeks were left out and why, "" for none."""
     week_total = None
     cycle_end = None
     as_of = None
@@ -739,23 +749,51 @@ class Profile(list):
     design_booked_week = 0.0
     design_weeks = 0
     design_used = 0.0
+    until = None
+    after = None
+    weeks_note = ""
 
 
-def fit_profile(rows, fires, now, runs=None, params=None):
+def running_end(periods, now):
+    """-> (the end of the abnormal period running at `now`, its reasons); periods that overlap or follow
+    without a gap count as one. (None, []) outside one."""
+    end, why = None, []
+    for a, b, reason in sorted(periods):
+        if a <= (end or now) < b:
+            end = b
+            why += [reason] if reason not in why else []
+    return end, why
+
+
+def fit_profile(rows, fires, now, runs=None, params=None, periods=None, after=False):
     """The user's typical weekly-% rise per hour of the week (168 Berlin weekday x hour slots,
     shrunk toward the mean rate) from the last FIT_CYCLES closed cycles, plus the weekly budget
     of the open cycle: the user's OTHER use (outside AFClaude's runs and the design chats). Plus
     the owner's design chats' steady weekly amount (D-264), from the cleaned measure (D-325,
     owner_design): 168 x their rise / the covered hours of the same closed cycles; the runs started
     in chat count as chats here (fired_rows). runs = run_metrics rows (default: none). params = predictor_params() (default: read them).
+    periods = the abnormal periods (D-693; default: read them): outside a running one the weeks that
+    overlap one are left out. after = the fit for the time after the running one (Profile.after).
     -> (Profile | None, info text)."""
+    import stage_eta
     P = predictor_params()[0] if params is None else {**PREDICTOR_DEFAULTS, **params}
     rows = sorted((r for r in rows if _ts(_dict(r).get("at")) and _ts(r["at"]) <= now + timedelta(minutes=1)),
                   key=lambda r: _ts(r["at"]))
     runs = fired_rows(runs)
     iv = _intervals(rows, fires, runs)
     ends = design_run_ends(runs)
-    closed = sorted({x[4] for x in iv if x[4] is not None and x[4] <= now})[-FIT_CYCLES:]
+    periods = afclaude_config.abnormal_periods() if periods is None else periods
+    weeks = sorted({x[4] for x in iv if x[4] is not None and x[4] <= now})
+    until, running = running_end(periods, now)
+    learn_normal = after or until is None
+    closed = (stage_eta.normal_weeks([(c, c) for c in weeks], periods)[0] if learn_normal else weeks)[-FIT_CYCLES:]
+    # the weeks left out since the oldest one used
+    since = [(c, c) for c in weeks if len(closed) < FIT_CYCLES or c >= closed[0]]
+    why = stage_eta.normal_weeks(since, periods)[1] if learn_normal else []
+    note = ""
+    if why:
+        note = (f"{len(since) - len(closed)} week(s) left out, no measure of a normal week ({', '.join(why)})"
+                + (f"; only {len(closed)} normal week(s) of {FIT_CYCLES} to learn from" if len(closed) < FIT_CYCLES else ""))
     hl = P["halflife_weeks"]
     # by real age (a week without samples doesn't make an older cycle count as newer); hl <= 0 is only
     # reachable through the params argument (the user model's range starts at 0.1): all the same
@@ -771,7 +809,7 @@ def fit_profile(rows, fires, now, runs=None, params=None):
             design += 0.0 if tail else owner_design(t0, t1, des, ends)
     if covered < MIN_FORECAST_HOURS:
         return None, (f"too little user data for a forecast ({covered:.0f} h of closed weeks < "
-                      f"{MIN_FORECAST_HOURS:g} h): the straight line")
+                      f"{MIN_FORECAST_HOURS:g} h): the straight line" + (f"; {note}" if note else ""))
     mean, m = sum(rise) / sum(hours), P["shrink_hours"]
     rates = Profile((rise[k] + m * mean) / (hours[k] + m) if hours[k] + m > 0 else mean for k in range(168))
     rates.design_week, rates.design_weeks = 168.0 * design / covered, len(closed)
@@ -791,12 +829,17 @@ def fit_profile(rows, fires, now, runs=None, params=None):
             + f", {covered:.0f} h, {sum(rise):.0f}% other user usage (weighted); "
             f"design chats {rates.design_week:.1f}%/week (cleaned, D-325; booked {rates.design_booked_week:.1f}%; "
             f"flat mean of {len(closed)} week(s), D-264)")
-    open_c = [c for c in last if c > now]
+    open_c = sorted(c for c in last if c > now)
     if open_c:     # the design chats so far this week: in the weekly % already, as AFClaude's usage (D-308)
         c = min(open_c)
         rates.design_used = sum(des for _, _, _, _, cyc, des, tail in iv if cyc == c and not tail)
         info += f", {rates.design_used:.0f}% used this week (AFClaude's)"
-    if totals and open_c and P["budget_weight"] > 0:
+    # a week an abnormal period lies in: its use so far says nothing about the rest's budget (D-693)
+    mixed = learn_normal and bool(open_c) and not stage_eta.normal_weeks(
+        [(c, c) for c in open_c[:1]], [p for p in periods if p[0] <= now])[0]
+    if mixed:
+        info += "; no weekly budget in a week that wasn't normal from its start"
+    if totals and open_c and P["budget_weight"] > 0 and not mixed:
         c = min(open_c)
         r = last[c]
         rates.week_total = sum(t * w for t, w in totals) / sum(w for _, w in totals)
@@ -805,7 +848,16 @@ def fit_profile(rows, fires, now, runs=None, params=None):
         rates.budget_weight, rates.budget_lowers = P["budget_weight"], P["budget_lowers"]
         info += (f"; weekly budget {rates.week_total:.0f}% (weighted mean of {len(totals)}), used {rates.used:.0f}%, "
                  f"weight {rates.budget_weight:g}")
-    return rates, info
+    if not learn_normal:
+        rates.until = until
+        rates.after, _ = fit_profile(rows, fires, now, runs, P, periods, after=True)
+        x = rates.after
+        note = (f"until {_b(until)} ({', '.join(running)}) forecast as the last weeks were, after it "
+                + (f"from {x.design_weeks} normal week(s): other use {sum(x):.0f}% + design chats {x.design_week:.0f}% a week"
+                   + (f"; {x.weeks_note}" if x.weeks_note else "") if x is not None else
+                   "the same way: there is no normal week to learn from yet"))
+    rates.weeks_note = note
+    return rates, info + (f"; {note}" if note else "")
 
 
 def _rate_forecast(rates, a, b):
@@ -817,15 +869,27 @@ def _rate_forecast(rates, a, b):
     return tot
 
 
+def _parts(rates, a, b):
+    """-> [(profile, from, to)]: [a, b) split at the end of a running abnormal period (Profile.until, D-693)."""
+    until, after = getattr(rates, "until", None), getattr(rates, "after", None)
+    if after is None or b <= until:
+        return [(rates, a, b)]
+    return ([(rates, a, until)] if a < until else []) + [(after, max(a, until), b)]
+
+
 def forecast_user(rates, a, b):
     """Forecast of the user's OTHER weekly-% use in [a, b), without the design chats (D-266;
     forecast_design) (no margin: the threshold is the spare):
     the rate forecast, blended inside the open cycle with the weekly budget left
     (budget_weight x max(week_total - used, 0), spread over [as_of, cycle_end) in the shape of
     the rate forecast). Where the budget left is below the rate forecast, it pulls the forecast
-    down only by budget_lowers x the difference (0: the budget only raises it)."""
+    down only by budget_lowers x the difference (0: the budget only raises it). The time after a
+    running abnormal period is forecast from the normal weeks (_parts)."""
     if rates is None or b <= a:
         return 0.0
+    parts = _parts(rates, a, b)
+    if len(parts) > 1 or parts[0][0] is not rates:
+        return sum(forecast_user(*x) for x in parts)
     base = _rate_forecast(rates, a, b)
     wt, end, as_of = getattr(rates, "week_total", None), getattr(rates, "cycle_end", None), getattr(rates, "as_of", None)
     alpha = getattr(rates, "budget_weight", 0.0)
@@ -850,7 +914,7 @@ def forecast_design(rates, a, b):
     with the blend; pro rata has the smaller worst under-prediction)."""
     if rates is None or b <= a:
         return 0.0
-    return float(getattr(rates, "design_week", 0.0) or 0.0) * ((b - a) / WEEK)
+    return sum(float(getattr(r, "design_week", 0.0) or 0.0) * ((y - x) / WEEK) for r, x, y in _parts(rates, a, b))
 
 
 def forecast_gate(rates, a, b):
@@ -889,13 +953,24 @@ def fit_rows(now, weeks=FIT_CYCLES + 1):
     return _parse_rows(got)
 
 
+def fit_weeks(now, periods):
+    """How many weeks back fit_profile() needs the samples: FIT_CYCLES + 1, plus the weeks the abnormal
+    periods in that stretch can touch (left out, older ones fill in)."""
+    weeks = FIT_CYCLES + 1
+    for a, b, _ in sorted(periods, key=lambda p: p[1], reverse=True):
+        if a < now and b > now - weeks * WEEK:
+            weeks += math.ceil((min(b, now) - a) / WEEK) + 1
+    return weeks
+
+
 def profile(rows=None, now=None, fires=None, runs=None):
-    """fit_profile() over fit_rows() (runs: the recorded runs, default run_rows()), cached while the samples, the runs and the predictor parameters are unchanged."""
+    """fit_profile() over fit_rows() (runs: the recorded runs, default run_rows()), cached while the samples, the runs,
+    the predictor parameters and the abnormal periods are unchanged."""
     now = now or datetime.now(UTC)
     runs = run_rows() if runs is None else runs
-    params = predictor_params()[0]
+    params, periods = predictor_params()[0], afclaude_config.abnormal_periods()
     if rows is not None:
-        return fit_profile(rows, fire_times() if fires is None else fires, now, runs, params)
+        return fit_profile(rows, fire_times() if fires is None else fires, now, runs, params, periods)
     sig = telemetry.signature(SAMPLES_FILE)      # the DB for the live path (the file is frozen legacy)
     if sig is None:
         try:
@@ -903,10 +978,10 @@ def profile(rows=None, now=None, fires=None, runs=None):
         except OSError:
             return None, "no samples: the straight line"
     key = (SAMPLES_FILE, sig, now.replace(minute=0, second=0, microsecond=0),
-           json.dumps(runs, sort_keys=True, default=str), tuple(sorted(params.items())))
+           json.dumps(runs, sort_keys=True, default=str), tuple(sorted(params.items())), tuple(periods))
     if _PROFILE_CACHE.get("key") != key:
-        _PROFILE_CACHE.update(key=key, val=fit_profile(fit_rows(now), fire_times() if fires is None else fires,
-                                                       now, runs, params))
+        _PROFILE_CACHE.update(key=key, val=fit_profile(fit_rows(now, fit_weeks(now, periods)),
+                                                       fire_times() if fires is None else fires, now, runs, params, periods))
     return _PROFILE_CACHE["val"]
 
 
@@ -1374,12 +1449,12 @@ def forecast_errors(rows, fires, now, path=None, runs=None):
 MIN_BACKTEST_CLOSED = 7     # closed-horizon points (about a week of nights) before the error is "ok"
 
 
-def forecast_backtest(rows, fires, now, sched=None, min_coverage=0.8, runs=None, params=None):
+def forecast_backtest(rows, fires, now, sched=None, min_coverage=0.8, runs=None, params=None, periods=None):
     """Back-calculate the predictor's error from the usage data. At every past night
     session-window start t (the window start, + 5 h, ... inside the window) the profile fitted on
     the samples up to t (what the gate would have used: the closed cycles' rates and weekly
-    budget, the use so far in this cycle; runs = run_metrics rows, default run_rows(); params as
-    fit_profile) forecasts the user's other use (forecast_user) until the weekly reset (for the
+    budget, the use so far in this cycle; runs = run_metrics rows, default run_rows(); params and periods
+    as fit_profile) forecasts the user's other use (forecast_user) until the weekly reset (for the
     open cycle: until now, a partial horizon); actual = the user's real other use over the same
     span (other_intervals: outside the runs, without the design chats, the definition the fit
     uses). The design chats the gate also adds (D-325) are scored beside it: design_predicted
@@ -1392,6 +1467,7 @@ def forecast_backtest(rows, fires, now, sched=None, min_coverage=0.8, runs=None,
     rows = sorted((r for r in rows or () if _ts(_dict(r).get("at"))), key=lambda r: _ts(r["at"]))
     cycles = sorted({c for c in (_round_reset(_weekly(r).get("resets_at")) for r in rows) if c is not None})
     params = predictor_params()[0] if params is None else params
+    periods = afclaude_config.abnormal_periods() if periods is None else periods
     runs = run_rows() if runs is None else runs
     iv = other_intervals(rows, fires, runs)
     civ = clean_design_intervals(rows, fires, runs)
@@ -1400,7 +1476,7 @@ def forecast_backtest(rows, fires, now, sched=None, min_coverage=0.8, runs=None,
     for c in cycles:
         start, end = c - WEEK, min(c, now)
         if not any(_ts(r["at"]) <= start for r in rows) or fit_profile(
-                [r for r in rows if _ts(r["at"]) <= start], fires, start, runs, params)[0] is None:
+                [r for r in rows if _ts(r["at"]) <= start], fires, start, runs, params, periods)[0] is None:
             continue
         cyc_iv = [x for x in iv if x[0] >= start and x[1] <= c + timedelta(minutes=5)]
         for k, _ in schedule.session_slots(start - timedelta(microseconds=1), end, sched):
@@ -1408,7 +1484,7 @@ def forecast_backtest(rows, fires, now, sched=None, min_coverage=0.8, runs=None,
                 span = [x for x in cyc_iv if x[0] >= k and x[1] <= end + timedelta(minutes=5)]
                 hz = (end - k).total_seconds() / 3600
                 if sum((x[1] - x[0]).total_seconds() for x in span) / 3600 >= min_coverage * hz:
-                    rates = fit_profile([r for r in rows if _ts(r["at"]) <= k], fires, k, runs, params)[0]
+                    rates = fit_profile([r for r in rows if _ts(r["at"]) <= k], fires, k, runs, params, periods)[0]
                     pred, act = forecast_user(rates, k, end), sum(x[2] for x in span)
                     dp = forecast_design(rates, k, end)
                     da = sum(d for t0, t1, d in civ if t0 >= k and t1 <= end + timedelta(minutes=5))
@@ -1453,11 +1529,17 @@ MODEL_ERROR_MAX_AGE = timedelta(days=3)
 
 def score_model_error(now):
     """forecast_backtest() over all samples, the closed horizons only -> {"other": error_stats,
-    "with_design": the same of the gate's sum (D-325)}; no closed week yet: "insufficient_data". Raises on
-    a failure."""
-    rows = _parse_rows(telemetry.lines(SAMPLES_FILE))
-    bt = [x for x in forecast_backtest(rows, fire_times(), now, runs=run_rows()) if x["closed"]]
-    return {"other": error_stats(bt), "with_design": error_stats([dict(x, error=x["error_gate"]) for x in bt])}
+    "with_design": the same of the gate's sum (D-325)}; no closed week yet: "insufficient_data". Weeks that
+    overlap an abnormal period don't count (D-693): left_out says how many and why. Raises on a failure."""
+    import stage_eta
+    rows, periods = _parse_rows(telemetry.lines(SAMPLES_FILE)), afclaude_config.abnormal_periods()
+    bt = [x for x in forecast_backtest(rows, fire_times(), now, runs=run_rows(), periods=periods) if x["closed"]]
+    weeks = sorted({_ts(x["reset"]) for x in bt})
+    normal, why = stage_eta.normal_weeks([(c, c) for c in weeks], periods)
+    bt = [x for x in bt if _ts(x["reset"]) in normal]
+    left = {"left_out": f"{len(weeks) - len(normal)} week(s) left out, no measure of a normal week ({', '.join(why)})"} if why else {}
+    return {"other": {**error_stats(bt), **left},
+            "with_design": {**error_stats([dict(x, error=x["error_gate"]) for x in bt]), **left}}
 
 
 def stored_model_error(now):
@@ -1547,7 +1629,8 @@ def threshold_info(rows=None, fires=None, now=None, decision=None, runs=None):
         "forecast": {"source": fsrc, "other_week": _rnd(sum(rates)) if rates is not None else None,
                      "design_week": _rnd(rates.design_week) if rates is not None else None,
                      "design_booked_week": _rnd(rates.design_booked_week) if rates is not None else None,
-                     "design_weeks": rates.design_weeks if rates is not None else 0},
+                     "design_weeks": rates.design_weeks if rates is not None else 0,
+                     "weeks_note": rates.weeks_note if rates is not None else ""},
         "threshold": {"active": _rnd(active), "source": "dynamic" if setting == "auto" else tsrc,
                       "dynamic_default": _rnd(dyn), "dynamic_default_sd": _rnd(cost_sd),
                       "override": None if setting == "auto" else float(setting),
@@ -1581,13 +1664,14 @@ def threshold_lines(ti):
             + (f"; with your design chats (D-325): bias {w['bias']:+g}, sd {w['sd'] if w['sd'] is not None else '?'}, "
                f"worst {w['worst']:+g}" if w.get("bias") is not None else "")
             + (f"; {m['note']}" if m["status"] in ("stale", "failed") else "")
-            if m["n"] else f"model error: {m['note']}"),
+            if m["n"] else f"model error: {m['note']}")
+           + (f"; {m['left_out']}" if m.get("left_out") else ""),
            f"predicted week end ± {ti['predicted_end_sd']:g} weekly %" if ti["predicted_end_sd"] is not None
            else "predicted week end ± ? (too little data)",
            (f"forecast per week: other user use {f['other_week']:g}% + your design chats {f['design_week']:g}% "
             f"(cleaned, D-325; booked {f['design_booked_week']:g}%; mean of {f['design_weeks']} week(s)); the "
             f"gate adds both, the chats with the runs started in them (D-417), design chats already used count as "
-            f"AFClaude's usage (D-308)"
+            f"AFClaude's usage (D-308)" + (f"; {f['weeks_note']}" if f.get("weeks_note") else "")
             if f.get("other_week") is not None else f"forecast: {f.get('source')}"),
            f"threshold {t['active']:g}% ({t['source']}; dynamic default {t['dynamic_default']:g}%"
            f"{pm(t['dynamic_default_sd'])} = one session window left)"]

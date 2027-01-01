@@ -277,6 +277,19 @@ def week_goal() -> Any:
         conn.close()
 
 
+def abnormal_periods() -> list[tuple[datetime, datetime, str]]:
+    """The periods that are no measure of a normal week (D-693, stage_eta.abnormal_periods), [] without a database.
+    A saved value that fails its check raises (D-235)."""
+    import stage_eta
+    conn = _read_conn()
+    if conn is None:
+        return []
+    try:
+        return stage_eta.abnormal_periods(conn)
+    finally:
+        conn.close()
+
+
 def week_aim(reset: datetime, now: datetime, ratio: Any) -> Any:
     """What the week that resets at `reset` is paced toward (week_goal.Aim): the stored goal, else the reset and the
     week target. ratio: weekly % per session %, or a function that reads it (only called for a reserve in sessions)."""

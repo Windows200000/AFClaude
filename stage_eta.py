@@ -101,7 +101,7 @@ import statistics
 import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, cast
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +135,7 @@ RUNS_FILE = os.path.join(DATA_DIR, "afclaude_runs.jsonl")
 OPEN = ("pending", "in_progress", "blocked")
 KINDS = ("task",)           # questions and backlog projects are not worked as stages
 
+T = TypeVar("T")
 Forecast = Callable[[datetime, datetime], float]   # the user's (other) forecast weekly % in [a, b)
 
 
@@ -238,11 +239,11 @@ def abnormal_periods(conn: sqlite3.Connection) -> list[tuple[datetime, datetime,
     return [(cast(datetime, _ts(r["start"])), cast(datetime, _ts(r["end"])), str(r["reason"])) for r in rows]
 
 
-def normal_weeks(weeks: Sequence[tuple[datetime, float]],
-                 periods: Sequence[tuple[datetime, datetime, str]]) -> tuple[list[float], list[str]]:
-    """(the weekly % of the weeks, given by their reset, that overlap no abnormal period, in order;
-    the reasons of the periods that took one out)."""
-    keep: list[float] = []
+def normal_weeks(weeks: Sequence[tuple[datetime, T]],
+                 periods: Sequence[tuple[datetime, datetime, str]]) -> tuple[list[T], list[str]]:
+    """(the values (their weekly %, for the gate's forecast their reset) of the weeks, given by their reset,
+    that overlap no abnormal period, in order; the reasons of the periods that took one out)."""
+    keep: list[T] = []
     why: list[str] = []
     for reset, pct in weeks:
         hit = [r for a, b, r in periods if a < reset and b > reset - WEEK]

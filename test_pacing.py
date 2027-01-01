@@ -1081,6 +1081,165 @@ class Accuracy(unittest.TestCase):
         self.assertTrue(pm.threshold_lines(ti))
 
 
+class AbnormalPeriods(unittest.TestCase):
+    """D-693: weeks an abnormal period (the setting usage_abnormal_periods) touches are no measure for the time after it.
+    Weeks of a steady other use, reset R + n weeks; the normal ones 0.4 %/h, the abnormal ones 0.1."""
+    P = {"shrink_hours": 0.0, "budget_weight": 0.5}
+
+    def weeks(self, rates, until=None):
+        """One week per rate, the last one's reset R (until = the last sample)."""
+        rows = []
+        for i, rate in enumerate(rates):
+            end = R - (len(rates) - 1 - i) * pm.WEEK
+            rows += [row(end - pm.WEEK + timedelta(minutes=15 * k), round(rate * k / 4, 4), reset=end)
+                     for k in range(1, 673) if until is None or end - pm.WEEK + timedelta(minutes=15 * k) <= until]
+        return rows
+
+    def period(self, first, last, why="promo"):
+        """Touches the weeks with the resets R - first .. R - last weeks (a day inside each)."""
+        return (R - first * pm.WEEK - timedelta(days=1), R - last * pm.WEEK - timedelta(days=6), why)
+
+    def fit(self, rates, now, periods):
+        return pm.fit_profile(self.weeks(rates, now), [], now, params=self.P, periods=periods)
+
+    def week(self, rates, a=None):
+        a = a or R
+        return pm.forecast_user(rates, a, a + pm.WEEK)
+
+    def test_none(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        r, why = self.fit([0.4] * 2 + [0.1] * 2 + [0.1], now, [])
+        self.assertEqual((r.weeks_note, r.after, r.until), ("", None, None))
+        self.assertNotIn("left out", why)
+        self.assertIsNotNone(r.week_total)
+        # a period still to come, and one older than the weeks used, change nothing either
+        for p in (self.period(-3, -4), self.period(9, 8)):
+            self.assertEqual(self.fit([0.4] * 2 + [0.1] * 2 + [0.1], now, [p]), (r, why))
+
+    def test_over(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        rates = [0.9, 0.4, 0.4, 0.4, 0.4, 0.1, 0.1, 0.4]
+        r, why = self.fit(rates, now, [self.period(2, 1)])
+        self.assertAlmostEqual(self.week(r), 67.2, places=1)            # the four before, not the older 0.9
+        self.assertAlmostEqual(r.week_total, 67.2, places=1)
+        self.assertIn("2 week(s) left out, no measure of a normal week (promo)", why)
+        self.assertNotIn("only", r.weeks_note)
+        self.assertLess(self.week(self.fit(rates, now, [])[0]), 40)     # with them: too low a figure
+        r, _ = self.fit([0.4, 0.4, 0.1, 0.1, 0.4], now, [self.period(2, 1)])
+        self.assertIn("only 2 normal week(s) of 4", r.weeks_note)       # too few: used, and said
+
+    def test_running(self):
+        """Until its end all weeks, from then on the normal ones, by the rates alone (the use so far is no measure)."""
+        now = R - pm.WEEK + timedelta(hours=24)
+        end = R - timedelta(days=3)
+        r, why = self.fit([0.4, 0.4, 0.4, 0.4, 0.1, 0.1, 0.1], now, [(R - 3 * pm.WEEK + timedelta(hours=1), end, "promo")])
+        old, _ = self.fit([0.4, 0.4, 0.4, 0.4, 0.1, 0.1, 0.1], now, [])
+        self.assertEqual(r.until, end)
+        self.assertIsNone(r.after.week_total)
+        self.assertAlmostEqual(pm.forecast_user(r, now, end), pm.forecast_user(old, now, end), places=6)
+        self.assertAlmostEqual(pm.forecast_user(r, end, R), 72 * 0.4, places=1)
+        self.assertAlmostEqual(pm.forecast_user(r, now, R), pm.forecast_user(r, now, end) + 72 * 0.4, places=1)
+        self.assertGreater(pm.forecast_user(r, now, R), pm.forecast_user(old, now, R) + 10)
+        r.design_week, r.after.design_week = 7.0, 14.0
+        self.assertAlmostEqual(pm.forecast_design(r, end - timedelta(days=1), R), 1.0 + 6.0, places=6)
+        self.assertIn("after it from 4 normal week(s)", why)
+        self.assertIn("(promo)", why)
+
+    def test_the_rest_of_the_week_it_ended_in(self):
+        now = R - timedelta(days=2)
+        r, why = self.fit([0.4, 0.4, 0.4, 0.4, 0.1, 0.1], now, [(R - 2 * pm.WEEK + timedelta(hours=1), now - timedelta(days=1), "promo")])
+        self.assertIsNone(r.after)
+        self.assertIsNone(r.week_total)
+        self.assertIn("no weekly budget in a week that wasn't normal from its start", why)
+        self.assertAlmostEqual(pm.forecast_user(r, now, R), 48 * 0.4, places=1)
+
+    def test_two_periods(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        two = [self.period(1, 1, "promo"), self.period(3, 3, "holiday")]
+        r, _ = self.fit([0.4, 0.4, 0.4, 0.1, 0.4, 0.1, 0.4], now, two)
+        self.assertAlmostEqual(self.week(r), 67.2, places=1)
+        self.assertIn("2 week(s) left out", r.weeks_note)
+        self.assertIn("promo", r.weeks_note)
+        self.assertIn("holiday", r.weeks_note)
+        # running ones that overlap or follow without a gap count as one
+        a, h = now - timedelta(hours=1), timedelta(hours=1)
+        self.assertEqual(pm.running_end([(now + h, now + 5 * h, "y"), (a, now + h, "x"), (now + 6 * h, now + 9 * h, "z")], now),
+                         (now + 5 * h, ["x", "y"]))
+        self.assertEqual(pm.running_end([(a, now, "x")], now), (None, []))
+
+    def test_only_abnormal_weeks(self):
+        """After it: no forecast, the straight line, said; during it: the running measure for both parts, said."""
+        now = R - pm.WEEK + timedelta(hours=2)
+        r, why = self.fit([0.1, 0.1, 0.1], now, [self.period(2, 1)])
+        self.assertIsNone(r)
+        self.assertIn("the straight line; 2 week(s) left out", why)
+        self.assertIn("only 0 normal week(s) of 4", why)
+        r, why = self.fit([0.1, 0.1, 0.1], now, [(R - 4 * pm.WEEK, R - timedelta(days=3), "promo")])
+        self.assertIsNone(r.after)
+        self.assertIn("there is no normal week to learn from yet", why)
+        self.assertAlmostEqual(pm.forecast_user(r, R - timedelta(days=1), R), 2.4, places=1)
+
+    def test_the_setting_reaches_the_gate_and_a_broken_one_stops_it(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        rows = self.weeks([0.4] * 4 + [0.1] * 3, now)
+        u = {"weekly": {"percent": 0, "resets_at": R}, "session": {}}
+        decide = lambda: pm.decide(u, now, rows=rows, msu=600.0, activity_known=True, fires=[])   # noqa: E731
+        before = decide()
+        a, b, why = self.period(2, 1)
+        self.addCleanup(testenv.set_setting, "usage_abnormal_periods", None)
+        testenv.set_setting("usage_abnormal_periods", [{"start": a.isoformat(), "end": b.isoformat(), "reason": why}])
+        self.assertEqual(afclaude_config.abnormal_periods(), [(a, b, why)])
+        d = decide()
+        self.assertGreater(d["forecast"], before["forecast"] + 20)
+        self.assertEqual((before["go"], d["go"]), (True, False))
+        self.assertIn("2 week(s) left out, no measure of a normal week (promo)", d["reason"])
+        testenv.put_raw("usage_abnormal_periods", [{"start": "soon"}])
+        with self.assertRaisesRegex(ValueError, "usage_abnormal_periods is invalid"):
+            decide()
+
+    def test_profile_reads_further_back_and_refits_on_a_change(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        self.assertEqual(pm.fit_weeks(now, []), pm.FIT_CYCLES + 1)
+        self.assertEqual(pm.fit_weeks(now, [self.period(30, 29), self.period(-2, -3)]), pm.FIT_CYCLES + 1)
+        self.assertGreaterEqual(pm.fit_weeks(now, [self.period(2, 1)]), pm.FIT_CYCLES + 3)
+        # the older one counts only because the newer one pushes the stretch back to it
+        self.assertGreaterEqual(pm.fit_weeks(now, [self.period(7, 6), self.period(2, 1)]), pm.FIT_CYCLES + 5)
+        periods, asked = [[]], []
+        with mock.patch.dict(pm._PROFILE_CACHE, clear=True), mock.patch.object(pm.telemetry, "signature", return_value=("db", 1)), \
+                mock.patch.object(afclaude_config, "abnormal_periods", side_effect=lambda: periods[0]), \
+                mock.patch.object(pm, "fit_rows", side_effect=lambda at, weeks: asked.append(weeks) or self.weeks([0.4] * 4 + [0.1] * 3, at)):
+            first = pm.profile(now=now, fires=[], runs=[])[0]
+            periods[0] = [self.period(2, 1)]
+            self.assertGreater(self.week(pm.profile(now=now, fires=[], runs=[])[0]), self.week(first) + 20)
+        self.assertEqual(asked, [pm.fit_weeks(now, []), pm.fit_weeks(now, periods[0])])
+
+    def test_the_model_error_leaves_them_out(self):
+        now = R + timedelta(hours=1)
+        lines = [json.dumps(r) for r in self.weeks([0.4, 0.4, 0.4, 0.4, 0.1])]
+        with mock.patch.object(pm.telemetry, "lines", return_value=lines), mock.patch.object(pm, "run_rows", return_value=[]), \
+                mock.patch.object(pm, "fire_times", return_value=[]), mock.patch.object(pm.schedule, "load", return_value=WIN), \
+                mock.patch.object(afclaude_config, "abnormal_periods", return_value=[]) as periods:
+            with_it = pm.score_model_error(now)["other"]
+            periods.return_value = [self.period(0, 0)]
+            got = pm.score_model_error(now)
+        self.assertLess(with_it["bias"], -5)
+        self.assertNotIn("left_out", with_it)
+        for me in got.values():
+            self.assertAlmostEqual(me["bias"], 0.0, places=1)
+            self.assertEqual(me["left_out"], "1 week(s) left out, no measure of a normal week (promo)")
+        self.assertEqual(got["other"]["n"], with_it["n"] - 14)
+
+    def test_the_lines_say_it(self):
+        now = R - pm.WEEK + timedelta(hours=2)
+        with mock.patch.object(afclaude_config, "abnormal_periods", return_value=[self.period(2, 1)]), \
+                mock.patch.object(pm, "stored_model_error", return_value=(dict(pm.error_stats([]), left_out="3 week(s) left out"),) * 2):
+            ti = pm.threshold_info(self.weeks([0.4] * 4 + [0.1] * 3, now), [], now, runs=[])
+        self.assertIn("2 week(s) left out", ti["forecast"]["weeks_note"])
+        txt = "\n".join(pm.threshold_lines(ti))
+        self.assertIn("AFClaude's usage (D-308); 2 week(s) left out, no measure of a normal week (promo)", txt)
+        self.assertRegex(txt, "model error: .*; 3 week")
+
+
 class NextRun(unittest.TestCase):
     """pacing.next_run_core(): when the next run takes place (D-166)."""
     NOW = SUN - timedelta(hours=2)                                   # Sun 21:00 Berlin, before the window

@@ -670,13 +670,15 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
           (r.n != null ? " (" + r.n + " session windows)" : "") + "</div>",
         '<div class="mut">model error' + (m.status ? " (" + esc(m.status) + ")" : "") + ": " +
           (m.n ? "bias " + sgn(m.bias) + pmx(m.sd) + " weekly % (actual − predicted, n=" + m.n +
-            ", " + m.n_closed + " to the reset, whole history)" : esc(m.note || "no data yet")) + "</div>"];
+            ", " + m.n_closed + " to the reset, whole history)" : esc(m.note || "no data yet")) +
+          (m.left_out ? "; " + esc(m.left_out) : "") + "</div>"];
       if (m.n && /^(stale|failed)$/.test(m.status)) lines.push('<div class="mut warn">' + esc(m.note) + "</div>");
       if (th.predicted_end_sd != null) lines.push('<div class="mut">predicted week end ± ' + th.predicted_end_sd + " weekly %</div>");
       var fw = th.forecast || {};
       if (fw.other_week != null) lines.push('<div class="mut">forecast per week: other use ' + fw.other_week +
         "% + your design chats " + (fw.design_week != null ? fw.design_week : "?") +
-        "% (cleaned; chats already used count as AFClaude's usage)</div>");
+        "% (cleaned; chats already used count as AFClaude's usage)" + (fw.weeks_note ? "; " + esc(fw.weeks_note) : "") + "</div>");
+      else if (fw.source) lines.push('<div class="mut warn">no forecast: ' + esc(fw.source) + "</div>");
       if (nw && nw.predicted_end != null) lines.push('<div class="mut">now: predicted end ' + nw.predicted_end + "% vs " +
         nw.threshold + "% (slack " + sgn(nw.slack) + "%)</div>");
       out.push(tile("Reserve threshold", t.active + "%", lines.join("")));
