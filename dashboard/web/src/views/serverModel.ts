@@ -1,6 +1,7 @@
 // The Server page's data (F10, F13, design §11): the server AFClaude runs on and how it stands, the safety
 // copies, going back to an earlier moment and moving to another server.
 import type { HealthFacts } from "./healthModel.ts";
+import type { HostPart } from "./hostPartModel.ts";
 
 export type Tier = "daily" | "weekly" | "manual";
 
@@ -38,6 +39,7 @@ export interface Gap {
 
 export interface ServerState {
   readonly facts: HealthFacts;
+  readonly host: HostPart;
   /** The checks are running again. */
   readonly checking: boolean;
   /** The last "Check again" did not finish. */

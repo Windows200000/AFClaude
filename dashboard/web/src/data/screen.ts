@@ -2,6 +2,7 @@
 // its endpoints over `client` (data/load.ts), maps them to its view's props and answers the view's actions, so
 // that a page is built in its own file alone.
 import type { VNode } from "preact";
+import type { ConfirmStepUp } from "../accountPage.ts";
 import type { Client } from "../api/client.ts";
 import { FILES } from "../api/types.gen.ts";
 import type { ShellState } from "../shell.ts";
@@ -23,6 +24,8 @@ export interface ScreenContext {
   readonly go: (path: string) => void;
   /** A read or a change was answered "nobody is signed in". */
   readonly onSignedOut: () => void;
+  /** A write was refused with `step_up_required`: asks that it is you. True: send it again. */
+  readonly confirm?: ConfirmStepUp;
 }
 
 /** A page: mounted when it is opened, so it reads then. Null in a data module: the page isn't connected yet and

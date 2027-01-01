@@ -51,6 +51,8 @@ export interface HealthFacts {
   readonly databaseBytes: number | null;
   /** Parts that were never looked at, are old or can't be read: none of them counts as fine (D-235). */
   readonly doubts?: readonly Problem[];
+  /** How the part on the server and its memory protection stand, so the cards say what the section below says. */
+  readonly onServer?: { readonly platform: "docker" | "coolify" | "kubernetes"; readonly part: string };
   /** The stored check results are too old to stand as fine. */
   readonly checksOld?: boolean;
 }
@@ -188,6 +190,22 @@ const CHECK_PROBLEMS: Readonly<Record<CheckName, Omit<Problem, "id" | "level">>>
     todo: "Run AFClaude's setup again on the server." },
 };
 
+/** The part on the server and its memory protection are said by their own section: these two cards agree with it. */
+function onServerWords(name: CheckName, facts: HealthFacts): Partial<Omit<Problem, "id" | "level">> {
+  const on = facts.onServer;
+  if (on === undefined) return {};
+  if (name === "memory" && on.platform === "kubernetes") {
+    return { title: "The memory protection is not managed here",
+      todo: "Set resources.limits.memory for AFClaude's containers in Kubernetes." };
+  }
+  if (name !== "kit") return {};
+  const below = "See Part on the server below.";
+  if (on.part === "failed") return { title: "The update on the server failed", todo: below };
+  if (on.part === "old") return { title: "AFClaude's helpers are too old", means: "No new chats start.", todo: below };
+  if (on.part === "newer" || on.part === "cannot") return { todo: below };
+  return {};
+}
+
 /** The order to deal with them in: what stops everything first. */
 const ORDER: readonly string[] = ["stopped", "logged_in", "bridge", "claude", "tmux", "disk", "backup",
   "continuous"];
@@ -208,7 +226,7 @@ export function problems(facts: HealthFacts): readonly Problem[] {
   for (const check of facts.checks) {
     if (check.status !== "warn" && check.status !== "fail") continue;
     found.push({ id: check.name, level: check.status === "fail" ? "error" : "warn",
-      ...CHECK_PROBLEMS[check.name] });
+      ...CHECK_PROBLEMS[check.name], ...onServerWords(check.name, facts) });
   }
   for (const part of parts(facts)) {
     // the safety copies speak for themselves below

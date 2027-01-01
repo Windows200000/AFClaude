@@ -1,5 +1,10 @@
-"""Server (docs/phase6c_plan.md §4.10, §5 S11). Reading only: checking again, copying, going back and moving stay
-for phase 7b. Owners only (D-149), the endpoint as the route.
+"""Server (docs/phase6c_plan.md §4.10, §5 S11). Checking again, copying, going back and moving stay for phase 7b;
+the one write is the owner's "Install now" for the part on the server (action host.renew). Owners only (D-149), the
+endpoints as the route.
+
+The part on the server and its memory protection (docs/host_part_update_plan.md §3, §4) are read from what the runner
+stored (host_renew's `kit_seen` and `kit_renew`, the memory watch's last look) and the guard's heartbeat file; the
+server is never called (host_view, which only reads). The checks shown beside them are set to agree with them, so one state is said one way.
 
 Nothing is checked or computed here a second time: the checks are the stored results of the runner's host_check job
 (`host_checks`), the background work `runner_jobs` and its heartbeat, the copies the `backups` table, disk and versions
@@ -13,11 +18,15 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Literal, get_args
 
+from starlette.concurrency import run_in_threadpool
+
 import actions
+import host_view
 import identity
 import store
 from dashboard import login, snapshot_models
 from dashboard.api_types import Model
+from dashboard.errors import ApiError
 from dashboard.routes import Call, Endpoint, Reply
 
 CheckName = Literal["bridge", "kit", "tmux", "claude", "logged_in", "mcp", "claude_version", "doctor", "usage",
@@ -31,6 +40,11 @@ BACKUP_OLD = timedelta(hours=36)        # a daily copy
 WAL_OLD = timedelta(minutes=15)         # the check runs every minute
 COPIES_MAX = 1000                       # the newest: the response has a cap
 COMPUTERS_MAX = 200
+PartKind = Literal["current", "ready", "installing", "failed", "old", "newer", "silent", "cannot", "unmanaged",
+                   "available", "broken", "unknown"]
+GuardKind = Literal["on", "idle", "down", "needsUpdate", "unmanaged", "unknown"]
+Platform = Literal["docker", "coolify", "kubernetes"]
+Environment = Literal["coolify", "kubernetes", "other"]
 BACKUP_FOLDER = "data/backups"          # backup.py restore takes a path: the one from AFClaude's folder
 
 
@@ -88,6 +102,38 @@ class ComputerOut(Model):
     last_seen_at: str | None
 
 
+class PartOut(Model):
+    """The part installed on the server (plan section 3)."""
+    state: PartKind
+    version: int | None = None          # this AFClaude's
+    installed: int | None = None
+    at: str | None = None               # installing since, failed at, or the last answer
+    reason: str | None = None
+    command: str | None = None          # the line to type on the server
+    environment: Environment | None = None      # `available`: where the update has to be made
+    press: bool = False                 # the button may be shown
+
+
+class GuardOut(Model):
+    """The memory protection (plan section 3, second table)."""
+    state: GuardKind
+    last_at: str | None = None
+    limit_mb: int | None = None
+    reason: str | None = None
+
+
+class OnServerOut(Model):
+    platform: Platform
+    part: PartOut
+    guard: GuardOut
+    asked: bool                         # a press the runner hasn't answered yet
+    said: str | None                    # the runner's answer to a press, when it did not ask
+
+
+class RenewResponse(Model):
+    asked: bool
+
+
 class ServerResponse(Model):
     """GET /api/v1/server."""
     now: str
@@ -113,6 +159,30 @@ class ServerResponse(Model):
     gaps: tuple[GapOut, ...]
     doubts: tuple[DoubtOut, ...]
     computers: tuple[ComputerOut, ...]
+    host: OnServerOut
+
+
+def _agreeing(checks: list[CheckOut], on: OnServerOut) -> tuple[CheckOut, ...]:
+    """The checks of the same things, set to what the section says: an update that only waits is no fault; a failed,
+    outdated or silent part and a protection that doesn't run never pass for fine."""
+    found: dict[str, CheckStatus] = {c.name: c.status for c in checks}
+    part, guard = on.part.state, on.guard.state
+    kit = found.get("kit")
+    if part in ("current", "ready", "installing", "available") and kit == "warn":
+        found["kit"] = "ok"
+    elif part in ("failed", "cannot", "broken") and kit != "fail":
+        found["kit"] = "warn"
+    elif part in ("old", "newer"):
+        found["kit"] = "fail"
+    elif part == "silent" and found.get("bridge") != "fail":
+        found["bridge"] = "fail"
+    if guard in ("on", "idle"):
+        found["memory"] = "ok"
+    elif guard != "unknown" and found.get("memory") != "fail":
+        found["memory"] = "warn"
+    names = [c.name for c in checks]
+    names += [n for n in get_args(CheckName) if n in found and n not in names]
+    return tuple(CheckOut(name=n, status=found[n]) for n in names)
 
 
 def _older(text: str | None, than: timedelta, now: datetime) -> bool:
@@ -202,9 +272,11 @@ def build(conn: sqlite3.Connection, now: datetime) -> ServerResponse:
     running = sections.get("runner")
     copying = (running is not None and not running.stale and isinstance(running.data, snapshot_models.Runner)
                and any(r.job == "backup" for r in running.data.running))
+    on_server = OnServerOut.model_validate(host_view.read(conn, beat, now))
     return ServerResponse(
+        host=on_server,
         now=now.strftime("%Y-%m-%dT%H:%M:%SZ"), checked_at=checked_at,
-        checks=tuple(CheckOut(name=r["name"], status=r["status"]) for r in rows),
+        checks=_agreeing([CheckOut(name=r["name"], status=r["status"]) for r in rows], on_server),
         disks=tuple(DiskOut(place=d.place, free_bytes=d.free_bytes) for d in host.disks) if host else (),
         disk_warn_bytes=int(float(settings["host_disk_warn_gb"]["value"]) * 1e9),
         disk_fail_bytes=int(float(settings["host_disk_fail_gb"]["value"]) * 1e9),
@@ -234,8 +306,28 @@ async def server(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, read))
 
 
+def _renew(db_path: str | None, user_id: int) -> None:
+    conn = store.connect(db_path)
+    try:
+        actions.perform(conn, "host.renew", {}, actor=f"user:{user_id}", via="dashboard")
+    except store.InvalidTransition as e:        # the action's own plain words (host_renew.press_refusal)
+        raise ApiError(409, "conflict", str(e)) from e
+    finally:
+        conn.close()
+
+
+async def renew(call: Call) -> Reply:
+    if call.principal is None:
+        raise RuntimeError("a session endpoint without a principal")
+    await run_in_threadpool(_renew, call.ctx.db_path, call.principal.user_id)
+    return Reply(RenewResponse(asked=True))
+
+
 ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("server", "GET", "/api/v1/server", "session", None, ServerResponse, server,
              "How the server stands: checks, safety copies, the moments one can go back to, computers. Owners only.",
              role="owner"),
+    Endpoint("server_renew", "POST", "/api/v1/server/renew", "session", None, RenewResponse, renew,
+             "Ask for the part on the server to be renewed now; the runner does it. Owners only, with a fresh sign-in. "
+             "409: refused, with the reason.", role="owner", step_up=True),
 )

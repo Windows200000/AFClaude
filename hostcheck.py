@@ -136,6 +136,7 @@ class Outcome:
     duration_ms: int
     kit_version: Optional[str]
     login: Optional[str] = None
+    seen: Optional[dict[str, Any]] = None       # the kit check alone: the installed kit's kit-version answer
 
 
 @dataclass
@@ -145,6 +146,7 @@ class Ctx:
     conn: Any
     kit: Optional[dict[str, Any]] = None
     auth: Optional[dict[str, Any]] = None
+    seen: Optional[dict[str, Any]] = None       # the kit-version answer, also of a kit the check fails
     doctor: Optional[tuple[int, str]] = None
     deadline: float = 0.0
     budget: float = 0.0
@@ -213,7 +215,15 @@ def check_bridge(ctx: Ctx) -> Result:
 def check_kit(ctx: Ctx) -> Result:
     """The installed kit against this code (host.check_host: version, file hashes, host.json's repo)."""
     check_host: Callable[..., Any] = getattr(host, "check_host")
-    info = check_host(timeout=30)
+    try:
+        info = check_host(timeout=30)
+    except HOST_KIT_ERROR:
+        try:                        # which version it is, for the Server page; the check fails with its own reason
+            ctx.seen = getattr(host, "kit_info")(timeout=15)
+        except (HOST_KIT_ERROR, subprocess.TimeoutExpired):
+            pass
+        raise
+    ctx.seen = info
     if info is None:
         return Result("fail", "kit not installed: the host bridge is still the legacy docker/host_exec.py, the other "
                       "checks need the host kit", KIT_FIX)
@@ -878,7 +888,8 @@ def execute(check: Check, ctx: Ctx) -> Outcome:
                      "a bug in hostcheck.py or an unexpected host answer: fix the check")
     ms = int((time.monotonic() - start) * 1000)
     kit_version = res.kit_version or (str(ctx.kit["kit_version"]) if ctx.kit else None)
-    return Outcome(check.name, check.blocking, res.status, res.detail, res.fix, ms, kit_version, res.login)
+    seen = ctx.seen if check.name == "kit" else None
+    return Outcome(check.name, check.blocking, res.status, res.detail, res.fix, ms, kit_version, res.login, seen)
 
 
 def run_checks(conn: Any, names: Optional[list[str]] = None, *, blocking_only: bool = False,
@@ -936,7 +947,19 @@ def record(conn: Any, results: list[Outcome], *, actor: str = ACTOR, via: str = 
         {"name": o.name, "status": o.status, "detail": o.detail, "fix": o.fix, "duration_ms": o.duration_ms,
          "kit_version": o.kit_version, "blocking": o.blocking} for o in results], actor=actor, via=via)
     _log(conn, results, what, actor, via)
+    _note_kit(conn, results)
     return alerted
+
+
+def _note_kit(conn: Any, results: list[Outcome]) -> None:
+    """What the bridge and kit checks found, kept for the Server page (host_renew.note)."""
+    import host_renew
+    by = {o.name: o for o in results}
+    bridge, kit = by.get("bridge"), by.get("kit")
+    if bridge is not None and bridge.status == "fail":
+        host_renew.note(conn, None, bridge.detail)
+    elif kit is not None and kit.status != "skip":
+        host_renew.note(conn, kit.seen, kit.detail if kit.status == "fail" else None)
 
 
 def report_failures(conn: Any, results: list[Outcome], alerted: dict[str, Optional[str]],

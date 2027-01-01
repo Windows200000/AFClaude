@@ -1764,6 +1764,68 @@
     "title": "GoalOut",
     "type": "object"
    },
+   "GuardOut": {
+    "additionalProperties": false,
+    "description": "The memory protection (plan section 3, second table).",
+    "properties": {
+     "last_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Last At"
+     },
+     "limit_mb": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Limit Mb"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Reason"
+     },
+     "state": {
+      "enum": [
+       "on",
+       "idle",
+       "down",
+       "needsUpdate",
+       "unmanaged",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     }
+    },
+    "required": [
+     "state",
+     "last_at",
+     "limit_mb",
+     "reason"
+    ],
+    "title": "GuardOut",
+    "type": "object"
+   },
    "HandoffOut": {
     "additionalProperties": false,
     "properties": {
@@ -3726,6 +3788,50 @@
     "title": "OidcTestResponse",
     "type": "object"
    },
+   "OnServerOut": {
+    "additionalProperties": false,
+    "properties": {
+     "asked": {
+      "title": "Asked",
+      "type": "boolean"
+     },
+     "guard": {
+      "$ref": "#/components/schemas/GuardOut"
+     },
+     "part": {
+      "$ref": "#/components/schemas/PartOut"
+     },
+     "platform": {
+      "enum": [
+       "docker",
+       "coolify",
+       "kubernetes"
+      ],
+      "title": "Platform",
+      "type": "string"
+     },
+     "said": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Said"
+     }
+    },
+    "required": [
+     "platform",
+     "part",
+     "guard",
+     "asked",
+     "said"
+    ],
+    "title": "OnServerOut",
+    "type": "object"
+   },
    "OptionOut": {
     "additionalProperties": false,
     "properties": {
@@ -3771,6 +3877,124 @@
      }
     },
     "title": "PageParams",
+    "type": "object"
+   },
+   "PartOut": {
+    "additionalProperties": false,
+    "description": "The part installed on the server (plan section 3).",
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "At"
+     },
+     "command": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Command"
+     },
+     "environment": {
+      "anyOf": [
+       {
+        "enum": [
+         "coolify",
+         "kubernetes",
+         "other"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Environment"
+     },
+     "installed": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Installed"
+     },
+     "press": {
+      "default": false,
+      "title": "Press",
+      "type": "boolean"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Reason"
+     },
+     "state": {
+      "enum": [
+       "current",
+       "ready",
+       "installing",
+       "failed",
+       "old",
+       "newer",
+       "silent",
+       "cannot",
+       "unmanaged",
+       "available",
+       "broken",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Version"
+     }
+    },
+    "required": [
+     "state",
+     "version",
+     "installed",
+     "at",
+     "reason",
+     "command",
+     "environment",
+     "press"
+    ],
+    "title": "PartOut",
     "type": "object"
    },
    "PasskeyAssertion": {
@@ -5447,6 +5671,20 @@
     "title": "RemovedResponse",
     "type": "object"
    },
+   "RenewResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "asked": {
+      "title": "Asked",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "asked"
+    ],
+    "title": "RenewResponse",
+    "type": "object"
+   },
    "ReportOut": {
     "additionalProperties": false,
     "properties": {
@@ -5805,6 +6043,9 @@
       ],
       "title": "History From"
      },
+     "host": {
+      "$ref": "#/components/schemas/OnServerOut"
+     },
      "jobs": {
       "items": {
        "$ref": "#/components/schemas/JobOut"
@@ -5883,7 +6124,8 @@
      "history_from",
      "gaps",
      "doubts",
-     "computers"
+     "computers",
+     "host"
     ],
     "title": "ServerResponse",
     "type": "object"
@@ -9877,6 +10119,36 @@
      }
     },
     "summary": "How the server stands: checks, safety copies, the moments one can go back to, computers. Owners only.",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
+  "/api/v1/server/renew": {
+   "post": {
+    "operationId": "server_renew",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RenewResponse"
+        }
+       }
+      },
+      "description": "Ask for the part on the server to be renewed now; the runner does it. Owners only, with a fresh sign-in. 409: refused, with the reason."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Ask for the part on the server to be renewed now; the runner does it. Owners only, with a fresh sign-in. 409: refused, with the reason.",
     "x-access": "session",
     "x-role": "owner"
    }

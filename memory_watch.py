@@ -370,7 +370,9 @@ class Look:
 
     def guard(self) -> str:
         beat = read_beat()
+        self.doc.pop("guard", None)             # "on" | "idle" | "down": what this look found, for the Server page
         if is_live(beat, self.now):
+            self.doc["guard"] = "on"
             self.doc.pop("trouble", None)
             if beat.get("limits_error"):
                 self.failures.setdefault(GUARD_ERROR, str(beat["limits_error"])[:600])
@@ -379,18 +381,22 @@ class Look:
             return "no guard yet: the protection waits for the kit install"
         if not session_runs(self.conn):
             self.doc.pop("trouble", None)
+            self.doc["guard"] = "idle"
             return "no guard and no session"
         trouble = self.doc.get("trouble")
         if trouble and self._within(trouble["at"], RETRY) and failstop.paused()["paused"]:
             self.failures[NOT_RUNNING] = str(trouble["why"])
+            self.doc["guard"] = "down"
             return "guard still not running"
         runs, said = bring_back()
         old = f"last heartbeat {beat.get('at') or 'never'}"
         if not runs:
             self.doc["trouble"] = {"at": store.iso(self.now), "why": f"{said} ({old})"}
             self.failures[NOT_RUNNING] = f"{said} ({old}); a session runs without it, and no new one starts"
+            self.doc["guard"] = "down"
             return "guard could not be started"
         self.doc.pop("trouble", None)
+        self.doc["guard"] = "on"
         if not said:
             return "guard runs" if is_live(read_beat(), store._utcnow()) else "guard runs, but reports in the data folder of another install"
         if self._within(self.doc.get("brought_back"), AGAIN):

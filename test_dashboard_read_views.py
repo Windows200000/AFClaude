@@ -338,6 +338,7 @@ class Boundary(unittest.TestCase):
             also = {"actions"} if os.path.basename(path) in ("settings.py", "server.py", "postbox.py") else set()
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
+                also.add("host_view")       # reads the stored state of the part on the server; its one write is below
             more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED - also
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
 
@@ -347,7 +348,11 @@ class Boundary(unittest.TestCase):
                 tree = ast.parse(f.read())
             used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                     and isinstance(n.value, ast.Name) and n.value.id == "actions"}
-            self.assertEqual(used, {"settings"}, name)
+            # server.py also writes one thing: the owner's "Install now" (D-692, D-718), through actions.perform
+            self.assertEqual(used, {"settings"} | ({"perform"} if name == "server.py" else set()), name)
+            self.assertEqual([n.args[1].value for n in ast.walk(tree) if isinstance(n, ast.Call)
+                              and isinstance(n.func, ast.Attribute) and n.func.attr == "perform"],
+                             ["host.renew"] if name == "server.py" else [], name)
             self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "actions"], [])
 
     def test_the_server_page_takes_only_the_host_name_from_identity(self):

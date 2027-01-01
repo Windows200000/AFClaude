@@ -213,6 +213,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
     }),
     go: env.go,
     onSignedOut: () => void props.session.load(),
+    confirm,
   };
   // the same hook on every render: which one is fixed with the screens
   const useShell = props.screens.shell ?? (() => ({ ...PLACEHOLDER_STATE, role: props.role }));

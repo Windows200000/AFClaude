@@ -373,6 +373,16 @@ export interface GoalOut {
   readonly state: "done" | "doing" | "open";
 }
 
+/**
+ * The memory protection (plan section 3, second table).
+ */
+export interface GuardOut {
+  readonly state: "on" | "idle" | "down" | "needsUpdate" | "unmanaged" | "unknown";
+  readonly last_at: string | null;
+  readonly limit_mb: number | null;
+  readonly reason: string | null;
+}
+
 export interface HandoffOut {
   readonly at: string;
   readonly summary: string;
@@ -779,6 +789,14 @@ export interface OidcTestResponse {
   readonly problem: string | null;
 }
 
+export interface OnServerOut {
+  readonly platform: "docker" | "coolify" | "kubernetes";
+  readonly part: PartOut;
+  readonly guard: GuardOut;
+  readonly asked: boolean;
+  readonly said: string | null;
+}
+
 export interface OptionOut {
   readonly key: string;
   readonly text: string;
@@ -793,6 +811,20 @@ export interface OptionOut {
 export interface PageParams {
   readonly limit?: number;
   readonly before?: number | null;
+}
+
+/**
+ * The part installed on the server (plan section 3).
+ */
+export interface PartOut {
+  readonly state: "current" | "ready" | "installing" | "failed" | "old" | "newer" | "silent" | "cannot" | "unmanaged" | "available" | "broken" | "unknown";
+  readonly version: number | null;
+  readonly installed: number | null;
+  readonly at: string | null;
+  readonly reason: string | null;
+  readonly command: string | null;
+  readonly environment: "coolify" | "kubernetes" | "other" | null;
+  readonly press: boolean;
 }
 
 export interface PasskeyAssertion {
@@ -1160,6 +1192,10 @@ export interface RemovedResponse {
   readonly removed: number;
 }
 
+export interface RenewResponse {
+  readonly asked: boolean;
+}
+
 export interface ReportOut {
   readonly id: string;
   readonly title: string;
@@ -1247,6 +1283,7 @@ export interface ServerResponse {
   readonly gaps: readonly GapOut[];
   readonly doubts: readonly DoubtOut[];
   readonly computers: readonly ComputerOut[];
+  readonly host: OnServerOut;
 }
 
 export interface SessionOut {
@@ -1600,6 +1637,7 @@ export const ENDPOINTS = {
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
   project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
   server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
+  server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
@@ -1674,6 +1712,7 @@ export interface EndpointTypes {
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
   readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
   readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
+  readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }
