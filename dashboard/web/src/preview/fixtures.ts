@@ -44,6 +44,18 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   health: { status: "ok", db: "ok" },
   topbar: { paused: false, runner: "idle", why: null, for_you: 0, can_pause: true, login_expired_since: null,
     backup_failing_since: null, state_at: null },
+  decisions: {
+    projects: [{ id: 1, name: "Garden planner", color: "#19838f", highlighted: false, can_write: true }],
+    items: [{ id: "D-001", title: "Dates as words", project: 1, at: "2027-03-01T10:00:00Z", by: "sample", you: true,
+      topics: ["look"], keywords: ["dates"], proposed: false, replaced: null, hits: [] }],
+    total: 1, next_before: null,
+  },
+  decision: {
+    id: "D-001", title: "Dates as words", words: "Write the month as a word.", also: [], rule: null, reading: null,
+    scope: null, by: "sample", you: true, project: 1, keywords: ["dates"], topics: ["look"], source: null,
+    status: null, supersedes: null, proposed: false, confirmed: null, before: null, changed: null,
+    at: "2027-03-01T10:00:00Z", lines: [],
+  },
   setup_status: { status: "open" },
   setup_check: { state: "open", kind: "first_owner", username: null },
   setup_begin: {

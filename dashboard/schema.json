@@ -150,6 +150,26 @@
     "title": "AccountSession",
     "type": "object"
    },
+   "Also": {
+    "additionalProperties": false,
+    "description": "Something said or noted later, word for word as stored.",
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "words": {
+      "title": "Words",
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "words"
+    ],
+    "title": "Also",
+    "type": "object"
+   },
    "ApiSchemaResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).",
@@ -340,6 +360,451 @@
      "extensions"
     ],
     "title": "CreationOptions",
+    "type": "object"
+   },
+   "DecisionItem": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
+     "by": {
+      "title": "By",
+      "type": "string"
+     },
+     "hits": {
+      "items": {
+       "$ref": "#/components/schemas/Hit"
+      },
+      "title": "Hits",
+      "type": "array"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "keywords": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Keywords",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "proposed": {
+      "title": "Proposed",
+      "type": "boolean"
+     },
+     "replaced": {
+      "anyOf": [
+       {
+        "enum": [
+         "all",
+         "part"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Replaced"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "topics": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Topics",
+      "type": "array"
+     },
+     "you": {
+      "title": "You",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "project",
+     "at",
+     "by",
+     "you",
+     "topics",
+     "keywords",
+     "proposed",
+     "replaced",
+     "hits"
+    ],
+    "title": "DecisionItem",
+    "type": "object"
+   },
+   "DecisionParams": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "maxLength": 8,
+      "title": "Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "DecisionParams",
+    "type": "object"
+   },
+   "DecisionProject": {
+    "additionalProperties": false,
+    "properties": {
+     "can_write": {
+      "title": "Can Write",
+      "type": "boolean"
+     },
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "highlighted",
+     "can_write"
+    ],
+    "title": "DecisionProject",
+    "type": "object"
+   },
+   "DecisionResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/decisions/{id}.",
+    "properties": {
+     "also": {
+      "items": {
+       "$ref": "#/components/schemas/Also"
+      },
+      "title": "Also",
+      "type": "array"
+     },
+     "at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "At"
+     },
+     "before": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before"
+     },
+     "by": {
+      "title": "By",
+      "type": "string"
+     },
+     "changed": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Stamp"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "confirmed": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Stamp"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "keywords": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Keywords",
+      "type": "array"
+     },
+     "lines": {
+      "items": {
+       "$ref": "#/components/schemas/Line"
+      },
+      "title": "Lines",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "proposed": {
+      "title": "Proposed",
+      "type": "boolean"
+     },
+     "reading": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reading"
+     },
+     "rule": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rule"
+     },
+     "scope": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Scope"
+     },
+     "source": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status"
+     },
+     "supersedes": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Supersedes"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "topics": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Topics",
+      "type": "array"
+     },
+     "words": {
+      "title": "Words",
+      "type": "string"
+     },
+     "you": {
+      "title": "You",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "words",
+     "also",
+     "rule",
+     "reading",
+     "scope",
+     "by",
+     "you",
+     "project",
+     "keywords",
+     "topics",
+     "source",
+     "status",
+     "supersedes",
+     "proposed",
+     "confirmed",
+     "before",
+     "changed",
+     "at",
+     "lines"
+    ],
+    "title": "DecisionResponse",
+    "type": "object"
+   },
+   "DecisionsParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "maxLength": 8,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 400,
+      "maximum": 1000,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Project"
+     },
+     "q": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Q"
+     }
+    },
+    "title": "DecisionsParams",
+    "type": "object"
+   },
+   "DecisionsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/decisions: newest first. `total`: how many matched (filters and q), whatever the page.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/DecisionItem"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/DecisionProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "projects",
+     "items",
+     "total",
+     "next_before"
+    ],
+    "title": "DecisionsResponse",
     "type": "object"
    },
    "ErrorBody": {
@@ -646,7 +1111,107 @@
     "title": "HistoryResponse",
     "type": "object"
    },
+   "Hit": {
+    "additionalProperties": false,
+    "description": "Where a searched word was found: the field's name and a piece of it.",
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "label",
+     "text"
+    ],
+    "title": "Hit",
+    "type": "object"
+   },
    "JsonValue": {},
+   "Line": {
+    "additionalProperties": false,
+    "description": "One decision that touches this one. `title` null: it is no longer kept.",
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "replaces",
+       "refines",
+       "needs",
+       "conflicts",
+       "names"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "out": {
+      "title": "Out",
+      "type": "boolean"
+     },
+     "part": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Part"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     },
+     "title": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title"
+     }
+    },
+    "required": [
+     "kind",
+     "out",
+     "part",
+     "id",
+     "title",
+     "text",
+     "project"
+    ],
+    "title": "Line",
+    "type": "object"
+   },
    "LoginRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/auth/login (public, with a pre-session's CSRF token).",
@@ -2313,6 +2878,25 @@
     "title": "SetupStatusResponse",
     "type": "object"
    },
+   "Stamp": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "by": {
+      "title": "By",
+      "type": "string"
+     }
+    },
+    "required": [
+     "at",
+     "by"
+    ],
+    "title": "Stamp",
+    "type": "object"
+   },
    "StepUpRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/auth/stepup/factor: prove it's you again with two different factors, for the changes that\nask for it. Exactly two of password, code (with its kind) and passkey (the answer to\nauth/stepup/passkey/begin); the unused of the first three is null.",
@@ -3731,6 +4315,152 @@
     "summary": "A hardware passkey confirms it's you, alone. 409 the challenge is gone, 422 refused (a synced one goes to auth/stepup/factor), 429.",
     "x-access": "session",
     "x-role": "signed_in"
+   }
+  },
+  "/api/v1/decisions": {
+   "get": {
+    "operationId": "decisions",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "project",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 0,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Project"
+      }
+     },
+     {
+      "in": "query",
+      "name": "q",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 200,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Q"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 8,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 400,
+       "maximum": 1000,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DecisionsResponse"
+        }
+       }
+      },
+      "description": "The decisions the reader may see, newest first; with q, those that hold every word, with where."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The decisions the reader may see, newest first; with q, those that hold every word, with where.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/DecisionsParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/decisions/{id}": {
+   "get": {
+    "operationId": "decision",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maxLength": 8,
+       "title": "Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DecisionResponse"
+        }
+       }
+      },
+      "description": "One decision in full, with what touches it."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "One decision in full, with what touches it.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/DecisionParams"
+    },
+    "x-role": "viewer"
    }
   },
   "/api/v1/health": {

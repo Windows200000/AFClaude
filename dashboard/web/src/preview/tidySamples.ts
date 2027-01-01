@@ -1,7 +1,7 @@
 // Made-up tidy-up runs, popups and a waiting global decision for the owner preview (D-706 to D-711). The made-up
 // suggestions keep to the rules Claude has for real ones (prompts/decision_compaction.md): the owner's own words
 // shortened, purpose and conditions kept, nothing new; only what is overtaken or over is removed.
-import { BARE, numberOf, type Decision, type DecisionsData } from "../views/decisionModel.ts";
+import { BARE, decisionId, numberOf, type Decision, type DecisionId, type DecisionsData } from "../views/decisionModel.ts";
 import type { Suggestion, Tidy } from "../views/tidyModel.ts";
 import { COMMON_CARDS, GARDEN_CARDS, type Spec } from "./tidyCards.ts";
 
@@ -9,8 +9,8 @@ const DAY = 86_400_000;
 
 /** What approving a suggestion does to the sample: entries that go, and one that reads anew. */
 export interface Effect {
-  readonly gone: readonly number[];
-  readonly change?: { readonly id: number; readonly title?: string; readonly words?: string;
+  readonly gone: readonly DecisionId[];
+  readonly change?: { readonly id: DecisionId; readonly title?: string; readonly words?: string;
     readonly topics?: readonly string[]; readonly keywords?: readonly string[] };
 }
 
@@ -38,7 +38,7 @@ function suggest(specs: readonly Spec[], decisions: readonly Decision[], from: n
 /** Entries for the suggestions (two that say one matter twice, and a one-off), there only while a tidy-up is
  * shown. */
 export function doubles(now: string, from: number): readonly Decision[] {
-  const entry = (id: number, title: string, words: string): Decision => ({ ...BARE, id, title, words,
+  const entry = (number: number, title: string, words: string): Decision => ({ ...BARE, id: decisionId(number), title, words,
     by: { name: "You", you: true }, project: "garden", topics: ["care"], at: new Date(Date.parse(now) - 20 * DAY).toISOString() });
   return [entry(from, "Water in the morning", "Please water in the morning before we leave the house."),
     entry(from + 1, "No watering in the heat", "No watering when it is hot at midday, the leaves burn."),
@@ -62,7 +62,7 @@ export function tidyOf(data: DecisionsData, how: "waiting" | "done"): {
 
 /** A global decision that waits for an owner (D-708), said in the garden. */
 export function waitingDecision(now: string, id: number): Decision {
-  return { ...BARE, id, title: "Never delete without asking", project: "garden", global: "waits",
+  return { ...BARE, id: decisionId(id), title: "Never delete without asking", project: "garden", global: "waits",
     words: "Never delete anything I made without asking me first, in any project, not even drafts that look empty.",
     by: { name: "You", you: true }, topics: ["safety"], source: "Said in Garden planner",
     at: new Date(Date.parse(now) - 2 * 3_600_000).toISOString() };

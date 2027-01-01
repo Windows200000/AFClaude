@@ -1,5 +1,5 @@
 // Made-up decisions for the owner preview: invented projects and rules, nothing from a real install.
-import { BARE, type Author, type Change, type Decision, type DecisionsData } from "../views/decisionModel.ts";
+import { BARE, decisionId, type Author, type Change, type Decision, type DecisionId, type DecisionsData } from "../views/decisionModel.ts";
 import type { HomeData } from "../views/types.ts";
 import { sample } from "./samples.ts";
 import { doubles, tidyOf, waitingDecision, type Effects } from "./tidySamples.ts";
@@ -145,11 +145,11 @@ const EXTRA: Readonly<Record<string, Extra>> = {
 
 function written(now: string): Decision[] {
   // the table counts from the top, the numbers from the oldest
-  const idOf = (title: string): number => ROWS.length - ROWS.findIndex((row) => row[4] === title);
+  const idOf = (title: string): DecisionId => decisionId(ROWS.length - ROWS.findIndex((row) => row[4] === title));
   return ROWS.map(([days, by, project, topics, title, words, reason, replaces], index) => {
     const extra = EXTRA[title] ?? {};
     return {
-      ...BARE, id: ROWS.length - index, title, words, by, project, topics, at: before(now, days * DAY),
+      ...BARE, id: decisionId(ROWS.length - index), title, words, by, project, topics, at: before(now, days * DAY),
       reading: extra.reading ?? reason, before: replaces,
       changed: replaces === null ? null : { at: before(now, days * DAY * 0.6), by: by.you ? "you" : by.name },
       also: (extra.also ?? []).map(([label, said, ago]) => ({ label, words: said, at: before(now, ago * DAY) })),
@@ -186,6 +186,12 @@ const RULES: readonly (readonly [string, string, readonly string[]])[] = [
   ["Newest first in %", "Put the newest at the top of %, always.", ["look"]],
 ];
 
+const numbered = (id: DecisionId): number => Number(id.slice(2));
+
+/** The highest number among the entries; 0: there are none. */
+const topNumber = (decisions: readonly Decision[]): number =>
+  Math.max(0, ...decisions.map((item) => numbered(item.id)));
+
 /** The written ones and enough made ones to see how 500 behave. */
 function many(now: string, total: number): Decision[] {
   const first = written(now);
@@ -198,15 +204,16 @@ function many(now: string, total: number): Decision[] {
       return filled.slice(0, 1).toUpperCase() + filled.slice(1);
     };
     return {
-      ...BARE, id: total - first.length - index, title: fill(title), words: fill(words), topics,
+      ...BARE, id: decisionId(total - first.length - index), title: fill(title), words: fill(words), topics,
       by: [YOU, YOU, SAM, CLAUDE][index % 4]!, project: projects[(index * 3) % projects.length]!,
       reading: index % 3 === 0 ? "So that it stays easy to use." : null,
       at: before(now, (125 + index * 0.9) * DAY),
     };
   });
   const shift = total - first.length;
-  return [...first.map((item) => ({ ...item, id: item.id + shift,
-    links: item.links.map((link) => ({ ...link, to: link.to + shift })) })),
+  const shifted = (id: DecisionId): DecisionId => decisionId(numbered(id) + shift);
+  return [...first.map((item) => ({ ...item, id: shifted(item.id),
+    links: item.links.map((link) => ({ ...link, to: shifted(link.to) })) })),
     ...made];
 }
 
@@ -215,7 +222,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
   const visible = new Set<string | null>([null, ...base.projects.map((project) => project.id)]);
   const all = state === "empty" ? [] : state === "many" ? many(base.now, 500) : written(base.now);
   // one of AFClaude's own that would change what a person decided
-  const proposal: Decision = { ...BARE, id: Math.max(0, ...all.map((item) => item.id)) + 1, project: "bikes",
+  const proposal: Decision = { ...BARE, id: decisionId(topNumber(all) + 1), project: "bikes",
     title: "Show the year in the old rides", words: "Show the year beside every ride older than a year.",
     by: CLAUDE, topics: ["look"], keywords: ["dates"], proposed: true, at: before(base.now, 3 * HOUR),
     source: "Proposed by AFClaude" };
@@ -240,7 +247,7 @@ export function decisionSample(state: DecisionState): DecisionsData {
 
 /** The tidy-up, popup and global states on top of a normal day; `effects`: what approving does to the sample. */
 export function withTidy(data: DecisionsData, state: DecisionState): { data: DecisionsData; effects: Effects } {
-  const top = Math.max(0, ...data.decisions.map((item) => item.id));
+  const top = topNumber(data.decisions);
   const waits = state === "global" || state === "guest" ? [waitingDecision(data.now, top + 4)] : [];
   if (state === "tidy-reading") {
     return { data: { ...data, tidy: { garden: { run: { doing: "the second of three groups (data)" }, suggestions: [] } } },

@@ -8,7 +8,7 @@ import { Tooltip } from "../components/tooltip.ts";
 import { formatAge, formatFull } from "../format.ts";
 import {
   hits, inForce, mayEdit, numberOf, related, sharing,
-  type Decision, type DecisionsActions, type DecisionsData, type Fix, type Related, type Settled,
+  type Decision, type DecisionId, type DecisionsActions, type DecisionsData, type Fix, type Related, type Settled,
 } from "./decisionModel.ts";
 import { note } from "./explain.ts";
 import { Bubbles } from "./messages.ts";
@@ -150,7 +150,7 @@ function found(text: string, typed: readonly string[]): ComponentChildren {
 }
 
 /** Another decision by its title, to be gone to. */
-function Other(props: { readonly data: DecisionsData; readonly other: Decision; readonly onGo: (id: number) => void }) {
+function Other(props: { readonly data: DecisionsData; readonly other: Decision; readonly onGo: (id: DecisionId) => void }) {
   const { data, other } = props;
   return h(Tooltip, { text: `Opens it: “${inForce(other)}”`, control: true,
     children: h("button", { type: "button", ...themed("dec-link", projectOf(data, other.project)),
@@ -164,7 +164,7 @@ function Part(props: { readonly label: string; readonly className?: string; read
 }
 
 function Affects(props: { readonly data: DecisionsData; readonly lines: readonly Related[];
-  readonly onGo: (id: number) => void }) {
+  readonly onGo: (id: DecisionId) => void }) {
   return h(Part, { label: "Decisions linked to it", children: h("ul", { className: "dec-affects" }, props.lines.map((line) =>
     h("li", { key: `${line.how} ${line.id}` }, [
       h("span", { className: "dec-how" }, line.how),
@@ -176,7 +176,7 @@ function Affects(props: { readonly data: DecisionsData; readonly lines: readonly
 
 /** Keywords and topics; one pressed shows the others that have it. */
 function Tags(props: { readonly data: DecisionsData; readonly decision: Decision;
-  readonly onGo: (id: number) => void }) {
+  readonly onGo: (id: DecisionId) => void }) {
   const { data, decision } = props;
   const [tag, setTag] = useState<string | null>(null);
   const groups = [["Keywords", decision.keywords], ["Topics", decision.topics]] as const;
@@ -198,18 +198,26 @@ export interface Listing {
   readonly data: DecisionsData;
   readonly actions: DecisionsActions;
   /** The one that is open. */
-  readonly opened: number | null;
+  readonly opened: DecisionId | null;
   /** One that was gone to from a link: it is drawn however far down it stands. */
-  readonly sought: number | null;
+  readonly sought: DecisionId | null;
   /** The titles gone through to get to the open one, the last the nearest. */
-  readonly trail: readonly number[];
+  readonly trail: readonly DecisionId[];
   /** What is searched for: it is marked where it was found. */
   readonly typed: readonly string[];
   /** Those another decision has replaced. */
-  readonly replaced: ReadonlyMap<number, "all" | "part">;
-  readonly onToggle: (id: number) => void;
-  readonly onGo: (id: number) => void;
+  readonly replaced: ReadonlyMap<DecisionId, "all" | "part">;
+  readonly onToggle: (id: DecisionId) => void;
+  readonly onGo: (id: DecisionId) => void;
   readonly onBack: () => void;
+}
+
+/** The title of the decision gone from, and the way back to it. */
+function Back(props: Listing) {
+  const from = props.data.decisions.find((item) => item.id === props.trail.at(-1));
+  return from === undefined ? null : h("div", { className: "dec-back" },
+    h(Button, { label: `‹ Back to “${from.title}”`, quiet: true, tip: "Goes to the decision you came from.",
+      onClick: props.onBack }));
 }
 
 function Open(props: Listing & { readonly decision: Decision }) {
@@ -225,10 +233,10 @@ function Open(props: Listing & { readonly decision: Decision }) {
     : decision.rule === null || decision.rule === decision.title || decision.rule === decision.words ? null
     : h(Words, { text: decision.rule });
   const lines = related(data, decision);
-  const from = data.decisions.find((item) => item.id === props.trail.at(-1));
   const facts: ComponentChildren[] = [
-    note("span", `So you know how old it is: decided ${formatFull(decision.at, data.timeZone)}.`, {},
-      `Decided by ${decision.by.you ? "you" : decision.by.name} ${ago(decision.at, data.now)}`),
+    decision.at === null ? h("span", null, `Decided by ${decision.by.you ? "you" : decision.by.name}`)
+      : note("span", `So you know how old it is: decided ${formatFull(decision.at, data.timeZone)}.`, {},
+        `Decided by ${decision.by.you ? "you" : decision.by.name} ${ago(decision.at, data.now)}`),
     decision.source === null ? null : h("span", null, decision.source),
     decision.changed === null ? null : note("span", `So you know whether it is still as first said: changed ${formatFull(decision.changed.at, data.timeZone)}.`, {},
       `Changed by ${decision.changed.by} ${ago(decision.changed.at, data.now)}`),
@@ -243,9 +251,7 @@ function Open(props: Listing & { readonly decision: Decision }) {
       h(Button, { label: words, quiet: true, tip: tips[1], onClick: no }),
     ]) : h("p", { className: "dec-note" }, "Waiting for the owner.");
   return h("div", { className: "dec-open" }, [
-    from === undefined ? null : h("div", { key: "back", className: "dec-back" },
-      h(Button, { label: `‹ Back to “${from.title}”`, quiet: true, tip: "Goes to the decision you came from.",
-        onClick: props.onBack })),
+    h(Back, { ...props, key: "back" }),
     change === undefined ? null : h("div", { key: "ask", className: "dec-ask", "data-part": "" }, [
       h("h3", { className: "dec-label" }, "AFClaude wants to change it"),
       h(Words, { text: inForce(decision), next: change.words }),
@@ -289,6 +295,17 @@ function Open(props: Listing & { readonly decision: Decision }) {
   ]);
 }
 
+/** An opened entry whose text is not here yet. */
+function Waiting(props: Listing & { readonly decision: Decision }) {
+  return h("div", { className: "dec-open" }, [h(Back, { ...props, key: "back" }),
+    props.decision.load === "loading" ? h("p", { key: "wait", className: "dec-note", role: "status" }, "Loading.")
+      : h("div", { key: "failed", className: "dec-buttons" }, [
+        h("p", { key: "said", className: "dec-note", role: "alert" }, "This decision could not be loaded."),
+        h(Button, { key: "again", label: "Try again", tip: "Reads it once more.",
+          onClick: () => props.actions.open?.(props.decision.id) }),
+      ])]);
+}
+
 export function Entry(props: Listing & { readonly decision: Decision }) {
   const { data, actions, decision, typed } = props;
   const open = props.opened === decision.id;
@@ -307,7 +324,8 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
   return h("li", { ref: item, "data-decision": decision.id, ...(decision.proposed ? { "data-part": "" } : {}),
     ...themed("dec", projectOf(data, decision.project)) }, [
     h(Tooltip, { control: true, className: "dec-row-box",
-      text: open ? "Closes it again." : `Decided by ${by} ${ago(decision.at, data.now)}. Press for everything about `
+      text: open ? "Closes it again."
+        : `Decided by ${by}${decision.at === null ? "" : ` ${ago(decision.at, data.now)}`}. Press for everything about `
         + "it: the words, the decisions linked to it, and the box to change it.",
       children: h("button", { type: "button", className: "dec-row", "data-spot": decision.id, "aria-expanded": open ? "true" : "false",
         onClick: () => props.onToggle(decision.id) }, [
@@ -337,6 +355,8 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
     done === null ? null : h(Undone, { words: done.what === "added" ? "Added." : done.what === "kept"
       ? "Kept as it was." : done.what === "taken" ? "Corrected." : done.what === "written" ? "Written."
       : done.what === "dismissed" ? "Dismissed." : "Changed.", onUndo: actions.undo }),
-    open ? h(Open, { ...props, key: "open" }) : null,
+    data.notice?.id === decision.id ? h("p", { key: "notice", className: "unbuilt", role: "status" },
+      data.notice.words) : null,
+    !open ? null : h(decision.load === undefined ? Open : Waiting, { ...props, key: "open" }),
   ]);
 }

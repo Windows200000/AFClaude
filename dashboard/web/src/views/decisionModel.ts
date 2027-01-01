@@ -11,10 +11,13 @@ export interface Author {
   readonly you: boolean;
 }
 
+/** An entry's number as the store writes it: "D-005", "M-002". */
+export type DecisionId = string;
+
 /** What one decision does to another; it stands on the newer one. */
 export type LinkKind = "replaces" | "refines" | "needs" | "conflicts";
 export interface Link {
-  readonly to: number;
+  readonly to: DecisionId;
   readonly kind: LinkKind;
   /** For "replaces": the part of the other that no longer holds; null: all of it, or not known. */
   readonly part: string | null;
@@ -28,8 +31,21 @@ export interface Quote {
   readonly at: string | null;
 }
 
+/** One decision that touches another, as the server works it out. `title` null: no longer kept. */
+export interface ServerLine {
+  readonly kind: LinkKind | "names";
+  /** This entry does it to the other; false: the other to this one. */
+  readonly out: boolean;
+  readonly part: string | null;
+  readonly id: DecisionId;
+  readonly title: string | null;
+  /** What the other holds, in full. */
+  readonly text: string | null;
+  readonly project: string | null;
+}
+
 export interface Decision {
-  readonly id: number;
+  readonly id: DecisionId;
   /** Its theme, in a few words. */
   readonly title: string;
   /** Word for word what its author said (D-242): the heart of the entry. Never rewritten, typos aside. */
@@ -59,7 +75,14 @@ export interface Decision {
   /** How it read before the last change. */
   readonly before: string | null;
   readonly links: readonly Link[];
-  readonly at: string;
+  /** Null: no date is written. */
+  readonly at: string | null;
+  /** The real app has the list first and an entry's text when it is opened: not there yet, or not to be had. */
+  readonly load?: "loading" | "failed";
+  /** What touches it, as the server works it out (the preview does that itself, from all its entries). */
+  readonly lines?: readonly ServerLine[];
+  /** Another has replaced it, as the server says. */
+  readonly replaced?: "all" | "part";
   /** The last change, from the change log. */
   readonly changed: { readonly at: string; readonly by: string } | null;
 }
@@ -71,7 +94,12 @@ export const BARE = {
 } as const;
 
 /** The number the task-manager names it by. */
-export const numberOf = (id: number): string => `D-${String(id).padStart(3, "0")}`;
+export const numberOf = (id: DecisionId): string => id;
+
+/** The entry's number from a count, as the store writes it. */
+export const decisionId = (number: number, letter = "D"): DecisionId => `${letter}-${String(number).padStart(3, "0")}`;
+
+const byNumber = (a: DecisionId, b: DecisionId): number => a.localeCompare(b, "en", { numeric: true });
 
 /** The text in force: the full rule where there is one, else the words. */
 export const inForce = (decision: Decision): string => decision.rule ?? decision.words;
@@ -79,7 +107,7 @@ export const inForce = (decision: Decision): string => decision.rule ?? decision
 /** AFClaude wants to change a decision of a person, and nothing changes until it is confirmed (D-322). */
 export interface Change {
   readonly id: string;
-  readonly decision: number;
+  readonly decision: DecisionId;
   readonly words: string;
   readonly why: string;
   readonly at: string;
@@ -94,7 +122,7 @@ export interface Talk {
 
 /** A typo run (D-509): the decisions it goes through, and how many of them are done. */
 export interface Run {
-  readonly ids: readonly number[];
+  readonly ids: readonly DecisionId[];
   readonly at: number;
 }
 
@@ -127,9 +155,15 @@ export interface DecisionsData {
   readonly projects: readonly Project[];
   readonly decisions: readonly Decision[];
   readonly changes: readonly Change[];
-  readonly talks: Readonly<Record<number, Talk>>;
+  readonly talks: Readonly<Record<DecisionId, Talk>>;
   readonly run: Run | null;
-  readonly fixes: Readonly<Record<number, Fix>>;
+  readonly fixes: Readonly<Record<DecisionId, Fix>>;
+  /** The list itself is still coming, or could not be read. */
+  readonly load?: "loading" | "failed";
+  /** The server's answer to the search (the preview searches its own entries). */
+  readonly found?: Found;
+  /** What a press was answered that does nothing yet; `id` null: at the top of the page. */
+  readonly notice?: { readonly id: DecisionId | null; readonly words: string };
   /** Fixes dismissed (`dismissKey`): they are not proposed again for the same words. */
   readonly dismissed?: readonly string[];
   readonly done: Done | null;
@@ -139,25 +173,41 @@ export interface DecisionsData {
   readonly offers?: readonly Offer[];
 }
 
+export interface Found {
+  /** What was searched for. */
+  readonly text: string;
+  readonly state: "loading" | "failed" | "ok";
+  readonly ids: readonly DecisionId[];
+  readonly hits: Readonly<Record<DecisionId, readonly Hit[]>>;
+  /** How many matched, which may be more than `ids`. */
+  readonly total: number;
+}
+
 export interface DecisionsActions {
+  /** An entry was opened; reads it where only its title is here, and again after a read that failed. */
+  open?(id: DecisionId): void;
+  /** What is typed in the search box; without it the page searches its own entries. */
+  search?(text: string): void;
+  /** Reads the list again after a failure. */
+  reload?(): void;
   /** A new decision, said in the box. */
   add(project: string | null, words: string): void;
   /** Something written about a decision. */
-  talk(id: number, text: string): void;
+  talk(id: DecisionId, text: string): void;
   /** Takes back the change made in its chat. */
-  revert(id: number): void;
+  revert(id: DecisionId): void;
   /** The decision was closed: its old wording is no longer shown. */
-  close(id: number): void;
+  close(id: DecisionId): void;
   settle(changeId: string, accept: boolean): void;
   /** Says yes or no to an entry of AFClaude's own that waits for it. */
-  confirm(id: number, accept: boolean): void;
+  confirm(id: DecisionId, accept: boolean): void;
   /** Looks for typos; without a project, everywhere. */
   fix(project?: string | null): void;
-  retry(id: number): void;
-  take(id: number): void;
+  retry(id: DecisionId): void;
+  take(id: DecisionId): void;
   /** One fix of a decision's: taken, another word written for it, or dismissed (D-599). */
-  word(id: number, at: number, how: Settled["how"], word?: string): void;
-  keep(id: number): void;
+  word(id: DecisionId, at: number, how: Settled["how"], word?: string): void;
+  keep(id: DecisionId): void;
   takeAll(): void;
   undo(): void;
   tidyStart(project: string): void;
@@ -166,13 +216,13 @@ export interface DecisionsActions {
   /** The popup's answer; the server keeps that it was answered. */
   offerAnswer(project: string, start: boolean): void;
   /** An owner's yes or no to a global decision. */
-  global(id: number, accept: boolean): void;
+  global(id: DecisionId, accept: boolean): void;
 }
 
 /** The key of the decisions that hold for every project, where a project's id names the others. */
 export const FOR_ALL = "";
 
-export const dismissKey = (id: number, from: string, to: string): string => `${id}\n${from}\n${to}`;
+export const dismissKey = (id: DecisionId, from: string, to: string): string => `${id}\n${from}\n${to}`;
 
 export const keyOf = (project: string | null): string => project ?? FOR_ALL;
 
@@ -191,7 +241,7 @@ export const mayEdit = (data: DecisionsData, decision: Decision): boolean =>
 function fields(decision: Decision, projects: ReadonlyMap<string, string>): readonly (readonly [string, string])[] {
   const all: readonly (readonly [string, string | null])[] = [
     ["Title", decision.title],
-    ["Number", `${numberOf(decision.id)} d-${decision.id}`],
+    ["Number", `${numberOf(decision.id)} ${decision.id.replace(/-0+(?=\d)/, "-").toLowerCase()}`],
     ["Words", decision.words],
     ...decision.also.map((quote) => [quote.label, quote.words] as const),
     ["What holds", decision.rule],
@@ -247,6 +297,8 @@ const AROUND = 40;
 
 /** Where the words not to be seen in the title were found: a piece of each such field. */
 export function hits(data: DecisionsData, decision: Decision, typed: readonly string[]): readonly Hit[] {
+  // the server has already found them, in entries whose text is not all here
+  if (data.found !== undefined) return data.found.hits[decision.id] ?? [];
   const all = fields(decision, namesOf(data));
   const found: Hit[] = [];
   const seen = (word: string, text: string): boolean => text.toLowerCase().includes(word);
@@ -266,7 +318,7 @@ export function hits(data: DecisionsData, decision: Decision, typed: readonly st
 /** One line of what touches a decision. */
 export interface Related {
   readonly how: string;
-  readonly id: number;
+  readonly id: DecisionId;
   /** Null: that one is no longer kept. */
   readonly other: Decision | null;
   readonly note: string | null;
@@ -281,32 +333,33 @@ const ORDER = ["Replaced by", "Partly replaced by", "Replaces", "Replaces part o
   "Makes more exact", "Needs", "Needed by", "Also names", "Named in"];
 
 /** The decisions a text names by their numbers. */
-function mentions(decision: Decision): ReadonlySet<number> {
+function mentions(decision: Decision): ReadonlySet<DecisionId> {
   const text = [decision.title, decision.words, ...decision.also.map((quote) => quote.words), decision.rule ?? "",
     decision.reading ?? "", decision.scope ?? "", decision.supersedes ?? ""].join(" ");
-  const found = new Set([...text.matchAll(/\bD-0*(\d+)\b/g)].map((match) => Number(match[1])));
+  const found = new Set([...text.matchAll(/\b([DM])-0*(\d+)\b/g)].map((match) => decisionId(Number(match[2]), match[1]!)));
   found.delete(decision.id);
   return found;
 }
 
 /** What affects a decision and what it affects: links both ways, then the decisions named in a text. */
 export function related(data: DecisionsData, decision: Decision): readonly Related[] {
+  if (decision.lines !== undefined) return ordered(decision.lines.map(lineOf));
   const byId = new Map(data.decisions.map((item) => [item.id, item]));
   const found: Related[] = [];
-  const linked = new Set<number>();
-  const add = (how: string, id: number, note: string | null): void => {
+  const linked = new Set<DecisionId>();
+  const add = (how: string, id: DecisionId, note: string | null): void => {
     found.push({ how, id, other: byId.get(id) ?? null, note });
     linked.add(id);
   };
   for (const link of decision.links) {
-    const part = link.kind === "replaces" && link.part !== null;
-    add(part ? "Replaces part of" : HOW[link.kind][0], link.to, part ? `Only this no longer holds there: ${link.part}` : null);
+    const [how, note] = said(link.kind, true, link.part);
+    add(how, link.to, note);
   }
   for (const other of data.decisions) {
     for (const link of other.links) {
       if (link.to !== decision.id) continue;
-      const part = link.kind === "replaces" && link.part !== null;
-      add(part ? "Partly replaced by" : HOW[link.kind][1], other.id, part ? `No longer holds here: ${link.part}` : null);
+      const [how, note] = said(link.kind, false, link.part);
+      add(how, other.id, note);
     }
   }
   const named = mentions(decision);
@@ -314,13 +367,34 @@ export function related(data: DecisionsData, decision: Decision): readonly Relat
   for (const other of data.decisions) {
     if (!linked.has(other.id) && mentions(other).has(decision.id)) add("Named in", other.id, null);
   }
-  return found.sort((a, b) => ORDER.indexOf(a.how) - ORDER.indexOf(b.how) || a.id - b.id);
+  return ordered(found);
+}
+
+const ordered = (found: readonly Related[]): readonly Related[] =>
+  [...found].sort((a, b) => ORDER.indexOf(a.how) - ORDER.indexOf(b.how) || byNumber(a.id, b.id));
+
+/** What a link is called on one of its two entries, and what it says beside that. */
+function said(kind: LinkKind | "names", out: boolean, part: string | null): readonly [string, string | null] {
+  if (kind === "names") return [out ? "Also names" : "Named in", null];
+  if (kind === "replaces" && part !== null) {
+    return out ? ["Replaces part of", `Only this no longer holds there: ${part}`]
+      : ["Partly replaced by", `No longer holds here: ${part}`];
+  }
+  return [HOW[kind][out ? 0 : 1], null];
+}
+
+/** A line of the server's as the page shows it; the other entry is drawn from what the line brings. */
+function lineOf(line: ServerLine): Related {
+  const [how, note] = said(line.kind, line.out, line.part);
+  return { how, id: line.id, note, other: line.title === null ? null : { ...BARE, id: line.id, title: line.title,
+    words: line.text ?? "", by: { name: "", you: false }, project: line.project, at: null } };
 }
 
 /** Which decisions another has replaced, and whether only in part. */
-export function replacedOnes(decisions: readonly Decision[]): ReadonlyMap<number, "all" | "part"> {
-  const found = new Map<number, "all" | "part">();
+export function replacedOnes(decisions: readonly Decision[]): ReadonlyMap<DecisionId, "all" | "part"> {
+  const found = new Map<DecisionId, "all" | "part">();
   for (const decision of decisions) {
+    if (decision.replaced !== undefined && found.get(decision.id) !== "all") found.set(decision.id, decision.replaced);
     for (const link of decision.links) {
       if (link.kind === "replaces" && found.get(link.to) !== "all") found.set(link.to, link.part === null ? "all" : "part");
     }
@@ -340,12 +414,14 @@ export const waitingGlobal = (data: DecisionsData): readonly Decision[] =>
   data.decisions.filter((decision) => decision.global === "waits");
 
 /** Waiting for a person's yes or no: a change to it, or AFClaude's own entry. */
-export const waitingIds = (data: DecisionsData): ReadonlySet<number> =>
+export const waitingIds = (data: DecisionsData): ReadonlySet<DecisionId> =>
   new Set([...data.changes.map((change) => change.decision),
     ...data.decisions.filter((decision) => decision.proposed).map((decision) => decision.id)]);
 
-export const byNewest = <T extends { readonly at: string; readonly id: number }>(items: readonly T[]): readonly T[] =>
-  [...items].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.id - a.id);
+export const byNewest = <T extends { readonly at: string | null; readonly id: DecisionId }>(items: readonly T[]):
+    readonly T[] => [...items].sort((a, b) => timeOf(b.at) - timeOf(a.at) || byNumber(b.id, a.id));
+
+const timeOf = (at: string | null): number => at === null ? 0 : Date.parse(at);
 
 /** One project's decisions: those with a change to confirm (or just answered) first, then the newest. */
 export function listOf(data: DecisionsData, project: string, decisions: readonly Decision[]): readonly Decision[] {
@@ -359,7 +435,7 @@ export function listOf(data: DecisionsData, project: string, decisions: readonly
 }
 
 /** The decisions a typo run goes through: those of the project the reader may have changed. */
-export const inScope = (data: DecisionsData, project?: string | null): readonly number[] =>
+export const inScope = (data: DecisionsData, project?: string | null): readonly DecisionId[] =>
   data.decisions.filter((decision) => mayEdit(data, decision)
     && (project === undefined || decision.project === project)).map((decision) => decision.id);
 
@@ -369,7 +445,7 @@ export const running = (run: Run | null): boolean => run !== null && run.at < ru
 export function progressOf(data: DecisionsData, project: string): { readonly done: number; readonly of: number } | null {
   if (data.run === null) return null;
   const projects = new Map(data.decisions.map((decision) => [decision.id, keyOf(decision.project)]));
-  const own = (ids: readonly number[]): number => ids.filter((id) => projects.get(id) === project).length;
+  const own = (ids: readonly DecisionId[]): number => ids.filter((id) => projects.get(id) === project).length;
   const of = own(data.run.ids);
   return of === 0 ? null : { done: own(data.run.ids.slice(0, data.run.at)), of };
 }
