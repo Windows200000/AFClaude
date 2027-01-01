@@ -48,6 +48,10 @@ page for, never from the fields the server has.
 
 ### Shape
 
+- S0. Avoid cards (D-577, D-442): no frame, fill or shadow around things only to say that they belong together. Order comes
+  from headings, space, colour and alignment, at most a line. A box or its colour stays where it is itself the content: a
+  bubble, a field, a button, a tile, a project's or chat's block, a pop-up, a hint, a warning; and the sign-in and set-up
+  form over its moving paint (D-669).
 - S1. No box in a box (D-442). First ask what kind of thing it is and give it that kind's shape: block, bubble, tile, chip,
   field (`16_pages.md`, "The shapes"). Space separates them. The line on the left is only for a question or notice to
   read and answer (D-445). It is not a way to show a list, and not a way to give something its project's colour.
