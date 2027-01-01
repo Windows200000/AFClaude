@@ -5185,6 +5185,29 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
     return Result(out, run, None, out)
 
 
+@action("decision.compact_sentences", "decision")
+def decision_compact_sentences(conn: sqlite3.Connection, ctx: Ctx, sentences: Any) -> Result:
+    """Replace the reasons of open tidy-up proposals ({number: sentence}), all or none. Only the text the owner
+    reads changes (D-722, D-723), never what an approval would do."""
+    if not isinstance(sentences, dict) or not sentences:
+        raise ValueError('give an object {"number": "sentence"}')
+    waiting = {str(p["id"]): p for p in store.decision_proposals(conn, ("open",))}
+    old: dict[str, str] = {}
+    new: dict[str, str] = {}
+    for number, text in sentences.items():
+        p = waiting.get(str(number))
+        if p is None:
+            raise Conflict(f"no open tidy-up proposal #{number} (nothing was changed)")
+        try:
+            new[str(number)] = decision_compaction.check_sentence(text)
+        except ValueError as e:
+            raise ValueError(f"#{number}: {e} (nothing was changed)") from None
+        old[str(number)] = p["reason"]
+        store.set_decision_proposal_change(conn, p["id"], p["after"], new[str(number)])
+    out = {"changed": [int(n) for n in new]}
+    return Result(out, None, {"reasons": old}, {"reasons": new})
+
+
 @action("decision.compact_close", "decision")
 def decision_compact_close(conn: sqlite3.Connection, ctx: Ctx, run: Any) -> Result:
     """Close a run with its summary (counts, characters saved or to be saved)."""

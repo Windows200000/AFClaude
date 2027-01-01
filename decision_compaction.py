@@ -39,7 +39,13 @@ PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
 WORD_RE, APOSTROPHE_RE = re.compile(r"\w+"), re.compile("['\u2019]")
 PIECE_RE = re.compile(r'"?\s\.\.\.\s"?')
-GLOBAL_NOTE = "This decision holds for all projects: it uses context in every project."
+GLOBAL_NOTE = "It applies to every project."
+SENTENCE_MAX = 160                      # a proposal's reason is the one sentence the owner reads (D-722, D-723)
+NUMBER_RE = re.compile(r"\b[DM]-\d+\b")
+ITSELF_SENTENCE = "An entry that another one already says in full was removed."
+MOVED_RUN = 3                           # fewer words in a row found elsewhere prove nothing (D-722)
+CONTEXT_UNDER, CONTEXT = 5, 4           # a dropped stretch of fewer words stands with this many around it
+REPEATS_RE = re.compile(r"\brepeats?( only| just)? (your( own)? words|what you (wrote|said))", re.I)
 DUPLICATE_BY = "AFClaude"               # who removes a contained entry (D-713, D-715): never an owner's click
 ALONE_WORDS = 8                         # words of another message prove nothing when shorter (D-715)
 # a quote that starts like this answers or continues something: its meaning hangs on its own question
@@ -133,6 +139,18 @@ def referenced(conn: sqlite3.Connection) -> set[str]:
             for i in decisions.supersedes_ids(d["supersedes"])}
 
 
+def check_sentence(text: object) -> str:
+    """A proposal's reason: the one plain sentence its card shows (D-722, D-723) -> it, or ValueError."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("a proposal needs a plain reason: one short sentence for the owner")
+    text = " ".join(text.split())
+    if len(text) > SENTENCE_MAX:
+        raise ValueError(f"the reason is one short sentence of at most {SENTENCE_MAX} characters, not {len(text)}")
+    if NUMBER_RE.search(text):
+        raise ValueError("the reason is read without the other entry: no decision numbers in it")
+    return text
+
+
 def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]:
     """An agent's proposal -> {kind, entries: {id: version}, before: {id: view}, after, reason}, or ValueError.
     raw: {"kind", "reason", "ids": [...], and by kind: remove "by" | "over": true; merge "into" + "after";
@@ -144,9 +162,7 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {'|'.join(KINDS)}")
-    reason = raw.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        raise ValueError("a proposal needs a plain reason")
+    reason = check_sentence(raw.get("reason"))
     ids = [store.decision_id(i) for i in _clean_list(raw.get("ids"), "ids")]
     if not ids or (kind == "merge" and len(ids) < 2) or (kind in ("shorten", "categories") and len(ids) != 1):
         raise ValueError("merge takes two or more ids, shorten and categories exactly one, remove one or more")
@@ -219,7 +235,7 @@ def validate(conn: sqlite3.Connection, raw: Mapping[str, Any]) -> dict[str, Any]
             raise ValueError("the owner's words are shortened, never dropped")
     before = {i: view(d) for i, d in rows.items()}
     p = {"kind": kind, "entries": {i: before[i]["version"] for i in before}, "before": before, "after": after,
-         "reason": reason.strip()}
+         "reason": reason}
     if kind in ("shorten", "merge"):
         _no_lost_ids(p)
         if chars_saved(p) < 0:
@@ -821,9 +837,124 @@ def _new_body(p: Mapping[str, Any]) -> str:
         supersedes=new["supersedes"])
 
 
+def _norm(text: str) -> list[str]:
+    """The words of a text for comparing: no case, no punctuation, no spaces."""
+    return [w for t in _tokens(text) if (w := re.sub(r"\W+", "", t).casefold())]
+
+
+def _stands(words: list[str], targets: Sequence[list[str]]) -> bool:
+    n = len(words)
+    return any(t[i:i + n] == words for t in targets for i in range(len(t) - n + 1))
+
+
+def dropped_pieces(text: str, targets: Sequence[list[str]]) -> list[list[list[Any]]]:
+    """What of `text` stands in none of `targets` (each the words of one text that stays): [[[text, gone]]], one
+    list per piece. Words count as moved only as a run of MOVED_RUN in order, as a whole short sentence or as a
+    whole unchanged text; anything else is shown. A short piece stands with the words around it."""
+    tokens: list[str] = []
+    word_at: list[int] = []                 # the token of each word
+    words: list[str] = []
+    sentences: list[tuple[int, int]] = []
+    for sentence in _sentences(text):
+        start = len(words)
+        for t in sentence:
+            w = re.sub(r"\W+", "", t).casefold()
+            if w:
+                word_at.append(len(tokens))
+                words.append(w)
+            tokens.append(t)
+        sentences.append((start, len(words)))
+    if not words or words in targets:
+        return []
+    moved: set[int] = set()
+    for i in range(len(words) - MOVED_RUN + 1):
+        if _stands(words[i:i + MOVED_RUN], targets):
+            moved.update(range(i, i + MOVED_RUN))
+    for a, b in sentences:
+        if 2 <= b - a < MOVED_RUN and _stands(words[a:b], targets):
+            moved.update(range(a, b))
+    windows: list[list[int]] = []           # [first word, behind the last]
+    i = 0
+    while i < len(words):
+        if i in moved:
+            i += 1
+            continue
+        end = i
+        while end < len(words) and end not in moved:
+            end += 1
+        around = CONTEXT if end - i < CONTEXT_UNDER else 0
+        lo, hi = max(0, i - around), min(len(words), end + around)
+        if windows and lo <= windows[-1][1]:
+            windows[-1][1] = hi
+        else:
+            windows.append([lo, hi])
+        i = end
+    gone = {word_at[k] for k in range(len(words)) if k not in moved}
+    out = []
+    for lo, hi in windows:
+        first = word_at[lo - 1] + 1 if lo else 0            # with the punctuation that stands alone
+        last = word_at[hi] if hi < len(words) else len(tokens)
+        parts: list[list[Any]] = []
+        for k in range(first, last):
+            struck = k in gone
+            body = tokens[k].lstrip()
+            space = tokens[k][:len(tokens[k]) - len(body)]
+            if parts and parts[-1][1] == struck:
+                parts[-1][0] += tokens[k]
+                continue
+            if space:
+                if parts:
+                    parts[-1][0] += space
+                else:
+                    parts.append([space, False])
+            parts.append([body, struck])
+        parts[0][0], parts[-1][0] = parts[0][0].lstrip(), parts[-1][0].rstrip()
+        out.append([x for x in parts if x[0]])
+    return out
+
+
+def _said(v: Mapping[str, Any], f: str) -> str:
+    """A text field of an entry: "" for none, for a reading "none." and for a recorder's note in the words."""
+    text = POINTER_RE.sub("", str(v.get(f) or "")).strip()
+    return "" if f != "words" and text.rstrip(".").lower() == "none" else text
+
+
+def _dropped(p: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """What is in the old entries and in no entry afterwards (D-722) -> ([{"who": "yours"|"claude", "pieces"}],
+    the lines that stand for a text of Claude's that only repeated the owner's words)."""
+    before, after = p["before"], p["after"]
+    if p["kind"] == "categories":
+        return [], []
+    fields = (*TEXT_FIELDS, "scope")
+    by = after.get("by")
+    kept_id = by if p["kind"] == "remove" else after.get("into") or next(iter(before))
+    kept: dict[str, Any] = {}
+    if kept_id:
+        kept = {**before[kept_id], **({} if by else after)}
+    targets = [w for f in fields if (w := _norm(_said(kept, f)))]
+    pieces: dict[str, list[list[list[Any]]]] = {"yours": [], "claude": []}
+    repeats: list[str] = []
+    for i in changed_ids(p):
+        v = before[i]
+        goes = p["kind"] == "remove" or i != kept_id
+        for f in ("words", "summary", "interpretation", "scope", "title"):
+            if f == "title" and (not goes or by or any(_said(v, x) for x in fields[1:])):
+                continue                    # a title is a label; shown only when an entry has nothing else
+            found = dropped_pieces(_said(v, f), targets)
+            name = {"summary": "summary", "interpretation": "reading"}.get(f)
+            if found and name and (goes or not _said(kept, f)) and _said(v, "words") \
+                    and REPEATS_RE.search(p["reason"]) and (f == "summary" or name in p["reason"].lower()):
+                line = f"Claude's {name} goes, it repeats your words."
+                repeats += [line] * (line not in repeats)
+                continue
+            who = "yours" if f == "words" else "claude"
+            pieces[who] += [x for x in found if x not in pieces[who]]
+    return [{"who": who, "pieces": x} for who, x in pieces.items() if x], repeats
+
+
 def card(p: Mapping[str, Any]) -> dict[str, Any]:
-    """One proposal for the page: `lines` say what changes (the owner's words first), `rows` show only that,
-    `full` holds the whole old and new texts."""
+    """One proposal for the page: `sentence`, then what is `dropped` (and the `repeats` lines) is all that
+    stands open (D-722); `lines`, `rows` and `full` are the closed rest."""
     after, before = p["after"], p["before"]
     ids = changed_ids(p)
     by = after.get("by")
@@ -860,9 +991,13 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
         full += [{"title": f"{LABELS[f]} after approval", "text": ", ".join(after[f])}
                  for f in CATEGORY_FIELDS if f in after]
     heading = "Exact duplicate" if after.get("duplicate") else f"Contained in {by}" if itself else HEADINGS[p["kind"]]
+    sentence = ITSELF_SENTENCE if itself else \
+        re.split(r" (?:Longer because|Not removed by itself):", p["reason"])[0]
+    stands = None if p["kind"] == "remove" else before[after.get("into") or ids[0]]
+    dropped, repeats = _dropped(p)
     return {"id": p["id"], "kind": p["kind"], "heading": heading, "what": what, "lines": lines,
-            "reason": p["reason"],
-            "global_note": GLOBAL_NOTE if any(before[i]["project_id"] is None for i in ids) else None,
+            "reason": p["reason"], "sentence": sentence, "dropped": dropped, "repeats": repeats,
+            "global_note": GLOBAL_NOTE if stands and stands["project_id"] is None else None,
             "rows": rows, "full": full, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"]}
 
 
