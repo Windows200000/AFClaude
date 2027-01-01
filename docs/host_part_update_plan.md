@@ -1,7 +1,7 @@
 # The host part renews itself with an update (plan, task #166)
 
 Design only: nothing of it is built, apart from the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
-D-694 (state and renewal in the dashboard, other platforms), D-695 / D-696 (Coolify and Kubernetes: AFClaude says it can't manage it;
+D-694 (state and renewal in the dashboard, other platforms), D-695 / D-696 (Kubernetes: AFClaude says it can't manage it; Coolify: protected too, D-720;
 plain Docker on a server works fully), D-666 to D-668 and D-690 (memory protection on every deployment, no extra container, same limit
 for all), D-121 / D-338 / D-712 (who installs; `host.json` is written only on the host), D-235 (nothing fails silently), D-630 (look of the
 pages is frozen), D-679 (fixes of reviews stay). "Host part" = the host kit, "fingerprint" = one sha256 over all files of a kit.
@@ -119,7 +119,7 @@ runner carries it out. Sessions, task-managers included, can't press; on this se
 | Platform | Memory protection | What the page says |
 | --- | --- | --- |
 | Linux server, plain Docker | the guard. It reads `/proc`, so cgroup v1 or v2 makes no difference. Tried only on Oracle Linux 8 (ARM) | as in section 3 |
-| Coolify | its limit covers AFClaude's containers only. Claude's commands run on the server, outside Coolify (question 2) | "AFClaude can't manage the memory protection under Coolify. The limits of AFClaude's own containers are the variables `AFCLAUDE_RUNNER_MEM`, `AFCLAUDE_MCP_MEM` and `AFCLAUDE_WEB_MEM` in Coolify. They don't cover Claude's own commands: they run directly on the server." |
+| Coolify | the guard, as on plain Docker (D-720; not tried on a real Coolify server). Coolify's own limit covers AFClaude's containers only: Claude's commands run on the server, outside Coolify | as in section 3, but without the button: after an update that needs it, the one line to type on the server. Plus "not tested under Coolify" |
 | Kubernetes | none from AFClaude. Sessions can't run in the cluster: AFClaude needs a server with its host part | "AFClaude can't manage memory in Kubernetes. Set `resources.limits.memory` for its containers there. Claude sessions need a server of their own." |
 | Other container platforms, or no checkout on the server | the platform's limit for the containers | "AFClaude can't renew its part on the server here", and the line to run on the server if a host part answers |
 | Windows with WSL 2 | inside WSL it is Linux, so the guard should work; not tried. `memory` in `.wslconfig` caps the whole WSL machine | as plain Docker, plus "not tested on Windows" |
@@ -180,10 +180,8 @@ D-692); only owners may press; no clean-up of old version folders (a few hundred
 1. **May the Server page get a new section "Part on the server"?** It would have two lines, the state of that part and of the memory protection, and a
    button "Install now" that appears only when there is something to install. Options: (a) yes, and I show you a picture before it is built in; (b) not in
    the dashboard for now, only messages. Recommended: (a).
-2. **What should the page say under Coolify?** You said AFClaude should just say it can't manage it there. But a limit set in Coolify covers only AFClaude's own
-   containers. What Claude runs is started directly on the server, past Coolify. AFClaude's protection on the server would work there too; only the
-   button would not, so an update needs one line typed on the server. Options: (a) as you said: AFClaude says it can't manage it, and that Coolify's limit does not
-   cover Claude's commands; (b) AFClaude protects there as on any server, and shows the line to type after an update. Recommended: (b). Kubernetes stays as you said.
+2. **Coolify: answered 1.1.2027 (D-720).** AFClaude protects the memory there as on any server and shows the line to type after an update. Kubernetes stays as
+   it was (D-696).
 3. **Should AFClaude later also fetch its own updates from the dashboard?** The button planned here renews only the part on the server. Updating AFClaude as a
    whole still means two commands on the server. Options: (a) not now, decide it before AFClaude goes public; (b) plan it now, including a way to
    check that a download is genuine. Recommended: (a).
