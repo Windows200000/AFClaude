@@ -68,6 +68,10 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
     pieces: [{ id: "1/4", project: 1, phase_id: "4", phase_name: "Measure", task: null }] },
   chats: { owner: { stopped: [], more_stopped: 0, rules: [] }, sessions: [], paused: false, unread: [] },
   chats_finished: { sessions: [], next_before: null },
+  hours: { zone: "Europe/Berlin", session_hours: 5, usage_model: "pacing", paused: false, off_page: [],
+    week: { mon: { start: 1380, n: 2 }, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null },
+    kept: "auto", last_hours: "auto", figures: { kept: 13, last_hours: 10, full_session_pct: 13, error: null },
+    usual: null, week_resets_at: null, nights: [], past: [], unread: [] },
   request: { id: 1, kind: "work_on_now", status: "started", asked_at: "2026-10-01T10:00:00.000Z",
     handled_at: "2026-10-01T10:00:02.000Z", tmux: "afc-balcony-task-manager", reason: null },
   decisions: {

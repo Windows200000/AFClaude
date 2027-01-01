@@ -33,8 +33,8 @@ export interface HoursData {
   /** Percent of the week kept for the owner, and the hours before the week's reset that are filled anyway. */
   readonly kept: Amount;
   readonly lastHours: Amount;
-  /** What Automatic comes to now, and the figures it comes from (D-141). */
-  readonly figures: { readonly kept: number; readonly lastHours: number; readonly session: string;
+  /** What Automatic comes to now (null: not known), and the figures it comes from (D-141). */
+  readonly figures: { readonly kept: number | null; readonly lastHours: number | null; readonly session: string;
     readonly miss: string };
   /** What happened on a day's last night, in one sentence. */
   readonly past: Partial<Readonly<Record<Day, string>>>;
@@ -261,22 +261,23 @@ function Row(props: RowProps) {
 }
 
 /** "Kept for you" and the last hours: Automatic or the reader's number, the figures behind it one opening away. */
-function Choice(props: { readonly name: string; readonly unit: string; readonly value: Amount; readonly auto: number;
+function Choice(props: { readonly name: string; readonly unit: string; readonly value: Amount; readonly auto: number | null;
   readonly min: number; readonly max: number; readonly tip: Text; readonly figures: string;
   readonly warn: string | null; readonly onChange: (value: Amount) => void }) {
   const { value, auto } = props;
-  const number = value === "auto" ? auto : value;
+  const number = value === "auto" ? auto ?? props.min : value;
+  const automatic = auto === null ? "not known" : `${auto} ${props.unit}`;
   const step = (by: number): void => props.onChange(clamp(number + by, props.min, props.max));
   return h("section", { className: "hr-amount", "aria-label": props.name }, [
     h("h2", null, note("span", props.tip, {}, props.name)),
     h("div", { className: "hr-amount-row" }, [
       h("div", { className: "hr-seg", role: "group", "data-one": true, "aria-label": props.name }, [
         h(Button, { key: "auto", label: "Automatic", className: "chip", on: value === "auto",
-          tip: `AFClaude works it out. Now: ${auto} ${props.unit}.`, onClick: () => props.onChange("auto") }),
+          tip: `AFClaude works it out. Now: ${automatic}.`, onClick: () => props.onChange("auto") }),
         h(Button, { key: "own", label: "My number", className: "chip", on: value !== "auto",
           tip: "You set it, and it stays.", onClick: () => props.onChange(number) }),
       ]),
-      value === "auto" ? note("strong", "What AFClaude worked out itself. It follows how you use Claude.", { className: "hr-value" }, `${auto} ${props.unit}`)
+      value === "auto" ? note("strong", "What AFClaude worked out itself. It follows how you use Claude.", { className: "hr-value" }, automatic)
         : h("div", { className: "hr-stepper" }, [
           h(Button, { label: "−", name: `${props.name}: less`, disabled: number <= props.min, tip: "One less.",
             onClick: () => step(-1) }),
@@ -503,7 +504,13 @@ export function Hours(props: { readonly data: HoursData; readonly actions: Hours
       note("label", "The zone your hours are meant in. Changing it keeps the clock times, so work moves with it.",
         { className: "hr-time" }, [
           "Times in",
-          h("select", { onChange: (event: Event) => actions.zone((event.target as HTMLSelectElement).value) },
+          h("select", { onChange: (event: Event) => {
+          const select = event.target as HTMLSelectElement;
+          const chosen = select.value;
+          // it shows what is saved: a change that isn't taken must not stay on screen
+          select.value = data.timeZone;
+          actions.zone(chosen);
+        } },
             zones(data.timeZone).map((zone) =>
               h("option", { key: zone, value: zone, selected: zone === data.timeZone }, zone))),
         ]),

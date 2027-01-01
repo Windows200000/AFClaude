@@ -60,7 +60,8 @@ def _usage(qv, u, now, decision):
         if u.get(k):
             out[k] = {"percent": u[k]["percent"], "resets_at": qv.iso(u[k]["resets_at"]),
                       "resets_at_berlin": qv.bstr(u[k]["resets_at"])}
-    out["budget"] = {k: decision.get(k) for k in ("mode", "go", "reason", "headroom", "text", "postpone")}
+    out["budget"] = {k: decision.get(k) for k in ("mode", "go", "reason", "headroom", "text", "postpone",
+                                                  "last_mile_auto_h")}
     return {"payload": out}
 
 
