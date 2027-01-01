@@ -212,7 +212,7 @@ def pace_line(session, prompt):
     text = owner_words.unwrap_paste(prompt or "").lstrip()
     if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)):
         return ""
-    line = pace_watch.take(session, db_path(), BUSY)
+    line = pace_watch.take(session, db_path(), BUSY / 2)
     return "" if text.startswith("[keep-alive]") else line
 
 

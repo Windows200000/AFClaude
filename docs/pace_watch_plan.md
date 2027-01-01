@@ -24,7 +24,7 @@ goal: the week's pace (`fillup.last_stretch_pace`) in session %, the same number
 45 min or more after the last line. Near, reached and fill once per window, at once. No line: a reading missing or
 older than 20 min, a sprint (own messages), a fill-up run (its message says it), no run.
 
-## Measured (19.12. to 1.1.: 854 readings in 22 windows, 503 workers)
+## Measured (19.12. to 1.1.: 854 readings in 24 windows, 503 workers)
 - The pace of the last 10, 20, 30, 45 or 60 min misses the next half hour's by the same 8 %/h (median; mean 10): 30 min.
 - A worker: 12 min median, 37 min the longest tenth. Session %/h with 0, 1, 2, 3, 4 workers running: 4, 19, 28, 38, 48.
 - After the last start until all running workers ended (77 times): median 2 % a worker, 3 % is enough in three of four.
@@ -33,9 +33,10 @@ older than 20 min, a sprint (own messages), a fill-up run (its message says it),
   9 min), at the earliest 40 min, at the latest 15 min before it (a worker's work must land before the reset).
 
 ## Replay on those windows
-53 lines, 2.4 a window (at most 5). Early 19: in 12 the window was full more than an hour too early, in 7 the
-session slowed down by itself shortly after. Short 6: 5 right (the run stood still), 1 with little left of the week. Near 15: 13 reached the
-target within 45 min. Reached 11, fill 3.
+54 lines in 24 windows, 2.3 a window (at most 5). Early 20: in 12 the window was full more than an hour too early, in 8
+the session slowed down shortly after. Short 6: 5 right (the run stood still), 1 with 1 % of the week left. Near 13: 11
+reached the target within 45 min. Reached 12, fill-up 3. Simplified there: the ratio (0.16), the run rate (30 %/h) and the
+last stretch (10 h) are fixed, a worker counts from its recorded start to its end.
 
 ## Delivery
 1. The line waits in the keep-alive state (`pace_lines`, one per session). The next hook of the session takes it: the prompt
@@ -48,6 +49,8 @@ target within 45 min. Reached 11, fill 3.
 3. A line whose state is over before it was taken is dropped.
 
 `keepalive.py --decide` and `usage_report.py` print the same numbers (`keepalive.pace_now`, `pace_watch.numbers`).
+
+Not changed: a sprint's own rule (99 % in the last 40 min, `sprint.FINAL_FILL`) and the keep-alive's fill-up run (D-212).
 
 ## Prompts
 New, editable: `pace_early`, `pace_short`, `pace_near`, `pace_reached`, `pace_fill`. Changed wording, same variables (an owner's
