@@ -450,11 +450,18 @@ def look(conn: Any, now: Optional[datetime] = None) -> tuple[str, dict[str, str]
     return line, this.failures
 
 
+def renewal(conn: Any) -> str:
+    """The host part's renewal (host_renew.py), once a minute with the guard's look; it alerts for itself and never pauses."""
+    import host_renew
+    return host_renew.watch(conn)
+
+
 def job() -> str:
     """The runner's `memory_watch` job (runner_jobs.memory_watch_tick)."""
     conn = store.connect()
     try:
         line, failures = look(conn)
+        line = "; ".join(part for part in (line, renewal(conn)) if part)
     finally:
         conn.close()
     if failures:

@@ -280,7 +280,7 @@ JOBS: dict[str, Job] = {j.name: j for j in (
              "root, Claude config dir, machine user; once a day newer Claude models (models.py)"),
     # D-659/D-663: the memory guard's heartbeat, events and limits. Runs while paused: the guard protects the sessions the owner
     # goes on with too. A guard that is gone pauses and alerts through failstop itself
-    Job("memory_watch", 6, every=MIN, offset=5 * SEC,
+    Job("memory_watch", 8, every=MIN, offset=5 * SEC,
         what="memory guard (memory_watch.py): does it run, what it ended, its limits"),
     Job("usage_review", 30, every=60 * MIN, paused="handler", what="usage-model review"),
     Job("window_start", 95, window_start=True, paused="handler", on_interrupt="fail", session=True,

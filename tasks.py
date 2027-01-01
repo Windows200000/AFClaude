@@ -1574,6 +1574,9 @@ def run(conn, args):
         run_automation(conn, args)
     elif c == "driven":
         return run_driven(conn, args) or 0
+    elif c == "host":
+        import host_renew
+        return host_renew.main(conn, lambda: act(conn, "host.renew"))
     elif c == "run-now":
         return run_now(conn, args) or 0
     elif c == "sprint":
@@ -2251,6 +2254,9 @@ def parser():
     q.add_argument("--all", action="store_true", help="the ended ones too")
     dvs.add_parser("check", parents=[js], help="rows vs. the projects' task-managers and the live tmux sessions "
                                                "(exit 1 on a mismatch)")
+    p = sub.add_parser("host", help="the part of AFClaude on the server (D-692): renew")
+    hs = p.add_subparsers(dest="host_cmd", required=True)
+    hs.add_parser("renew", help="ask it to renew itself now (refused while a session works or a window start is near)")
     p = sub.add_parser("run-now", help="run now, outside the window and the budget (phase 3b S5, D-153): "
                                       "work PROJECT | continue SESSION | review | list")
     rns = p.add_subparsers(dest="run_now_cmd", required=True)

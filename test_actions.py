@@ -665,7 +665,7 @@ class SettingActions(Base):
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
                           "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
-                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 6.0,
+                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 8.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "db_wal_alert_after_checks": 3,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
@@ -1214,6 +1214,7 @@ class EveryAction(Base):
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
+            ("host.renew_claim", {"by": "cli"}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
             ("doc.append", {"project": "P", "name": "progress", "text": "- x\n"}),
@@ -1321,7 +1322,18 @@ class EveryAction(Base):
             ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
             ("goal.set", {"at": day(1), "kind": "full_by", "weekly_reset": day(3), "week_pct": 50, "read_at": day(0)}),
             ("goal.clear", {}),
+            ("host.renew", {}),          # refused near a window start, so the schedule is emptied below
         ]
+        for name in ("latest_session_start", "next_session_start"):
+            patched = mock.patch("schedule." + name, lambda *a, **k: None)
+            patched.start()
+            self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.db_busy", lambda conn, now: None)    # its refusals: test_host_renew
+        patched.start()
+        self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.ASK_WAIT", timedelta(0))             # the claim above is not "in course"
+        patched.start()
+        self.addCleanup(patched.stop)
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
         # (both in test_questions); question.import is CLI-only too (test_question_import), so is

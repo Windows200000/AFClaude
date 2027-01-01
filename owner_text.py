@@ -195,6 +195,15 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"^host check usage failed", "The server's health check couldn't read your Claude usage."),
     (r"^host check \S+ failed",
      "A health check of the server found a problem with the tools AFClaude needs to run Claude."),
+    # the server part's renewal (host_renew.py)
+    (r"^the server part could not be updated\. Line: (?P<line>.+?) Reason: (?P<why>.+)",
+     "AFClaude could not update the part of itself that runs on the server: {why}. The old version keeps running. To try "
+     "again, type this on the server: {line}"),
+    (r"^the server part could not be updated nor put back\. Line: (?P<line>.+?) Reason: (?P<why>.+)",
+     "AFClaude could not update its part on the server and could not put the old version back: {why}. To repair it, "
+     "type this on the server: {line}"),
+    (r"^the look at the server part's update failed",
+     "AFClaude could not check whether the part of itself that runs on the server needs an update. It keeps running."),
     # the memory guard (memory_watch.py)
     (r"^the memory guard is not running",
      "The part of AFClaude that ends commands before they use up the server's memory is not running and could not be "

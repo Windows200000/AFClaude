@@ -1558,7 +1558,7 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
     # the kit's version, the sessions' tmux and one start of the guard (runner_jobs.TICK_HOST_CALLS)
-    "runner_timeout_memory_watch": _num(6, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
+    "runner_timeout_memory_watch": _num(8, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
                                         "killed and fails (D-234)", "automation"),
     "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
                                            "may take before it is killed and fails (D-234)", "automation"),
@@ -3219,6 +3219,44 @@ def request_finish(conn: sqlite3.Connection, ctx: Ctx, request_id: Any, status: 
     result = json.dumps({"reason": why}, ensure_ascii=False)
     after = store.set_request_state(conn, int(before["id"]), st, result, _run_id(run_id))
     return Result(after, after["id"], before, after)
+
+
+# ---------------------------------------------------------------- the host part's renewal (host_renew.py; D-692, D-718)
+
+
+@action("host.renew", "runner_state")
+def host_renew_press(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """The owner's "Install now": the runner asks the server part to renew itself at once (host_renew.step). Refused, with
+    its reason, when the database already says it can't be now (host_renew.press_refusal); the runner looks again, sessions
+    included, before it asks. Owners, and AFClaude's own task-manager (D-712)."""
+    import host_renew
+    why = host_renew.press_refusal(conn, store._utcnow())
+    if why:
+        raise store.InvalidTransition(why)
+    before = runner_state_get(conn).get(host_renew.PRESS)
+    press = {"at": store.now_iso(), "actor": ctx.actor, "answer": None}
+    store.state_set(conn, "runner", _state_json([host_renew.PRESS]), _state_json(press), ctx.actor, ctx.via)
+    return Result(press, None, before, press)
+
+
+@action("host.renew_claim", "runner_state")
+def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
+    """Before `kit-renew`: write this version's `asked` entry, in one transaction, so that two asks at once give one call. What
+    the database says against it is asked again here: a run or a deploy may have begun since host_renew.busy looked.
+    The runner's step, not for MCP callers."""
+    _runner_only(ctx, "host.renew_claim")
+    import host_renew
+    now = store._utcnow()
+    rec, _ = host_renew.state(conn)
+    asked = store.parse_iso(str(rec["at"])) if rec and rec.get("outcome") == "asked" else None
+    if asked is not None and now - asked < host_renew.ASK_WAIT:
+        raise store.InvalidTransition("it is being installed already")
+    why = host_renew.db_busy(conn, now)
+    if why:
+        raise store.InvalidTransition(f"not now: {why}")
+    new = host_renew._entry(rec, now, at=store.iso(now), by=_short(by, "by", 200), outcome="asked", reason=None, ended=None)
+    store.state_set(conn, "runner", _state_json([host_renew.STATE]), _state_json(new), ctx.actor, ctx.via)
+    return Result(new, None, rec, new)
 
 
 # ---------------------------------------------------------------- sprints (sprint mode S1, D-403/D-404)
