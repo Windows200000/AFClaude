@@ -90,16 +90,19 @@ function ownerStatus(home: HomeResponse): OwnerStatus | null {
     forecast: forecast === null ? null : { weekEnd: forecast.week_end, threshold: forecast.threshold },
     expectedStart: owner.expected_start,
     context: context === null ? null : { tokens: context.tokens, estimated: context.estimated,
-      threshold: context.threshold, breakEven: context.break_even },
+      threshold: context.threshold, amber: context.amber, breakEven: context.break_even },
     cache: cache === null ? null : { expiresAt: cache.expires_at, rereadSession: cache.reread_session,
       rereadWeek: cache.reread_week, freshSession: cache.fresh_session, freshWeek: cache.fresh_week,
       freshEstimated: cache.fresh_estimated,
+      ...(cache.fresh_amber === null || cache.fresh_red === null ? {}
+        : { freshAmber: cache.fresh_amber, freshRed: cache.fresh_red }),
       ...(cache.reread_amber === null || cache.reread_red === null ? {}
         : { rereadAmber: cache.reread_amber, rereadRed: cache.reread_red }) },
     host: host === null ? null : { ranAt: host.ran_at, total: host.total, issues: host.issues },
     split: split === null ? null : { afclaudePoints: split.afclaude_points, ownPoints: split.own_points },
     review,
     unread: (["split", "review"] as const).filter((part) => home.unread.includes(part)),
+    noChat: owner.no_chat,
   };
 }
 

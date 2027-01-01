@@ -398,7 +398,7 @@ VARIABLES: dict[str, Var] = {
         only_in={
         "proposal_notice": Var("What the agent proposes", "add a task for the backup test"),
         "inbox_triage": Var("The message that is being sorted", "when will the search be ready?")}),
-    "threshold": Var("The size of the chat, in tokens, above which it is cleared", "150000"),
+    "threshold": Var("The size of the chat, in tokens, above which it is cleared", "180000"),
     "title": Var("The project's title",
         "Recipes",
         only_in={

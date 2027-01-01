@@ -169,7 +169,7 @@ class Endpoints(Data):
         body = self.get("editor a").json()
         self.assertEqual(body["unread"], [])
         self.assertEqual((body["projects"][0]["phases"], body["projects"][0]["activity"]), ([], "idle"))
-        for tail, empty in (("", {"goals": [], "reports": [], "suggestions": [], "files_unread": "", "files_more": 0}),
+        for tail, empty in (("", {"goals": [], "reports": [], "suggestions": [], "files_unread": "", "files_more": 0, "clearing": None}),
                             ("/lately", {"items": [], "next_before": None}),
                             ("/threads", {"threads": [], "next_before": None, "unread": []})):
             self.assertEqual(self.get("editor a", f"/{self.a}{tail}").json(), empty)
@@ -189,6 +189,26 @@ class Endpoints(Data):
         self.assertEqual(sorted(r["title"] for r in body["reports"]), ["Goals", "Progress", "Review garden"])
         self.assertEqual([s["text"] for s in body["suggestions"]], ["Add a compost bin"])
         self.assertEqual(len(self.get("owner", f"/{self.a}").json()["suggestions"]), 2)
+
+    def test_the_chats_values_are_the_owners_and_only_with_a_chat(self):
+        def clearing(who="owner", project=self.a):
+            return self.get(who, f"/{project}").json()["clearing"]
+        self.assertIsNone(clearing())                                   # no task-manager chat
+        self.row("UPDATE projects SET manager_session='s' WHERE id IN (?, ?)", self.a, self.b)
+        self.assertEqual(clearing()["state"], "unread")                 # no reading yet
+        mine = {"project_id": self.a, "context": 60_000, "threshold": 180_000, "amber_tokens": 155_000,
+                "fresh_cost": 1.6, "fresh_clears": 4, "fresh_usual": 1.6, "fresh_amber": 2.0, "fresh_red": 2.4}
+        self.snapshot("contexts", {"projects": [mine, {"project_id": self.b, "error": "OSError: secret path"}]})
+        self.assertEqual(clearing(), {"state": "ok", "context": 60_000, "threshold": 180_000, "amber": 155_000,
+                                      "fresh_session": 1.6, "fresh_amber": 2.0, "fresh_red": 2.4, "fresh_clears": 4})
+        broken = self.get("owner", f"/{self.b}")
+        self.assertEqual((broken.json()["clearing"]["state"], broken.json()["clearing"]["context"]), ("error", None))
+        self.assertNotIn("secret", broken.text)
+        for who, project in (("viewer a, manager b", self.a), ("viewer a, manager b", self.b), ("editor a", self.a)):
+            self.assertIsNone(clearing(who, project), who)
+        self.assertEqual(self.get("no grant", f"/{self.a}").status_code, 403)
+        self.snapshot("contexts", {"projects": [mine]}, age=timedelta(hours=1))
+        self.assertEqual(clearing()["state"], "unread")                 # old: never shown as the chat now
 
     def test_lately_pages_newest_first(self):
         for i in range(5):

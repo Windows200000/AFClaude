@@ -220,7 +220,24 @@ export interface ContextStatus {
   /** Worked out, not read from the chat's own count. */
   readonly estimated: boolean;
   readonly threshold: number;
+  /** Amber from here, red at `threshold` (D-618); null: only red. */
+  readonly amber: number | null;
   readonly breakEven: number;
+}
+
+/** One project's task-manager chat, as its own sessions measured it (D-603, D-608). Null: not measured. */
+export interface ProjectChat {
+  readonly state: "ok" | "unread" | "error";
+  readonly context: number | null;
+  /** Its own clearing point, red from there; amber from `amber` (D-618). */
+  readonly threshold: number | null;
+  readonly amber: number | null;
+  /** Percent of a session a start after a clear costs; null: no clear yet. */
+  readonly freshSession: number | null;
+  /** Amber and red from here, against the project's usual cost; null: too few clears to know it. */
+  readonly freshAmber: number | null;
+  readonly freshRed: number | null;
+  readonly freshClears: number;
 }
 
 /** The prompt cache of that chat (D-237): until when it holds, what reading the chat again
@@ -233,6 +250,9 @@ export interface CacheStatus {
   readonly freshSession: number;
   readonly freshWeek: number;
   readonly freshEstimated: boolean;
+  /** From which cost after a clear it is amber and red, against the usual one; left out: too few clears. */
+  readonly freshAmber?: number;
+  readonly freshRed?: number;
   /** From which re-read cost it is amber and red, from the chat's clearing point (D-618, D-684). */
   readonly rereadAmber?: number;
   readonly rereadRed?: number;
@@ -272,6 +292,8 @@ export interface OwnerStatus {
   readonly review: { readonly at: string; readonly label: string } | null;
   /** Parts that could not be read just now: their tile says so (D-235). */
   readonly unread?: readonly ("split" | "review")[];
+  /** There is no task-manager chat, so there is nothing to measure. */
+  readonly noChat?: boolean;
 }
 
 export interface Problem {

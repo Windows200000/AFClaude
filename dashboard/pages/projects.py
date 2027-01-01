@@ -15,7 +15,7 @@ from pydantic import Field
 
 import permissions
 import store
-from dashboard import login, read_views
+from dashboard import login, read_views, snapshot_models as sm
 from dashboard.api_types import Model, PageParams, Params
 from dashboard.pages.docs import doc_title, file_time, file_title, hidden
 from dashboard.routes import Call, Endpoint, Reply, page
@@ -94,6 +94,19 @@ class SuggestionOut(Model):
     text: str
 
 
+class ClearingOut(Model):
+    """The project's task-manager chat (D-603, D-608, D-618): what its own sessions measured, never another's.
+    "unread": no current reading; "error": the reading of it failed."""
+    state: Literal["ok", "unread", "error"]
+    context: int | None                 # tokens; null: nothing measured since the last clear
+    threshold: int | None               # its clearing point, red from here
+    amber: int | None
+    fresh_session: float | None         # percent of a session; null: no clear yet
+    fresh_amber: float | None           # null: too few clears for a usual cost
+    fresh_red: float | None
+    fresh_clears: int                   # earlier clears the usual cost is taken from
+
+
 class ProjectResponse(Model):
     """GET /api/v1/projects/{project}: what the list doesn't hold."""
     goals: tuple[GoalOut, ...]
@@ -101,6 +114,7 @@ class ProjectResponse(Model):
     suggestions: tuple[SuggestionOut, ...]
     files_unread: FilesUnread
     files_more: int                     # files left out that aren't even listed
+    clearing: ClearingOut | None        # owners only (D-298); null too without a task-manager chat
 
 
 class DoneOut(Model):
@@ -221,7 +235,27 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
 
 # ---- a project's page ---------------------------------------------------------------------------
 
-def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_id: int) -> ProjectResponse:
+def _clearing(conn: sqlite3.Connection, project_id: int, now: datetime) -> ClearingOut | None:
+    project = store.get_project(conn, project_id)
+    if project is None or not project.get("manager_session"):
+        return None
+    nothing = ClearingOut(state="unread", context=None, threshold=None, amber=None, fresh_session=None,
+                          fresh_amber=None, fresh_red=None, fresh_clears=0)
+    section = sm.read(conn, now).get("contexts")
+    if section is None or section.stale or not isinstance(section.data, sm.Contexts):
+        return nothing
+    found = next((p for p in section.data.projects if p.project_id == project_id), None)
+    if found is None:
+        return nothing
+    if found.error is not None:
+        return nothing.model_copy(update={"state": "error"})
+    return ClearingOut(state="ok", context=found.context, threshold=found.threshold, amber=found.amber_tokens,
+                       fresh_session=found.fresh_cost, fresh_amber=found.fresh_amber, fresh_red=found.fresh_red,
+                       fresh_clears=found.fresh_clears)
+
+
+def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_id: int,
+                  now: datetime) -> ProjectResponse:
     read_views.project_ref(conn, reader, project_id)
     goals_doc = store.get_doc(conn, project_id, "goals")
     parsed = read_views.parse_goals(store.doc_render(conn, int(goals_doc["id"]))) if goals_doc else []
@@ -241,7 +275,8 @@ def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_i
         goals=tuple(GoalOut(id=str(i), text=text, state=states.get(marker, "open"))
                     for i, (marker, text) in enumerate(parsed)),
         reports=tuple(reports), files_unread=cast(FilesUnread, unread), files_more=more,
-        suggestions=tuple(SuggestionOut(id=str(p["id"]), text=str(p["summary"])) for p in proposals))
+        suggestions=tuple(SuggestionOut(id=str(p["id"]), text=str(p["summary"])) for p in proposals),
+        clearing=_clearing(conn, project_id, now) if owner else None)
 
 
 def build_lately(conn: sqlite3.Connection, reader: read_views.Reader, params: ProjectPageParams) -> LatelyResponse:
@@ -303,7 +338,8 @@ async def projects(call: Call) -> Reply:
 async def project(call: Call) -> Reply:
     wanted = call.typed_params(ProjectParams).project
     reader = await call.visible_projects()
-    return Reply(await login._db(call.ctx.db_path, lambda conn: build_project(conn, reader, wanted)))
+    now = datetime.now(timezone.utc)
+    return Reply(await login._db(call.ctx.db_path, lambda conn: build_project(conn, reader, wanted, now)))
 
 
 async def project_lately(call: Call) -> Reply:

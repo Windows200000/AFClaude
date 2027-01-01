@@ -237,6 +237,28 @@ class Transcript(unittest.TestCase):
         self.assertAlmostEqual(self.fresh([prompt(T0, clear, kind=None), req(T0 + timedelta(seconds=5), 45_000, write=30_000),
                                            prompt(T0 + timedelta(minutes=9), clear, kind=None)])[0], want, places=9)
 
+    def cleared(self, name, written):
+        """A session that starts with a /clear and writes `written` of 45,000 tokens."""
+        path = os.path.join(os.path.dirname(self.path), name)
+        write(path, [prompt(T0, "<command-name>/clear</command-name>", kind=None),
+                     req(T0 + timedelta(seconds=5), 45_000, write=written)])
+        return path
+
+    def test_the_usual_cost_is_the_median_of_the_earlier_clears_with_its_colour_limits(self):
+        paths = [self.cleared(f"c{n}", w) for n, w in enumerate((30_000, 20_000, 40_000))]
+        never = os.path.join(os.path.dirname(self.path), "never")
+        write(never, [req(T0, 45_000, write=45_000)])       # never cleared: not a clear's cost
+        got = ct.usual_fresh([None, never, *paths], self.m)
+        middle = ct.fresh_start_cost(ct.scan(paths[0]), self.m)[0]
+        self.assertEqual(got, {"fresh_clears": 3, "fresh_usual": round(middle, 2),
+                               "fresh_amber": round(middle * 1.25, 2), "fresh_red": round(middle * 1.5, 2)})
+        self.assertEqual(ct.usual_fresh(paths[:2], self.m),
+                         {"fresh_clears": 2, "fresh_usual": None, "fresh_amber": None, "fresh_red": None})
+        # only the newest USUAL_CLEARS count; an unreadable one raises (D-235)
+        self.assertEqual(ct.usual_fresh(paths * 5, self.m)["fresh_clears"], ct.USUAL_CLEARS)
+        with self.assertRaises(OSError):
+            ct.usual_fresh([os.path.join(os.path.dirname(self.path), "gone")], self.m)
+
     def test_a_fresh_start_without_a_clear_is_estimated_from_the_base(self):
         cost, wk, estimated = self.fresh([req(T0, 200_000, write=1000)])
         self.assertTrue(estimated)

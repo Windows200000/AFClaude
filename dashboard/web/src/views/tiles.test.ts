@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { h } from "preact";
 import render from "preact-render-to-string";
 import { sample, type Scenario } from "../preview/samples.ts";
-import { cacheMinutes, contextLevel, paintOutline, freshLevel, rereadLevel, UsageTiles } from "./tiles.ts";
-import type { HomeData } from "./types.ts";
+import { cacheMinutes, contextLevel, paintOutline, freshLevel, ProjectTiles, rereadLevel, UsageTiles } from "./tiles.ts";
+import type { HomeData, ProjectChat } from "./types.ts";
 
 /** Without the marks around words explained further. */
 const tiles = (data: HomeData): string =>
@@ -46,7 +46,7 @@ test("the owner gets every tile, anyone else the two usage lines and the next st
 test("a warm cache shows the minutes left, a cold one says so and marks the next message", () => {
   const warm = of("typical");
   assert.ok(is(tile(warm, "Cache"), "ok") && tile(warm, "Cache").includes(">60m<"));
-  assert.ok(is(tile(warm, "Cost after clear"), "ok") && tile(warm, "Cost after clear").includes(">0.7%<"));
+  assert.ok(is(tile(warm, "Cost after clear"), "ok") && tile(warm, "Cost after clear").includes(">1.6%<"));
   assert.ok(is(tile(of("quiet"), "Cache"), "warn") && tile(of("quiet"), "Cache").includes(">8m<"));
   const cold = of("problem");
   assert.ok(is(tile(cold, "Cache"), "info") && tile(cold, "Cache").includes(">cold<"));
@@ -62,7 +62,7 @@ test("each tile is paint in the colour of its state, purple without one; the wor
   assert.ok(is(tile(good, "Session"), "ok") && is(tile(good, "Week"), "ok"));
   assert.ok(!good.includes("status-"), "no text carries a status colour");
   assert.equal((good.match(/class="tile-paint"/g) ?? []).length, captions(good).length);
-  assert.ok(is(tile(of("quiet"), "Context"), "warn") && tile(of("quiet"), "Context").includes(">128k<"));
+  assert.ok(is(tile(of("quiet"), "Context"), "warn") && tile(of("quiet"), "Context").includes(">172k<"));
   const bad = of("problem");
   assert.ok(tile(bad, "Context").startsWith(" tile--error"));
   assert.ok(tile(bad, "Week").startsWith(" tile--warn tile--usage"), tile(bad, "Week").slice(0, 60));
@@ -184,25 +184,53 @@ test("a share or review that could not be read says so on its tile (D-235)", () 
   }
 });
 
-test("a warm chat shows the cost after a clear, marked when it is a guess and said in words when high (D-700)", () => {
+test("a warm chat shows the cost after a clear, coloured against the usual cost the server sends (D-700)", () => {
   const data = sample("typical");
   assert.ok(data.owner !== null && data.owner.cache !== null);
-  const cache = data.owner.cache;
-  const at = (freshSession: number, freshEstimated = false): string => tile(tiles({
-    ...data, owner: { ...data.owner!, cache: { ...cache, freshSession, freshEstimated } },
+  const cache = { ...data.owner.cache, freshAmber: 2, freshRed: 2.4 };
+  const at = (freshSession: number, more = {}): string => tile(tiles({
+    ...data, owner: { ...data.owner!, cache: { ...cache, freshSession, freshEstimated: false, ...more } },
   }), "Cost after clear");
-  assert.ok(is(at(0.7), "ok") && at(0.7).includes(">0.7%<") && !at(0.7).includes("more than usual"));
-  assert.ok(at(0.7, true).includes(">~0.7%<") && at(0.7, true).includes("A guess until the first clear."));
-  assert.ok(is(at(1.5), "warn") && at(1.5).includes("That is more than usual."));
-  assert.ok(is(at(2.5), "error") && at(2.5).includes("clearing saves little"));
-  assert.deepEqual([1.4, 1.5, 2.4, 2.5].map(freshLevel), ["ok", "warn", "warn", "error"]);
+  assert.ok(is(at(1.6), "ok") && at(1.6).includes(">1.6%<") && !at(1.6).includes("than usual"));
+  assert.ok(is(at(2), "warn") && at(2).includes("That is more than usual here."));
+  assert.ok(is(at(2.4), "error") && at(2.4).includes("That is far more than usual here."));
+  const few = at(5, { freshAmber: undefined, freshRed: undefined });
+  assert.ok(is(few, "neutral") && few.includes("it takes three clears"));
+  const guess = at(5, { freshEstimated: true });
+  assert.ok(is(guess, "neutral") && guess.includes(">~5.0%<") && guess.includes("A guess until the first clear."));
+  assert.equal(freshLevel(9), undefined);
 });
 
-test("the context is red from the chat's own clearing point and amber 25,000 before it (D-618)", () => {
-  const level = (tokens: number, threshold: number) => contextLevel({ tokens, estimated: false, threshold, breakEven: 0 });
-  assert.deepEqual([124_999, 125_000, 149_999, 150_000].map((tokens) => level(tokens, 150_000)),
-    ["ok", "warn", "warn", "error"]);
-  assert.deepEqual([94_999, 95_000, 120_000].map((tokens) => level(tokens, 120_000)), ["ok", "warn", "error"]);
+test("the context turns amber and red where the server says, with no fixed size (D-618)", () => {
+  const level = (tokens: number, amber: number | null) => contextLevel({ tokens, threshold: 120_000, amber });
+  assert.deepEqual([94_999, 95_000, 120_000].map((tokens) => level(tokens, 95_000)), ["ok", "warn", "error"]);
+  assert.deepEqual([119_999, 120_000].map((tokens) => level(tokens, null)), ["ok", "error"]);
+});
+
+test("without a task-manager chat the tiles say there is none, not that the reading failed", () => {
+  const data = sample("typical");
+  assert.ok(data.owner !== null);
+  const none = tiles({ ...data, owner: { ...data.owner, context: null, cache: null, noChat: true } });
+  for (const name of ["Context", "Cache", "Cost after clear"]) {
+    assert.ok(tile(none, name).includes(">none<") && tile(none, name).includes("no task-manager chat"), name);
+  }
+  const failed = tiles({ ...data, owner: { ...data.owner, context: null, cache: null } });
+  assert.ok(tile(failed, "Context").includes("could not be read"));
+});
+
+test("a project's page shows its own chat, and says what is missing", () => {
+  const chat = { state: "ok", context: 160_000, threshold: 185_000, amber: 160_000, freshSession: 2.1,
+    freshAmber: 2, freshRed: 2.4, freshClears: 5 } as const;
+  const show = (more: Partial<ProjectChat> = {}): string => render(h(ProjectTiles, { chat: { ...chat, ...more } }));
+  const all = show();
+  assert.ok(tile(all, "Context").includes(">160k<") && is(tile(all, "Context"), "warn"));
+  assert.ok(tile(all, "Clears at").includes(">185k<") && is(tile(all, "Clears at"), "purple"));
+  assert.ok(tile(all, "Cost after clear").includes(">2.1%<") && is(tile(all, "Cost after clear"), "warn"));
+  const fresh = show({ freshSession: null, freshAmber: null, freshRed: null, freshClears: 0 });
+  assert.ok(tile(fresh, "Cost after clear").includes(">none yet<"));
+  const broken = show({ state: "error", context: null, threshold: null, freshSession: null });
+  assert.ok(is(tile(broken, "Context"), "error") && tile(broken, "Context").includes("failed"));
+  assert.ok(show({ state: "unread" }).includes("no current reading"));
 });
 
 test("a usage bar turns amber at 80% and red at the limit (D-436)", () => {

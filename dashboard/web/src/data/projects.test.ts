@@ -21,7 +21,7 @@ const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, messages: [
     sorting: false, suggestions: ["Yes, sow the north bed"], held_until: null, by: null, pictures: [] }] };
 const DETAIL: Detail = { unread: [], threads: [TALK], lately: [{ id: 2, at: "2027-01-01T09:00:00.000Z", text: "Dug the bed" }],
   project: { goals: [{ id: "0", text: "Sow", state: "open" }], suggestions: [{ id: "1", text: "Add a bin" }],
-    reports: [{ id: "d9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }], files_unread: "", files_more: 0 } };
+    reports: [{ id: "d9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }], files_unread: "", files_more: 0, clearing: null } };
 
 test("both pages are connected", () => assert.ok(screen !== null && colors !== null));
 

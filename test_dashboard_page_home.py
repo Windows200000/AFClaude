@@ -220,7 +220,8 @@ class Endpoints(Data):
                 "context": {"live": {"context": 80000, "estimated": False, "threshold": 120000, "break_even": 90000,
                                      "cache_expires_at": AFTER, "reread_cost": 2.1, "reread_weekly": 0.2,
                                      "amber_cost": 1.9, "red_cost": 2.4, "fresh_cost": 0.7, "fresh_weekly": 0.11,
-                                     "fresh_estimated": True}},
+                                     "fresh_estimated": True, "amber_tokens": 95000, "fresh_clears": 4,
+                                     "fresh_amber": 0.9, "fresh_red": 1.1}},
                 "split": {"split": {"status": "ok", "method": "pacing", "afclaude_pct_week": 23.0,
                                     "owner_pct_week": 38.0, "as_of": None}},
                 "review": {"at": AFTER, "which": "monthly", "label": None},
@@ -258,6 +259,11 @@ class Endpoints(Data):
         self.assertEqual((owner["forecast"], owner["expected_start"]), ({"week_end": 80, "threshold": 94}, AFTER))
         self.assertEqual((owner["context"]["threshold"], owner["cache"]["reread_amber"],
                           owner["cache"]["fresh_session"], owner["cache"]["fresh_estimated"]), (120000, 1.9, 0.7, True))
+        self.assertEqual((owner["context"]["amber"], owner["cache"]["fresh_amber"], owner["cache"]["fresh_red"],
+                          owner["cache"]["fresh_clears"], owner["no_chat"]), (95000, 0.9, 1.1, 4, False))
+        self.snapshot("context", {"live": None})
+        owner = self.get("owner").json()["owner"]
+        self.assertEqual((owner["no_chat"], owner["context"], owner["cache"]), (True, None, None))
         self.assertEqual((owner["host"]["total"], [i["name"] for i in owner["host"]["issues"]],
                           owner["host"]["issues"][0]["fix"]), (2, ["disk"], None))
         self.assertEqual((owner["split"], owner["review"]["label"]),
@@ -280,7 +286,7 @@ class Endpoints(Data):
         self.assertEqual(set(body["unread"]), self.OWNER_PARTS)
         self.assertEqual((body["usage"], body["holding"]["kind"], body["last_run"]),
                          ({"session": None, "week": None, "read_at": None}, "unknown", None))
-        self.assertEqual([k for k, v in body["owner"].items() if v is not None], [])
+        self.assertEqual([k for k, v in body["owner"].items() if v not in (None, False)], [])
         self.sections()
         self.snapshot("usage", error="boom")
         self.snapshot("split", {"split": "nonsense"})

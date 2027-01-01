@@ -383,9 +383,35 @@
       "title": "Expires At",
       "type": "string"
      },
+     "fresh_amber": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Amber"
+     },
+     "fresh_clears": {
+      "title": "Fresh Clears",
+      "type": "integer"
+     },
      "fresh_estimated": {
       "title": "Fresh Estimated",
       "type": "boolean"
+     },
+     "fresh_red": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Red"
      },
      "fresh_session": {
       "title": "Fresh Session",
@@ -434,7 +460,10 @@
      "reread_red",
      "fresh_session",
      "fresh_week",
-     "fresh_estimated"
+     "fresh_estimated",
+     "fresh_amber",
+     "fresh_red",
+     "fresh_clears"
     ],
     "title": "CacheOut",
     "type": "object"
@@ -544,6 +573,103 @@
     "title": "CheckOut",
     "type": "object"
    },
+   "ClearingOut": {
+    "additionalProperties": false,
+    "description": "The project's task-manager chat (D-603, D-608, D-618): what its own sessions measured, never another's.\n\"unread\": no current reading; \"error\": the reading of it failed.",
+    "properties": {
+     "amber": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Amber"
+     },
+     "context": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Context"
+     },
+     "fresh_amber": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Amber"
+     },
+     "fresh_clears": {
+      "title": "Fresh Clears",
+      "type": "integer"
+     },
+     "fresh_red": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Red"
+     },
+     "fresh_session": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Session"
+     },
+     "state": {
+      "enum": [
+       "ok",
+       "unread",
+       "error"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "threshold": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Threshold"
+     }
+    },
+    "required": [
+     "state",
+     "context",
+     "threshold",
+     "amber",
+     "fresh_session",
+     "fresh_amber",
+     "fresh_red",
+     "fresh_clears"
+    ],
+    "title": "ClearingOut",
+    "type": "object"
+   },
    "ComputerOut": {
     "additionalProperties": false,
     "properties": {
@@ -578,6 +704,17 @@
    "ContextOut": {
     "additionalProperties": false,
     "properties": {
+     "amber": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Amber"
+     },
      "break_even": {
       "title": "Break Even",
       "type": "integer"
@@ -599,6 +736,7 @@
      "tokens",
      "estimated",
      "threshold",
+     "amber",
      "break_even"
     ],
     "title": "ContextOut",
@@ -5393,6 +5531,16 @@
     "additionalProperties": false,
     "description": "GET /api/v1/projects/{project}: what the list doesn't hold.",
     "properties": {
+     "clearing": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ClearingOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
      "files_more": {
       "title": "Files More",
       "type": "integer"
@@ -5433,7 +5581,8 @@
      "reports",
      "suggestions",
      "files_unread",
-     "files_more"
+     "files_more",
+     "clearing"
     ],
     "title": "ProjectResponse",
     "type": "object"
@@ -7733,6 +7882,10 @@
        }
       ]
      },
+     "no_chat": {
+      "title": "No Chat",
+      "type": "boolean"
+     },
      "review": {
       "anyOf": [
        {
@@ -7759,6 +7912,7 @@
      "forecast",
      "expected_start",
      "context",
+     "no_chat",
      "cache",
      "host",
      "split",
