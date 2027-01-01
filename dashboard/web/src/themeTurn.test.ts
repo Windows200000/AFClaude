@@ -174,6 +174,12 @@ test("where the copy lays the page out lower, its flow is moved until it stands 
   page.root.setAttribute("data-theme", "dark");
   const [shell] = page.body.children as [El];
   const [field] = shell.children as [El];
+  // two more places seen beside it: one stands as the field does, the other otherwise by itself
+  const beside = new El("p", page);
+  const odd = new El("span", page);
+  shell.append(beside, odd);
+  Object.assign(beside, { getBoundingClientRect: () => ({ left: 12, top: 200, width: 300, height: 20 }) });
+  Object.assign(odd, { getBoundingClientRect: () => ({ left: 12, top: 300, width: 300, height: 20 }) });
   // as on the owner's phone: what is seen stands 28 px lower in the copy than on the page
   Object.assign(field, { getBoundingClientRect: () => ({ left: 12, top: 100, width: 300, height: 40 }) });
   const clone = shell.cloneNode.bind(shell);
@@ -181,6 +187,10 @@ test("where the copy lays the page out lower, its flow is moved until it stands 
     const made = clone();
     Object.assign(made.children[0]!, { getBoundingClientRect: () =>
       ({ left: 12, top: 128 + (parseFloat(made.style["top"] ?? "") || 0), width: 300, height: 40 }) });
+    for (const [at, top] of [[1, 228], [2, 390]] as const) {
+      Object.assign(made.children[at]!, { getBoundingClientRect: () =>
+        ({ left: 12, top: top + (parseFloat(made.style["top"] ?? "") || 0), width: 300, height: 20 }) });
+    }
     return made;
   };
   const added = new El("div", page);

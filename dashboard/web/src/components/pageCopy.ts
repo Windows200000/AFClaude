@@ -15,6 +15,8 @@ export interface PageCopy {
 }
 
 const GONE = ["id", "name", "autofocus", "popover"];
+/** About how many places of the window say where the copy has to lie. */
+const MARKS = 15;
 
 /** Makes the double of a part as it is in `look`; returns what undoes that once the double goes. */
 export type OwnLook = (double: HTMLElement, look: Theme) => (() => void) | void;
@@ -76,8 +78,8 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   let undo: (() => void)[] = [];
   /** The copy's parts that lie in the page's flow (not fixed to the window): what placing may move. */
   let flowing: HTMLElement[] = [];
-  /** A live element seen on the page, and its double: where the one is, the other has to be. */
-  let mark: readonly [Element, Element] | null = null;
+  /** Live elements seen on the page, each with its double: where the ones are, the others have to be. */
+  let marks: (readonly [Element, Element])[] = [];
   const unmake = (): void => {
     for (const each of undo) each();
     undo = [];
@@ -90,7 +92,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     mirrored = new WeakMap();
     standing = new WeakSet();
     flowing = [];
-    mark = null;
+    marks = [];
     const parts: Element[] = [];
     for (const real of document.body.children) {
       if (real === sheet || real.localName === "script") continue;
@@ -178,26 +180,32 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     return true;
   };
 
-  /** The first bare element of the live page that is in the window, and its double. */
-  const seen = (): readonly [Element, Element] | null => {
+  /** Bare elements of the live page that are in the window, spread over what is seen, with their doubles. */
+  const seen = (): (readonly [Element, Element])[] => {
+    const there: (readonly [Element, Element])[] = [];
     for (const [from, to] of doubles) {
       if (from.children.length !== 0) continue;
       const box = from.getBoundingClientRect();
-      if (box.height > 0 && box.top >= 0 && box.top < window.innerHeight && inFlow(from)) return [from, to];
+      // not a double that a part's own look has since replaced (it is nowhere)
+      if (box.height > 0 && box.top >= 0 && box.top < window.innerHeight && to.getBoundingClientRect().height > 0
+        && inFlow(from)) there.push([from, to]);
     }
-    return null;
+    const step = Math.max(1, Math.floor(there.length / MARKS));
+    return there.filter((_, at) => at % step === 0);
   };
 
   /** What a phone's browser may lay out otherwise in the copy than on the page (on the owner's, everything stood
    * 28 px lower, D-677) is measured, not guessed: the copy's flow is moved until what is seen lies on itself.
-   * Its bars are fixed or stick to the window and stay where they are. */
+   * The middle one of the marks' distances counts: a part that stands otherwise by itself moves nothing. Its
+   * bars are fixed or stick to the window and stay where they are. */
   const place = (): void => {
-    if (mark !== null && mark[0].getBoundingClientRect().height === 0) mark = null;
-    mark ??= seen();
+    if (marks.some((pair) => pair.some((each) => each.getBoundingClientRect().height === 0))) marks = [];
+    if (marks.length === 0) marks = seen();
     const first = flowing[0];
-    if (mark === null || first === undefined) return;
-    const off = mark[1].getBoundingClientRect().top - mark[0].getBoundingClientRect().top;
-    if (Math.abs(off) <= 0.5) return;
+    const offs = marks.map(([from, to]) => to.getBoundingClientRect().top - from.getBoundingClientRect().top)
+      .sort((a, b) => a - b);
+    const off = offs[Math.floor(offs.length / 2)] ?? 0;
+    if (first === undefined || Math.abs(off) <= 0.5) return;
     // read back, not remembered: a part whose style is taken over anew has lost its place
     const top = `${(parseFloat(first.style.top) || 0) - off}px`;
     for (const part of flowing) Object.assign(part.style, { position: "relative", top });
