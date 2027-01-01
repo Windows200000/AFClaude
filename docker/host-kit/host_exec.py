@@ -193,7 +193,7 @@ COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-expo
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
 KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude", "session_limit.sh", "guard_start.py", "memory_guard.py", "memcap.py",
-             "docker", "systemd-run")   # what `kit-version` hashes (the install copies exactly these;
+             "docker", "docker-compose", "systemd-run")   # what `kit-version` hashes (the install copies exactly these;
                                                          # `afclaude` is docker/host-kit/afclaude_host.py, the host wrapper, K5)
 # Run by sshd (a forced command with a client command) SSH_ORIGINAL_COMMAND is set: then no env override below
 # is read (sshd's AcceptEnv / PermitUserEnvironment must never be able to move host.json or the log) and the
@@ -603,10 +603,10 @@ def whitelist_hash() -> str:
 def kit_file(name: str) -> str:
     """The path of a kit file: next to this file when installed (<share>/afclaude/host-kit/<version>/). Run from a
     checkout (docker/host-kit/, the tests and the install's --print-version) ka_resume.sh, memory_guard.py and
-    tools/memcap.py are the repo's own, `afclaude` is afclaude_host.py and the two shims are tool_shim.py beside this file."""
+    tools/memcap.py are the repo's own, `afclaude` is afclaude_host.py and the three shims are tool_shim.py beside this file."""
     path = os.path.join(KIT_DIR, name)
     if not os.path.exists(path) and os.path.basename(os.path.dirname(KIT_DIR)) == "docker":
-        beside = {"afclaude": "afclaude_host.py", "docker": "tool_shim.py", "systemd-run": "tool_shim.py"}
+        beside = {"afclaude": "afclaude_host.py", "docker": "tool_shim.py", "docker-compose": "tool_shim.py", "systemd-run": "tool_shim.py"}
         if name in beside:
             return os.path.join(KIT_DIR, beside[name])
         return os.path.join(os.path.dirname(os.path.dirname(KIT_DIR)), *(("tools", name) if name == "memcap.py" else (name,)))

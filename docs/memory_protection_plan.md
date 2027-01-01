@@ -1,6 +1,6 @@
 # Memory protection across AFClaude (plan, D-659)
 
-Status: stages 1 to 5 are built; 3 to 5 wait for the deploy and the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
+Status: stages 1 to 5 are built and reviewed (the findings fixed: RF-161 to RF-174 in `docs/review_fixes.toml`); 3 to 5 wait for the deploy and the kit install ("The owner's one command" below). Decisions used: D-120, D-163, D-164, D-234, D-235, D-338, D-449, D-455,
 D-482, D-656, D-659.
 
 ## The goal, and the test for it (D-667)
@@ -189,7 +189,7 @@ The limits are caps, not reservations: together they may exceed R, and the floor
 - A kill is the guard working, so automation is not paused. The same session hitting a limit 3 times in an hour does alert.
 - **Fail-fast for the guard (D-234, D-235).** The guard writes a heartbeat to the data folder every 5 s. The runner checks it
   while any session is alive: older than 60 s means an alert and `automation_paused` with the reason. The same when the guard
-  cannot read a process it must watch, cannot end a victim in 10 s, or (layer B) a session is outside the cgroup or Claude
+  cannot end a victim in 60 s (after 10 s it already takes the next one), or (layer B) a session is outside the cgroup or Claude
   reports no tool cgroup. A new run does not start without a live guard. The dashboard's host check shows guard and cgroup.
 
 ## Stages (one worker each)
@@ -217,7 +217,9 @@ start afterwards. An install with little memory can raise `session_mb` for big b
 below the type check of the rebuilt dashboard). `RLIMIT_DATA` counts per process. `claude` itself run from a tool command sizes its reservations to the
 limit (6.5 GB unlimited, still runs under 512 MB for its help subcommands; a headless model call under it: not tried).
 Not covered by this limit (the guard does, stage 5): hooks, MCP servers, shared memory and tmpfs, what a daemon starts; not at all: a tool that needs more than the limit
-on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Part b (the launch side)
+on a small host (the type check of the rebuilt dashboard needs more than the 8 GB host's 1.5 GB). Two kinds of programs notice the limit
+earlier: threads (Python stops at about 550 threads of 8 MB stack), and Java, which takes the maximum of its heap from the
+machine's memory, here 5.9 GB and so above the 4.4 GB: a big Java program fails instead of collecting its garbage, unless it gets `-Xmx`. Part b (the launch side)
 starts the guard.
 
 ## Stage 4, part b (built, not installed): the guard and the launch
@@ -266,7 +268,7 @@ for the tool-shell limit of part a. Then the next launch replaces the guard. The
 **The way back**, all on the host: a limits file that can't be used is deleted (`memory_guard_limits.json` in the data folder), the
 next launch works again; a guard that can't run at all: the install of a kit whose guard fails its check stops with the
 old kit in place, and otherwise the `cp ... && ln -sfn ...` line the install printed goes back to the kit before, then
-`guard_start.py stop` of the new kit ends its guard.
+`guard_start.py stop` of the new kit, which it printed too, ends its guard (one left running does no harm).
 
 **The owner's one command** for parts a and b, on the host, in AFClaude's checkout, after the deploy of this code (the deployed code
 accepts kit 15; the older code does not accept kit 16):
@@ -346,12 +348,22 @@ second here, four together about 30 (measured with 100 MB each).
 | 3 `at` | guard: `at` keeps the marks; no hard limit | as 2 | fake |
 | 3 `at` with `env -i`, cron, a systemd unit file | **not held**: no trace of the session. At the floor other commands end, then an alert | - | reasoned |
 | 4 `docker run`, `create`, `compose`, also in scripts | kernel: the container's memory limit (kit's `docker`), and the guard for the sum | at once; the sum as 2 | fake |
+| 4 `docker update` | the limit in its request, for what it asks for; the rest of the container stays as it is | at once | fake |
+| 4 `docker-compose` as a program of its own | the same program as `docker compose`, the same way through the kit | at once | run (the real program, a made-up daemon) |
+| 4 `podman` | it has no daemon: its containers inherit the hard limits, by which the guard knows them | as 2 | reasoned (not on this host) |
 | 4 image build, steps (BuildKit) | guard: ends the build command, its steps end with it | as 2 | fake; that they end with it: reasoned |
 | 4 image build, the old builder | the limit in its request | at once | fake |
 | 4 docker by its full path, `env -i docker`, a library on docker's socket | **not held**: the container has no limit and no note. At the floor as cron | - | reasoned |
+| 4 `sudo docker` | **not held**: `sudo` sets its own PATH, so the kit's `docker` is not found; a kit's `sudo` would have to read every command of root's. As the row above | - | reasoned |
+| 4 `docker start` of a container made elsewhere | **not held**: it starts with the limits it was made with. It may be the owner's own service, and a limit put on it would stay after the session | - | reasoned |
+| 4 containers after their session has ended | each keeps its own limit; they count to nobody | - | fake |
+| any: `sudo COMMAND` | hard limit per process; the guard may not signal root's processes: alert and pause | as 2 | reasoned |
 | 5 a file in `/dev/shm`, a memfd, still open for writing | guard: counts to its writer | as 2 | run (memfd) |
 | 5 written and closed | at the floor the guard ends the command that has just written it | two looks | fake |
+| 5 a tmpfs mounted in a namespace of its own | at the floor as "written and closed" | two looks | reasoned |
+| 5 System V shared memory | while attached it counts to who has it; left behind it stays, as files do | as 2 | reasoned |
 | 5 files left lying there | the size of the mounts: `/dev/shm` half, `/run/user/UID` a tenth of the memory | - | reasoned |
+| any: memory of `claude` itself | **not held**: the guard never ends it; it counts for the floor only | - | reasoned |
 | 6 guard ended | keeper: starts it again after 1 s | 1 s | run |
 | 6 guard stopped or hanging | keeper: ended after 15 to 20 s, then started again | about 20 s | run (shorter times) |
 | 6 keeper gone too | runner's `memory_watch`; no new session starts without a guard | 60 to 120 s | run, fake |
@@ -364,16 +376,24 @@ processes are held by nothing for that time.
 
 - *Hard limits.* `afclaude hook session-limit` hands over a number of KB that is 659 modulo 1024, with core dumps at 0. A process
   can't raise either, passes both on, and loses them neither by `env -i` nor by leaving the tree. A command that lowers its own
-  data limit loses the mark (and has the lower limit). They prove nothing below a tmux server, an sshd or another claude.
+  data limit loses the mark (and has the lower limit). What has only this mark names no session: it counts to the only one that runs, else
+  to the one whose commands use most, so that no session gets its cap twice. The mark says "an AFClaude", not which: with two installs on one
+  host the guard of one can end such a command of the other's. They prove nothing below a tmux server, an sshd or another claude.
 - *tmux.* The server's own environment (or its limits) says that a tool command started it; tmux itself says that nobody ever
   attached to that tmux session; the pane does not come from an ssh login. tmux is asked again right before the end.
 - *Containers.* The kit's `docker` writes the id docker gave into `<share>/afclaude/containers/`, before the container can run. A label
   would not do: `docker commit` hands it on to images. Only while the session that made it runs; afterwards the container may be a
-  service the owner wants, and keeps just its limit.
+  service the owner wants, and keeps just its limit. In another PID namespace (`unshare --mount-proc`) the session can't be named: the
+  container has its limit and counts to nobody. One the guard ended stays off, whatever its restart policy (docker takes the kill for a
+  stop by hand; `always` holds again once docker itself is started anew): the owner's notice names the container and says so.
 - *Builds.* Every program on the host that is building with docker belongs to a session. With one other, nothing is counted.
 
-**Docker, how.** The kit's `docker` and `systemd-run` are `docker/host-kit/tool_shim.py`; `session_limit.sh` puts the kit in front of PATH. The
-real docker talks to a private socket of that one call, and only the request "create a container" is changed: memory at most the
+**What counts.** A process's own pages, shared memory and swap, not the pages of files: the kernel takes those back. Before something is ended
+for a cap, pages that several processes share are counted once (`Pss`; for a container its cgroup's own count); at the floor the guard
+doesn't stop to ask. When it finds nothing to end there, the alert names the biggest program outside the sessions.
+
+**Docker, how.** The kit's `docker`, `docker-compose` and `systemd-run` are `docker/host-kit/tool_shim.py`; `session_limit.sh` puts the kit in front of PATH. The
+real docker talks to a private socket of that one call, and only the requests "create a container" and "update" are changed: memory at most the
 limit of a tool command, no swap on top, 2048 processes, `oom_score_adj` 500. So the options of `run` and compose files need no
 reading, and compose sees no difference (its own hash of a service stays, so nothing is made anew). What asks for more
 gets the limit and a warning from docker. What can't be judged is refused with a reason: an unknown option before the docker

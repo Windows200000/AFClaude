@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,8 @@ time.sleep(60)
 
 class Cases(unittest.TestCase):
     def setUp(self) -> None:
+        if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:
+            self.skipTest("in a session's limited shell the owner's process of these cases would have the marks of a session's too")
         self.work = os.path.realpath(tempfile.mkdtemp(prefix="cases-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.work, True)
         for name in ("config", "data", "kit", "tmux"):
@@ -138,9 +141,17 @@ class Cases(unittest.TestCase):
 
     def test_3_setsid_and_an_empty_environment_at_once(self) -> None:
         result = self.play(f"for n in 1 2 3 4; do (setsid env -i {self.hog(mb=80, wait=0.1)} &) ; done")
-        # no trace of their session is left; each is a command of its own, and they are ended until the rest is below the cap
-        self.assertEqual({(e["kind"], e["limit"], e["session_pid"]) for e in result["events"]}, {("ended", "session", 1)})
+        # no trace of their session is left: they count to the only one; each is a command of its own, ended until the rest is below the cap
+        self.assertEqual({(e["kind"], e["limit"]) for e in result["events"]}, {("ended", "session")})
+        self.assertGreater(min(e["session_pid"] for e in result["events"]), 1)
         self.assertTrue(80 < result["left"] < 200, result)
+
+    def test_3_half_of_them_leave_and_the_cap_is_still_one(self) -> None:
+        """RF-172: what has lost every mark is not a session of its own with a cap of its own."""
+        half = f"for n in 1 2; do (setsid env -i {self.hog(mb=80, wait=0.1)} &) ; done"
+        result = self.play(f"{half}; for n in 1 2; do {self.hog(mb=80, wait=0.1)} & done; wait")
+        self.assertEqual({(e["kind"], e["limit"]) for e in result["events"]}, {("ended", "session")})
+        self.assertLess(result["left"], 200)
 
     def test_3_a_tmux_server_of_its_own(self) -> None:
         for n, clean in enumerate(("", "env -i ")):

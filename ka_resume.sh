@@ -38,6 +38,9 @@
 # - with --config-dir, first of all: the memory guard runs (guard_start.py beside this script in the host kit; D-659, D-667). No guard:
 #   no session but a --push-only one is started, exit 1 and the reason on stderr (D-235); into a live session the message still goes, the reason on stderr
 set -euo pipefail
+# AFClaude's sessions are in the user's default tmux server. Called from a session's Bash these name another one (session_limit.sh), where
+# a live session would not be found and a second claude would start on its session id
+unset TMUX TMUX_PANE TMUX_TMPDIR
 DIR="$(dirname "$(readlink -f "$0")")"
 SID="" T="" MSG="" CWD="" NAME="" MODEL="" OPUS="" SONNET="" EFFORT=high NEW=0 RC=(--remote-control) CFG="" TOOLS=() PUSH=0 PUSH_WAIT=75
 while [ $# -gt 0 ]; do

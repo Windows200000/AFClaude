@@ -19,6 +19,7 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
+import driven  # noqa: E402
 import host  # noqa: E402
 import keepalive as ka  # noqa: E402
 
@@ -287,6 +288,23 @@ class RunOnHost(unittest.TestCase):
         self.assertEqual(calls, [["claude", "--setting-sources", "user", "-p", "--model", "haiku"],
                                  ["/home/x/.local/bin/claude", "-p", "--setting-sources", "user,project"],
                                  ["claude", "agents", "--json"], ["tmux", "has-session", "-p"]])
+
+    def test_host_mode_tmux_is_always_the_default_server(self):
+        """RF-162: in a session's Bash TMUX_TMPDIR (and TMUX in a pane) name the session's own server; AFClaude's sessions are in the
+        default one. The tmux here only says what it was given."""
+        with open(os.path.join(self.d, "tmux"), "w") as fh:
+            fh.write('#!/bin/sh\necho "$1|${TMUX-none}|${TMUX_TMPDIR-none}|${TMUX_PANE-none}|$KEPT"\n')
+        os.chmod(os.path.join(self.d, "tmux"), 0o755)
+        cases = {"a tool command": {"TMUX_TMPDIR": "/a/tmux"},
+                 "a pane of a session's own server": {"TMUX_TMPDIR": "/a/tmux", "TMUX": "/a/tmux/tmux-1/default,5,0", "TMUX_PANE": "%3"}}
+        for name, more in cases.items():
+            with self.subTest(name), Env(AFCLAUDE_IN_CONTAINER=None, KEPT="y", PATH=self.d + os.pathsep + os.environ["PATH"], **more):
+                r = host.run_on_host(["tmux", "has-session", "-t", "=afc-a"], timeout=10)
+                self.assertEqual(r.stdout, "has-session|none|none|none|y\n")
+                r = host.run_on_host(["tmux", "has-session"], env=dict(os.environ, KEPT="z"), timeout=10)
+                self.assertEqual(r.stdout, "has-session|none|none|none|z\n")
+                self.assertEqual(driven.tmux_list(), ["list-sessions|none|none|none|y"])
+                self.assertEqual(os.environ["TMUX_TMPDIR"], "/a/tmux")          # only tmux's own environment
 
     def test_container_mode_goes_over_ssh(self):
         with Env(AFCLAUDE_IN_CONTAINER="1", PATH=self.d + os.pathsep + os.environ["PATH"]):
@@ -674,11 +692,22 @@ class BridgeHardening(unittest.TestCase):
             os.chmod(path, 0o755)
         env = dict(os.environ, HOME=home, KA_TRUST_ROOT=root, PATH=bindir + os.pathsep + os.environ["PATH"])
 
-        def run(cwd):
+        def run(cwd, **more):
             return subprocess.run([script, "--session", "11111111-2222-4333-8444-555555555555", "--tmux",
                                    "afc-hotfix-test", "--message", "hi", "--model", "haiku", "--cwd", cwd],
-                                  capture_output=True, text=True, timeout=60, env=env)
+                                  capture_output=True, text=True, timeout=60, env={**env, **more})
         return run, root, repo, work
+
+    def test_ka_resume_sh_asks_the_default_tmux_server_only(self):
+        """RF-162: called from a session's Bash, a live session must be found, or a second claude would start on the same session id."""
+        run, root, repo, work = self.sh_tree()
+        with open(os.path.join(self.tmp, "bin", "tmux"), "w") as fh:
+            fh.write(f'#!/bin/sh\necho "$1|${{TMUX-none}}|${{TMUX_TMPDIR-none}}|${{TMUX_PANE-none}}" >> {shlex.quote(self.tmux_log)}\n')
+        env = {"TMUX_TMPDIR": "/a/tmux", "TMUX": "/a/tmux/tmux-1/default,5,0", "TMUX_PANE": "%3"}
+        r = run(work, **env)
+        self.assertEqual((r.returncode, r.stdout), (0, "sent-keys afc-hotfix-test\n"), r.stderr)
+        with open(self.tmux_log) as fh:
+            self.assertEqual({line.partition("|")[2] for line in fh}, {"none|none|none\n"})
 
     def test_ka_resume_sh_refuses_the_data_dir_itself(self):
         run, root, repo, work = self.sh_tree()

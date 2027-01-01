@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -76,14 +77,15 @@ class Host(unittest.TestCase):
             fh.write(f"MemTotal: {24 * GB * 1024:>12} kB\nMemFree: 1 kB\nMemAvailable: {available_mb * 1024:>12} kB\n")
 
     def add(self, pid: int, ppid: int, comm: str, *, mb: int = 1, env: Optional[Dict[str, str]] = None, sid: int = 0,
-            state: str = "S", start: int = 0, exe: str = "", args: Tuple[str, ...] = ()) -> int:
+            state: str = "S", start: int = 0, exe: str = "", file_mb: int = 0, args: Tuple[str, ...] = ()) -> int:
         base = f"{self.proc}/{pid}"
         os.makedirs(base, exist_ok=True)
         start = self.starts[pid] = start or self.starts.get(pid) or 5000 + pid
         environ = "".join(f"{k}={v}\0" for k, v in (env or {}).items())
         fields = [state, ppid, pid, sid or pid] + [0] * 15 + [start] + [0] * 27 + [hash(environ) % 10 ** 9 + 1, 0]
         for name, text in (("stat", f"{pid} ({comm}) " + " ".join(map(str, fields)) + "\n"),
-                           ("status", f"Name: x\nVmRSS: {mb * 1024 // 2} kB\nRssAnon: 7 kB\nVmSwap: {mb * 1024 // 2} kB\n"),
+                           ("status", f"Name: x\nVmRSS: {(mb + file_mb) * 1024} kB\nRssAnon: {mb * 1024 // 2} kB\nRssFile: {file_mb * 1024} kB\n"
+                                      f"RssShmem: 0 kB\nVmSwap: {mb * 1024 // 2} kB\n"),
                            ("environ", environ), ("cmdline", "\0".join(args or (comm,)) + "\0")):
             with open(f"{base}/{name}", "w") as fh:
                 fh.write(text)
@@ -97,6 +99,12 @@ class Host(unittest.TestCase):
     def tool(self, pid: int, ppid: int = SESSION, mb: int = 1, **more: Any) -> int:
         more.setdefault("env", tool_env())
         return self.add(pid, ppid, more.pop("comm", "python3"), mb=mb, **more)
+
+    def shares(self, pid: int, pss_mb: int) -> None:
+        """What is its own when the pages it shares are counted once among all that have them."""
+        with open(f"{self.proc}/{pid}/smaps_rollup", "w") as fh:
+            fh.write(f"0-1 ---p 0 00:00 0 [rollup]\nRss: 9 kB\nPss: {(pss_mb + 3000) * 1024} kB\nPss_Anon: {pss_mb * 1024} kB\n"
+                     f"Pss_File: {3000 * 1024} kB\nPss_Shmem: 0 kB\nSwapPss: 0 kB\n")
 
     def gone(self, pid: int) -> None:
         shutil.rmtree(f"{self.proc}/{pid}", ignore_errors=True)
@@ -207,7 +215,13 @@ class Choice(Host):
     def test_at_the_floor_small_commands_are_left_alone(self) -> None:
         self.tool(2000, mb=20)
         self.memory(1 * GB)
-        self.assertEqual([(e["kind"], e["limit"]) for e in self.tick()], [("no_victim", "floor")])
+        self.add(600, 1, "postgres", mb=9 * GB, args=("postgres", "--password=hunter2"))
+        self.add(601, 1, "java", mb=8 * GB)
+        self.add(SESSION, 900, "claude", env=MARKS, mb=10 * GB)
+        (event,) = self.tick()
+        self.assertEqual((event["kind"], event["limit"]), ("no_victim", "floor"))
+        self.assertEqual((event["other_program"], event["other_mb"], event["other_pid"]), ("postgres", 9 * GB, 600))    # RF-174
+        self.assertNotIn("hunter2", json.dumps(event))
         self.assertEqual(self.tick(), [])      # told once
         self.assertEqual(self.sent, [])
 
@@ -245,6 +259,37 @@ class Choice(Host):
         self.add(SESSION, 900, "claude", env=MARKS, mb=20 * GB)
         self.tool(2000, mb=100)
         self.untouched()
+
+    def test_pages_of_files_are_no_used_memory(self) -> None:
+        """RF-166: a program that reads a big mapped file: the kernel takes those pages back whenever it needs them."""
+        self.tool(2000, mb=100, file_mb=7 * GB)
+        self.untouched()
+
+    def test_shared_pages_count_once_before_a_cap_ends_something(self) -> None:
+        """RF-166: six processes of one fork share most of their memory."""
+        self.tool(2000, comm="bash")
+        for pid in range(2001, 2008):
+            self.tool(pid, 2000, mb=1 * GB)
+            self.shares(pid, 200)
+        self.untouched()
+        self.assertEqual(self.events(), [])
+        self.shares(2007, 1 * GB)                      # now it has a copy of its own, and another command comes on top
+        self.tool(3000, mb=5 * GB)
+        (event,) = self.tick()
+        self.assertEqual((event["limit"], event["measured_mb"], self.killed()), ("session", 5 * GB + GB + 6 * 200 + 1, [3000]))
+
+    def test_shared_pages_count_once_for_all_sessions_too(self) -> None:
+        for n in range(3):
+            self.add(1100 + n, 900, "claude", env=MARKS)
+            self.shares(self.tool(2000 + n, 1100 + n, mb=5 * GB, env=tool_env(1100 + n)), 3 * GB)
+        self.untouched()
+        self.assertEqual(self.events(), [])
+
+    def test_at_the_floor_nobody_asks_first(self) -> None:
+        self.shares(self.tool(2000, mb=1 * GB), 1)
+        self.memory(2 * GB)
+        with mock.patch.object(memory_guard.memcap, "counted_twice", side_effect=AssertionError("asked")):
+            self.assertEqual([e["limit"] for e in self.tick()], ["floor"])
 
     def test_dry_run_only_reports(self) -> None:
         self.tool(2000, mb=7 * GB)
@@ -416,6 +461,25 @@ class LeftTheTree(Host):
         self.assertEqual({e["session_pid"] for e in self.tick()}, {4711, memory_guard.UNKNOWN})
         self.assertEqual(self.killed(), [2000, 2001])
 
+    def test_what_names_no_session_counts_to_the_only_one(self) -> None:
+        """RF-172: else a session could use its cap twice."""
+        self.tool(2000, mb=4 * GB)
+        self.tool(2001, 1, mb=3 * GB, env=dict(MARKS))
+        self.tool(2002, 2001, env={})
+        (event,) = self.tick()
+        self.assertEqual((event["limit"], event["session_pid"], event["measured_mb"]), ("session", SESSION, 7 * GB + 1))
+        self.assertEqual(self.killed(), [2000])
+
+    def test_what_names_no_session_counts_to_the_biggest_one(self) -> None:
+        self.add(1100, 900, "claude", env=MARKS)
+        self.tool(2000, mb=2 * GB)
+        self.tool(2100, 1100, mb=3 * GB, env=tool_env(1100))
+        self.tool(2001, 1, mb=3 * GB + 500, env=dict(MARKS))
+        (event,) = self.tick()
+        self.assertEqual((event["limit"], event["session_pid"]), ("session", 1100))
+        self.assertEqual(self.killed(), [2001])
+        self.assertEqual(self.tick(), [])
+
     def test_an_orphan_of_a_command_goes_with_it(self) -> None:
         self.tool(2000, comm="bash")
         self.tool(2001, 2000, mb=self.HOG, sid=2000)
@@ -494,7 +558,7 @@ class Proofs(Host):
 
     def test_an_empty_environment_and_out_at_once_is_known_by_its_limits(self) -> None:
         self.sign(self.tool(2000, 1, mb=self.HOG, env={}))
-        self.assertEqual([(e["kind"], e["session_pid"]) for e in self.tick()], [("ended", memory_guard.UNKNOWN)])
+        self.assertEqual([(e["kind"], e["session_pid"]) for e in self.tick()], [("ended", SESSION)])
         self.assertEqual(self.killed(), [2000])
 
     def test_systemd_run(self) -> None:
@@ -590,14 +654,14 @@ class Proofs(Host):
         self.add(pid + 1, pid, "java", mb=mb)
         if note:
             with open(f"{self.notes}/{name}", "w") as fh:
-                json.dump({"session": session, "start": start or self.starts[session], "socket": "/s/docker.sock"}, fh)
+                json.dump({"session": session, "start": start or self.starts[session], "socket": "/s/docker.sock", "name": "shop-db"}, fh)
 
     def test_a_container_a_session_made(self) -> None:
         self.box(mb=4 * GB)
         self.tool(2000, mb=3 * GB)
         (event,) = self.tick()
-        self.assertEqual((event["kind"], event["limit"], event["program"], event["session_pid"], event["container"]),
-                         ("ended", "session", "java", SESSION, BOX[:12]))
+        self.assertEqual((event["kind"], event["limit"], event["program"], event["session_pid"], event["container"], event["container_name"]),
+                         ("ended", "session", "java", SESSION, BOX[:12], "shop-db"))
         self.assertEqual((self.docker, self.sent), ([("/s/docker.sock", BOX)], []))
         self.assertEqual(self.tick(), [])                     # on its way: not again, and it no longer counts
         self.assertEqual(self.killed(), [])
@@ -631,7 +695,37 @@ class Proofs(Host):
         self.guard()._stuck_containers.clear()
         self.assertEqual([e["kind"] for e in self.tick()], ["ended"])
         self.guard()._ending[BOX] -= 11
+        self.assertEqual(self.tick(), [])                      # RF-170
+        self.guard()._ending[BOX] -= 50
         self.assertEqual([e["kind"] for e in self.tick()], ["not_ended"])
+
+    def cgroup(self, pid: int, line: str, folder: str, files: Dict[str, str]) -> None:
+        root = os.path.join(self.dir, "cgroup")
+        with open(f"{self.proc}/{pid}/cgroup", "w") as fh:
+            fh.write(f"11:pids:/x\n{line}\n")
+        os.makedirs(f"{root}/{folder}")
+        for name, text in files.items():
+            with open(f"{root}/{folder}/{name}", "w") as fh:
+                fh.write(text)
+        patch = mock.patch.object(memory_guard, "CGROUPS", root)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_shared_pages_of_a_container(self) -> None:
+        """RF-166: a database with many connections. Its processes are another user's, so its cgroup is asked: version 1, then 2."""
+        cases = (("9:memory:/docker/x", "memory/docker/x", {"memory.stat": f"rss 1\ntotal_rss {2 * GB * MB}\ntotal_shmem {GB * MB}\ntotal_swap 0\n"}),
+                 ("0::/system.slice/y", "system.slice/y", {"memory.stat": f"anon {2 * GB * MB}\nfile 5\nshmem {GB * MB}\n", "memory.swap.current": "0\n"}))
+        for line, folder, files in cases:
+            self.box(mb=4 * GB)
+            self.add(3002, 3001, "java", mb=4 * GB)
+            self.cgroup(3001, line, folder, files)
+            self.tool(2000, mb=2 * GB)
+            self.untouched()
+            self.assertEqual((self.docker, self.events()), ([], []))
+        self.tool(2000, mb=3 * GB + 1)
+        (event,) = self.tick()
+        self.assertEqual((event["limit"], event["measured_mb"]), ("session", 6 * GB + 1))
+        self.assertEqual(self.killed(), [2000])
 
     # image builds
 
@@ -726,6 +820,87 @@ class Proofs(Host):
         self.assertEqual([(e["kind"], e["shared_mb"]) for e in self.tick()], [("no_victim", 9000)])
         self.untouched()
 
+    # a process this user can't look into (ssh-agent, anything under sudo) never fails the look at the others
+
+    def hidden(self, pid: int, *names: str) -> None:
+        """Opening these files of the process fails as the kernel lets it fail."""
+        self.closed.update(f"{self.proc}/{pid}/{name}" for name in names)
+
+    def hide(self) -> None:
+        self.closed: set[str] = set()
+        real, listed, linked = os.open, os.listdir, os.readlink
+
+        def refuse(path: Any) -> None:
+            if path in self.closed:
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+
+        def opened(path: Any, *args: Any, **more: Any) -> int:
+            refuse(path)
+            return real(path, *args, **more)
+
+        def listdir(path: Any = ".") -> List[str]:
+            refuse(path)
+            return listed(path)
+
+        def readlink(path: Any, **more: Any) -> Any:
+            refuse(path)
+            return linked(path, **more)
+        for name, call in (("open", opened), ("listdir", listdir), ("readlink", readlink)):
+            patch = mock.patch.object(memory_guard.os, name, call)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_written_count_of_one_while_shared_memory_grows(self) -> None:
+        self.tool(2000)
+        self.tool(2001)
+        self.io(2000, 10)
+        self.io(2001, 10)
+        self.hide()
+        self.hidden(2000, "io", "environ", "exe", "cwd", "fd")
+        self.guard()
+        self.shared(500, 16 * GB)
+        self.tick()
+        self.io(2000, 900)
+        self.io(2001, 500)
+        self.shared(1000, 2 * GB)
+        self.assertEqual([(e["kind"], e["limit"]) for e in self.tick()], [("ended", "floor")])
+        self.assertEqual(self.killed(), [2001])
+
+    def test_every_file_of_one(self) -> None:
+        self.hide()
+        names = ("io", "environ", "exe", "cwd", "fd", "limits", "cmdline", "status", "stat", "smaps_rollup", "cgroup")
+        self.tool(2000, mb=self.HOG)
+        self.shared(500, 16 * GB)
+        self.add(600, 1, "other", mb=1)
+        for place in (SESSION, 1, 900):
+            self.tool(2100, place, env={})
+            for name in names:
+                with self.subTest(name, below=place):
+                    self.closed = set()
+                    self.hidden(2100, name)
+                    self.hidden(600, name)
+                    self.guard().look()
+        self.hidden(2100, *names)
+        self.hidden(600, *names)
+        self.assertEqual([e["kind"] for e in self.tick()], ["ended"])
+        self.assertEqual(self.killed(), [2000])
+
+    def test_a_note_that_is_none(self) -> None:
+        self.tool(2000, mb=self.HOG)
+        self.box(note=False)
+        for text in ("", "{}", "[]", '{"session": "x", "start": 1, "socket": "/s"}'):
+            with open(f"{self.notes}/{BOX}", "w") as fh:
+                fh.write(text)
+            self.guard()._told.clear()
+            self.guard().look()
+            self.assertIn("note of the container", self.guard()._unwritten[-1])
+        self.assertEqual({e["kind"] for e in self.tick()}, {"ended", "error"})
+        shutil.rmtree(self.notes)
+        with open(self.notes, "w"):
+            pass
+        self.guard().look()
+        self.assertIn("notes of the containers", self.guard()._unwritten[-1])
+
 
 class Failures(Host):
     def test_not_allowed_to_end_it(self) -> None:
@@ -741,12 +916,26 @@ class Failures(Host):
         self.guard().heartbeat()
         self.assertEqual(self.beat()["not_ended"], [2001])
 
-    def test_still_there_after_ten_seconds(self) -> None:
+    def test_after_ten_seconds_at_the_floor_the_next_one_is_ended(self) -> None:
+        self.tool(2000, mb=7 * GB)
+        self.tool(2001, mb=300)
+        self.survives = {2000}
+        self.memory(2 * GB)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.killed(), [2000])
+        self.assertEqual([(e["kind"], e["limit"]) for e in self.tick(11)], [("ended", "floor")])
+        self.assertEqual(self.killed(), [2000, 2001])
+
+    def test_still_there_after_a_minute(self) -> None:
+        """A big one on a host that swaps needs a while to go (RF-170): told after a minute, but not waited for that long."""
         self.tool(2000, mb=7 * GB)
         self.survives = {2000}
         self.tick()
         self.assertEqual(self.tick(), [])
-        self.assertEqual([e["kind"] for e in self.tick(11)], ["not_ended"])
+        self.assertEqual(self.tick(11), [])
+        self.assertEqual(self.tick(30), [])
+        self.assertEqual([e["kind"] for e in self.tick(20)], ["not_ended"])
         self.assertEqual(self.killed(), [2000])
         self.gone(2000)
         self.tick()
@@ -790,6 +979,7 @@ class Failures(Host):
         with mock.patch.object(Guard, "look", side_effect=PermissionError(13, "no")):
             self.run_loop(3)
         self.assertFalse(os.path.exists(f"{self.data}/memory_guard.json"))
+        self.assertEqual([e["kind"] for e in self.events()], ["started", "error"])        # written although no pass has worked
         self.run_loop(1)
         self.assertEqual([e["kind"] for e in self.events()], ["started", "error", "started"])
         self.assertIn("PermissionError", self.events()[1]["what"])
@@ -952,6 +1142,10 @@ print("RESULT", json.dumps({"processes": left, "ours": {k: state(p) for k, p in 
 
 class RealRun(unittest.TestCase):
     """300 MB in a PID namespace of its own: the runaway child ends, everything else lives."""
+
+    def setUp(self) -> None:
+        if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:
+            self.skipTest("in a session's limited shell the owner's process of this test would have the marks of a session's too")
 
     def stage(self, *how: str) -> List[Dict[str, Any]]:
         work = tempfile.mkdtemp(prefix="memguard-")

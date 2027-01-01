@@ -566,6 +566,9 @@ class Install(thk.InstallScript):
         subprocess.run(["bash", "-c", cmd], check=True, timeout=60)
         self.assertEqual((self.conf_text(), self.lines()), (before, lines))
         self.assertEqual(os.readlink(os.path.join(self.share, "host-kit", "current")), "8")
+        stop = r.stdout.split("the way back to kit 8", 1)[1].splitlines()[3].strip()      # RF-173; run, it ends only guards of this share
+        self.assertEqual(stop, f"python3 {os.path.join(self.share, 'host-kit', KIT, 'guard_start.py')} stop")
+        self.assertTrue(os.path.exists(stop.split()[1]))
 
     def test_the_backup_from_before_the_kit_change_outlives_the_re_runs_and_its_line_is_printed_again(self):
         self.patch_kit(f'HOST_KIT_VERSION = "{KIT}"', 'HOST_KIT_VERSION = "8"')

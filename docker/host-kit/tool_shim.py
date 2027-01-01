@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""`docker` and `systemd-run` as a tool command of an AFClaude session finds them (D-659, D-663, D-667;
+"""`docker`, `docker-compose` and `systemd-run` as a tool command of an AFClaude session finds them (D-659, D-663, D-667;
 docs/memory_protection_plan.md, stage 5). What these two start runs under a daemon, outside the session: neither the hard
 limit of session_limit.sh nor the memory guard's marks reach it. So session_limit.sh puts the kit's folder in front of PATH,
-where this file lies under both names, and the limit goes in here, in scripts and Makefiles as well.
+where this file lies under these names, and the limit goes in here, in scripts and Makefiles as well.
 
 docker        The real docker runs with DOCKER_HOST at a private socket of this very call; a small process beside it hands
               every request on to the real daemon and changes one kind only, "create a container" (run, create, compose, the
@@ -11,12 +11,16 @@ docker        The real docker runs with DOCKER_HOST at a private socket of this 
               more gets the limit and a warning. The container's id is written to <share>/afclaude/containers/, the proof for
               the memory guard that a session started it; without that note the container is removed again. The commands
               themselves are never read, so none can be misread: a request that can't be judged is refused.
+              "Update a container" gets no more than that either; what it doesn't ask for stays as it is.
               Image builds (BuildKit) have no such request: the guard counts their steps to the `docker build` that runs them.
               Commands that create nothing (DIRECT) and daemons on another host go straight to the real docker.
+docker-compose   The same program as `docker compose`, and the same way for it; where it isn't installed the name stands for
+              `docker compose`, so that a script which looks for it still works.
 systemd-run   The unit gets the shell's own hard limits (-p LimitDATA ...), by which the guard knows it as a session's; a
               --scope needs nothing, it is a child of the shell.
 
-Not covered: the program by its full path, a cleared PATH, a library that talks to docker's socket itself.
+Not covered: the program by its full path, a cleared PATH (sudo), a library that talks to docker's socket itself, `docker start`
+of a container made elsewhere.
 AFClaude's own containers (OWN) are left as they are; tools/deploy.py does not come through here at all.
 Outside a limited shell (no hard RLIMIT_DATA) both are the plain programs. Exit code 125: refused, nothing was started.
 Python 3.9, standard library only.
@@ -35,6 +39,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Dict, List, NoReturn, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
@@ -48,12 +53,17 @@ HEAD_MAX = 256 * 1024
 BODY_MAX = 16 * MB
 PR_SET_PDEATHSIG = 1
 NOTES_KEPT = 200             # above this the notes of containers that are gone are removed
+FOLDER = "afclaude-docker-"  # + random: one call's private socket
+FOLDER_AGE = 60.0            # seconds; a younger one may still be in the making
 
 DIRECT = ("attach", "cp", "diff", "events", "exec", "export", "history", "images", "info", "inspect", "kill", "logs", "pause", "port",
           "ps", "rename", "rm", "rmi", "stats", "stop", "tag", "top", "unpause", "version", "wait")
 OWN = ("afclaude", "afclaude-runner", "afclaude-mcp", "afclaude-web", "afclaude-quickview")
 GLOBAL_VALUE = ("--config", "-c", "--context", "-H", "--host", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey")
 GLOBAL_PLAIN = ("-D", "--debug", "--tls", "--tlsverify", "-v", "--version", "-h", "--help")
+COMPOSE_VALUE = ("-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--workdir", "--parallel", "--ansi",
+                 "--progress")
+COMPOSE_PLAIN = ("--all-resources", "--compatibility", "--dry-run", "--verbose", "--no-ansi", "-v", "--version", "-h", "--help")
 
 RUN_VALUE = ("-H", "--host", "-M", "--machine", "--unit", "-u", "-p", "--property", "--description", "--slice", "--service-type", "--uid",
              "--gid", "--nice", "-E", "--setenv", "--path-property", "--socket-property", "--on-active", "--on-boot", "--on-startup",
@@ -62,6 +72,7 @@ RUN_PLAIN = ("-h", "--help", "--version", "--no-ask-password", "--user", "--syst
              "--wait", "--send-sighup", "-t", "--pty", "-P", "--pipe", "-q", "--quiet", "-G", "--collect", "-d", "--same-dir", "-S", "--shell")
 
 CREATE = re.compile(r"^(/v[0-9.]+)?/containers/create$")
+UPDATE = re.compile(r"^(/v[0-9.]+)?/containers/[^/]+/update$")
 OLD_BUILD = re.compile(r"^(/v[0-9.]+)?/build$")
 SWARM = re.compile(r"^(/v[0-9.]+)?/services/(create|[^/]+/update)$")
 
@@ -76,10 +87,16 @@ def limit_bytes() -> int:
     return 0 if hard == resource.RLIM_INFINITY else hard
 
 
+def find(name: str) -> Optional[str]:
+    """The program itself: the first on PATH that is no host kit's, of whatever version or install (session_limit.sh tells a kit):
+    two kits that only skip themselves would find each other for ever."""
+    path = os.pathsep.join(d for d in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                           if d and os.path.realpath(d) != KIT_DIR and not os.path.exists(os.path.join(d, "session_limit.sh")))
+    return shutil.which(name, path=path)
+
+
 def real(name: str) -> str:
-    """The program itself: the first on PATH that is not the kit's."""
-    path = os.pathsep.join(d for d in os.environ.get("PATH", os.defpath).split(os.pathsep) if d and os.path.realpath(d) != KIT_DIR)
-    found = shutil.which(name, path=path)
+    found = find(name)
     if found is None:
         print(f"{name}: command not found", file=sys.stderr)
         sys.exit(127)
@@ -128,7 +145,7 @@ def systemd_run(args: List[str], limit: int) -> List[str]:
 
 # --- docker: where the daemon is ---
 
-def endpoint(docker: str, options: Sequence[Tuple[str, Optional[str]]]) -> str:
+def endpoint(options: Sequence[Tuple[str, Optional[str]]]) -> str:
     """The daemon's address, as docker itself chooses it: -H, --context, DOCKER_HOST, DOCKER_CONTEXT, the saved context."""
     given = dict(options)
     host = given.get("-H") or given.get("--host")
@@ -150,7 +167,7 @@ def endpoint(docker: str, options: Sequence[Tuple[str, Optional[str]]]) -> str:
             raise Refuse(f"docker's config.json can't be read: {err}")
     if not context or context == "default":
         return "unix:///var/run/docker.sock"
-    r = subprocess.run([docker, "--config", folder, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context],
+    r = subprocess.run([real("docker"), "--config", folder, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context],
                        capture_output=True, text=True, timeout=20)
     if r.returncode != 0 or not r.stdout.strip():
         raise Refuse(f"docker's context {context} can't be read: {r.stderr.strip()[:200]}")
@@ -168,6 +185,26 @@ def is_local(address: str) -> bool:
 
 
 # --- docker: the requests ---
+
+def cap_update(body: Dict[str, Any], limit: int) -> List[str]:
+    """The same for "update a container", only for what it asks for (0 or null: stays as it is); -> what was made smaller."""
+    said = []
+    memory, swap, pids = (body.get(name) or 0 for name in ("Memory", "MemorySwap", "PidsLimit"))
+    if type(memory) is not int or memory < 0 or type(swap) is not int or type(pids) is not int:
+        raise ValueError(f"Memory is {memory!r}, MemorySwap {swap!r}, PidsLimit {pids!r}")
+    if memory > limit:
+        said.append(f"AFClaude: memory limit set to {limit // MB} MB instead of {memory // MB} MB")
+        body["Memory"] = limit
+    if swap < 0 or swap > limit:
+        body["MemorySwap"] = limit
+    if (body.get("MemoryReservation") or 0) > limit:
+        body["MemoryReservation"] = limit
+    if body.get("OomKillDisable"):
+        body["OomKillDisable"] = None
+    if pids < 0 or pids > PIDS:
+        body["PidsLimit"] = PIDS
+    return said
+
 
 def cap_container(body: Dict[str, Any], limit: int) -> List[str]:
     """Put the limits into a "create a container" request; -> what was made smaller."""
@@ -306,44 +343,55 @@ def ask(upstream: str, method: str, target: str, headers: Sequence[Tuple[str, st
     return int(head.split(b" ", 2)[1]), raw, rest
 
 
-def note(container: str, upstream: str) -> None:
-    """The proof for the guard: this id was started by a session. The file is there before the container runs."""
+def note(container: str, upstream: str, name: str) -> None:
+    """The proof for the guard: this id was started by a session. The file is there before the container runs. `name`: what the
+    session called it, for the owner's notice; "": docker made one up."""
     if not re.match(r"^[0-9a-f]{64}$", container):
         raise ValueError(f"not a container id: {container[:80]!r}")
     os.makedirs(NOTES, mode=0o700, exist_ok=True)
-    names = os.listdir(NOTES)
+    names = [n for n in os.listdir(NOTES) if re.match(r"^[0-9a-f]{64}$", n)]        # not the .new of a call beside this one
     if len(names) >= NOTES_KEPT:
         for old in names:
             if ask(upstream, "GET", f"/containers/{old}/json")[0] == 404:
-                os.unlink(os.path.join(NOTES, old))
+                try:
+                    os.unlink(os.path.join(NOTES, old))
+                except FileNotFoundError:        # a call beside this one was faster
+                    pass
     claude = os.environ.get("CLAUDE_PID", "")
     start = 0
     if claude.isdigit():
-        with open(f"/proc/{claude}/stat", encoding="utf-8", errors="replace") as fh:
-            start = int(fh.read().rpartition(")")[2].split()[19])
-    doc = {"session": int(claude) if start else 0, "start": start, "socket": upstream}
+        try:
+            with open(f"/proc/{claude}/stat", encoding="utf-8", errors="replace") as fh:
+                start = int(fh.read().rpartition(")")[2].split()[19])
+        except (FileNotFoundError, ProcessLookupError):      # not to be seen from this PID namespace: nobody's, as without the variable
+            pass
+    doc = {"session": int(claude) if start else 0, "start": start, "socket": upstream, "name": name}
     path = os.path.join(NOTES, container)
     with open(path + ".new", "w", encoding="ascii") as fh:
         json.dump(doc, fh)
     os.replace(path + ".new", path)
 
 
-def create(client: socket.socket, upstream: str, target: str, headers: List[Tuple[str, str]], body: Dict[str, Any], limit: int) -> None:
-    said = cap_container(body, limit)
+def change(client: socket.socket, upstream: str, target: str, headers: List[Tuple[str, str]], body: Dict[str, Any], limit: int) -> None:
+    """Create or update a container with the limits in the request; docker prints what was made smaller as a warning."""
+    new = bool(CREATE.match(re.sub("/+", "/", urlsplit(target).path)))
+    said = cap_container(body, limit) if new else cap_update(body, limit)
     skip = ("content-length", "transfer-encoding", "connection", "expect")
     status, raw, plain = ask(upstream, "POST", target, [(k, v) for k, v in headers if k.lower() not in skip], json.dumps(body).encode())
-    if status != 201:
+    if status != (201 if new else 200):
         client.sendall(raw)
         return
     made = json.loads(plain)
-    try:
-        note(str(made["Id"]), upstream)
-    except Exception:
-        ask(upstream, "DELETE", f"/containers/{made['Id']}?force=1")
-        raise
+    if new:
+        try:
+            note(str(made["Id"]), upstream, parse_qs(urlsplit(target).query).get("name", [""])[0])
+        except Exception:
+            ask(upstream, "DELETE", f"/containers/{made['Id']}?force=1")
+            raise
     made["Warnings"] = [*(made.get("Warnings") or []), *said]
     out = json.dumps(made).encode()
-    client.sendall(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(out) + out)
+    client.sendall(b"HTTP/1.1 %s\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n"
+                   % (b"201 Created" if new else b"200 OK", len(out)) + out)
 
 
 def serve(client: socket.socket, upstream: str, limit: int) -> None:
@@ -362,12 +410,12 @@ def serve(client: socket.socket, upstream: str, limit: int) -> None:
             path = re.sub("/+", "/", urlsplit(target).path)
             if method == "POST" and SWARM.match(path):
                 raise ValueError("a swarm service would run without a memory limit; use docker run or docker compose")
-            if method == "POST" and CREATE.match(path):
+            if method == "POST" and (CREATE.match(path) or UPDATE.match(path)):
                 body = json.loads(read_body(client, by_name, rest))
                 if not isinstance(body, dict):
                     raise ValueError("the request is no object")
-                if not is_own(urlsplit(target).query, body):
-                    create(client, upstream, target, headers, body, limit)
+                if UPDATE.match(path) or not is_own(urlsplit(target).query, body):
+                    change(client, upstream, target, headers, body, limit)
                     return
                 rest = json.dumps(body).encode()
                 headers = [(k, v) for k, v in headers if k.lower() not in ("content-length", "transfer-encoding", "expect")]
@@ -419,16 +467,52 @@ def proxy(listener: socket.socket, folder: str, upstream: str, limit: int, paren
         threading.Thread(target=serve, args=(client, upstream, limit), daemon=True).start()
 
 
-def run_docker(args: List[str], limit: int) -> None:
-    docker = real("docker")
-    options, command = split_options(args, GLOBAL_VALUE, GLOBAL_PLAIN)
-    if not limit or not command or command[0] in DIRECT:
-        os.execv(docker, [docker, *args])
-    address = endpoint(docker, options)
+def sweep(base: str) -> None:
+    """Remove the folders of helpers that were killed: nobody listens at the socket any more. (Their pid would prove nothing: it may
+    be one of another PID namespace.)"""
+    for entry in os.scandir(base):
+        try:
+            info = entry.stat(follow_symlinks=False)
+            if not entry.name.startswith(FOLDER) or not entry.is_dir(follow_symlinks=False) or info.st_uid != os.getuid() \
+                    or time.time() - info.st_mtime < FOLDER_AGE:
+                continue
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(1)
+                sock.connect(os.path.join(entry.path, "docker.sock"))
+        except (ConnectionRefusedError, FileNotFoundError):
+            shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:          # not to be judged: it stays, and the command doesn't wait for a clean-up
+            pass
+
+
+def run_docker(name: str, args: List[str], limit: int) -> None:
+    """docker, or docker-compose: that program, or `docker compose` where there is none."""
+    compose = name == "docker-compose"
+    found = find(name)
+    docker, lead = (found, []) if found or not compose or not find("docker") else (real("docker"), ["compose"])
+    docker = docker or real(name)
+    options, command = split_options(args, GLOBAL_VALUE + COMPOSE_VALUE if compose else GLOBAL_VALUE,
+                                     GLOBAL_PLAIN + COMPOSE_PLAIN if compose else GLOBAL_PLAIN)
+
+    def words(*without: str) -> List[str]:
+        """The arguments again, compose's own options after docker's."""
+        front: List[str] = []
+        own: List[str] = []
+        for option, value in options:
+            if option not in without:
+                part = own if compose and option in COMPOSE_VALUE + COMPOSE_PLAIN else front
+                part += [option] if value is None else [option, value] if option in GLOBAL_VALUE + COMPOSE_VALUE else [f"{option}={value}"]
+        return [*front, *lead, *own, *command]
+
+    if not limit or not command or (command[0] in DIRECT and not compose):
+        os.execv(docker, [docker, *(words() if lead else args)])
+    address = endpoint(options)
     if not is_local(address):
-        os.execv(docker, [docker, *args])
+        os.execv(docker, [docker, *(words() if lead else args)])
     base = os.environ.get("XDG_RUNTIME_DIR", "")
-    folder = tempfile.mkdtemp(prefix="afclaude-docker-", dir=base if os.path.isdir(base) and os.access(base, os.W_OK) else "/tmp")
+    base = base if os.path.isdir(base) and os.access(base, os.W_OK) else "/tmp"
+    sweep(base)
+    folder = tempfile.mkdtemp(prefix=FOLDER, dir=base)
     path = os.path.join(folder, "docker.sock")
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(path)
@@ -443,23 +527,19 @@ def run_docker(args: List[str], limit: int) -> None:
     listener.close()
     env = {k: v for k, v in os.environ.items() if k != "DOCKER_CONTEXT"}
     env["DOCKER_HOST"] = "unix://" + path
-    kept: List[str] = []
-    for name, value in options:
-        if name not in ("-H", "--host", "-c", "--context"):
-            kept += [name] if value is None else [name, value] if name in GLOBAL_VALUE else [f"{name}={value}"]
-    os.execve(docker, [docker, *kept, *command], env)
+    os.execve(docker, [docker, *words("-H", "--host", "-c", "--context")], env)
 
 
 def main(argv: List[str]) -> int:
     name = os.path.basename(argv[0])
     try:
-        if name == "docker":
-            run_docker(argv[1:], limit_bytes())
+        if name in ("docker", "docker-compose"):
+            run_docker(name, argv[1:], limit_bytes())
         elif name == "systemd-run":
             program = real(name)
             os.execv(program, [program, *systemd_run(argv[1:], limit_bytes())])
         else:
-            print("tool_shim: installed as docker and as systemd-run", file=sys.stderr)
+            print("tool_shim: installed as docker, docker-compose and systemd-run", file=sys.stderr)
             return 2
     except Refuse as err:
         print(f"AFClaude: {name} not run: {err} (D-235)", file=sys.stderr)
