@@ -1145,8 +1145,11 @@ def decision_compact(conn, args):
             raise ValueError(f"there are {len(parts)} portion(s)")
         return print(parts[args.part - 1], end="")
     if args.compact_cmd == "add":
-        text = sys.stdin.read() if args.file == "-" else open(args.file, encoding="utf-8").read()
-        raw = json.loads(text)
+        if args.file == "-":
+            raw = json.load(sys.stdin)
+        else:
+            with open(args.file, encoding="utf-8") as fh:
+                raw = json.load(fh)
         r = act(conn, "decision.compact_add", proposals_list=raw if isinstance(raw, list) else [raw])
         return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added'])}")
     if args.compact_cmd == "close":
