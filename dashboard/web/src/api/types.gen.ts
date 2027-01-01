@@ -276,6 +276,11 @@ export interface Hit {
   readonly text: string;
 }
 
+export interface HomeListParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
 export interface HomeProject {
   readonly id: number;
   readonly name: string;
@@ -294,11 +299,6 @@ export interface HomeResponse {
   readonly problems: readonly ProblemOut[];
   readonly projects: readonly HomeProject[];
   readonly unread: readonly ("login" | "holds" | "paused_reason")[];
-}
-
-export interface ItemParams {
-  readonly limit?: number;
-  readonly before?: number | null;
 }
 
 /**
@@ -1088,9 +1088,9 @@ export interface EndpointTypes {
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
   readonly home: { readonly params: null; readonly request: null; readonly response: HomeResponse };
-  readonly home_questions: { readonly params: ItemParams; readonly request: null; readonly response: QuestionsResponse };
-  readonly home_notices: { readonly params: ItemParams; readonly request: null; readonly response: NoticesResponse };
-  readonly past: { readonly params: ItemParams; readonly request: null; readonly response: PastResponse };
+  readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
+  readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
+  readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };

@@ -1184,6 +1184,31 @@
     "title": "Hit",
     "type": "object"
    },
+   "HomeListParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 50,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "HomeListParams",
+    "type": "object"
+   },
    "HomeProject": {
     "additionalProperties": false,
     "properties": {
@@ -1281,31 +1306,6 @@
      "unread"
     ],
     "title": "HomeResponse",
-    "type": "object"
-   },
-   "ItemParams": {
-    "additionalProperties": false,
-    "properties": {
-     "before": {
-      "anyOf": [
-       {
-        "minimum": 1,
-        "type": "integer"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "default": null,
-      "title": "Before"
-     },
-     "limit": {
-      "default": 50,
-      "title": "Limit",
-      "type": "integer"
-     }
-    },
-    "title": "ItemParams",
     "type": "object"
    },
    "JsonValue": {},
@@ -5780,7 +5780,7 @@
     "summary": "The notices up, with their replies, newest first, paged.",
     "x-access": "session",
     "x-params": {
-     "$ref": "#/components/schemas/ItemParams"
+     "$ref": "#/components/schemas/HomeListParams"
     },
     "x-role": "viewer"
    }
@@ -5843,7 +5843,7 @@
     "summary": "The questions and proposals that wait and the reader may see, newest first, paged.",
     "x-access": "session",
     "x-params": {
-     "$ref": "#/components/schemas/ItemParams"
+     "$ref": "#/components/schemas/HomeListParams"
     },
     "x-role": "viewer"
    }
@@ -5974,7 +5974,7 @@
     "summary": "What is settled (D-365): notices put away, answered questions, closed conversations and the owner's decisions, newest first, paged.",
     "x-access": "session",
     "x-params": {
-     "$ref": "#/components/schemas/ItemParams"
+     "$ref": "#/components/schemas/HomeListParams"
     },
     "x-role": "viewer"
    }

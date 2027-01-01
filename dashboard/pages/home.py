@@ -30,7 +30,7 @@ DECISION_DATE_RE = re.compile(r"^(\d{4}-\d\d-\d\d)(?: (\d\d:\d\d))?")
 Unread = Literal["login", "holds", "paused_reason"]    # a part of the status snapshot that can't be used now (D-235)
 
 
-class ItemParams(PageParams):
+class HomeListParams(PageParams):
     limit: int = ITEMS_LIMIT_DEFAULT
 
 
@@ -205,7 +205,7 @@ def question_out(conn: sqlite3.Connection, question: read_views.Question) -> Que
         blocking=row["kind"] != store.QUESTION_KIND, at=str(row["created_at"]))
 
 
-def build_questions(conn: sqlite3.Connection, reader: read_views.Reader, params: ItemParams) -> QuestionsResponse:
+def build_questions(conn: sqlite3.Connection, reader: read_views.Reader, params: HomeListParams) -> QuestionsResponse:
     found = list(reversed(read_views.open_questions(conn, reader)))
     items, next_before = sized(found, params.limit, lambda q: int(q.row["id"]),
                                lambda q: question_out(conn, q), params.before)
@@ -235,7 +235,7 @@ def notice_rows(conn: sqlite3.Connection, reader: read_views.Reader, user_id: in
     return [n for n in conn.execute(sql, (first_login(conn, user_id),)) if read_views.sees(reader, n["project_id"])]
 
 
-def build_notices(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: ItemParams,
+def build_notices(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: HomeListParams,
                   now: datetime) -> NoticesResponse:
     items, next_before = sized(
         notice_rows(conn, reader, user_id, dismissed=False), params.limit, lambda n: int(n["id"]),
@@ -352,7 +352,7 @@ def past_decisions(conn: sqlite3.Connection, reader: read_views.Reader) -> list[
     return out
 
 
-def build_past(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: ItemParams,
+def build_past(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: HomeListParams,
                now: datetime) -> PastResponse:
     found = [*past_notices(conn, reader, user_id, now), *past_questions(conn, reader),
              *past_threads(conn, reader, now), *past_decisions(conn, reader)]
@@ -380,17 +380,17 @@ async def home(call: Call) -> Reply:
 
 
 async def home_questions(call: Call) -> Reply:
-    params = call.typed_params(ItemParams)
+    params = call.typed_params(HomeListParams)
     return await _read(call, lambda conn, reader, now: build_questions(conn, reader, params))
 
 
 async def home_notices(call: Call) -> Reply:
-    params, user = call.typed_params(ItemParams), _user(call)
+    params, user = call.typed_params(HomeListParams), _user(call)
     return await _read(call, lambda conn, reader, now: build_notices(conn, reader, user, params, now))
 
 
 async def past(call: Call) -> Reply:
-    params, user = call.typed_params(ItemParams), _user(call)
+    params, user = call.typed_params(HomeListParams), _user(call)
     return await _read(call, lambda conn, reader, now: build_past(conn, reader, user, params, now))
 
 
@@ -399,10 +399,10 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "The top of Home: the pause, problems and the reader's projects.", role="viewer"),
     Endpoint("home_questions", "GET", "/api/v1/home/questions", "session", None, QuestionsResponse, home_questions,
              "The questions and proposals that wait and the reader may see, newest first, paged.",
-             params=ItemParams, role="viewer"),
+             params=HomeListParams, role="viewer"),
     Endpoint("home_notices", "GET", "/api/v1/home/notices", "session", None, NoticesResponse, home_notices,
-             "The notices up, with their replies, newest first, paged.", params=ItemParams, role="viewer"),
+             "The notices up, with their replies, newest first, paged.", params=HomeListParams, role="viewer"),
     Endpoint("past", "GET", "/api/v1/past", "session", None, PastResponse, past,
              "What is settled (D-365): notices put away, answered questions, closed conversations and the owner's "
-             "decisions, newest first, paged.", params=ItemParams, role="viewer"),
+             "decisions, newest first, paged.", params=HomeListParams, role="viewer"),
 )
