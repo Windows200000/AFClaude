@@ -36,6 +36,82 @@ class Base(unittest.TestCase):
         self.addCleanup(self.conn.close)
 
 
+class Links(Base):
+    """store_links: the claude.ai link of a driven session, from the session registry (S8b)."""
+    SID, OTHER = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    ID, NEW = "session_madeUp0000000001", "session_madeUp0000000002"
+
+    def setUp(self):
+        super().setUp()
+        self.files = []
+        for name, value in (("registry_files", lambda: self.files), ("pid_alive", lambda pid: pid < 100),
+                            ("proc_starttime", lambda pid: "7")):
+            patched = mock.patch.object(ka, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        for sid, tmux in ((self.SID, "afc-one"), (self.OTHER, "afc-two")):        # two in the same folder
+            self.do("driven.set", session_id=sid, kind="review", tmux=tmux)
+
+    def do(self, name, **params):
+        return actions.perform(self.conn, name, params, actor=W["actor"], via=W["via"])
+
+    def holder(self, pid, sid, bridge, start="7"):
+        path = os.path.join(self.tmp, f"{pid}.json")
+        with open(path, "w") as fh:
+            json.dump({"pid": pid, "sessionId": sid, "procStart": start, "cwd": "/made-up",
+                       **({} if bridge is None else {"bridgeSessionId": bridge})}, fh)
+        if path not in self.files:
+            self.files.append(path)
+
+    def links(self):
+        status_snapshot.store_links(self.conn)
+        return {r["tmux"]: r["rc_url"] for r in store.driven_sessions(self.conn)}
+
+    def audits(self):
+        return [a for a in store.audit_log(self.conn) if a["action"] == "driven.link"]
+
+    def test_the_link_is_stored_once_and_follows_a_new_id(self):
+        self.holder(1, self.SID, self.ID)
+        self.holder(2, self.OTHER, None)
+        self.assertEqual(self.links(), {"afc-one": "https://claude.ai/code/" + self.ID, "afc-two": None})
+        self.links()
+        self.assertEqual(len(self.audits()), 1)
+        self.holder(1, self.SID, self.NEW)
+        self.assertEqual(self.links()["afc-one"], "https://claude.ai/code/" + self.NEW)
+        self.holder(1, self.SID, None)                                  # the connection ended: the last link stays
+        self.assertEqual(self.links()["afc-one"], "https://claude.ai/code/" + self.NEW)
+        self.assertEqual(len(self.audits()), 2)
+        self.assertNotIn("madeUp", json.dumps(self.audits(), default=str))
+
+    def test_a_stale_file_two_holders_and_odd_ids_store_nothing(self):
+        self.holder(1, self.SID, self.ID, start="6")                    # a reused pid
+        self.holder(100, self.SID, self.ID)                             # dead
+        self.assertIsNone(self.links()["afc-one"])
+        self.holder(2, self.SID, self.ID)
+        self.holder(3, self.SID, self.NEW)                              # they disagree
+        self.assertIsNone(self.links()["afc-one"])
+        self.files.clear()
+        for bad in ("session_x", "session_madeUp0001/../x", "https://elsewhere.invalid/", self.ID + "\n"):
+            self.holder(1, self.SID, bad)
+            with mock.patch("sys.stderr"):
+                self.assertIsNone(self.links()["afc-one"], bad)
+        self.assertEqual(self.audits(), [])
+
+    def test_the_writer_refuses_what_is_not_ours(self):
+        with self.assertRaises(ValueError):
+            self.do("driven.link", session_id="33333333-3333-4333-8333-333333333333", bridge_id=self.ID)
+        with self.assertRaises(ValueError):
+            self.do("driven.link", session_id=self.SID, bridge_id="session_x")
+        with self.assertRaises(actions.Forbidden):
+            actions.perform(self.conn, "driven.link", {"session_id": self.SID, "bridge_id": self.ID},
+                            actor="agent:x", via="mcp")
+
+    def test_the_run_stores_them(self):
+        self.holder(1, self.SID, self.ID)
+        status_snapshot.run(self.conn, builder=lambda c, n: {"usage": {"payload": {}}})
+        self.assertEqual(store.get_driven_session(self.conn, self.SID)["rc_url"], "https://claude.ai/code/" + self.ID)
+
+
 class Table(Base):
     def test_rows_are_replaced_not_appended(self):
         actions.snapshot_put(self.conn, {"usage": {"payload": {"a": 1}}, "runner": {"payload": {"b": 2}}},

@@ -66,7 +66,7 @@ CLASSES = [
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
     (["install.validation", "goal.clear"], OWNER_RUNNER),              # 5d X6, D-681: the owner and a runner
     (["writers.set", "start_insert.set", "models.forget", "usage.correct", "host.renew"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
-    (("request.start request.finish driven.set driven.launched session.cleared handoff.consume inbox.triage inbox.triage_hold "
+    (("request.start request.finish driven.set driven.launched driven.link session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.redeliver inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
       "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune refusal.import "
       "refusal.followed notice.post_once host.renew_claim start_insert.consume sprint.start sprint.update sprint.end goal.moved auth.mds_store "

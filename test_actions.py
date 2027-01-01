@@ -1218,6 +1218,7 @@ class EveryAction(Base):
             ("driven.set", {"session_id": SID, "kind": "review", "tmux": "afc-review"}),
             ("driven.set", {"session_id": "cccccccc-1111-4111-8111-cccccccccccc", "kind": "review", "tmux": "afc-r2"}),
             ("driven.launched", {"session_id": SID, "config_dir": "default", "cwd": "/srv/work/p"}),    # 5d X1
+            ("driven.link", {"session_id": SID, "bridge_id": "session_madeUp0000000001"}),          # 6c S8b
             ("session.cleared", {"old_session": "cccccccc-1111-4111-8111-cccccccccccc",
                                  "new_session": "dddddddd-1111-4111-8111-dddddddddddd"}),
             ("handoff.write", {"session_id": SID, "body": {"summary": "s"}}),

@@ -133,6 +133,22 @@ is a hook: server threads load user/project settings, so a `SessionStart`/`Stop`
 `CLAUDE_CODE_BRIDGE_SESSION_ID` and could report thread + link to AFClaude (F6 "RC link when
 known", design §10.8). `claude agents --json` does not list server threads.
 
+### 4.4 Where a chat's link comes from (phase 6c S8b, 2.1.2027)
+
+- Claude Code sets `CLAUDE_CODE_BRIDGE_SESSION_ID` (`session_` + letters and digits) in Bash and hook
+  processes only **while** a Remote Control connection is active (documented). A session connects after it
+  starts, so a `SessionStart` hook at startup can't be relied on to see it; and the repo's hooks only run
+  in sessions of this checkout.
+- The registry file `sessions/<pid>.json` of a running, connected tmux session holds the same value as
+  `bridgeSessionId`, beside `sessionId` (checked on one running AFClaude session: both match its
+  environment). AFClaude already reads these files for every config dir in use.
+- So the source is the file: the runner's `status_snapshot` job reads it once a minute for each running
+  driven session (`keepalive.registry_bridge_id`) and stores `https://claude.ai/code/<id>` through
+  `actions.driven_link` when it is new. No hook. After a `/clear` the copied link stays until the file
+  names another one; an ended session keeps its last link.
+- Not checked: how the connection comes up right after a start, resume or `/clear` (that needs a session
+  started for it); a link appears at the first run that finds it, and a chat that ends before that has none.
+
 ## 5. Auth, account, settings
 
 - Same claude.ai login and subscription as everything else on the host (API keys unsupported; on

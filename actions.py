@@ -3714,6 +3714,31 @@ def driven_launched(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, config_
     return Result(after, sid, {k: before.get(k) for k in fields}, fields)
 
 
+# a Remote Control id as Claude Code writes it; anything else is never made into a link
+BRIDGE_ID_RE = re.compile(r"^session_[A-Za-z0-9]{8,64}\Z")
+CLAUDE_LINK = "https://claude.ai/code/"
+
+
+@action("driven.link", "driven_session")
+def driven_link(conn: sqlite3.Connection, ctx: Ctx, session_id: Any, bridge_id: Any) -> Result:
+    """The claude.ai link of a driven session (rc_url, docs/rc_server_mode.md 4.4), made from its Remote Control
+    id (BRIDGE_ID_RE) and the fixed CLAUDE_LINK. A link that is already stored is a no-op. The audit record says
+    only that there is one, never the link. The runners' step (status_snapshot.py), not for MCP callers."""
+    _runner_only(ctx, "driven.link")
+    sid = store._session_id(session_id)
+    before = store.get_driven_session(conn, sid)
+    if before is None or before["kind"] not in DRIVEN_KINDS:
+        raise ValueError(f"session {sid} is not one AFClaude drives")
+    if not isinstance(bridge_id, str) or not BRIDGE_ID_RE.match(bridge_id):
+        raise ValueError(f"not a Remote Control id ({sid})")        # the value itself is not repeated
+    url = CLAUDE_LINK + bridge_id
+    if before["rc_url"] == url:
+        return Result(None, sid, None, None, changed=False)
+    store.upsert_driven_session(conn, sid, rc_url=url)
+    return Result(None, sid, {"rc_url": "set" if before["rc_url"] else None},
+                  {"rc_url": "replaced" if before["rc_url"] else "set"})
+
+
 def _driven_run(conn: sqlite3.Connection, before: store.Row | None, after: store.Row | None,
                 end_reason: str | None) -> None:
     """The run of a driven agent session (§3.8): opened when its row goes live, closed when it ends. The
