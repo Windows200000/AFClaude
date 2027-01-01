@@ -40,6 +40,8 @@ NO_STEP_UP = {
     "account_passkey_rename": "a label",
     "account_device_forget": "only takes trust away",
     "account_devices_forget_all": "only takes trust away",
+    "notice_put_away": "a mark for oneself only, changes nothing for anyone else (D-635)",
+    "postbox_put_away": "a mark for oneself only, changes nothing for anyone else (D-634, D-635)",
 }
 
 

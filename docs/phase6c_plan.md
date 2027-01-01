@@ -269,6 +269,8 @@ Live. Only its board tile is new (from the account overview and passkeys), in S9
 
 Sizes are worker turns. Every step: its page test, the TS tests, `test_dashboard`, `test_typing`, `check_public`; the task-manager redeploys the preview (D-211). "Live" = changes modules the running system imports, so a worktree and its own review (D-411).
 
+A step that adds a route runs `test_dashboard_sessions`, `test_dashboard_stepup` and `test_dashboard_read_views` too.
+
 | step | content | files | size | runs beside |
 |---|---|---|---|---|
 | S0 | merge `main` into the preview branch | conflicts only | 20 | alone |
