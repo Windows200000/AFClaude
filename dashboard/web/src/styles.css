@@ -9892,11 +9892,6 @@ span.pr-chip[data-marked="true"] {
   margin: 0;
 }
 
-.tidy-what {
-  font-size: 16px;
-  font-weight: 700;
-}
-
 .tidy-warn {
   font-size: 14px;
   font-weight: 700;
@@ -9907,7 +9902,23 @@ span.pr-chip[data-marked="true"] {
   font-size: 14px;
 }
 
-/* what changes, first: the line about the owner's words leads */
+/* the sentence leads the suggestion; what is dropped follows under its small label (D-722) */
+.tidy-say {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.tidy-dropped-name {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* behind the closed line: the line about the owner's words leads */
 .tidy-lines {
   margin: 0;
   padding: 0;

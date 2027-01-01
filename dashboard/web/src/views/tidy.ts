@@ -100,10 +100,44 @@ function Change(props: { readonly row: Row }) {
   }
 }
 
+const DROPPED_WORDS: Readonly<Record<"yours" | "claude", string>> = {
+  yours: "Your words, dropped", claude: "Written by Claude, dropped",
+};
+
+/** What goes and stands nowhere afterwards (D-722): each piece whole, what goes of it crossed out. */
+function dropped(one: Suggestion) {
+  if (one.dropped.length === 0) {
+    // a text that only repeats the owner's words: the sentence is the line that says so
+    return one.repeats.length > 0 ? null : note("p", "Nothing would be missing from the decisions afterwards.",
+      { key: "none" }, "Nothing is dropped.");
+  }
+  return one.dropped.map((group) => h("div", { key: group.who, className: "tidy-field" }, [
+    note("h4", "What is crossed out would stand nowhere afterwards. What only moves is not listed.",
+      { key: "name", className: "tidy-dropped-name" }, DROPPED_WORDS[group.who]),
+    ...group.pieces.map((piece, at) => h("p", { key: at, className: "tidy-text" },
+      piece.map(([text, goes], run) => goes ? h("del", { key: run }, text) : text))),
+  ]));
+}
+
+/** Everything else about a suggestion, behind its closed line. */
+const whole = (one: Suggestion) => [
+  note("ul", "What approving would change. The first line is about your own words.",
+    { key: "lines", className: "tidy-lines" }, one.lines.map((line) => h("li", { key: line }, line))),
+  note("p", "Which decisions this is about, by their numbers.", { key: "what", className: "dec-note" }, one.what),
+  one.status !== "stale" || one.staleWhy === null ? null
+    : h("p", { key: "stale", className: "dec-note" }, `Out of date: ${one.staleWhy}.`),
+  ...one.rows.map((row, at) => h(Change, { key: `row ${at}`, row })),
+  one.reason === one.sentence ? null
+    : note("p", "Why Claude suggests this.", { key: "why", className: "dec-note" }, one.reason),
+  ...one.full.map((side) => h("div", { key: side.title, className: "tidy-full" }, [
+    h("p", { className: "dec-how" }, side.title),
+    h("pre", null, side.text),
+  ])),
+];
+
+/** One suggestion: a sentence, what is dropped, the buttons and one closed line with the rest (D-722). */
 function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActions; readonly project: string;
   readonly may: boolean; readonly done?: boolean;
-  /** Under a heading that says the kind already. */
-  readonly grouped?: boolean;
   /** With the suggestion that follows this one on the page, if one does. */
   readonly onDecided?: (next: Element | null) => void }) {
   const { one, actions, project } = props;
@@ -118,20 +152,10 @@ function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActi
   return h("article", { ref: self, className: `tidy-item tidy-item--${one.kind}`,
     "data-part": "", "data-suggestion": one.id }, [
     h("div", { key: "body", className: "tidy-body" }, [
-      props.grouped === true ? null : h("div", { key: "head", className: "tidy-head" }, [h(Kind, { kind: one.kind })]),
-      note("ul", "What approving would change. The first line is about your own words.",
-        { key: "lines", className: "tidy-lines" }, one.lines.map((line) => h("li", { key: line }, line))),
-      note("p", "Which decisions this is about, by their numbers.", { key: "what", className: "dec-note" }, one.what),
-      !stale ? null : h("p", { key: "stale", className: "tidy-warn" },
-        `Out of date: ${one.staleWhy ?? "it changed since"}. It can only be rejected.`),
-      props.done === true ? null : one.rows.map((row, at) => h(Change, { key: `row ${at}`, row })),
-      note("p", "Why Claude suggests this.", { key: "why", className: "dec-note" }, one.reason),
+      note("p", "What this suggestion does.", { key: "say", className: "tidy-say" }, one.sentence),
+      !stale ? null : h("p", { key: "stale", className: "tidy-warn" }, "Out of date, it can only be rejected."),
+      dropped(one),
       one.globalNote === null ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
-      h(Fold, { key: "full", label: "Show both in full", tip: "The whole texts, as they read now and after.",
-        children: () => one.full.map((side) => h("div", { key: side.title, className: "tidy-full" }, [
-          h("p", { className: "dec-how" }, side.title),
-          h("pre", null, side.text),
-        ])) }),
     ]),
     !props.may ? null : h("div", { key: "acts", className: "dec-buttons tidy-acts" }, props.done === true
       ? [h(Button, { label: "Undo", quiet: true, tip: "Takes the approval back: the entries read as before. For a week.",
@@ -141,6 +165,8 @@ function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActi
         onClick: () => decide(true) }),
       h(Button, { key: "no", label: "Reject", quiet: true, tip: "Says no. The entries stay as they are.",
         onClick: () => decide(false) })]),
+    h(Fold, { key: "full", label: "Whole text before and after",
+      tip: "Every change, why, and the whole texts as they read now and after.", children: () => whole(one) }),
   ]);
 }
 
@@ -158,8 +184,8 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   // the next one starts at its top, once it is drawn
   const toStart = (to: () => Element | null) => setTimeout(() => to()?.scrollIntoView?.({ block: "start" }), 0);
   const toTop = () => toStart(() => top.current);
-  const card = (one: Suggestion, grouped = false) =>
-    h(Card, { key: one.id, one, actions, project, may, grouped, onDecided: (next) => toStart(() => next) });
+  const card = (one: Suggestion) =>
+    h(Card, { key: one.id, one, actions, project, may, onDecided: (next) => toStart(() => next) });
   const choice = (label: string, on: boolean, tip: string, press: () => void) => h(Tooltip, { text: tip,
     control: true, children: h("button", { type: "button", className: "chip flow", "aria-pressed": on ? "true" : "false",
       onClick: press }, label) });
@@ -179,7 +205,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
       const own = open.filter((one) => one.kind === kind);
       return own.length === 0 ? null : h("section", { key: kind, className: "tidy-group" }, [
         h("h3", { className: "tidy-group-head" }, h(Kind, { kind, count: own.length })),
-        ...own.map((one) => card(one, true))]);
+        ...own.map(card)]);
     }) : h("div", { key: "one", className: "tidy-one", ref: top }, [
       open.length < 2 ? null : h("div", { key: "nav", className: "tidy-nav" }, [
         h(Button, { label: "Previous", quiet: true, tip: "Goes back one, without deciding anything.",
