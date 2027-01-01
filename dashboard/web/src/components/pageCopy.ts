@@ -15,6 +15,8 @@ export interface PageCopy {
 }
 
 const GONE = ["id", "name", "autofocus", "popover"];
+/** About how many places of the window say where the copy has to lie. */
+const MARKS = 15;
 
 /** Makes the double of a part as it is in `look`; returns what undoes that once the double goes. */
 export type OwnLook = (double: HTMLElement, look: Theme) => (() => void) | void;
@@ -74,6 +76,10 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   /** The parts that made their own double, and what undoes that. */
   let own: Element[] = [];
   let undo: (() => void)[] = [];
+  /** The copy's parts that lie in the page's flow (not fixed to the window): what placing may move. */
+  let flowing: HTMLElement[] = [];
+  /** Live elements seen on the page, each with its double: where the ones are, the others have to be. */
+  let marks: (readonly [Element, Element])[] = [];
   const unmake = (): void => {
     for (const each of undo) each();
     undo = [];
@@ -85,6 +91,8 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     doubles = new Map();
     mirrored = new WeakMap();
     standing = new WeakSet();
+    flowing = [];
+    marks = [];
     const parts: Element[] = [];
     for (const real of document.body.children) {
       if (real === sheet || real.localName === "script") continue;
@@ -104,6 +112,10 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
           parts.push(backdrop(from)); // ahead of the clone the dialog is in: under it, over the rest
         }
       });
+      const { position } = getComputedStyle(real);
+      if (position === "static") flowing.push(clone as HTMLElement);
+      // a fixed part styled by its id (a host may add one to the page) would lie in the copy's flow without it
+      else if (position === "fixed" && real.getAttribute("id") !== null) pin(real, clone as HTMLElement);
       parts.push(clone);
     }
     sheet.replaceChildren(...parts);
@@ -159,6 +171,46 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     }
   };
 
+  /** Neither it nor anything around it is taken out of the page's flow or held at the window's edge. */
+  const inFlow = (element: Element): boolean => {
+    for (let at: Element | null = element; at !== null && at !== document.body; at = at.parentElement) {
+      const position = getComputedStyle(at).position;
+      if (position === "fixed" || position === "sticky" || position === "absolute") return false;
+    }
+    return true;
+  };
+
+  /** Bare elements of the live page that are in the window, spread over what is seen, with their doubles. */
+  const seen = (): (readonly [Element, Element])[] => {
+    const there: (readonly [Element, Element])[] = [];
+    for (const [from, to] of doubles) {
+      if (from.children.length !== 0) continue;
+      const box = from.getBoundingClientRect();
+      // not a double that a part's own look has since replaced (it is nowhere)
+      if (box.height > 0 && box.top >= 0 && box.top < window.innerHeight && to.getBoundingClientRect().height > 0
+        && inFlow(from)) there.push([from, to]);
+    }
+    const step = Math.max(1, Math.floor(there.length / MARKS));
+    return there.filter((_, at) => at % step === 0);
+  };
+
+  /** What a phone's browser may lay out otherwise in the copy than on the page (on the owner's, everything stood
+   * 28 px lower, D-677) is measured, not guessed: the copy's flow is moved until what is seen lies on itself.
+   * The middle one of the marks' distances counts: a part that stands otherwise by itself moves nothing. Its
+   * bars are fixed or stick to the window and stay where they are. */
+  const place = (): void => {
+    if (marks.some((pair) => pair.some((each) => each.getBoundingClientRect().height === 0))) marks = [];
+    if (marks.length === 0) marks = seen();
+    const first = flowing[0];
+    const offs = marks.map(([from, to]) => to.getBoundingClientRect().top - from.getBoundingClientRect().top)
+      .sort((a, b) => a - b);
+    const off = offs[Math.floor(offs.length / 2)] ?? 0;
+    if (first === undefined || Math.abs(off) <= 0.5) return;
+    // read back, not remembered: a part whose style is taken over anew has lost its place
+    const top = `${(parseFloat(first.style.top) || 0) - off}px`;
+    for (const part of flowing) Object.assign(part.style, { position: "relative", top });
+  };
+
   const changed = (records: MutationRecord[]): void => {
     for (const record of records) {
       const target = record.target as Element;
@@ -207,6 +259,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   document.addEventListener?.("scroll", onScroll, { capture: true, passive: true });
   document.addEventListener?.("input", onInput, true);
   move();
+  place();
 
   return {
     sheet,
@@ -220,6 +273,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
         if (top) sheet.showPopover();
       }
       move();
+      place();
     },
     remove() {
       watch?.disconnect();

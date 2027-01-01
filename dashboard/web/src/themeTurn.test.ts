@@ -36,6 +36,8 @@ class El {
   append(...more: El[]) { for (const one of more) { one.parent = this; this.children.push(one); } }
   replaceChildren(...more: El[]) { this.children = []; this.append(...more); }
   remove() { this.parent?.children.splice(this.parent.children.indexOf(this), 1); }
+  get parentElement() { return this.parent; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; }
   setAttribute(name: string, value: string) { this.attributes.set(name, value); }
   getAttribute(name: string) { return this.attributes.get(name) ?? null; }
   hasAttribute(name: string) { return this.attributes.has(name); }
@@ -164,6 +166,51 @@ test("a light copy of the page lies over it: inert, unread, without ids and name
   assert.ok(copy!.inert);
   const field = copy!.querySelectorAll().find((one) => one.localName === "input")!;
   assert.deepEqual([field.getAttribute("id"), field.getAttribute("name"), field.value], [null, null, "typed"]);
+  page.movements[0]!.onfinish!();
+});
+
+test("where the copy lays the page out lower, its flow is moved until it stands on the live one", () => {
+  const page = browser("vivid");
+  page.root.setAttribute("data-theme", "dark");
+  const [shell] = page.body.children as [El];
+  const [field] = shell.children as [El];
+  // two more places seen beside it: one stands as the field does, the other otherwise by itself
+  const beside = new El("p", page);
+  const odd = new El("span", page);
+  shell.append(beside, odd);
+  Object.assign(beside, { getBoundingClientRect: () => ({ left: 12, top: 200, width: 300, height: 20 }) });
+  Object.assign(odd, { getBoundingClientRect: () => ({ left: 12, top: 300, width: 300, height: 20 }) });
+  // as on the owner's phone: what is seen stands 28 px lower in the copy than on the page
+  Object.assign(field, { getBoundingClientRect: () => ({ left: 12, top: 100, width: 300, height: 40 }) });
+  const clone = shell.cloneNode.bind(shell);
+  shell.cloneNode = () => {
+    const made = clone();
+    Object.assign(made.children[0]!, { getBoundingClientRect: () =>
+      ({ left: 12, top: 128 + (parseFloat(made.style["top"] ?? "") || 0), width: 300, height: 40 }) });
+    for (const [at, top] of [[1, 228], [2, 390]] as const) {
+      Object.assign(made.children[at]!, { getBoundingClientRect: () =>
+        ({ left: 12, top: top + (parseFloat(made.style["top"] ?? "") || 0), width: 300, height: 20 }) });
+    }
+    return made;
+  };
+  const added = new El("div", page);
+  added.setAttribute("id", "added-by-the-host");
+  Object.assign(added, { getBoundingClientRect: () => ({ left: 200, top: 700, width: 200, height: 28 }) });
+  page.body.append(added);
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: (of: El) =>
+    ({ height: "915px", position: of === added ? "fixed" : "static" }) });
+  press(page, "light");
+  const [copy] = page.copies();
+  const [first, second] = copy!.children as [El, El];
+  assert.deepEqual([first.style["position"], first.style["top"]], ["relative", "-28px"]);
+  // a fixed part that had its place from its id stays where it is seen, and is not moved with the flow
+  assert.deepEqual([second.style["position"], second.style["top"]], ["fixed", "700px"]);
+  page.frame();
+  assert.equal(first.style["top"], "-28px");
+  // a style taken over anew from the live part loses the place: it is found again, not added twice
+  delete first.style["top"];
+  page.frame();
+  assert.equal(first.style["top"], "-28px");
   page.movements[0]!.onfinish!();
 });
 
