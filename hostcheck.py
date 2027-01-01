@@ -242,7 +242,8 @@ def check_memory(ctx: Ctx) -> Result:
 def _kit_words(ctx: Ctx, info: dict[str, Any]) -> str:
     """The server part's own state in the plan's words, with what its renewal did (host_renew.describe)."""
     import host_renew
-    return host_renew.describe(info, host_renew.state(ctx.conn)[0], host_renew.platform())
+    rec = host_renew.state(ctx.conn)[0] if ctx.conn is not None else None        # the check works without a database
+    return host_renew.describe(info, rec, host_renew.platform())
 
 
 def check_tmux(ctx: Ctx) -> Result:

@@ -335,6 +335,13 @@ class Words(Base):
         self.assertIn("Not tested on Windows",
                       hr.memory_state(self.conn, {"kit_version": "15", "platform": {"system": "Linux", "wsl": True}}, "")[1])
 
+    def test_the_host_check_works_without_a_database(self) -> None:
+        old = {"kit_version": OLD, "files": {}, "renew": {"state": "idle"}}
+        with mock.patch.object(host, "check_host", lambda timeout=30: old), mock.patch.object(host, "is_old_kit", lambda i, oldest=0: True), \
+                mock.patch.object(memory_watch, "read_beat", lambda: {}):
+            self.assertIn("An update is ready", hostcheck.check_kit(hostcheck.Ctx(None)).detail)
+            self.assertIn("without the database", hostcheck.check_memory(hostcheck.Ctx(None, kit={"kit_version": V})).detail)
+
     def test_kubernetes_is_said_when_the_bridge_checks_failed(self) -> None:
         fail = lambda ctx: hostcheck.Result("fail", "no bridge")
         checks = tuple(hostcheck.Check(c.name, c.blocking, c.budget, fail if c.name == "bridge" else c.fn)

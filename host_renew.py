@@ -118,6 +118,8 @@ def memory_state(conn: Any, info: Optional[Mapping[str, Any]], plat: str, now: O
         total = (beat.get("limits") or {}).get("total_mb")
         may = f" Claude's commands may use {memory_watch.size(int(total))} together." if total else ""
         return "ok", f"On. Last sign {max(0, round((now - at).total_seconds()))} seconds ago.{may}{note}"
+    if conn is None:
+        return "warn", "Unknown: it gives no sign, and without the database nobody can say whether a session runs." + note
     if not memory_watch.session_runs(conn):
         return "ok", "Starts with the next session." + note
     reason = f"its last sign was at {_hm(beat.get('at'))}" if beat.get("at") else "it has given no sign"
