@@ -1010,10 +1010,10 @@ class ProofInsideAWrite(TwoDirs):
             return out, time.monotonic() - t
 
     def add_and_confirm(self):
-        got, took = self.do("decision.add", title="Blue", topics=["ui"], author="owner", words=[self.SAID])
+        got, took = self.do("decision.add", project="none", title="Blue", topics=["ui"], author="owner", words=[self.SAID])
         self.assertEqual(got["evidence"], f"chat:{self.SESS}:u-2026-12-25T10:00:00Z")
         self.assertLess(took, 1)
-        p = actions.perform(self.conn, "decision.add", {"title": "Green", "topics": ["ui"], "author": "task-manager",
+        p = actions.perform(self.conn, "decision.add", {"project": "none", "title": "Green", "topics": ["ui"], "author": "task-manager",
                                                         "supersedes": [got["id"]]}, actor="cli", via="cli")
         self.assertEqual(p["state"], "proposed")
         self.say(f"Yes, {p['id']} is fine", "2999-01-01T00:00:00Z")

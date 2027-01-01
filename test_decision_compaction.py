@@ -51,7 +51,7 @@ class Env(unittest.TestCase):
         kw.setdefault("author", "owner")
         kw.setdefault("topics", ["buttons"])
         kw.setdefault("keywords", ["export"])
-        return self.do("decision.add", title=title, words=words, **kw)["id"]
+        return self.do("decision.add", title=title, words=words, **{"project": "none", **kw})["id"]
 
     def get(self, did):
         return store.get_decision_entry(self.conn, did)
@@ -336,7 +336,7 @@ class Lossless(Env):
         return next(p for p in store.decision_proposals(self.conn) if p["id"] == n)
 
     def test_it_is_approved_at_once_and_counts_like_a_duplicate(self):
-        a = self.add(summary="A colour rule.", project=None)
+        a = self.add(summary="A colour rule.", project="none")
         out = self.do("decision.compact_add", proposals_list=[{"kind": "shorten", "ids": [a], "reason": "r",
                                                                "after": {"summary": None}}], **AGENT)
         self.assertEqual(out["approved"], out["added"])
@@ -661,7 +661,7 @@ class Dropped(Env):
         self.assertEqual(c["replaced_by"], [])
 
     def test_categories_drop_no_text_and_global_is_said_where_one_stays(self):
-        a = self.add(project=None)
+        a = self.add(project="none")
         c = self.card({"kind": "categories", "ids": [a], "reason": "r", "after": {"keywords": ["x"]}})
         self.assertEqual((c["dropped"], c["repeats"], c["global_note"]), ([], [], dc.GLOBAL_NOTE))
 
@@ -901,7 +901,7 @@ class Recording(Env):
 
     def test_the_command_refuses_too(self):
         keep = self.said(self.WHOLE)
-        argv = ["--db", self.db, "decision", "add", "--author", "owner", "--title", "Again", "--topic", "x",
+        argv = ["--db", self.db, "decision", "add", "--project", "none", "--author", "owner", "--title", "Again", "--topic", "x",
                 "--words", self.PART, "--source", "chat s 25.12. 04:04"]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             try:

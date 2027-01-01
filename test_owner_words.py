@@ -276,15 +276,15 @@ class Write(Env):
 
     def record(self, quotes="the exact words", **kw):
         kw.setdefault("session", SID)
-        return self.do("decision.add", title="Said in chat", topics=["chat"], author="owner", words=quotes,
+        return self.do("decision.add", project="none", title="Said in chat", topics=["chat"], author="owner", words=quotes,
                        autonomous=True, **kw)
 
     def propose(self, title="Reworded", **kw):
         """A task-manager entry that changes an owner's one (D-322: only that waits as a proposal)."""
         if "supersedes" not in kw:
-            kw["supersedes"] = [self.do("decision.add", title=f"Base of {title}", topics=["t"], author="owner",
+            kw["supersedes"] = [self.do("decision.add", project="none", title=f"Base of {title}", topics=["t"], author="owner",
                                         words="anything at all")["id"]]
-        return self.do("decision.add", title=title, topics=["t"], author="task-manager", **kw)
+        return self.do("decision.add", project="none", title=title, topics=["t"], author="task-manager", **kw)
 
     def count(self):
         return self.conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
@@ -347,12 +347,12 @@ class Write(Env):
     def test_the_mcp_actor_s_session_is_the_one_searched(self):
         self.inbox("the exact words")
         self.managed(SID)
-        r = self.do("decision.add", title="T", topics=["t"], author="owner", words="the exact words", actor=f"task-manager:{SID}",
+        r = self.do("decision.add", project="none", title="T", topics=["t"], author="owner", words="the exact words", actor=f"task-manager:{SID}",
                     via="mcp", autonomous=True)                                          # no `session` parameter
         self.assertEqual(r["evidence"].split(":")[0], "inbox")
         self.managed(OTHER)
         with self.assertRaisesRegex(actions.Forbidden, "no stored|none of the owner's messages"):
-            self.do("decision.add", title="T", topics=["t"], author="owner", words="the exact words",
+            self.do("decision.add", project="none", title="T", topics=["t"], author="owner", words="the exact words",
                     actor=f"task-manager:{OTHER}", via="mcp", autonomous=True)
 
     def test_an_autonomous_session_without_evidence_is_refused_and_nothing_is_written(self):
@@ -383,12 +383,12 @@ class Write(Env):
             self.record(["alphabetical", "gammaradiate"])
 
     def test_the_owners_own_calls_are_unchanged(self):
-        r = self.do("decision.add", title="Own", topics=["t"], author="owner", words="anything at all")
+        r = self.do("decision.add", project="none", title="Own", topics=["t"], author="owner", words="anything at all")
         self.assertEqual(store.get_decision_entry(self.conn, r["id"])["words"], "anything at all")
         with self.assertRaisesRegex(ValueError, "needs the owner's exact words"):
-            self.do("decision.add", title="Own", topics=["t"], author="owner")
+            self.do("decision.add", project="none", title="Own", topics=["t"], author="owner")
         with self.assertRaisesRegex(ValueError, "not used for the owner's own entry"):
-            self.do("decision.add", title="Own", topics=["t"], author="owner", words="x", ref="inbox:1")
+            self.do("decision.add", project="none", title="Own", topics=["t"], author="owner", words="x", ref="inbox:1")
         self.assertEqual(self.propose()["state"], "proposed")                              # its own: no evidence
 
     def test_confirm_by_an_autonomous_session_needs_a_message_naming_the_id(self):
@@ -441,8 +441,8 @@ class Write(Env):
             self.do("decision.confirm", decision=p, ref="inbox:1")
 
     def test_confirming_a_proposal_deletes_what_it_supersedes_atomically(self):
-        a = self.do("decision.add", title="Original A", topics=["t"], author="owner", words="words of a")["id"]
-        b = self.do("decision.add", title="Original B", topics=["t"], author="owner", words="words of b")["id"]
+        a = self.do("decision.add", project="none", title="Original A", topics=["t"], author="owner", words="words of a")["id"]
+        b = self.do("decision.add", project="none", title="Original B", topics=["t"], author="owner", words="words of b")["id"]
         p = self.propose(supersedes=[a, b], words="words of a")
         self.assertEqual(p["supersedes"], f"{a}, {b}")
         d = store.get_decision_entry(self.conn, p["id"])
@@ -458,8 +458,8 @@ class Write(Env):
             self.assertIn("words of", x["before"]["body"])                       # the whole old entry
 
     def test_the_confirm_is_refused_when_an_original_is_gone_and_nothing_changes(self):
-        a = self.do("decision.add", title="Original A", topics=["t"], author="owner", words="wa")["id"]
-        b = self.do("decision.add", title="Original B", topics=["t"], author="owner", words="wb")["id"]
+        a = self.do("decision.add", project="none", title="Original A", topics=["t"], author="owner", words="wa")["id"]
+        b = self.do("decision.add", project="none", title="Original B", topics=["t"], author="owner", words="wb")["id"]
         p = self.propose(supersedes=[a, b])["id"]
         self.do("decision.delete", decision=b, reason="gone")
         with self.assertRaisesRegex(store.NotFound, f"replaces {b}, which no longer exists"):
@@ -468,14 +468,14 @@ class Write(Env):
         self.assertIsNotNone(store.get_decision_entry(self.conn, a))                          # not deleted either
 
     def test_supersedes_is_checked_when_the_proposal_is_written(self):
-        a = self.do("decision.add", title="Original", topics=["t"], author="owner", words="w")["id"]
+        a = self.do("decision.add", project="none", title="Original", topics=["t"], author="owner", words="w")["id"]
         with self.assertRaisesRegex(store.NotFound, "no decision D-099"):
             self.propose(supersedes=["D-099"])
         with self.assertRaisesRegex(ValueError, "belongs to a task-manager proposal"):
-            self.do("decision.add", title="x", topics=["t"], author="owner", words="w", supersedes=[a])
+            self.do("decision.add", project="none", title="x", topics=["t"], author="owner", words="w", supersedes=[a])
 
     def test_a_confirmed_proposal_edit_keeps_its_supersedes_line(self):
-        a = self.do("decision.add", title="Original", topics=["t"], author="owner", words="w")["id"]
+        a = self.do("decision.add", project="none", title="Original", topics=["t"], author="owner", words="w")["id"]
         p = self.propose(supersedes=[a])["id"]
         self.do("decision.edit", decision=p, scope="everywhere")
         self.assertIn(f"**Supersedes:** {a}", store.get_decision_entry(self.conn, p)["body"])
@@ -494,7 +494,7 @@ class Cli(Env):
     def test_an_unattended_cli_records_against_an_owner_message(self):
         self.managed(SID)
         n = self.inbox("alphabetical betaversions gammaradiate")
-        add = ["add", "--title", "Said", "--topic", "t", "--author", "owner"]
+        add = ["add", "--project", "none", "--title", "Said", "--topic", "t", "--author", "owner"]
         code, _, err = self.cli(*add, "--words", "never ever said", env=self.UNATTENDED)
         self.assertEqual(code, 1)
         self.assertIn("none of the owner's messages", err)
@@ -514,12 +514,12 @@ class Cli(Env):
         self.assertEqual(code, 0)
 
     def test_the_owners_own_cli_needs_no_message(self):
-        code, _, _ = self.cli("add", "--title", "Said", "--topic", "t", "--author", "owner", "--words", "anything")
+        code, _, _ = self.cli("add", "--project", "none", "--title", "Said", "--topic", "t", "--author", "owner", "--words", "anything")
         self.assertEqual(code, 0)
 
     def test_confirm_and_supersedes_from_the_cli(self):
-        self.cli("add", "--title", "Original", "--topic", "t", "--author", "owner", "--words", "w")
-        self.cli("add", "--title", "Rewording", "--topic", "t", "--author", "task-manager", "--supersedes", "D-001")
+        self.cli("add", "--project", "none", "--title", "Original", "--topic", "t", "--author", "owner", "--words", "w")
+        self.cli("add", "--project", "none", "--title", "Rewording", "--topic", "t", "--author", "task-manager", "--supersedes", "D-001")
         code, _, err = self.cli("confirm", "D-002", env=self.UNATTENDED)
         self.assertEqual(code, 1)
         self.assertIn("decision.confirm is not an agent's", err)

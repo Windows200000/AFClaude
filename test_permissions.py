@@ -294,11 +294,11 @@ class Rules(Base):
         self.assertEqual(self.outcome("task.edit", "agent", task_id=t), "refused")
 
     def test_install_wide_decisions_belong_to_afclaudes_project(self):
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         self.assertEqual(self.outcome("decision.edit", "tm_afclaude", decision=d), "allowed")
         self.assertEqual(self.outcome("decision.edit", "tm_own", decision=d), "refused")
         self.assertEqual(self.outcome("decision.edit", "editor", decision=d), "refused")
-        self.assertEqual(self.outcome("decision.add", "tm_afclaude", project=None), "allowed")
+        self.assertEqual(self.outcome("decision.add", "tm_afclaude", project="none"), "allowed")
         self.assertEqual(self.outcome("decision.edit", "owner", decision=d), "allowed")
         self.assertEqual(self.outcome("decision.edit", "tm_other", decision=d), "refused")
 
@@ -309,9 +309,9 @@ class Rules(Base):
         self.cli("grant.set", user_id=mgr, scope="project", project=self.OWN, level="manager")
         ed = store.add_user(self.conn, "person", "afc-editor", "test")["id"]
         self.cli("grant.set", user_id=ed, scope="project", project=self.OWN, level="editor")
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         for who in (f"user:{mgr}", f"user:{ed}"):
-            for act, over in (("decision.edit", {"decision": d}), ("decision.add", {"project": None})):
+            for act, over in (("decision.edit", {"decision": d}), ("decision.add", {"project": "none"})):
                 v = permissions.check(self.conn, act, dict(self.params[act], **over), who)
                 self.assertEqual(v.outcome, "refused", (who, act))
                 self.assertIn("owner only", v.reason)
@@ -785,7 +785,7 @@ class Reads(Base):
         self.assertEqual(ids("runner"), {"t", "b-task", "loose"})
 
     def test_install_wide_decisions_stay_public(self):
-        d = self.cli("decision.add", title="wide", topics=["x"], author="task-manager")["id"]
+        d = self.cli("decision.add", project="none", title="wide", topics=["x"], author="task-manager")["id"]
         rows = store.find_decision_entries(self.conn, ["x"], None)
         got = actions.read_filter(self.conn, self.actor["machine_ungranted"], None, "decisions", rows,
                                   lambda x: x.get("project_id"), public_global=True)

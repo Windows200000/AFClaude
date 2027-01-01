@@ -401,7 +401,7 @@ class Db(unittest.TestCase):
     def test_recording_and_changing_say_it_looking_up_does_not(self):
         for argv in (("show", "D-003"), ("find", "tile"), ("area", "backup")):
             self.assertNotIn("Categories not loaded", self.cli(*argv))
-        out = self.cli("add", "--title", "Backup hour", "--topic", "backup", "--topic", "scheduling", "--author",
+        out = self.cli("add", "--project", "none", "--title", "Backup hour", "--topic", "backup", "--topic", "scheduling", "--author",
                        "task-manager", "--none-touch", "another thing", "--shown", "D-003")
         self.assertIn("Categories not loaded in this session: backup, scheduling.", out)
         self.assertIn("Categories not loaded in this session: dashboard.", self.cli("topics", "D-002", "add", "db"))

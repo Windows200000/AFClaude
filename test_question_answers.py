@@ -95,11 +95,11 @@ class Base(unittest.TestCase):
         """A task-manager entry that changes an owner's one (D-322: only that waits as a proposal)."""
         if supersedes is None:
             supersedes = [self.owner_entry(f"Base of {title}")["id"]]
-        return self.do("decision.add", title=title, topics=["lists"], author="task-manager", summary="A rewording.",
+        return self.do("decision.add", project="none", title=title, topics=["lists"], author="task-manager", summary="A rewording.",
                        supersedes=supersedes)
 
     def owner_entry(self, title="Short titles"):
-        return self.do("decision.add", title=title, topics=["lists"], author="owner", words=OWNER_WORDS,
+        return self.do("decision.add", project="none", title=title, topics=["lists"], author="owner", words=OWNER_WORDS,
                        summary="Titles stay short.")
 
     def question_of(self, did):
@@ -376,7 +376,7 @@ class Decisions(Base):
 
     def test_an_active_task_manager_entry_has_no_question_and_decide_refuses_an_old_one(self):
         """D-322: no confirm / drop question for the task-manager's own entry; an older one is refused."""
-        p = self.do("decision.add", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
+        p = self.do("decision.add", project="none", title="Mine", topics=["lists"], author="task-manager", summary="Mine.")
         self.assertEqual((p["state"], self.question_of(p["id"])), ("active", None))
         old = store.ask_question(self.conn, "Confirm this?", None, None, "Confirm", ["confirm", "drop"], p["id"])
         self.conn.commit()

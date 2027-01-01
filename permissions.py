@@ -199,9 +199,17 @@ def _r_task(conn: sqlite3.Connection, p: Params) -> Scope:
 FOR_ALL = "none"                     # the `project` word for "for all projects" where None means "not said"
 
 
+def _no_home(conn: sqlite3.Connection, why: str) -> str:
+    """The refusal of a new decision whose project nothing says."""
+    names = ", ".join(p["name"] for p in store.list_projects(conn)) or "none yet"
+    return (f"NOT SAVED: {why}name the project (--project; MCP project): its name for what concerns that project "
+            f"only, {FOR_ALL} only for a rule every project follows. Projects: {names}")
+
+
 def decision_home(conn: sqlite3.Connection, project: Any, supersedes: Any) -> Optional[int]:
     """The project (None = for all) a new decision goes to, read by the matrix and by decision.add alike: the
-    one named (FOR_ALL = for all); else that of the entries it supersedes, which must agree; else for all."""
+    one named (FOR_ALL = for all); else that of the entries it supersedes, which must agree; else refused
+    (ValueError): an entry is never for all projects by omission."""
     if project == FOR_ALL:
         return None
     if project is not None:
@@ -216,10 +224,11 @@ def decision_home(conn: sqlite3.Connection, project: Any, supersedes: Any) -> Op
             raise store.NotFound(f"no decision {i}")
         homes.setdefault(d["project_id"], []).append(d["id"])
     if len(homes) > 1:
-        raise ValueError("the superseded decisions are in different projects ("
-                         + ", ".join(i for ids in homes.values() for i in ids)
-                         + f"): name one with --project (NAME, or {FOR_ALL} for all projects)")
-    return next(iter(homes), None)
+        raise ValueError(_no_home(conn, "the superseded decisions are in different projects ("
+                                  + ", ".join(i for ids in homes.values() for i in ids) + "): "))
+    if not homes:
+        raise ValueError(_no_home(conn, ""))
+    return next(iter(homes))
 
 
 def _r_decision(conn: sqlite3.Connection, p: Params) -> Scope:
