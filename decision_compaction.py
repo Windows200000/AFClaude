@@ -371,7 +371,6 @@ def summary(conn: sqlite3.Connection, run: int | None = None) -> dict[str, Any]:
 # ignores quote marks and list dashes; "Show both in full" has the exact texts.
 
 FOLD_OVER, FOLD_KEEP = 24, 6            # an unchanged stretch of more words is folded, these stay around a change
-SHORT_CHARS = 200                       # a removed entry and the one that holds now: what shows before the tap
 _TOKEN = re.compile(r"(?:\s+|(?<!\S)[-•/](?=\s))*\S+")      # a "-" or "/" that stands alone only separates
 _SENTENCE_END = re.compile(r'(?<=[.!?])(?=\s)|(?<=[.!?]["”’)])(?=\s)|(?=\n)|(?= / )')
 _QUOTES = '"“”„«»'
@@ -673,16 +672,26 @@ def _changes_of(p: Mapping[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
                 rows.append({"type": "note", "text": "Nothing of your words is lost."})
         else:
             rows.append({"type": "diff", "label": label, "parts": diff("\n".join(olds.values()), new)})
+    for f in ("title", "words", "summary", "interpretation") if merge else ():
+        for i, v in before.items():             # D-716: all that is lost of an entry merged away stands open
+            text = str(v[f] or "")
+            lost_title = f == "title" and i != kept_id and text != str(after.get(f) or kept[f])
+            unset = f != "title" and f not in after and i != kept_id and text not in ("", str(kept[f] or ""))
+            if lost_title or unset and text.strip().rstrip(".").lower() != "none":
+                rows.append({"type": "lost", "label": f"{LABELS[f] if f != 'words' else 'Your words'}: goes from {i}",
+                             "texts": [text]})
     return lines, rows
 
 
-def _entry_row(label: str, v: Mapping[str, Any]) -> dict[str, Any]:
-    """A removed entry, or the one that holds now: the owner's words (else what Claude wrote), short."""
+def _entry_row(label: str, v: Mapping[str, Any], goes: bool = False) -> dict[str, Any]:
+    """A removed entry, or the one that holds now: the owner's words (else what Claude wrote), whole; of an
+    entry that goes, Claude's other texts too (D-716)."""
     field = next((f for f in ("words", "summary", "interpretation", "title") if v[f]), "title")
-    text = str(v[field])
-    cut = text if len(text) <= SHORT_CHARS else text[:SHORT_CHARS].rsplit(" ", 1)[0]
+    names = {**LABELS, "summary": "Claude's summary"}
+    also = [[names[f], str(v[f])] for f in ("summary", "interpretation")
+            if goes and f != field and v[f] and str(v[f]).strip().rstrip(".").lower() != "none"]
     return {"type": "entry", "label": label, "title": v["title"],
-            "what": "Your words" if field == "words" else LABELS[field], "text": cut, "more": text[len(cut):]}
+            "what": names[field], "text": str(v[field]), "also": also}
 
 
 def _new_body(p: Mapping[str, Any]) -> str:
@@ -718,7 +727,7 @@ def card(p: Mapping[str, Any]) -> dict[str, Any]:
             lines = [f"Your words: all {count} go with {'the entry' if len(ids) == 1 else 'the entries'}"]
         if not by:
             lines.append("A one-off that is over")
-        rows = [_entry_row(f"{i} goes", before[i]) for i in ids]
+        rows = [_entry_row(f"{i} goes", before[i], goes=True) for i in ids]
         if by:
             rows.append(_entry_row(f"{by} holds now", before[by]))
     else:

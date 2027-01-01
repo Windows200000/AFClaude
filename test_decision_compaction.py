@@ -411,7 +411,9 @@ class Cards(Env):
         self.assertEqual([(m, t.strip()) for m, t in self.rows(c, "from")[0]["pieces"]],
                          [(b, "keep the export button small."), (a, "make the export button green")])
         self.assertEqual(self.rows(c, "lost"), [{"type": "lost", "label": f"Your words: goes from {b}",
-                                                 "texts": ["go and search for it"]}])
+                                                 "texts": ["go and search for it"]},
+                                                {"type": "lost", "label": f"Title: goes from {b}",
+                                                 "texts": ["Export button size"]}])
         self.assertEqual(c["lines"][:2], ["1 sentence of yours goes", "Claude's summary goes"])
         self.assertEqual(self.rows(c, "note"), [])
 
@@ -428,7 +430,7 @@ class Cards(Env):
         c = self.card(remove(a, b))
         self.assertEqual(c["lines"], [f"Your words: all {len(OLD.split())} go with the entry"])
         self.assertIn(f"{b} says what holds now", c["what"])
-        self.assertEqual([(r["label"], r["text"] + r["more"]) for r in c["rows"]],
+        self.assertEqual([(r["label"], r["text"]) for r in c["rows"]],
                          [(f"{a} goes", OLD), (f"{b} holds now", NEW)])
 
     def test_removing_a_repeat_says_where_the_words_still_are(self):
@@ -440,9 +442,33 @@ class Cards(Env):
         a = self.add(words=LONG)
         c = self.card({"kind": "remove", "ids": [a], "over": True, "reason": "done"})
         self.assertEqual(c["lines"][1], "A one-off that is over")
-        row = c["rows"][0]
-        self.assertTrue(row["more"] and len(row["text"]) <= dc.SHORT_CHARS)
-        self.assertEqual(row["text"] + row["more"], LONG)
+        self.assertEqual(c["rows"][0]["text"], LONG)                 # D-716: whole, nothing behind a tap
+
+    def test_claudes_texts_of_a_removed_entry_stand_there(self):
+        a = self.add(words="keep it small", summary="A small button.", date="2026-01-01")
+        b = self.add("Export button again", "keep it small", date="2026-02-01", judged={a: "fits"})
+        gone, holds = self.card(remove(a, b))["rows"]
+        self.assertEqual(gone["also"], [["Claude's summary", "A small button."]])
+        self.assertEqual(holds["also"], [])
+
+    def test_a_merge_shows_the_title_and_summary_it_drops(self):
+        a = self.add(words="keep it small", date="2026-01-01")
+        b = self.add("Second title", "keep it blue", summary="Blue it is.", date="2026-02-01", judged={a: "fits"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one matter",
+                       "after": {"words": "keep it small and blue"}, "longer_because": "both"})
+        lost = {r["label"]: r["texts"] for r in self.rows(c, "lost")}
+        self.assertEqual(lost[f"Title: goes from {b}"], ["Second title"])
+        self.assertEqual(lost[f"Summary: goes from {b}"], ["Blue it is."])
+
+    def test_the_page_holds_no_scroll_box_and_folds_nothing_that_goes(self):
+        """D-716: the static half; tools/tidy_render_check.py checks it in a browser."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
+            page = fh.read()
+        rules = [line for line in page.splitlines() if line.startswith(".tidy")]
+        for rule in rules:
+            self.assertNotRegex(rule, r"overflow(-[xy])?: *(auto|scroll)|max-height|[^-]height:|touch-action")
+        row = page[page.index("function tidyRow"):page.index("function tidyCard")]
+        self.assertNotIn("<details", row)
 
     def test_the_full_texts_old_and_new(self):
         a = self.add()
@@ -459,7 +485,7 @@ class Cards(Env):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "quickview", "AFClaude.html")) as fh:
             page = fh.read()
         code = page[page.index("function tidyParts"):page.index("function paintTidy")]
-        for value in ("p[1]", "r.label", "r.text", "r.title", "r.what", "r.more", "f.title", "f.text", "c.reason"):
+        for value in ("p[1]", "r.label", "r.text", "r.title", "r.what", "t[0]", "t[1]", "f.title", "f.text", "c.reason"):
             for at in re.finditer(r"\+ ?" + re.escape(value) + r"\b", code):
                 self.fail(f"{value} goes into the page unescaped: {code[at.start() - 60:at.end()]}")
 
