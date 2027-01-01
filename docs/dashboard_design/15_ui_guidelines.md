@@ -51,6 +51,8 @@ page for, never from the fields the server has.
 - S1. No box in a box (D-442). First ask what kind of thing it is and give it that kind's shape: block, bubble, tile, chip,
   field (`16_pages.md`, "The shapes"). Space separates them. The line on the left is only for a question or notice to
   read and answer (D-445). It is not a way to show a list, and not a way to give something its project's colour.
+- S1b. A setting that is simply on or off is its heading (in a list, its name's row): the whole heading is the button,
+  filled while on, with the word On or Off in it (`components/switchHeading.ts`, D-688). Not two buttons On and Off.
 - S2. A choice is a button: filled = on, only the border = off. No checkbox or radio dot. A yes or no beside a button that
   goes on has a tick and its own shape, so that the two are never mistaken (`Check` in `views/forms.ts`).
 - S3. The fill is the colour of what it stands for: the project, the state, the colour check.
