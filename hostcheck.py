@@ -805,7 +805,7 @@ CHECKS: tuple[Check, ...] = (
     Check("clock", False, 20, check_clock),
     Check("owner_login", False, 5, check_owner_login),
     Check("machine", False, 5, check_machine),
-    Check("memory", False, 40, check_memory),
+    Check("memory", False, 30, check_memory),
     Check("working_root", False, 60, check_working_root),
     Check("claude_config", False, 120, check_claude_config),
     Check("e2e", False, 300, check_e2e, scheduled=False),

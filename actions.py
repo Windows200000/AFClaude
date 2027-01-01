@@ -3235,7 +3235,7 @@ def host_renew_press(conn: sqlite3.Connection, ctx: Ctx) -> Result:
         raise store.InvalidTransition(why)
     before = runner_state_get(conn).get(host_renew.PRESS)
     press = {"at": store.now_iso(), "actor": ctx.actor, "answer": None}
-    runner_state_put(conn, {host_renew.PRESS: press}, actor=ctx.actor, via=ctx.via)
+    store.state_set(conn, "runner", _state_json([host_renew.PRESS]), _state_json(press), ctx.actor, ctx.via)
     return Result(press, None, before, press)
 
 
@@ -3251,7 +3251,7 @@ def host_renew_claim(conn: sqlite3.Connection, ctx: Ctx, by: Any) -> Result:
     if asked is not None and now - asked < host_renew.ASK_WAIT:
         raise store.InvalidTransition("it is being installed already")
     new = host_renew._entry(rec, now, at=store.iso(now), by=_short(by, "by", 200), outcome="asked", reason=None, ended=None)
-    runner_state_put(conn, {host_renew.STATE: new}, actor=ctx.actor, via=ctx.via)
+    store.state_set(conn, "runner", _state_json([host_renew.STATE]), _state_json(new), ctx.actor, ctx.via)
     return Result(new, None, rec, new)
 
 

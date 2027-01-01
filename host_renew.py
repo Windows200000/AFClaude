@@ -37,7 +37,6 @@ STATE, PRESS, BROKEN = "kit_renew", "kit_renew_press", "kit_renew_broken"
 NEAR = timedelta(minutes=30)          # no ask this close to a window start or a planned act
 ASK_WAIT = timedelta(minutes=10)      # asked, and no word of how it ended: failed
 BROKEN_AGAIN = timedelta(hours=6)
-CALL = 15                             # seconds per bridge call (memory_watch's time limit holds them)
 RENEW_KIT = 19                        # the first kit that knows `kit-renew`
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -242,7 +241,7 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
     asked = store.parse_iso(str(rec["at"])) if rec is not None else None
     late = pending and (asked is None or now - asked >= ASK_WAIT)
     try:
-        info = host.kit_info(timeout=CALL)
+        info = host.kit_info(timeout=15)
     except (host.HostKitError, subprocess.TimeoutExpired) as e:
         if late:
             return _failed(conn, rec, now, f"the server doesn't answer: {e}")
@@ -292,10 +291,10 @@ def _ask(conn: Any, now: datetime, press: Optional[Mapping[str, Any]]) -> str:
         return _answer(conn, press, str(e))
     _answer(conn, press, "asked")
     try:
-        host.request_kit_renew(timeout=CALL)
+        host.request_kit_renew(timeout=15)
     except (host.HostKitError, subprocess.TimeoutExpired) as e:
         try:                                   # the call may break off after the renewal started
-            info = host.kit_info(timeout=CALL)
+            info = host.kit_info(timeout=15)
         except (host.HostKitError, subprocess.TimeoutExpired):
             return f"the host part was asked to renew itself, the answer is missing: {e}"[:300]
         renew = host.renewal_of(info) if info else None

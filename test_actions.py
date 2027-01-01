@@ -1214,6 +1214,7 @@ class EveryAction(Base):
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
+            ("host.renew_claim", {"by": "cli"}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
             ("doc.append", {"project": "P", "name": "progress", "text": "- x\n"}),
@@ -1319,7 +1320,18 @@ class EveryAction(Base):
             ("sprint.end", {"sprint_id": 1, "reason": "week full"}),
             ("goal.set", {"at": day(1), "kind": "full_by", "weekly_reset": day(3), "week_pct": 50, "read_at": day(0)}),
             ("goal.clear", {}),
+            ("host.renew", {}),          # refused near a window start, so the schedule is emptied below
         ]
+        for name in ("latest_session_start", "next_session_start"):
+            patched = mock.patch("schedule." + name, lambda *a, **k: None)
+            patched.start()
+            self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.db_busy", lambda conn, now: None)    # its refusals: test_host_renew
+        patched.start()
+        self.addCleanup(patched.stop)
+        patched = mock.patch("host_renew.ASK_WAIT", timedelta(0))             # the claim above is not "in course"
+        patched.start()
+        self.addCleanup(patched.stop)
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
         # (both in test_questions); question.import is CLI-only too (test_question_import), so is
