@@ -490,8 +490,11 @@ class Hook(unittest.TestCase):
     def test_it_stays_off_the_database(self):
         with open(self.HOOK) as fh:
             src = fh.read()
-        imports = set(re.findall(r"^\s*(?:import|from)\s+(\w+)", src, re.M))
+        imports = set(re.findall(r"^(?:import|from)\s+(\w+)", src, re.M))
         self.assertTrue(imports <= {"json", "re", "sys", "__future__"}, imports)
+        # only _category_note imports more: for a brief or a merge that names decisions (test_start_list.Hook)
+        head, rest = src.split("def _category_note(", 1)
+        self.assertNotRegex(head + rest.split("\ndef ", 1)[1], r"(?m)^ +(?:import|from) +\w+")
 
     def test_the_settings_wire_it(self):
         with open(os.path.join(HERE, ".claude", "settings.json")) as fh:

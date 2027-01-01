@@ -1561,6 +1561,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if man.fixes_touched:
         parts.insert(0, ("fixes", "review fixes touched", man.fixes_touched))
     sys.stdout.write(budget_parts(parts) if a.budget else render_parts(parts))
+    if a.mapping:            # the decisions the branch names, before its merge (D-705)
+        import identity
+        import start_list
+        import store as _store
+        conn = _store.connect(a.db)
+        try:
+            w = identity.cli_identity(conn)
+            note = start_list.note_for_text(conn, w.session, w.agent_id,
+                                            " ".join(i for ids in load_mapping(a.mapping).values() for i in ids))
+        finally:
+            conn.close()
+        if note:
+            print("\n" + note)
     if man.parse_errors:
         print("change_manifest: ERROR: Python files that don't parse: " + "; ".join(man.parse_errors),
               file=sys.stderr)

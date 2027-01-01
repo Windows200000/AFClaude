@@ -533,7 +533,7 @@ class Prompts(unittest.TestCase):
                 with self.subTest(kind=kind, path=len(repo_dir)):
                     self.assertLessEqual(len(msg.encode()) + self.MARGIN, TMUX_LINE_MAX)
 
-    def test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer(self):
+    def test_after_a_clear_a_live_size_hand_off_or_the_order_to_read_it_fits(self):
         # compact_after / compact_after_run carry the hand-off (store.HANDOFF_MAX: 12,000 characters of JSON) and
         # up to 3,000 characters of notes: the hand-off gets the room the message leaves, the notes what is left
         body = {"summary": "s " * 900, "next_steps": [f"step {i} " + "word " * 94 for i in range(14)],
@@ -554,7 +554,9 @@ class Prompts(unittest.TestCase):
                             mock.patch.object(ka.host, "repo_dir", lambda: repo_dir):
                         room = ka.after_clear_room(build, "/p/PROGRESS.md", "mid-run")
                         self.assertGreaterEqual(room, 10000)
-                        hand = store.render_handoff(h, room, "python3 /x/tasks.py handoff show --session S")
+                        hand = store.render_handoff(h)
+                        if len(hand.encode()) > room:
+                            hand = store.handoff_order(h, "python3 /x/tasks.py handoff show --session S")
                         self.assertLessEqual(len(hand.encode()), room)
                         resume = ka.load_prompt("compact_resume").format(
                             handoff=hand, progress="/p/PROGRESS.md", tasks=ka.TASKS_PY, when="x", compaction="x" * 100)
@@ -562,55 +564,14 @@ class Prompts(unittest.TestCase):
                         notes = "n" * ka.notes_room(build, resume)             # the notes fill the room exactly
                         self.assertEqual(len(build(resume, notes).encode()), TMUX_LINE_MAX)
                         self.assertLessEqual(len(msg.encode()) + ka.AFTER_CLEAR_RESERVE - 100, TMUX_LINE_MAX)
-                        if len(store.render_handoff(h).encode()) > room:
-                            self.assertIn("Part of this hand-off was cut to fit: run `python3 /x/tasks.py", hand)
-                        else:
-                            self.assertNotIn("was cut to fit", hand)
 
-    def test_the_cut_loop_always_ends(self):
-        # parts of 61-66 characters (just over the floor) used to come back at 66 and be cut again for ever
-        import random
-        rng = random.Random(7)
-        for size in range(55, 75):
-            for room in (150, 400, 2000):
-                h = {"id": 1, "created_at": "t", "body": {"summary": "s" * size, "next_steps": ["n" * size] * 30}}
-                with self.subTest(size=size, room=room):
-                    try:
-                        out = store.render_handoff(h, room, "python3 tasks.py handoff show")
-                    except ValueError:
-                        continue                                      # nothing left to cut: the designed error
-                    self.assertLessEqual(len(out.encode()), room)
-        def words(n):       # whitespace runs, tabs, newlines and two-byte characters: bytes are not characters
-            return "".join(rng.choice("ab é\n\t  ") for _ in range(n))
-        for _ in range(300):
-            body = {"summary": words(rng.randint(0, 300)),
-                    **{k: [words(rng.randint(1, 700)) for _ in range(rng.randint(0, 12))]
-                       for k, _ in store.HANDOFF_LABELS}, "notes": words(rng.randint(0, 400))}
-            h = {"id": 1, "created_at": "t", "body": body}
-            room = rng.randint(100, 6000)
-            try:
-                out = store.render_handoff(h, room, "python3 tasks.py handoff show")
-            except ValueError:
-                continue
-            self.assertLessEqual(len(out.encode()), room)
-
-    def test_the_owners_words_and_the_lessons_are_cut_last(self):
-        h = {"id": 1, "created_at": "t", "body": {"summary": "s", "owner_messages": ["O" * 400], "lessons": ["L" * 400],
-                                                  "next_steps": ["N" * 300], "done": ["D" * 200]}}
-        full = len(store.render_handoff(h).encode())
-        out = store.render_handoff(h, full - 100 + 80, "python3 tasks.py handoff show")      # ~100 bytes to cut
-        self.assertIn("O" * 400, out)
-        self.assertIn("L" * 400, out)
-        self.assertIn("[cut]", out)
-        self.assertIn("run `python3 tasks.py handoff show` before going on", out)
-
-    def test_a_hand_off_that_cannot_be_cut_to_fit_is_an_error(self):
-        h = {"id": 1, "created_at": "t", "body": {"summary": "s", "next_steps": ["a step"] * 30}}
-        with self.assertRaisesRegex(ValueError, "does not fit 100 bytes"):
-            store.render_handoff(h, 100, "python3 tasks.py handoff show")
-        with self.assertRaisesRegex(ValueError, "needs full_cmd"):
-            store.render_handoff(h, 100)
-        self.assertEqual(store.render_handoff(h), store.render_handoff(h, 10**6, "x"))      # fits: nothing cut
+    def test_the_order_to_read_a_hand_off_holds_nothing_of_it(self):
+        h = {"id": 7, "created_at": "t", "body": {"summary": "the summary", "next_steps": ["a step"] * 30}}
+        out = store.handoff_order(h, "python3 tasks.py handoff show --session S")
+        self.assertIn("Hand-off #7", out)
+        self.assertIn("run `python3 tasks.py handoff show --session S` now, before anything else", out)
+        self.assertNotIn("the summary", out)
+        self.assertNotIn("a step", out)
 
     def test_the_install_path_is_named_once_for_the_rules(self):
         # the longer the path, the more a repeated mention would cost: the rules' command is the one place

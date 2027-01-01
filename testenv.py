@@ -211,6 +211,17 @@ def set_setting(key, value, db=None):
         conn.close()
 
 
+def seen_sizes(**pairs):
+    """Exactly these context sizes as remembered (compact_timing.context_sizes; the clearing point's cap)."""
+    conn = store.connect()
+    try:
+        with store.transaction(conn):
+            conn.execute("DELETE FROM runner_state WHERE component='context_sizes'")
+        actions.context_sizes_note(conn, pairs, actor="runner:sampler", via="runner")
+    finally:
+        conn.close()
+
+
 def tmux_row(session_id, tmux=None, kind="task-manager", db=None, project_id=None):
     """A live driven_sessions row naming the session's tmux session (3b S2: keepalive.tmux_name
     reads it; a launcher stores it, a task-manager's comes from its project, 3b S1), written

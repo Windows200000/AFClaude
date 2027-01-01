@@ -1,0 +1,1 @@
+categories (MANDATORY, at least one: the decision topics you are working in, as `decision topics` spells them; the exact words of all their decisions are loaded for you right after the /clear, so name what the next steps need and no more), 
