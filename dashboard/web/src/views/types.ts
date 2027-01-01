@@ -192,12 +192,16 @@ export interface ContextStatus {
   readonly breakEven: number;
 }
 
-/** The prompt cache of that chat (D-237): until when it holds, and what reading the chat again
- * costs, in percent of a session and of the week. */
+/** The prompt cache of that chat (D-237): until when it holds, what reading the chat again
+ * costs, and what its first message after a clear costs (D-700; estimated until it was cleared
+ * once), in percent of a session and of the week. */
 export interface CacheStatus {
   readonly expiresAt: string;
   readonly rereadSession: number;
   readonly rereadWeek: number;
+  readonly freshSession: number;
+  readonly freshWeek: number;
+  readonly freshEstimated: boolean;
 }
 
 export interface HostIssue {
