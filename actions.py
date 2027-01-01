@@ -5174,7 +5174,8 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
         raise ValueError("give a list of proposals")
     _remove_duplicates(conn, ctx)                                   # D-713: the code does them first
     gone = {i: str(p["after"]["by"]) for p in store.decision_proposals(conn, ("approved",))
-            if p["decided_by"] == decision_compaction.DUPLICATE_BY for i in decision_compaction.changed_ids(p)}
+            if p["decided_by"] == decision_compaction.DUPLICATE_BY and p["kind"] == "remove"
+            for i in decision_compaction.changed_ids(p)}
     run = store.open_compaction(conn, ctx.actor)
     added, skipped = [], []
     for i, raw in enumerate(proposals_list):
@@ -5196,7 +5197,8 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
         except ValueError as e:
             raise ValueError(f"proposal {i + 1} of {len(proposals_list)}: {e} (nothing was added)") from None
         added.append(store.add_decision_proposal(conn, run, p, ctx.actor))
-    out = {"run": run, "added": added, "skipped": skipped}
+    approved, _held = _approve_lossless(conn, ctx)                  # D-728
+    out = {"run": run, "added": added, "skipped": skipped, "approved": approved}
     return Result(out, run, None, out)
 
 
@@ -5413,11 +5415,44 @@ def _remove_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> list[dict[str, Any
     return out
 
 
+def _approve_lossless(conn: sqlite3.Connection, ctx: Ctx) -> tuple[list[int], dict[int, str]]:
+    """Approve every open proposal that drops none of the owner's words (D-728), one by one, each checked against
+    what the entries say by then. -> (the numbers approved, {number: why the owner is still asked})."""
+    by = decision_compaction.DUPLICATE_BY
+    own = copy.copy(ctx)
+    own.actor = by
+    approved: list[int] = []
+    held: dict[int, str] = {}
+    for number in [p["id"] for p in store.decision_proposals(conn, ("open",))]:
+        p = _proposal(conn, number)
+        if p["status"] != "open" or decision_compaction.waiting_confirmation(p) \
+                or decision_compaction.stale_why(conn, p):
+            continue
+        try:
+            why = decision_compaction.ask_why(conn, p)
+        except Exception as e:                  # D-728: what can't be computed is asked, and said
+            logging.getLogger(__name__).exception("tidy-up #%s: can't tell whether words are dropped", number)
+            why = f"it can't be computed: {e!r}"
+        if why:
+            held[number] = why
+            continue
+        snap, now = _apply_proposal(conn, own, p)
+        store.set_decision_proposal(conn, number, "approved", by)
+        store.add_audit(conn, by, ctx.via, "decision.compact_lossless", "decision", number, {"snapshot": snap},
+                        {"applied": now, "kind": p["kind"], "decision": "D-728"})
+        approved.append(number)
+    if approved:
+        _recheck_proposals(conn, own)
+    return approved, held
+
+
 @action("decision.compact_duplicates", "decision")
 def decision_compact_duplicates(conn: sqlite3.Connection, ctx: Ctx) -> Result:
-    """Remove every entry the code proves contained, without asking (D-713, D-715; the code decides what is
-    one, never the caller)."""
-    out = {"removed": _remove_duplicates(conn, ctx)}
+    """Remove every entry the code proves contained (D-713, D-715) and approve every proposal that drops none of
+    the owner's words (D-728), without asking; the code decides what is one, never the caller."""
+    removed = _remove_duplicates(conn, ctx)
+    approved, held = _approve_lossless(conn, ctx)
+    out = {"removed": removed, "approved": approved, "held": held}
     return Result(out, None, None, out)
 
 
@@ -5505,7 +5540,7 @@ def decision_compact_undo(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> 
         raise Conflict(f"proposal #{proposal} is {p['status']}, not approved")
     row = next((a for a in store.audit_log(conn, 20, "decision", p["id"])
                 if a["action"] in ("decision.compact_approve", "decision.compact_duplicate",
-                                   "decision.compact_contained")), None)
+                                   "decision.compact_contained", "decision.compact_lossless")), None)
     if row is None:
         raise store.NotFound(f"no audit record of the approval of #{proposal}")
     for did, was in row["after"]["applied"].items():
@@ -5514,7 +5549,7 @@ def decision_compact_undo(conn: sqlite3.Connection, ctx: Ctx, proposal: Any) -> 
         if now != was:
             raise Conflict(f"{did} was changed after the approval: undo would lose that change")
     itself = p["decided_by"] == decision_compaction.DUPLICATE_BY
-    if itself:        # first: the one that stayed may have to give its scope and slug back
+    if itself and p["kind"] == "remove":   # first: the one that stayed may have to give its scope and slug back
         _take_back(conn, ctx, p["after"]["by"], row["before"]["added"])
     store.restore_decisions(conn, row["before"]["snapshot"], ctx.actor)
     conn.execute("DELETE FROM decision_replaced WHERE proposal_id = ?", (p["id"],))

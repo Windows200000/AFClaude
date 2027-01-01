@@ -1,7 +1,8 @@
 # Tidying up the decisions: your task
 
 You review the stored decisions and propose how to make them shorter and clearer. You change nothing: the owner
-reads every proposal on the dashboard and approves or rejects it one by one. A wrong proposal costs the owner time
+reads the proposals on the dashboard and approves or rejects them one by one (a shortening, merge or category
+change that drops none of their words is approved by the code at once, so check it all the more carefully). A wrong proposal costs the owner time
 and can lose a rule for good, so **when in doubt, don't propose**.
 
 ## How to work
