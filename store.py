@@ -1513,6 +1513,25 @@ CREATE TABLE IF NOT EXISTS decision_replaced (
     at          TEXT NOT NULL
 );
 """
+# D-635: what one user put away for themselves in the new dashboard (actions.py notice.put_away and
+# postbox.put_away). A notice's `dismissed_at` stays the removal for everyone (D-568). seen_at: up to where the
+# user saw the notice's thread; a newer message of someone else or reply of the task-manager brings it back (D-636).
+# entry_id: the audit_log row a postbox entry is made of. Additive, no schema_version bump.
+PUT_AWAY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS notice_put_away (
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    notice_id   INTEGER NOT NULL,
+    seen_at     TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (user_id, notice_id)
+);
+CREATE TABLE IF NOT EXISTS postbox_put_away (
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    entry_id    INTEGER NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (user_id, entry_id)
+);
+"""
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
 DECISION_STATES = ("proposed", "active", "partial", "done", "superseded")
@@ -2004,6 +2023,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(OIDC_SCHEMA)
     conn.executescript(OIDC_LOGOUT_SCHEMA)
     conn.executescript(DECISION_COMPACT_SCHEMA)
+    conn.executescript(PUT_AWAY_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -6636,6 +6656,28 @@ def notice_row(conn: sqlite3.Connection, notice_id: object) -> Row:
 def notice_by_source(conn: sqlite3.Connection, source: str) -> Row | None:
     r = conn.execute("SELECT id FROM notices WHERE source=?", (source,)).fetchone()
     return get_notice(conn, int(r[0])) if r else None
+
+
+def notice_put_away(conn: sqlite3.Connection, user_id: int) -> dict[int, Row]:
+    """notice id -> the row of what this user put away for themselves."""
+    return {int(r["notice_id"]): dict(r) for r in
+            conn.execute("SELECT * FROM notice_put_away WHERE user_id=?", (user_id,))}
+
+
+def set_notice_put_away(conn: sqlite3.Connection, user_id: int, notice_id: int, seen_at: str) -> None:
+    conn.execute("INSERT INTO notice_put_away(user_id, notice_id, seen_at, at) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT(user_id, notice_id) DO UPDATE SET seen_at=excluded.seen_at, at=excluded.at",
+                 (user_id, notice_id, seen_at, now_iso()))
+
+
+def postbox_put_away(conn: sqlite3.Connection, user_id: int) -> set[int]:
+    return {int(r[0]) for r in conn.execute("SELECT entry_id FROM postbox_put_away WHERE user_id=?", (user_id,))}
+
+
+def set_postbox_put_away(conn: sqlite3.Connection, user_id: int, entry_id: int) -> bool:
+    """False: it was already."""
+    return conn.execute("INSERT OR IGNORE INTO postbox_put_away(user_id, entry_id, at) VALUES (?, ?, ?)",
+                        (user_id, entry_id, now_iso())).rowcount > 0
 
 
 def add_notice(conn: sqlite3.Connection, title: object, text: object, project_id: int | None, created_by: str,

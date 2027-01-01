@@ -29,7 +29,7 @@ EXPECTED = {
     **{t: MEMBERS for t in ("task", "project", "doc", "notice", "proposal", "refusal", "inbox", "handoff",
                             "prompt_var", "agent_run", "request", "decision")},
     "grant": {"owner", "manager", "viewer"},                   # the viewer: it is the viewer's own grant
-    **{t: {"owner", "viewer"} for t in ("user", "passkey", "auth_session")},
+    **{t: {"owner", "viewer"} for t in ("user", "passkey", "auth_session", "put_away")},
     **{t: OWNER for t in (
         "setting", "rule", "session", "install", "models", "backup", "prompt", "prompt_defaults", "sprint",
         "driven_session", "start_insert", "auth_challenge", "auth_failure", "setup_code", "machine_registration",
@@ -93,7 +93,7 @@ class History(DbCase):
             target = str(self.a) if ttype == "project" else str(viewer) if own else f"{self.a}:x" \
                 if ttype == "prompt_var" else "alpha/progress" if ttype == "doc" else "999999"
             after = {"project_id": self.a}
-            if ttype in ("grant", "passkey", "auth_session"):
+            if ttype in ("grant", "passkey", "auth_session", "put_away"):
                 after["user_id"] = viewer
             ids[self.add(action, ttype, target, after)] = (action, ttype)
         for who in ROLES:

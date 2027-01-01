@@ -14,7 +14,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -216,6 +216,7 @@ class Extras:
     held: Mapping[int, str]             # message id -> until when, from the snapshot's `holds`
     holds_unread: bool                  # a message is held and that section can't be used now (D-235)
     by: str | None                      # what a person's message is signed with; None: the reader wrote it
+    others: Mapping[int, str] = field(default_factory=dict)     # message id -> another user's name (D-636)
 
 
 def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Iterable[Thread]) -> Extras:
@@ -224,6 +225,16 @@ def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Itera
     items = holds.payload.get("held") if holds.payload is not None else None
     held = {int(i["id"]): str(i["until"]) for i in items} if isinstance(items, list) else {}
     return Extras(held, waiting and not isinstance(items, list), None if is_owner(reader) else OWNER_NAME)
+
+
+def other_writers(conn: sqlite3.Connection, rows: Iterable[Mapping[str, Any]], user_id: int) -> dict[int, str]:
+    """message id -> the name of the signed-in user other than `user_id` who wrote it."""
+    out: dict[int, str] = {}
+    for m in rows:
+        kind, _, number = str(m["created_by"]).partition(":")
+        if kind == "user" and int(number) != user_id and (user := store.get_user(conn, int(number))) is not None:
+            out[int(m["id"])] = str(user["label"])
+    return out
 
 
 def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Message]:
@@ -239,7 +250,7 @@ def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Me
                            failed=waits and m["status"] == "error",
                            noted=waits and m["status"] in ("noted", "included"),
                            sorting=waits and m["status"] == "pending" and m["verdict"] is None,
-                           held_until=held, by=extra.by, pictures=pictures_of(conn, "inbox", m["id"])))
+                           held_until=held, by=extra.others.get(int(m["id"]), extra.by), pictures=pictures_of(conn, "inbox", m["id"])))
         out += [Message(False, r["text"], str(r["at"]), pictures=pictures_of(conn, "inbox", m["id"], i))
                 for i, r in enumerate(store.inbox_replies(m))]
     out.sort(key=lambda msg: msg.at)
@@ -263,6 +274,17 @@ def quiet(conn: sqlite3.Connection, thread: Thread, now: datetime) -> bool:
               for k in ("created_at", "triaged_at", "delivered_at", "included_at", "answered_at", "error_at"))
     last = max(t for s in stamps if s and (t := store.parse_iso(s)) is not None)
     return now - last > timedelta(hours=hours)
+
+
+def first_login(conn: sqlite3.Connection, user_id: int) -> datetime | None:
+    """When this user first signed in, by whatever way (D-637): the first auth.session_login of the audit log
+    (never pruned) or an earlier session row. None: they never did."""
+    found = [r[0] for r in conn.execute(
+        "SELECT ts FROM audit_log WHERE target_type='auth_session' AND action='auth.session_login' "
+        "AND json_extract(after, '$.user_id')=? ORDER BY ts LIMIT 1", (user_id,))]
+    found += [r[0] for r in conn.execute("SELECT MIN(created_at) FROM auth_sessions WHERE user_id=?", (user_id,))]
+    times = [t for s in found if (t := store.parse_iso(s)) is not None]
+    return min(times, default=None)
 
 
 # ---- pictures (D-428) ---------------------------------------------------------------------------

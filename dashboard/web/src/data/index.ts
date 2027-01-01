@@ -8,6 +8,7 @@ import * as history from "./history.ts";
 import * as home from "./home.ts";
 import * as hours from "./hours.ts";
 import * as people from "./people.ts";
+import * as postbox from "./postbox.ts";
 import * as priority from "./priority.ts";
 import * as projects from "./projects.ts";
 import * as prompts from "./prompts.ts";
@@ -25,6 +26,7 @@ export interface Screens {
   readonly pages: Readonly<Record<Page, Screen | null>>;
   readonly board: BoardScreen | null;
   readonly shell: ShellHook | null;
+  readonly postbox: postbox.PostboxHook | null;
 }
 
 export const SCREENS: Screens = {
@@ -45,6 +47,7 @@ export const SCREENS: Screens = {
   },
   board: settings.board,
   shell: topbar.useShellState,
+  postbox: postbox.usePost,
 };
 
 /** What the shell is given: a connected page's screen, and nothing for the others. */

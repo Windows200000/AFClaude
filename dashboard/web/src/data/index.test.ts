@@ -36,6 +36,7 @@ function fake(seen: string[]): Screens {
     pages: Object.fromEntries(Object.keys(ADDRESSES).map((page) => [page, named(page)])) as Screens["pages"],
     board: ({ pages }) => h("div", null, `board of ${pages.length} tiles`),
     shell: (ctx) => ({ ...PLACEHOLDER_STATE, ready: true, role: ctx.role, canPause: false, backupFailing: "41d" }),
+    postbox: null,
   };
 }
 
@@ -44,6 +45,7 @@ const NONE: Screens = {
   pages: Object.fromEntries(Object.keys(ADDRESSES).map((page) => [page, null])) as Screens["pages"],
   board: null,
   shell: null,
+  postbox: null,
 };
 
 test("every page has a place in the app", () => {
