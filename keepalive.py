@@ -1801,7 +1801,8 @@ def mark_run_stopped(session_id, now, path=None):
     stops[now.isoformat()] = session_id
     for k in sorted(stops)[:-RUN_STOPS_KEPT]:     # keep the last RUN_STOPS_KEPT
         stops.pop(k, None)
-    (disk.get("pace_notes") or {}).pop(session_id, None)      # the run is over before its pace was told (note_chat_run)
+    for part in ("pace_notes", "pace_lines", "pace_watch"):   # the run is over before its pace was told (note_chat_run,
+        (disk.get(part) or {}).pop(session_id, None)          # pace_watch_tick)
     return now if save_state(disk, path) else None
 
 
@@ -2887,7 +2888,8 @@ def needed_pace_text(now, end, u):
         pct = 0                                 # the window the reading belonged to is over
     if pct is None or pct >= stop or hours < 0.25:
         return ""
-    return f"From {pct:.0f}% now, {stop:g}% by the window's end takes ~{(stop - pct) / hours:.0f} session %/h."
+    import pace_watch
+    return f"From {pct:.0f}% now, {stop:g}% by the window's end takes ~{pace_watch.needed(pct, stop, hours):.0f} session %/h."
 
 
 def run_pace_text(sid, stall, now, u):
@@ -2971,6 +2973,181 @@ def last_stretch_pace_text(now, u, detail=False, named=False):
     return (f"Pace: +{p['fill']:.0f}% ({p['weekly_pct']:.0f}% to {t:g}%) by {_hm(p['aim'])} "
             f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}"
             + (GOAL_PACE.format(at=_hm(A.aim)) if goal and not named else ""))
+
+
+# ---------------------------------------------------------------- the pace watch (D-698, docs/pace_watch_plan.md)
+# The task-manager no longer looks at the usage itself every 30 minutes: after each reading of a run (run_readings_tick)
+# pace_watch_tick compares the needed pace with the real one and leaves the run's session ONE line when something is
+# to do (pace_watch.step). The state "pace_lines" holds it until the session's next hook takes it (pace_watch.take: the
+# next prompt, or the next tool call), which costs the line alone; an idle session is woken for it (the act `pace`) only
+# where waiting loses usage, and only while its prompt cache is warm. "pace_watch" is what a session was told.
+
+def pace_goal(now, u):
+    """What the run fills right now (pace_watch.Goal), None without a live session window in the usage `u`: the session
+    stop at the window's end, fillup's 99% from the fill-up's start on (D-412), less when the week's top comes first; in
+    the last stretch or before a week goal the week's pace (last_stretch_pace_text's numbers) in session %."""
+    import fillup
+    import pace_watch as pw
+    s, w = (u or {}).get("session") or {}, (u or {}).get("weekly") or {}
+    pct, reset, week = s.get("percent"), s.get("resets_at"), w.get("percent")
+    if pct is None or s.get("percent_missing") or reset is None or reset <= now:
+        return None
+    ratio, rows, top = _fillup_ratio(), _fillup_rows(), week_top(u, now)
+    room = max(top - week, 0.0) / ratio if week is not None and not w.get("percent_missing") and ratio > 0 else None
+    if room is not None and in_last_mile(now, u):
+        p = fillup.last_stretch_pace(now=now, weekly_pct=week, weekly_reset=week_aim(w["resets_at"], now).aim, target=top,
+                                     ratio=ratio, rows=rows, session_pct=pct, session_reset=reset)
+        limit = min(pct + room, pw.FINAL)
+        end = min(reset, p["aim"] if p["aim"] > now else p["reset"])
+        share = pct + p["pace"] / ratio * ((end - now).total_seconds() / 3600) if p["state"] == "pace" else limit
+        return pw.Goal(min(share, limit), limit, end, (week, top), ratio)
+    s = afclaude_config.settings("fillup_enabled", "fillup_factor")
+    stop = float(session_stop_pct())
+    start = pw.fill_from(reset, pct, fillup.fill_rate(rows)[0], float(s["fillup_factor"])) \
+        if s["fillup_enabled"] and stop < pw.FINAL else None
+    limit = pw.FINAL if start is not None and now >= start else stop
+    if room is not None and pct + room < limit:
+        return pw.Goal(pct + room, pct + room, reset, (week, top), ratio)
+    return pw.Goal(limit, limit, reset, None, ratio, start)
+
+
+def running_workers(sid, now, st):
+    """The run's subagents at work: agent_runs has them open (a cut-off one stays open for good) and their transcript
+    was written within RUN_IDLE."""
+    import store
+    conn = store.connect()
+    try:
+        going = {r["agent_id"] for r in store.retrying(lambda: store.list_agent_runs(conn, open_only=True), conn) if r["agent_id"]}
+    finally:
+        conn.close()
+    path = transcript_path(sid)
+    files = chain_subagent_files(path, session_chain(sid, st)) if path and going else []
+    return sum(1 for f in files if os.path.basename(f)[len("agent-"):-len(".jsonl")] in going
+               and now - datetime.fromtimestamp(file_mtime(f), UTC) <= RUN_IDLE)
+
+
+PACE_LOOKBACK = timedelta(days=14)     # the workers and readings pace_watch.carry_per_worker measures on
+
+
+def pace_now(sid, now, u, st=None):
+    """The pace of the session's run at `now` (pace_watch.Pace): what the watch, --decide and usage_report.py show. None:
+    no live session window, or no reading younger than pace_watch.FRESH."""
+    import pace_watch as pw
+    import run_metrics
+    import store
+    st = st if st is not None else load_state()
+    goal = None if usage_stale.is_stale((u or {}).get("fetched_at"), now, pw.FRESH) else pace_goal(now, u)
+    if goal is None:
+        return None
+    s = u["session"]
+    lo = now - PACE_LOOKBACK
+    readings = [pw.Reading(r["t"], r["session"], r["session_resets_at"]) for r in run_metrics.load_readings(lo, now)
+                if not r["stale"] and r["session"] is not None and r["session_resets_at"] is not None and r["t"] < u["fetched_at"]]
+    readings.append(pw.Reading(u["fetched_at"], float(s["percent"]), s["resets_at"]))
+    conn = store.connect()
+    try:
+        workers = [(parse_ts(a), parse_ts(b)) for a, b in store.retrying(lambda: store.subagent_spans(conn, lo), conn)]
+    finally:
+        conn.close()
+    return pw.assess(now=now, readings=readings, goal=goal, workers=running_workers(sid, now, st),
+                     per_worker=pw.carry_per_worker(workers, readings)[0], since=latest_run_fire(sid, st, now))
+
+
+def pace_report(sid, now, u):
+    """The pace as --decide and usage_report.py print it: the numbers of the line a run gets, and the state."""
+    import pace_watch as pw
+    p = pace_now(sid, now, u)
+    return "pace: no usage reading young enough, or no session window open" if p is None else \
+        f"pace (D-698): {pw.numbers(p, BERLIN)} -> {pw.STATE_WORDS[p.state]}"
+
+
+def _pace_told(sid, st):
+    """What the session, or the one it was cleared from, was told last in this window."""
+    told = st.get("pace_watch") or {}
+    return next((told[s] for s in session_chain(sid, st) if s in told), None)
+
+
+def pace_watch_tick(sid, now):
+    """One reading further for the session's run: its state, the line to leave it, and the act that wakes it. A run that
+    only waits for a timer of its own counts (run_waits); none: what was kept of it goes. Nothing in a sprint (its own
+    messages steer it) nor in a fill-up run (its message says all). -> a note."""
+    import pace_watch as pw
+    st = load_state()
+    fire, rec = latest_run_record(sid, st, now)
+    path = transcript_path(sid)
+    active = sprint_of(sid) is None and (rec or {}).get("prompt") != "fillup" and run_active(sid, now, st) is not None
+    going = active or (sprint_of(sid) is None and fire is not None and (rec or {}).get("prompt") != "fillup" and bool(path)
+                       and now - fire <= afclaude_config.SESSION_LENGTH and run_waits(sid, path, st, now))
+    p = pace_now(sid, now, usage_cache_checked(), st) if going else None
+    old = (st.get("pace_lines") or {}).get(sid)
+    line = old if old and going and parse_ts(old["until"]) > now else None
+    if p is not None:
+        told, kind = pw.step(_pace_told(sid, st), p, now)
+        if line and p.state not in ("unknown", line["kind"]):
+            line = None                                  # over before the session heard of it
+        if kind:
+            text = pw.PREFIX + " ".join(load_prompt(f"pace_{kind}").format(**pw.fields(p, BERLIN)).split())
+            line = {"text": text, "kind": kind, "at": now.isoformat(), "until": p.goal.end.isoformat(), "workers": p.workers}
+            log(f"pace: {sid[:8]}: {text}")
+        st["pace_watch"] = {**{k: v for k, v in (st.get("pace_watch") or {}).items() if k not in session_chain(sid, st)}, sid: told}
+    lines = {k: v for k, v in (st.get("pace_lines") or {}).items() if k != sid and parse_ts(v["until"]) > now}
+    st["pace_lines"] = {**lines, sid: line} if line else lines
+    if not save_state(st):
+        return "the pace could not be stored"            # alerted (§7.8)
+    wake = line is not None and _pace_wakes(sid, line, active, now)
+    store_act("pace", sid, f"pace-{line['at']}" if wake else None, now if wake else None, now, hold=True)
+    return f"pace: {p.state}" if p is not None else ""
+
+
+def _pace_wakes(sid, line, active, now):
+    """The line is worth waking an idle session for: the fill-up's start at once (not when the keep-alive's own fill-up
+    run does it), on track not to fill and the target reached with workers running once no hook took it until now."""
+    import pace_watch as pw
+    if line["kind"] == "fill":
+        return active or ((load_fillup().get("plans") or {}).get(sid) or {}).get("status") not in ("wait", "fire", "hold")
+    return now - parse_ts(line["at"]) >= pw.WAKE_AFTER and (line["kind"] == "short" or line["kind"] == "reached" and line["workers"] > 0)
+
+
+def _act_pace(sid, now, args, key):
+    """The act: the line typed into the idle session (send_to_idle: never over the owner, never in a turn), unless a hook
+    took it meanwhile, the session is closed or its prompt cache has expired."""
+    import compact_timing
+    import failstop
+    import sprint
+
+    def waiting():
+        line = (load_state().get("pace_lines") or {}).get(sid)
+        return line if line and f"pace-{line['at']}" == key and parse_ts(line["until"]) > _now() else None
+    if waiting() is None:
+        return None, f"pace {sid[:8]}: told meanwhile, or over"
+
+    def send(plan, check):
+        path = transcript_path(sid)
+        reqs = compact_timing.scan_cached(path).requests if path else []
+        if plan != "send-keys" or not reqs or _now() - reqs[-1].ts > sprint.CACHE_LIFE:
+            return "not woken (closed, or its prompt cache has expired)"
+        check(again=True)
+        line = waiting()
+        if line is None:
+            return "told meanwhile"
+        at = datetime.now(UTC)
+        rc, out, err = fire(sid, launch_cwd(None, sid, path), f"[keep-alive] {line['text']}", plan, driver="auto", prompt="pace")
+        if rc == 0 and verify_reply(path, at):
+            st = load_state()
+            if (st.get("pace_lines") or {}).pop(sid, None) is not None:
+                save_state(st)
+            return "woken"
+        found = login_refusal(path, at) if rc == 0 else None
+        if found and session_login_expired("the pace message", found, sid, path):
+            return claude_auth.WAITS
+        if rc == 0 and stall_info(last_turn_message(path)):
+            return "the usage limit was hit"
+        raise failstop.Failed(f"{sid[:8]} did not answer the pace message",
+                              f"rc={rc} (no reply within {VERIFY_TIMEOUT} if rc=0) {out.strip()[:200]} {err.strip()[:300]}".strip())
+    why, done = send_to_idle(sid, now, send)
+    if why is not None:
+        return done, f"pace {sid[:8]}: waits, {why}"     # waiting() ends it once the line is taken or void
+    return None, f"pace {sid[:8]}: {done}"
 
 
 # ---------------------------------------------------------------- window-start ping (D-277)
@@ -7314,9 +7491,16 @@ def compaction_check_tick(sid, now, args):
 
 
 def run_readings_tick(sid, now, args):
-    """The runner's `run_readings` job (D-207; watch_run_usage reports its own failure)."""
+    """The runner's `run_readings` job (D-207; watch_run_usage reports its own failure), then the pace watch on it
+    (D-698; not while automation is paused)."""
     watch_run_usage(sid, now)
-    return {"status": "ok", "note": ""}
+    if automation_paused("the pace watch", sid):
+        return {"status": "ok", "note": ""}
+    try:
+        return {"status": "ok", "note": pace_watch_tick(sid, now)}
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235); the other sessions' ticks go on
+        fail_stop(f"pace watch failed: {type(e).__name__}", str(e)[:500], session=sid)
+        return {"status": "ok", "note": "the pace watch failed"}
 
 
 # ---- 3c S2's detector (docs/phase3c_plan.md §6 question 1, D-144's "other long-running agents"): a
@@ -7603,7 +7787,7 @@ def _act_compaction(sid, now, args, key):
 
 
 ACTS = {"last_stretch": _act_last_stretch, "deferred_start": _act_deferred_start, "fillup": _act_fillup,
-        "compaction": _act_compaction, "sprint": _act_sprint}
+        "compaction": _act_compaction, "sprint": _act_sprint, "pace": _act_pace}
 
 
 def run_act(job, run, sid, now, args):
@@ -7888,6 +8072,9 @@ def main():
                 print(line)
         except Exception:   # noqa: BLE001 - advisory
             pass
+        sid = args.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+        if sid:
+            print(pace_report(sid, now, u))
         if args.session:
             print(stall_status(args.session, now)[:2])
         return

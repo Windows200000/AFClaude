@@ -31,6 +31,8 @@ D-717: and the health page's failing checks and new warnings (health_notice.py),
 D-417 (docs/chat_run_plan.md step 3): when the keep-alive's watch has noted that the task-manager's chat is a run now,
 the session's next prompt (a worker's report or a timer's end runs this hook too) carries the run's pace and the
 window's end once (keepalive.note_chat_run writes the text, pace_notice deletes it), so nothing is typed for it.
+
+D-698: the same way the line of the pace watch (pace_watch.take), where no tool call brought it before.
 """
 import json
 import os
@@ -190,6 +192,7 @@ def pace_notice(session, prompt):
     note = json.loads(row[0])
     text = owner_words.unwrap_paste(prompt or "").lstrip()
     if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)) \
+            or text.startswith("[keep-alive] AFClaude pace: ") \
             or datetime.fromisoformat(note["until"]) <= datetime.now(timezone.utc):
         return ""
     with store.quick_waits(BUSY):
@@ -199,6 +202,18 @@ def pace_notice(session, prompt):
         finally:
             conn.close()
     return note["text"] if taken and not text.startswith("[keep-alive]") else ""
+
+
+def pace_line(session, prompt):
+    """D-698: the line of the pace watch waiting for this session (pace_watch.take), once. With a "[keep-alive]" message it is
+    dropped: that one brings its own pace, or is the line itself; a local command and the host check's prompt leave it."""
+    import owner_words
+    import pace_watch
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)):
+        return ""
+    line = pace_watch.take(session, db_path(), BUSY)
+    return "" if text.startswith("[keep-alive]") else line
 
 
 def health_notice_text(session, prompt):
@@ -254,6 +269,13 @@ def main():
             print(pace, file=sys.stderr)
         if pace:
             context += "\n" + pace
+        try:
+            line = pace_line(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            line = PACE_BUSY_NOTE if busy(e) else f"AFClaude: the pace line failed: {type(e).__name__}: {e}"
+            print(line, file=sys.stderr)
+        if line:
+            context += "\n" + line
         try:
             health = health_notice_text(data.get("session_id"), data.get("prompt"))
         except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through

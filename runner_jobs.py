@@ -101,7 +101,7 @@ FUNCTIONS: dict[str, tuple[str, Callable[[], str]]] = {}
 # run key their plan stored) type into the session. -> the result line's status, note and next_due.
 PASS_LOG = "keepalive/keepalive.log"
 PASSES: tuple[str, ...] = ("watch", "prompt_watch", "run_readings", "compaction_check", "last_stretch", "deferred_start", "fillup",
-                           "sprint", "compaction")
+                           "sprint", "pace", "compaction")
 AT_JOB = "at"               # the at-jobs (runner.JOBS "at", keyed by the scheduled job's id): at_job()
 AT_LOG = "at_shim.log"      # the at-jobs' log (the name it had under cron)
 # phase 3b S5: the run-now requests (runner.JOBS "request", keyed by the action_requests id): run_now.run(key),
@@ -459,7 +459,8 @@ def tick_min_timeout(job: str) -> timedelta:
 # turn to end twice (before the save prompt and before /clear), for the hand-off, the new session after
 # /clear and the reply to the hand-off, and types three times (the save prompt, /clear, the hand-off).
 # A sprint's act sends one message per run, as a start does, without its pick and ping (the safe side again).
-START_ACTS = ("last_stretch", "deferred_start", "fillup", "sprint")
+# The pace line (keepalive._act_pace) is one message too.
+START_ACTS = ("last_stretch", "deferred_start", "fillup", "sprint", "pace")
 COMPACTION_CONSTANTS: tuple[tuple[str, int], ...] = (("COMPACT_IDLE_WAIT", 2), ("SAVE_TIMEOUT", 1),
                                                      ("CLEAR_TIMEOUT", 1), ("VERIFY_TIMEOUT", 1))
 COMPACTION_HOST_CALLS: tuple[tuple[str, int, int], ...] = (("fire", 120, 3),)

@@ -1614,6 +1614,8 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_sprint": _num(90, 90, 720, "Runner: minutes a sprint's message (its start, a resume after a "
                                   "session reset, a keep-warm ping; D-403) may take before it is killed and fails "
                                   "(D-234)", "automation"),
+    "runner_timeout_pace": _num(90, 90, 720, "Runner: minutes waking an idle session with its pace line (D-698) may take "
+                                "before it is killed and fails (D-234)", "automation"),
     "runner_timeout_compaction": _num(65, 65, 720, "Runner: minutes a compaction (save, /compact, the hand-off "
                                       "back, D-238) may take before it is killed and fails (D-234)", "automation"),
     # phase 3b S5: a run-now request; the lower bound is its slowest kind's inner timeouts + 5 min (a
@@ -7496,6 +7498,7 @@ STATE_COMPONENTS: dict[str, StateComponent] = {c.name: c for c in (
     StateComponent("keepalive", "runner:keepalive", ("handled", "fires", "limit_hits", "run_stops", "compactions",
                                                       "window_pings", "window_starts", "cleared",
                                                       "pace_notes",         # keepalive.note_chat_run -> the prompt hook
+                                                      "pace_watch", "pace_lines",    # keepalive.pace_watch_tick -> the hooks
                                                       "login_cut")),        # one row per session (keepalive.store_login_cut)
     StateComponent("keepalive.deferred", "runner:keepalive"),        # one row per postponed window start
     StateComponent("keepalive.fillup", "runner:keepalive"),          # plan, test
