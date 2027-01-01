@@ -92,6 +92,7 @@ class Env(unittest.TestCase):
 
     def setUp(self):
         testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)      # fixed; OwnPoint tests the calculated one
         self.tmp = tempfile.TemporaryDirectory()
         d = self.tmp.name
         self.old = {n: getattr(ka, n) for n in self.NAMES}
@@ -140,6 +141,7 @@ class Env(unittest.TestCase):
         ka._COMPACT_TRIED.clear()
         ka._COMPACT_LINE = None
         ct._CACHE.clear()
+        testenv.seen_sizes(**{"claude-opus-5-5 ": {"high": 500_000}})      # no version in these transcripts: no cap
         self.idle_transcript()
         self.addCleanup(testenv.unpause)
 
@@ -393,6 +395,30 @@ class CompactWhenIdle(Env):
         self.assertIn("below the threshold 150k", d.reason)
         self.assertEqual((self.sent, rec), ([], None))
 
+    def test_a_model_new_to_this_claude_code_is_cleared_below_200k_and_the_log_says_why(self):
+        """Claude Code may compact it by itself at about 167k: a higher point would never be reached."""
+        testenv.set_setting("compaction_threshold_tokens", 190_000)
+        testenv.seen_sizes()
+        self.idle_transcript(ctx=160_000)
+        lines = []
+        with mock.patch.object(ka, "_compact_log", lines.append), mock.patch.object(ka, "log", lines.append):
+            d, rec = self.compact()
+        self.assertEqual((d.due, rec["status"], rec["threshold"]), (True, "compacted", 150_000))
+        self.assertIn("was not seen above 200k yet", rec["capped"])
+        self.assertIn("threshold 150k (instead of 190k: claude-opus-5-5 under Claude Code", "\n".join(lines))
+
+    def test_a_session_never_below_its_point_since_the_clear_is_not_cleared_again(self):
+        """D-418's loop guard holds the idle trigger too: the clear would leave it above the point again."""
+        last = self.now - timedelta(minutes=55)
+        clear = {"type": "user", "timestamp": (last - timedelta(minutes=9)).isoformat(),
+                 "message": {"role": "user", "content": ct.CLEAR_MARK}}
+        self.write([clear, assistant(last - timedelta(minutes=5), ctx=155_000, write=5000),
+                    assistant(last, ctx=170_000, write=5000)])
+        self.make_old()
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.missed, self.sent, rec), (False, False, [], None))
+        self.assertIn("has not been below the threshold since", d.reason)
+
     def test_not_before_50_min_idle(self):
         self.idle_transcript(idle=timedelta(minutes=30))
         d, rec = self.compact()
@@ -520,6 +546,22 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()                                                # the lock is free: now
         self.assertEqual(rec["status"], "compacted")
 
+    def test_without_a_fixed_size_the_sessions_own_point_decides(self):
+        """D-608/D-701: what the session started with plus the calculated room; the record names both."""
+        testenv.clear_settings()
+        point = ct.clearing_point(ct.load(), 75_000, 52_000)
+        for ctx, due in ((point - 5_000, False), (point + 5_000, True)):
+            self.write([owner(self.now - timedelta(hours=3)),
+                        assistant(self.now - timedelta(hours=3), ctx=75_000, write=52_000),
+                        owner(self.now - timedelta(minutes=56)),
+                        assistant(self.now - timedelta(minutes=55), ctx=ctx, write=3_000)])
+            self.make_old()
+            d, rec = self.compact()
+            self.assertEqual(d.due, due, d.reason)
+            if not due:
+                self.assertIn(f"below the threshold {point / 1000:.0f}k", d.reason)
+        self.assertEqual((rec["threshold"], rec["start"]), (point, 75_000))
+
     def test_the_threshold_setting_decides_not_the_break_even(self):
         """D-307: the setting compaction_threshold_tokens is the trigger; a stored cost model whose
         break-even (cheaper cache writes: ~550k) lies above the context no longer holds it."""
@@ -527,7 +569,7 @@ class CompactWhenIdle(Env):
         d, rec = self.compact()
         self.assertFalse(d.due)
         self.assertIn("below the threshold 400k", d.reason)
-        testenv.clear_settings()
+        testenv.set_setting("compaction_threshold_tokens", 150_000)
         m = ct.builtin()
         m["weights"]["cache_write"] = 5.0
         ct.store_model(m)
@@ -576,7 +618,7 @@ class CompactAtRunEnd(Env):
         # the compaction's own writes never revive the run (run_active)
         self.assertIsNone(ka.run_active(SID, datetime.now(UTC)))
 
-    def test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one(self):
+    def test_a_hand_off_too_long_for_the_line_is_not_in_it_only_the_order_to_read_it(self):
         # the message after the /clear is typed in one tmux line (TMUX_LINE_MAX): measured before the /clear
         self.run_state()
         self.save_summary = "word " * 380
@@ -587,9 +629,17 @@ class CompactAtRunEnd(Env):
         self.assertEqual(rec["status"], "compacted")
         msg = self.sent[2][1]
         self.assertLessEqual(len(msg.encode()), 6000)
-        self.assertIn("Part of this hand-off was cut to fit: run `python3 ", msg)
-        self.assertIn(f"handoff show --session {SID}`", msg)
-        self.assertIn("[cut]", msg)
+        self.assertIn("is too long for this line, so NOTHING of it is here: run `python3 ", msg)
+        self.assertIn(f"handoff show --session {SID}` now", msg)
+        self.assertNotIn("word word", msg)                       # no shortened copy: the session reads it once
+        self.assertNotIn("[cut]", msg)
+
+    def test_a_hand_off_that_fits_goes_in_whole(self):
+        self.run_state()
+        self.save_summary = "word " * 380
+        d, rec = self.compact()
+        self.assertIn(("word " * 380).strip(), self.sent[2][1])
+        self.assertNotIn("handoff show", self.sent[2][1])
 
     def test_no_room_for_the_hand_off_stops_before_anything_is_typed(self):
         self.run_state()
@@ -600,9 +650,10 @@ class CompactAtRunEnd(Env):
         self.assertTrue(self.alerts)
         self.assertEqual(self.latest(), None)
 
-    def test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear(self):
+    def test_a_message_that_cannot_take_even_the_order_stops_before_the_clear(self):
         self.run_state()
-        with mock.patch.object(store, "render_handoff", side_effect=ValueError("does not fit")):
+        with mock.patch.object(store, "render_handoff", return_value="h" * 20000), \
+                mock.patch.object(store, "handoff_order", return_value="o" * 20000):
             d, rec = self.compact()
         self.assertNotIn("/clear", [m for _, m in self.sent])   # the save prompt went out, the session is not cleared
         self.assertEqual(rec["status"], "failed")
@@ -1296,10 +1347,11 @@ class SaveResend(Env):
     def test_the_save_prompts_ask_for_the_d305_fields(self):
         """D-305: both the save prompt and its re-send name every hand-off field (the new ones are
         what only the compaction summary used to carry), and each is one the store accepts."""
-        for text in (ka.save_text(SID), ka.save_retry_text(SID, 3)):
+        for text in (ka.save_text(SID, cwd=ka.HERE), ka.save_retry_text(SID, 3)):
             for k in store.HANDOFF_KEYS:
                 self.assertIn(k, text)
             self.assertNotIn("\n", text)
+        self.assertNotIn("categories", ka.save_text(SID, cwd="/srv/elsewhere"))    # its start loads no decisions: not asked
         self.assertIn("VERBATIM", ka.save_text(SID))
 
 
