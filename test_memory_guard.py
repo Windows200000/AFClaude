@@ -726,6 +726,87 @@ class Proofs(Host):
         self.assertEqual([(e["kind"], e["shared_mb"]) for e in self.tick()], [("no_victim", 9000)])
         self.untouched()
 
+    # a process this user can't look into (ssh-agent, anything under sudo) never fails the look at the others
+
+    def hidden(self, pid: int, *names: str) -> None:
+        """Opening these files of the process fails as the kernel lets it fail."""
+        self.closed.update(f"{self.proc}/{pid}/{name}" for name in names)
+
+    def hide(self) -> None:
+        self.closed: set[str] = set()
+        real, listed, linked = os.open, os.listdir, os.readlink
+
+        def refuse(path: Any) -> None:
+            if path in self.closed:
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+
+        def opened(path: Any, *args: Any, **more: Any) -> int:
+            refuse(path)
+            return real(path, *args, **more)
+
+        def listdir(path: Any = ".") -> List[str]:
+            refuse(path)
+            return listed(path)
+
+        def readlink(path: Any, **more: Any) -> Any:
+            refuse(path)
+            return linked(path, **more)
+        for name, call in (("open", opened), ("listdir", listdir), ("readlink", readlink)):
+            patch = mock.patch.object(memory_guard.os, name, call)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_the_written_count_of_one_while_shared_memory_grows(self) -> None:
+        self.tool(2000)
+        self.tool(2001)
+        self.io(2000, 10)
+        self.io(2001, 10)
+        self.hide()
+        self.hidden(2000, "io", "environ", "exe", "cwd", "fd")
+        self.guard()
+        self.shared(500, 16 * GB)
+        self.tick()
+        self.io(2000, 900)
+        self.io(2001, 500)
+        self.shared(1000, 2 * GB)
+        self.assertEqual([(e["kind"], e["limit"]) for e in self.tick()], [("ended", "floor")])
+        self.assertEqual(self.killed(), [2001])
+
+    def test_every_file_of_one(self) -> None:
+        self.hide()
+        names = ("io", "environ", "exe", "cwd", "fd", "limits", "cmdline", "status", "stat", "smaps_rollup", "cgroup")
+        self.tool(2000, mb=self.HOG)
+        self.shared(500, 16 * GB)
+        self.add(600, 1, "other", mb=1)
+        for place in (SESSION, 1, 900):
+            self.tool(2100, place, env={})
+            for name in names:
+                with self.subTest(name, below=place):
+                    self.closed = set()
+                    self.hidden(2100, name)
+                    self.hidden(600, name)
+                    self.guard().look()
+        self.hidden(2100, *names)
+        self.hidden(600, *names)
+        self.assertEqual([e["kind"] for e in self.tick()], ["ended"])
+        self.assertEqual(self.killed(), [2000])
+
+    def test_a_note_that_is_none(self) -> None:
+        self.tool(2000, mb=self.HOG)
+        self.box(note=False)
+        for text in ("", "{}", "[]", '{"session": "x", "start": 1, "socket": "/s"}'):
+            with open(f"{self.notes}/{BOX}", "w") as fh:
+                fh.write(text)
+            self.guard()._told.clear()
+            self.guard().look()
+            self.assertIn("note of the container", self.guard()._unwritten[-1])
+        self.assertEqual({e["kind"] for e in self.tick()}, {"ended", "error"})
+        shutil.rmtree(self.notes)
+        with open(self.notes, "w"):
+            pass
+        self.guard().look()
+        self.assertIn("notes of the containers", self.guard()._unwritten[-1])
+
 
 class Failures(Host):
     def test_not_allowed_to_end_it(self) -> None:
@@ -790,6 +871,7 @@ class Failures(Host):
         with mock.patch.object(Guard, "look", side_effect=PermissionError(13, "no")):
             self.run_loop(3)
         self.assertFalse(os.path.exists(f"{self.data}/memory_guard.json"))
+        self.assertEqual([e["kind"] for e in self.events()], ["started", "error"])        # written although no pass has worked
         self.run_loop(1)
         self.assertEqual([e["kind"] for e in self.events()], ["started", "error", "started"])
         self.assertIn("PermissionError", self.events()[1]["what"])

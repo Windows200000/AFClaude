@@ -310,10 +310,7 @@ class Guard:
 
     def _signed(self, pid: int) -> bool:
         """Has it the hard limits session_limit.sh sets, and nobody else."""
-        try:
-            lines = memcap.read_bytes(f"{self.proc}/{pid}/limits").splitlines()
-        except PermissionError:
-            return False
+        lines = memcap.read_bytes(f"{self.proc}/{pid}/limits").splitlines()
         hard = {line[:25].strip(): line[25:].split()[1] for line in lines[1:] if len(line[25:].split()) > 1}
         data = hard.get(b"Max data size", b"")
         return data.isdigit() and int(data) % MB == SIGNED * 1024 and hard.get(b"Max core file size") == b"0"
@@ -464,6 +461,9 @@ class Guard:
             noted = set(os.listdir(self.notes))
         except FileNotFoundError:
             return found
+        except OSError as err:
+            self._event("error", key="notes", what=f"the notes of the containers can't be read: {err}")
+            return found
         if not noted:
             return found
         for pid, stat in procs.items():
@@ -476,16 +476,20 @@ class Guard:
             try:
                 with open(os.path.join(self.notes, container), encoding="ascii") as fh:
                     doc = json.load(fh)
+                maker, start, path = int(doc["session"]), int(doc["start"]), str(doc["socket"])
             except FileNotFoundError:      # taken away just now: tool_shim.py removes the notes of old containers
                 continue
-            starter = procs.get(doc["session"])
-            if starter is None or starter.start != doc["start"]:
+            except (OSError, ValueError, KeyError, TypeError) as err:
+                self._event("error", key=f"note {container}", what=f"the note of the container {container[:12]} can't be read: {err!r}")
+                continue
+            starter = procs.get(maker)
+            if starter is None or starter.start != start:
                 continue
             session = starter.pid if starter.pid in sessions else group.get(starter.pid, 0)
             if session in sessions:
                 pids = self._below(pid, children)
                 size.update({p: memcap.read_size(p, self.proc) for p in pids})
-                found[container] = Container(session, pids, sum(size[p] for p in pids), doc["socket"])
+                found[container] = Container(session, pids, sum(size[p] for p in pids), path)
         return found
 
     def _builds(self, procs: Dict[int, Stat], children: Dict[int, List[int]],
@@ -521,7 +525,10 @@ class Guard:
                 status = memcap.read_bytes(f"{self.proc}/{pid}/status").splitlines()
                 mapped = sum(int(line.split()[1]) * 1024 for line in status if line.startswith(b"RssShmem:"))
                 size[pid] += held - min(held, mapped)
-            total = sum(int(line.split()[1]) for line in memcap.read_bytes(f"{self.proc}/{pid}/io").splitlines() if line.startswith(b"wchar:"))
+            total = next((int(line.split()[1]) for line in memcap.read_bytes(f"{self.proc}/{pid}/io").splitlines()
+                          if line.startswith(b"wchar:")), -1)
+            if total < 0:        # gone, or not for this user to read: what it has written is not known
+                continue
             start = procs[pid].start
             self._wchar[pid] = (start, total)
             if grown >= WRITTEN_MIN and pid in before and before[pid][0] == start:
@@ -849,12 +856,12 @@ class Guard:
 
     # running
 
-    def _stamp(self) -> Tuple[int, int]:
+    def _stamp(self) -> Tuple[int, ...]:
         try:
             info = os.lstat(self.limits_path)
         except FileNotFoundError:
-            return (0, 0)
-        return (info.st_mtime_ns, info.st_ino)
+            return ()
+        return (info.st_mtime_ns, info.st_ino, info.st_size)
 
     def _refresh_limits(self) -> None:
         """A wrong file is an error in the heartbeat and an event; the limits that were valid go on protecting."""
@@ -904,6 +911,10 @@ class Guard:
             except Exception as err:
                 # told, and no heartbeat meanwhile (so it goes stale); a folder that can't be written doesn't stop the guarding
                 self._event("error", key=f"pass {type(err).__name__} {err}"[:200], what=traceback.format_exc()[-1500:])
+                try:
+                    self._write_events()     # now: no later pass may work, and the next guard doesn't know the cause
+                except OSError:              # this was what failed: the lines stay
+                    pass
                 if time.monotonic() - self._worked > FAILING_EXIT:
                     raise
             time.sleep(TICK)

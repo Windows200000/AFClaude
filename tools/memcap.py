@@ -78,10 +78,11 @@ def parse_seconds(text: str) -> float:
 # --- reading /proc (memory_guard.py uses these too; `proc`: another folder in its tests) ---
 
 def read_bytes(path: str) -> bytes:
-    """The whole file; b"" when its process ended in between."""
+    """The whole file; b"" when its process ended in between, or is one this user can't look into: one such process (ssh-agent, a
+    program under sudo) must never make the look at all the others fail. What tells them (stat, status, limits) is open to everybody."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
-    except (FileNotFoundError, ProcessLookupError):
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
         return b""
     try:
         data = b""
@@ -90,7 +91,7 @@ def read_bytes(path: str) -> bytes:
             if not part:
                 return data
             data += part
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return b""
     finally:
         os.close(fd)
