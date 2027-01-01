@@ -802,6 +802,13 @@ export interface OptionOut {
   readonly text: string;
 }
 
+export interface OverrideOut {
+  readonly body: string;
+  readonly default_changed: boolean;
+  readonly fits: boolean;
+  readonly updated_at: string;
+}
+
 /**
  * The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most
  * `limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries
@@ -1129,6 +1136,44 @@ export interface ProjectResponse {
 export interface ProjectsResponse {
   readonly projects: readonly ProjectCard[];
   readonly unread: readonly ("running" | "eta" | "holds")[];
+}
+
+export interface PromptOut {
+  readonly key: string;
+  readonly moment: string;
+  readonly name: string;
+  readonly what: string;
+  readonly system: readonly string[];
+  readonly project: readonly string[];
+  readonly used_by: readonly string[];
+  readonly text: string;
+  readonly override: OverrideOut | null;
+  readonly replaced: boolean;
+}
+
+export interface PromptProjectOut {
+  readonly id: number;
+  readonly rank: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
+  readonly values: readonly ValueOut[];
+}
+
+export interface PromptsParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+}
+
+/**
+ * GET /api/v1/prompts: the texts and placeholders (first page only) and a page of projects' values.
+ */
+export interface PromptsResponse {
+  readonly read_only: boolean;
+  readonly prompts: readonly PromptOut[];
+  readonly variables: readonly VariableOut[];
+  readonly projects: readonly PromptProjectOut[];
+  readonly next_before: number | null;
 }
 
 export interface PutAwayResponse {
@@ -1522,6 +1567,19 @@ export interface UsualOut {
   readonly sun: readonly SpanOut[];
 }
 
+export interface ValueOut {
+  readonly name: string;
+  readonly value: string;
+}
+
+export interface VariableOut {
+  readonly name: string;
+  readonly prompt: string | null;
+  readonly what: string;
+  readonly sample: string;
+  readonly example: string | null;
+}
+
 export interface WeekOut {
   readonly mon: DayOut | null;
   readonly tue: DayOut | null;
@@ -1636,6 +1694,7 @@ export const ENDPOINTS = {
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
   project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
+  prompts: { method: "GET", path: "/api/v1/prompts", access: "session", role: "editor", idempotent: false },
   server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
@@ -1711,6 +1770,7 @@ export interface EndpointTypes {
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
   readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
+  readonly prompts: { readonly params: PromptsParams; readonly request: null; readonly response: PromptsResponse };
   readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };

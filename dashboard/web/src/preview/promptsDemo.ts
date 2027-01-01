@@ -91,8 +91,15 @@ function edited(at: string): Prompt[] {
 
 export function promptsSample(state: PromptState, now: string, projects: readonly PromptProject[]): PromptsData {
   if (state === "loading" || state === "failed") return { load: state };
-  return { load: "ok", variables: VARIABLES, projects, problem: null, done: null,
-    prompts: state === "normal" ? PROMPTS : edited(new Date(Date.parse(now) - 3 * 86_400_000).toISOString()) };
+  const at = new Date(Date.parse(now) - 3 * 86_400_000).toISOString();
+  const ok = { load: "ok", variables: VARIABLES, problem: null, done: null } as const;
+  // an editor sees the texts their project's values go into, and of the owner's change only that there is one
+  if (state === "editor") {
+    return { ...ok, readOnly: true, projects: projects.slice(0, 1),
+      prompts: edited(at).filter((prompt) => prompt.project.length > 0)
+        .map((prompt) => ({ ...prompt, override: null, replaced: prompt.override !== null })) };
+  }
+  return { ...ok, projects, prompts: state === "normal" ? PROMPTS : edited(at) };
 }
 
 export function PromptsDemo(props: { readonly state: PromptState; readonly now: string;

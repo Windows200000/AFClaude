@@ -75,7 +75,7 @@ import sqlite3
 import string
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import timezone
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -95,6 +95,11 @@ class Prompt:
     used_by: str = ""                # who sends it (F8 shows it, D-111)
     derived: tuple[str, ...] = ()    # DERIVED names: filled by code from the settings when the prompt is rendered, never by a sender
     optional: tuple[str, ...] = ()   # those of `system` an override may leave out: they came later, an older edit goes on (D-227)
+    # what the Prompts page shows, in plain words (LABELS fills them; never part of what is sent)
+    moment: str = ""                 # one of MOMENTS
+    name: str = ""
+    what: str = ""
+    gets: tuple[str, ...] = ()       # who is given the text
 
 
 @dataclass(frozen=True)
@@ -191,6 +196,228 @@ PROMPTS: dict[str, Prompt] = {
     "nightly_task": Prompt(("name", "report", "title"), used_by="head of a nightly task brief"),
     "decision_compaction": Prompt((), used_by="the agent that tidies up the decisions: `tasks.py decision compact brief` (D-706)"),
     "usage_haiku": Prompt(("gaps", "n", "name", "prompts", "totals"), used_by="usage_sampler Haiku judge"),
+}
+
+# The Prompts page's words (S14): (moment, name, one line, who gets it). Plain words: no file names, ids or code names.
+MOMENTS: tuple[str, ...] = ("start", "go_on", "end", "messages", "reviews", "rules")
+_RUN, _START, _STALL = "A task-manager going on", "A new start on a project", "A chat of your own that had stopped"
+_SAVE, _AFTER = "A chat that is about to be cleared", "A chat that was just cleared"
+_SPRINT, _HELPER, _NIGHT = "A run that fills the week as fast as it can", "A small helper that sorts or judges", "The Claude doing a nightly task"
+_ALL, _OLD = (_RUN, _START, _AFTER), ("Nothing: it is no longer used",)
+LABELS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
+    "continue": ("go_on", "Carry on", "Sends Claude back to work when there is room again.", (_RUN, _STALL)),
+    "fillup": ("go_on", "One more go before the session resets", "Asks for small work when a session still has room.", (_RUN,)),
+    "last_mile": ("go_on", "The last stretch of the week", "Gets Claude to use the rest of the week before it resets.", (_RUN,)),
+    "run_sprint": ("start", "Start of a sprint", "Starts a run that works as fast as it can.", (_SPRINT,)),
+    "sprint_resume": ("go_on", "Sprint after a reset", "Gets a sprint going again once the session has reset.", (_SPRINT,)),
+    "prompt_refused": ("go_on", "A refused question", "Tells Claude that something needing your approval was turned down.", (_RUN,)),
+    "sprint_ping": ("go_on", "Sprint check-in", "A short note that keeps a waiting sprint awake.", (_SPRINT,)),
+    "sprint_week_full": ("go_on", "Sprint with a full week", "Tells a sprint that the week is used up and to wait.", (_SPRINT,)),
+    "sprint_end": ("end", "Sprint over", "Ends a sprint and says why.", (_SPRINT,)),
+    "run_pace": ("start", "How fast to work", "Says by when the session should be used.", (_RUN, _START)),
+    "run_chain": ("start", "A run that goes on", "Says that the next start continues this run.", (_RUN, _START)),
+    "run_last_stretch": ("start", "Start in the last stretch", "Says what to reach before the week resets.", (_RUN, _START)),
+    "pace_early": ("go_on", "Too fast", "Warns that the session will be full too early.", (_RUN,)),
+    "pace_short": ("go_on", "Too slow", "Warns that the session will not be used up.", (_RUN,)),
+    "pace_near": ("go_on", "Nearly full", "Says that the target is close.", (_RUN,)),
+    "pace_reached": ("go_on", "Target reached", "Says that the session is as full as it should be.", (_RUN,)),
+    "pace_fill": ("go_on", "Fill the session up", "Asks to use the rest just before the reset.", (_RUN,)),
+    "chat_run_pace": ("go_on", "A chat became a run", "Says that a chat now works on its own, and how fast.", (_RUN,)),
+    "report_progress": ("go_on", "A helper has reported", "Reminds Claude to keep goals and progress up to date.", (_RUN,)),
+    "session_end_save": ("end", "Save your notes", "Asks for notes before a chat is cleared.", (_SAVE,)),
+    "session_end_save_categories": ("end", "Name the decisions used", "An extra line that asks which kinds of decisions the chat worked on.", (_SAVE,)),
+    "session_end_save_retry": ("end", "Ask for the notes again", "Used when the first answer held no notes.", (_SAVE,)),
+    "session_end_save_refresh": ("end", "Bring the notes up to date", "Used when something arrived after the notes were saved.", (_SAVE,)),
+    "compact": ("end", "Shorten the chat", "An old way of making room, kept for checks only.", _OLD),
+    "compact_resume": ("go_on", "After a cleared chat", "Hands the notes back to a fresh chat.", (_AFTER,)),
+    "compact_after": ("go_on", "Fresh chat", "Starts a cleared chat off with its notes.", (_AFTER,)),
+    "compact_after_waiting": ("go_on", "Fresh chat that waits", "The same when something set for later is still open.", (_AFTER,)),
+    "compact_after_run": ("go_on", "Fresh chat during a run", "Tells a cleared chat that the run goes on.", (_AFTER,)),
+    "compact_after_chat_run": ("go_on", "Fresh chat during your own run", "The same for a run you started in a chat.", (_AFTER,)),
+    "project_start": ("start", "New project, old way", "An earlier text for starting a project.", _OLD),
+    "manager_first_start": ("start", "First start of a project", "Gets Claude going on a project it has not seen.", (_START,)),
+    "first_start_desc_ref": ("start", "A long project description", "Says where to read a description too long to send along.", (_START,)),
+    "run_project": ("start", "Which project", "Names the project a run is for.", (_RUN, _START)),
+    "continue_foreign": ("go_on", "Carry on your own chat", "Sends one of your own stopped chats on its way.", (_STALL,)),
+    "task_start": ("start", "Start of one task", "An earlier text for starting a single task.", _OLD),
+    "guard_respect": ("rules", "Respect the safety checks", "Keeps Claude from working around a refusal.", (_RUN, _START, _STALL, _AFTER)),
+    "manager": ("rules", "Rules of a task-manager", "How the Claude that runs a project has to work.", _ALL),
+    "manager_project": ("rules", "Rules of the project", "The project's own rules, added to those of every task-manager.", _ALL),
+    "afk_rules": ("rules", "Rules while you are away", "What Claude keeps to when nobody is watching.", _ALL),
+    "session_rules": ("rules", "Heading of the rules", "Says which part of the rules follows.", _ALL),
+    "rules_pointer": ("rules", "Reminder of the rules", "Points a chat to rules it already has.", (_RUN, _AFTER)),
+    "rules_command": ("rules", "Where to read the rules", "Says how a chat elsewhere gets its rules.", (_RUN, _AFTER)),
+    "usage_review": ("reviews", "Look back at usage", "Asks how the usage could have been spent better.", (_NIGHT,)),
+    "stage_eta_review": ("reviews", "Check the time estimates", "Asks how well the guesses for finishing times held.", (_NIGHT,)),
+    "stage_eta_review_once": ("reviews", "One check of the estimates", "The same, done once.", (_NIGHT,)),
+    "stage_eta_review_once_after_usage": ("reviews", "Estimates after the usage look", "Takes the findings on usage into the check.", (_NIGHT,)),
+    "stage_eta_review_rerun": ("reviews", "Estimates checked again", "Asks for the check to be done once more.", (_NIGHT,)),
+    "compaction_handoff_review": ("reviews", "Look back at clearing chats", "Compares the two ways of making room in a long chat.", (_NIGHT,)),
+    "inbox_triage": ("messages", "Sorting your message", "Decides whether a message can wait.", (_HELPER,)),
+    "inbox_now": ("messages", "A message to read at once", "Delivers what you wrote that can't wait.", (_RUN,)),
+    "inbox_notes": ("messages", "Messages for later", "Delivers what you wrote that could wait.", (_RUN, _START)),
+    "inbox_held": ("messages", "Messages that waited for a start", "Delivers what was kept back until Claude started.", (_RUN, _START)),
+    "proposal_notice": ("messages", "A proposal has arrived", "Tells a running task-manager that a helper suggests something.", (_RUN,)),
+    "proposal_held": ("messages", "Proposals that waited", "Hands over suggestions that arrived while nothing ran.", (_RUN, _START)),
+    "nightly_tasks_due": ("start", "Tasks due tonight", "Adds the tasks set for tonight to a start.", (_RUN, _START)),
+    "proposals_postponed": ("messages", "Proposals put off", "Reminds of suggestions that were put off.", (_RUN,)),
+    "refusals_open": ("messages", "Refused requests", "Lists what was turned down and still needs a way.", (_RUN, _START)),
+    "nightly_task": ("reviews", "Heading of a nightly task", "The first lines of what a nightly task is told.", (_NIGHT,)),
+    "decision_compaction": ("reviews", "Tidy up the decisions", "Asks Claude to merge and shorten the decisions.", ("A helper that tidies up",)),
+    "usage_haiku": ("reviews", "Judge the usage", "Has a small helper weigh what the usage went into.", (_HELPER,)),
+}
+for _key, (_moment, _name, _what, _gets) in LABELS.items():
+    PROMPTS[_key] = replace(PROMPTS[_key], moment=_moment, name=_name, what=_what, gets=_gets)
+
+
+# D-615: what every {placeholder} stands for, with a made-up example, as the Prompts page says it (the page's copy,
+# dashboard/web/src/views/promptVariables.ts, is generated from this by `python -m dashboard.codegen`).
+@dataclass(frozen=True)
+class Var:
+    what: str
+    sample: str                          # a system one: an example; a project one: what stands there without a value
+    example: Optional[str] = None        # an example where `sample` is not one: a project's value
+    only_in: Mapping[str, "Var"] = field(default_factory=dict)   # the prompts where the name means something else
+
+
+VARIABLES: dict[str, Var] = {
+    "afclaude_dir": Var("The folder on the server where AFClaude's own programs are", "/srv/afclaude"),
+    "aim_min": Var("How many minutes before the weekly usage reset the target should be reached", "30"),
+    "at": Var("When the message was written",
+        "14 May, 09:05",
+        only_in={
+        "proposal_notice": Var("When the agent's proposal arrived", "14 May, 09:05")}),
+    "budget": Var("What this run may use of the weekly limit", "budget for this run: 12% of the week"),
+    "categories": Var("A whole line that has the chat name the kinds of decisions it worked on; left out without them",
+        "Name the decision categories you touched."),
+    "command": Var("The command that prints the project's whole description", "python3 tasks.py project show Recipes"),
+    "compaction": Var("How and when the chat was cleared", "cleared after a hand-off (done at 21:26)"),
+    "context": Var("Room for extra words when a chat of your own is continued; nothing is put there today",
+        "The export is half done."),
+    "date": Var("The day the review is for", "2027-05-01"),
+    "deploy_rule": Var("A whole line on how the project is put live; left out if the project says nothing",
+        "",
+        example="- To put it live, run `make publish`."),
+    "desc": Var("The project's description, as you wrote it", "A site that keeps our family recipes."),
+    "docs_rule": Var("A whole line on how the project's documents are read and written",
+        "- The project's documents are in AFClaude: read and write them with its tool.",
+        example="- The documents are in the folder `docs`."),
+    "end": Var("The time of day this session window ends", "01:30"),
+    "finish": Var("By when the week is to be full", "the weekly reset"),
+    "finish_short": Var("The same in short, for a second mention", "the reset"),
+    "finish_why": Var("Why the week is filled now, the start of a sentence",
+        "The weekly usage limit resets soon and the remaining quota would expire unused"),
+    "fill": Var("A sentence on when the last fill-up begins; empty when none is to come",
+        " AFClaude tells you when the fill-up to 99% begins (about 03:20)."),
+    "final": Var("How full the session window is filled at the very end, in percent", "99"),
+    "gaps": Var("How much Claude wrote between your messages, per model", "1. 2400 tokens, one model"),
+    "goals": Var("How long ago the project's goal list was last changed", "2 days ago"),
+    "goals_location": Var("Where the project's goal list is", "the project's goals document", example="GOALS.md"),
+    "handoff": Var("The notes saved before the chat was cleared",
+        "Done: the form. Next: its tests.",
+        only_in={
+        "session_end_save_refresh": Var("The number of the notes that are out of date", "#12")}),
+    "held": Var("Messages of yours that waited for this start, word for word", "Please start with the phone layout."),
+    "id": Var("The number of your message",
+        "41",
+        only_in={
+        "proposal_notice": Var("The number of the proposal's message", "41"),
+        "task_start": Var("The number of the task", "17")}),
+    "last_hour": Var("The time the last hour of the session window starts", "00:30"),
+    "last_progress": Var("How long ago the last progress note was written", "40 minutes ago"),
+    "last_stretch_target_pct": Var("The share of the weekly limit to reach before its reset", "99"),
+    "line": Var("The sprint's state in one line",
+        "session 40%, week 62%, two helpers at work",
+        only_in={
+        "sprint_end": Var("Why the sprint is over", "the week is full")}),
+    "memo_dir": Var("The folder for the note that tells you a review is unread", "/srv/afclaude/memory/"),
+    "n": Var("How many of your latest messages are looked at", "10"),
+    "name": Var("The name of the chat being looked at",
+        "Recipe search",
+        only_in={
+        "nightly_task": Var("The short name of the task for the night", "monthly-review")}),
+    "newest": Var("The newest notes there are, all older than the request to save", "#11"),
+    "next": Var("The time of the next start, which continues this run", "06:30"),
+    "notes": Var("Your messages that could wait, added at the end",
+        "Also: the logo can stay.",
+        only_in={
+        "proposal_notice": Var("Your waiting messages, added at the end", "Also: the logo can stay.")}),
+    "notices": Var("Proposals of agents that wait for review", "P-7: add a task for the backup test."),
+    "numbers": Var("How fast the run is going and how fast it should, in one phrase",
+        "session 62% of 95%, until 04:00; needs 11 session %/h, runs at 14"),
+    "over": Var("A warning when the running helpers will go past the target; empty otherwise",
+        " The running workers would fill the session window: have them commit and stop in time."),
+    "pace": Var("How fast to work so that the window is used well, as a sentence",
+        "Work so that the session is used by 01:30."),
+    "part": Var("Which of the two parts of the standing rules this is", "1"),
+    "path": Var("The project's folder on the server", "/srv/projects/recipes"),
+    "postponed": Var("Agent proposals you put off, to decide now", "P-4 (rename the start page)"),
+    "progress": Var("The file with the project's progress notes",
+        "/srv/projects/recipes/PROGRESS.md",
+        only_in={
+        "manager_first_start": Var("Where the new project keeps its progress notes", "/srv/projects/recipes/PROGRESS.md")}),
+    "progress_location": Var("Where the project's progress notes are", "the project's progress document", example="PROGRESS.md"),
+    "project": Var("The project's name", "Recipes"),
+    "project_notes": Var("A whole line of your own for the project's task-manager; left out if empty",
+        "",
+        example="- Keep the pages quick on a phone."),
+    "prompts": Var("Your latest messages in that chat, oldest first", "“why does the search find nothing?”"),
+    "public_repo_rule": Var("A whole line with the rules for a public code store; left out if it is not public",
+        "",
+        example="- The code is public: no names, passwords or addresses in it."),
+    "questions_location": Var("Where the project's open questions for you are",
+        "the project's open questions in AFClaude",
+        example="QUESTIONS.md"),
+    "reason": Var("Why AFClaude started or went on", "there is room left in this session"),
+    "refused": Var("Commands that were refused because they would have asked for permission",
+        "#3 writing outside the folder (2x)"),
+    "remaining": Var("How much of the session is left, in percent", "35"),
+    "report": Var("The name of the document the report goes into",
+        "review:2027-05-01",
+        only_in={
+        "stage_eta_review_once_after_usage": Var("The document with the usage review's findings", "review:2027-05-01")}),
+    "reset": Var("When the session's usage starts again", "14:00"),
+    "resume": Var("The text that hands a cleared chat its notes", "This session was cleared. Your notes: …"),
+    "rules_command": Var("The command that prints the standing rules for this folder",
+        "python3 /srv/afclaude/keepalive.py --session-rules"),
+    "session": Var("The chat's own identifier", "3f2a9c41-0000-4000-8000-000000000000"),
+    "session_stop_pct": Var("How full a session may get, in percent", "95"),
+    "since": Var("The day the collected data begins", "2027-04-01"),
+    "size": Var("How big the project's description is, in bytes", "1800"),
+    "slug": Var("The name of the project's folder", "recipes"),
+    "stages": Var("The phases that are being worked on", "Search (2 of 5 steps)"),
+    "started": Var("When this run began", "Tue 21:19"),
+    "target": Var("The share of the weekly limit to reach just before its reset", "99"),
+    "tasks": Var("The AFClaude program that keeps tasks and notes, with its path",
+        "/srv/afclaude/tasks.py",
+        only_in={
+        "nightly_tasks_due": Var("The tasks that are due this night, each with its report",
+            "monthly-review (Usage review; report review:2027-05-01)")}),
+    "text": Var("What you wrote, on one line",
+        "Please start with the phone layout.",
+        only_in={
+        "proposal_notice": Var("What the agent proposes", "add a task for the backup test"),
+        "inbox_triage": Var("The message that is being sorted", "when will the search be ready?")}),
+    "threshold": Var("The size of the chat, in tokens, above which it is cleared", "150000"),
+    "title": Var("The project's title",
+        "Recipes",
+        only_in={
+        "nightly_task": Var("The title of the task for the night", "Usage review"),
+        "task_start": Var("The title of the task", "Add a search box")}),
+    "tools": Var("The folder of AFClaude's programs, written before their names", "/srv/afclaude/"),
+    "totals": Var("All usage since the last look, per model", "one model: 120000 tokens"),
+    "until": Var("The earliest time this run should stop, an hour into the next window", "07:30"),
+    "what": Var("Which rules this part holds",
+        "the task-manager rules",
+        only_in={
+        "session_end_save_refresh": Var("What reached the chat after the notes were saved", "a message of yours (from 21:40)")}),
+    "when": Var("At which moment the chat was cleared", "right after the run ended"),
+    "why": Var("Why the notes are asked for now", "the run is over"),
+    "worktree_rule": Var("A whole line naming the files that are changed only in a separate copy; left out if none",
+        "",
+        example="- Change the live files only in a separate copy."),
+    "description": Var("The task's description", "A box on the start page that searches the recipes."),
+    "qa": Var("Questions about the task you already answered, with your answers", "Q: which language? A: English."),
 }
 
 # System variables with their own help and examples (D-615): what they are, without and with a date set for a full week

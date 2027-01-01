@@ -70,12 +70,13 @@ test("a page behind the board marks Settings and itself, and has the way back", 
 });
 
 test("nobody but an owner gets the pages about the whole install, in the menu, on the board or by address (D-298, D-299)", () => {
-  const owners = ["/window", "/prompts", "/host", "/settings/sign-in", "/settings/config"];
+  const owners = ["/window", "/host", "/settings/sign-in", "/settings/config"];
   const noRoles = ["/people"];
+  const viewerNot = ["/prompts"];
   for (const [role, hidden] of [
     ["manager", owners],
     ["editor", [...owners, ...noRoles]],
-    ["viewer", [...owners, ...noRoles]],
+    ["viewer", [...owners, ...noRoles, ...viewerNot]],
   ] as const) {
     const main = links(shell("/", role), "Pages").map(([path]) => path);
     assert.deepEqual(main, ["/", "/queue", "/priority", "/chats", "/decisions", "/settings"], role);

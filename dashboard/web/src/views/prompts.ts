@@ -19,6 +19,8 @@ export type PromptsData =
   | { readonly load: "failed" }
   | { readonly load: "ok"; readonly prompts: readonly Prompt[];
     readonly variables: Readonly<Record<string, Variable>>; readonly projects: readonly PromptProject[];
+    /** A manager's or editor's page: their projects' values, nothing to change. */
+    readonly readOnly?: boolean;
     /** The last change was refused or did not arrive. */
     readonly problem: { readonly key: string; readonly text: string } | null;
     readonly done: { readonly key: string; readonly what: string } | null };
@@ -200,7 +202,9 @@ function Newer(props: { readonly prompt: Prompt; readonly data: Loaded; readonly
     h("h3", null, h(Chip, { tone: "warn", tip: "An update changed the text AFClaude comes with after you wrote yours.",
       children: "Newer default" })),
     note("p", "Nothing is taken over by itself.", { className: "pr-muted" },
-      "Claude still gets your text. This is the new default:"),
+      prompt.override?.fits === false
+        ? "Your text no longer fits, so AFClaude cannot send it until you change it. This is the new default:"
+        : "Claude still gets your text. This is the new default:"),
     h("div", { className: "pr-text pr-text--default" },
       h(Template, { body: prompt.text, prompt, variables: data.variables })),
     h("div", { className: "actions" }, [
@@ -258,8 +262,11 @@ function Opened(props: { readonly prompt: Prompt; readonly data: Loaded; readonl
     override?.defaultChanged === true && draft === null ? h(Newer, { prompt, data, actions }) : null,
     draft !== null ? h(Editor, { prompt, data, actions, draft, setDraft }) : h(Fragment, null, [
       h(Projects, { data, chosen, onChoose: setChosen }),
+      prompt.replaced !== true ? null : note("p",
+        "Claude gets the owner's words in place of this text. Only the owner can read and change them.",
+        { className: "pr-muted" }, "The owner has changed this text. You see AFClaude's own."),
       h(Body, { prompt, data, project }),
-      h("div", { className: "actions" }, [
+      data.readOnly === true ? null : h("div", { className: "actions" }, [
         h(Press, { label: "Edit", className: "button", tip: "Change the words Claude gets. Nothing counts until you save.",
           onClick: () => {
             actions.dismiss();
@@ -332,7 +339,7 @@ export function PromptsPage(props: { readonly data: PromptsData; readonly action
           ...(count === 0 ? {} : { num: h("span", { className: "pr-count" }, `${count} changed`) }) }),
         !shown ? null : h("div", { key: `${group.id} open`, className: "pr-moment" }, [
           h("div", { className: "pr-texts" }, group.prompts.map((item) => h(Tooltip, { key: item.key, control: true,
-            text: marked(`${item.what} Press to read or change it.`),
+            text: marked(`${item.what} ${data.readOnly === true ? "Press to read it." : "Press to read or change it."}`),
             children: h("button", { type: "button", className: "pr-pick flow", "data-spot": item.key, "aria-pressed": item.key === open,
               "aria-expanded": item.key === open ? "true" : "false",
               onClick: () => {
