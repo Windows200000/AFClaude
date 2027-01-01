@@ -1523,16 +1523,18 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return '<div class="txt"><span class="src">' + esc(t[0]) + ":</span> " + esc(t[1]) + "</div>";
     }).join("");
   }
-  // D-722: open stands only what is dropped, each piece whole; all the rest is behind one closed line
+  // D-722, D-725, D-726: open stand only the owner's words that are dropped, and what takes their place
   function tidyDropped(c) {
     var h = c.dropped.map(function (g) {
-      return '<div class="lbl">' + (g.who === "yours" ? "Your words, dropped" : "Written by Claude, dropped") + "</div>" +
+      return '<div class="lbl">Your words, dropped</div>' +
         g.pieces.map(function (parts) {
           return '<div class="txt">' + parts.map(function (p) { return p[1] ? "<del>" + esc(p[0]) + "</del>" : esc(p[0]); }).join("") + "</div>";
         }).join("");
+    }).join("") || "<div>None of your words are dropped.</div>";
+    return h + c.replaced_by.map(function (r) {
+      return '<div class="lbl">' + (r.kind === "already" ? "Already in" : "Replaced by") + "</div><div>" + esc(r.title) +
+        "</div>" + r.pieces.map(function (t) { return '<div class="txt">' + esc(t) + "</div>"; }).join("");
     }).join("");
-    // a summary that only repeats the owner's words: the sentence above is the line that says so
-    return h || (c.repeats.length ? "" : "<div>Nothing is dropped.</div>");
   }
   function tidyCard(c, done) {
     var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + '" data-n="' + c.id +
