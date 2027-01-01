@@ -7,8 +7,8 @@ The guard (memory_guard.py, started by the host kit) ends runaway commands of AF
   limits     the four settings memory_* -> memory_guard_limits.json in the data folder, whole or not at all. Only what is set is
              in it: for "auto" the guard's own formula holds. No file while nothing was ever set.
   events     what the guard wrote since the last look (memory_guard_events.jsonl): an ended command is a notice for the owner
-             (never a pause: the guard did its work), a session at a limit STRIKES times in an hour and "no command to end" are
-             alerts, "could not end it" and "error" are failures.
+             (never a pause: the guard did its work), a session at a limit STRIKES times in an hour, "no command to end" and "not
+             proven to be a session's" are alerts, "could not end it" and "error" are failures.
   container  what the kernel ended for memory in the runner's own container (cgroup oom_kill): a notice.
   guard      the heartbeat (memory_guard.json). Older than STALE while a session with AFClaude's own Claude folder runs: the kit
              gets one try to bring the guard back (`guard-ensure`), else it is a failure. Coming back twice in an hour is one too.
@@ -69,6 +69,7 @@ BAD_LIMITS = "the memory limits can't be used"
 LOOK_FAILED = "the look at the memory guard failed"
 KEEPS_HITTING = "a session keeps hitting the memory limits"
 NO_VICTIM = "too much memory is used and the memory guard finds no command to end"
+OUTSIDE = "a command that may be a session's uses too much memory and is not ended"
 
 TITLE_MEMORY = "AFClaude ended a command that used too much memory"
 TITLE_PROCS = "AFClaude ended a command that started too many processes"
@@ -298,6 +299,8 @@ class Look:
                     self.failures.setdefault(NOT_ENDED if kind == "not_ended" else GUARD_ERROR, f"{event['at']}: {what}"[-1500:])
                 elif kind == "no_victim" and self.now - at < RECENT:
                     self.alert(NO_VICTIM, f"no_victim {event['limit']}", line[:600])
+                elif kind == "outside" and self.now - at < RECENT:
+                    self.alert(OUTSIDE, "outside", line[:600])
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 broken.append(f"{type(e).__name__}: {e}")
         if broken:

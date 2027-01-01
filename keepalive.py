@@ -6889,7 +6889,7 @@ def goal_past_reset_notice(goal_at, reset):
             f"The weekly reset moved to {_day_hm(reset, goal_at)}, which is before the date you had set "
             f"({_day_hm(goal_at, reset)}).\n"
             "What it means: the date and the reserve are cleared, and the week is filled right before its reset, as usual.\n"
-            "What you can do: nothing is needed. Set a new date if you still want one in the new week.")
+            "What you can do: set a new date if you still want one in the new week.")
 
 
 def week_goal_tick(now, args):

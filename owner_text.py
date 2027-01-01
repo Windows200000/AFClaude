@@ -205,6 +205,9 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
      "The same Claude session started commands that use too much memory again and again. AFClaude ended each of them."),
     (r"^too much memory is used and the memory guard finds no command to end",
      "The server is short of memory, and none of AFClaude's own commands is big enough to be ended for it."),
+    (r"^a command that may be a session's uses too much memory",
+     "A program in a tmux window uses a lot of the server's memory. It may be yours and not a Claude session's, so AFClaude "
+     "leaves it running."),
     # the usage reviews (usage_review.py)
     (r"review stopped at the usage limit: retried",
      "A review of how much Claude usage AFClaude may use hit your usage limit; it runs again after the limit resets."),

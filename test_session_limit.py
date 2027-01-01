@@ -174,18 +174,30 @@ class SessionLimitHook(Tmp):
         script = os.path.join(self.kit, w.LIMIT_SCRIPT)
         self.assertEqual(self.hook(), (0, ""))
         self.assertEqual(self.hook(), (0, ""))
-        self.assertEqual(self.lines(), ["export A=1", w.env_line(script, expected_kb())])
+        tmux = os.path.join(self.tmp, "share", "tmux")
+        self.assertEqual(self.lines(), ["export A=1", w.env_line(script, w.signed(expected_kb()), tmux)])
+        self.assertEqual(os.stat(tmux).st_mode & 0o777, 0o700)
         self.settings('{"session_mb": 1000}')
         self.assertEqual(self.hook(), (0, ""))
-        self.assertEqual(self.lines(), ["export A=1", w.env_line(script, 768000)])
+        self.assertEqual(self.lines(), ["export A=1", w.env_line(script, w.signed(768000), tmux)])
         r = self.run_command()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertIn(str(768000 * 1024), r.stdout)
+        self.assertIn(str(w.signed(768000) * 1024), r.stdout)
+
+    def test_the_limit_carries_the_mark_the_guard_looks_for(self) -> None:
+        import memory_guard
+        self.assertEqual(w.SIGNED, memory_guard.SIGNED)
+        for kb in (49152, 768000, 768659, 768658, expected_kb()):
+            self.assertEqual(w.signed(kb) % 1024, w.SIGNED)
+            self.assertTrue(kb - 1024 < w.signed(kb) <= kb)
+        self.settings('{"session_mb": 64}')                    # the least there is still runs
+        self.assertEqual(self.hook(), (0, ""))
+        self.assertEqual(self.run_command().returncode, 0)
 
     def test_no_file_or_no_session_mb_is_the_formula(self) -> None:
         self.settings('{"procs": 100}')
         self.assertEqual(self.hook(), (0, ""))
-        self.assertIn(f"{w.LINE_START}{expected_kb()};", self.lines()[0])
+        self.assertIn(f"{w.LINE_START}{w.signed(expected_kb())};", self.lines()[0])
 
     def test_reads_and_checks_the_file_as_the_guard_does(self) -> None:
         import memory_guard
