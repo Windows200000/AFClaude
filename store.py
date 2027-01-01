@@ -716,6 +716,13 @@ CREATE TABLE IF NOT EXISTS host_checks (
 CREATE TRIGGER IF NOT EXISTS host_checks_version AFTER UPDATE ON host_checks FOR EACH ROW
 WHEN NEW.version IS OLD.version
 BEGIN UPDATE host_checks SET version = OLD.version + 1 WHERE name = NEW.name; END;
+-- D-717: what the task-manager was told about the health page (health_notice.py): a check's name, or
+-- backup:<source>; mark = "<fail|warn>:<since>". A solved failure's row is deleted once that was told.
+CREATE TABLE IF NOT EXISTS health_told (
+    name    TEXT PRIMARY KEY,
+    mark    TEXT NOT NULL,
+    told_at TEXT NOT NULL              -- UTC
+);
 """
 
 # ---- the scheduled DB backups (phase 5c B3, docs/phase5c_plan.md §3.1a, D-287; backup.py). Additive, no
@@ -5006,6 +5013,24 @@ def mark_host_checks_alerted(conn: sqlite3.Connection, names: Sequence[str], at:
     """The current episodes of these checks were alerted (put_host_check keeps it until the status changes)."""
     for name in names:
         conn.execute("UPDATE host_checks SET alerted_at=? WHERE name=? AND alerted_at IS NULL", (at, name))
+
+
+def claim_health_told(conn: sqlite3.Connection, changes: Sequence[tuple[str, str | None, str | None]]) -> list[str]:
+    """Move each (name, mark read before, new mark; None: no row) on, only if health_told still holds the mark read
+    before: -> the names this call moved (a change another caller told first is not among them)."""
+    moved = []
+    for name, old, new in changes:
+        if new is None:
+            n = conn.execute("DELETE FROM health_told WHERE name=? AND mark=?", (name, old)).rowcount
+        elif old is None:
+            n = conn.execute("INSERT OR IGNORE INTO health_told(name, mark, told_at) VALUES (?, ?, ?)",
+                             (name, new, now_iso())).rowcount
+        else:
+            n = conn.execute("UPDATE health_told SET mark=?, told_at=? WHERE name=? AND mark=?",
+                             (new, now_iso(), name, old)).rowcount
+        if n:
+            moved.append(name)
+    return moved
 
 
 def host_check_rows(conn: sqlite3.Connection) -> list[Row]:

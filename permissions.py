@@ -706,6 +706,7 @@ MATRIX: dict[str, Perm] = {
     "run.open": INTERNAL,
     "run.close": INTERNAL,
     "run.deliver": INTERNAL,
+    "health.tell": INTERNAL,
     "proposal.alert": INTERNAL,
     "task.forward": _proj("task", agent="refuse"),
     "proposal.review": Perm(scope="proposal", human="editor", task_manager="own_project"),

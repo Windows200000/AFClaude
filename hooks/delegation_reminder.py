@@ -26,6 +26,8 @@ lose the notes: every DB wait is BUSY s, normally far less); only a task-manager
 it (as the run notice); the notes are keyed by the session's current id (a /clear the keep-alive has not recorded yet
 delays them to its next message).
 
+D-717: and the health page's failing checks and new warnings (health_notice.py), which also come after a tool call.
+
 D-417 (docs/chat_run_plan.md step 3): when the keep-alive's watch has noted that the task-manager's chat is a run now,
 the session's next prompt (a worker's report or a timer's end runs this hook too) carries the run's pace and the
 window's end once (keepalive.note_chat_run writes the text, pace_notice deletes it), so nothing is typed for it.
@@ -199,6 +201,17 @@ def pace_notice(session, prompt):
     return note["text"] if taken and not text.startswith("[keep-alive]") else ""
 
 
+def health_notice_text(session, prompt):
+    """D-717: the health page's changes the task-manager was not told yet (health_notice.notice), with its next
+    prompt; a local command and the host check's prompt leave them for the next one."""
+    import owner_words
+    text = owner_words.unwrap_paste(prompt or "").lstrip()
+    if text.startswith(LOCAL_PREFIXES + (owner_words.HOST_CHECK_PREFIX,)):
+        return ""
+    import health_notice
+    return health_notice.notice(session, db_path())
+
+
 def busy(e):
     """A lock the hook did not wait out (D-331: a short note, the notice comes with a later call)."""
     text = str(e).lower()
@@ -241,6 +254,13 @@ def main():
             print(pace, file=sys.stderr)
         if pace:
             context += "\n" + pace
+        try:
+            health = health_notice_text(data.get("session_id"), data.get("prompt"))
+        except Exception as e:      # noqa: BLE001 - shown, not swallowed (D-235); the prompt still goes through
+            health = f"AFClaude: the health notice failed: {type(e).__name__}: {e}"
+            print(health, file=sys.stderr)
+        if health:
+            context += "\n" + health
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": context}}))
     return 0

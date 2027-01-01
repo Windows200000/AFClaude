@@ -1309,6 +1309,7 @@ class EveryAction(Base):
             ("run.close", {"session": SID, "agent_id": "sub1", "reason": "SubagentStop"}),
             ("run.deliver", {"ids": [3]}),
             ("proposal.alert", {"ids": [1]}),
+            ("health.tell", {"changes": [["disk", None, "fail:2026-01-01T00:00:00Z"]]}),      # D-717
             ("task.forward", {"task_id": 3}),
             # phase 5a A5: the inbox job wakes a task-manager for a separate session's proposal
             ("request.wake", {"project": "P"}),
