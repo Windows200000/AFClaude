@@ -218,7 +218,7 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
         if d is None:
             return f"{i} is gone"
         now = view(d)
-        fields = MEANING if i == p["after"].get("by") else MEANING + CATEGORY_FIELDS
+        fields = MEANING + tuple(f for f in CATEGORY_FIELDS if f in p["after"])   # other search words make no text wrong
         if any(now.get(f) != old.get(f) for f in fields):
             return f"{i} has changed since this was proposed"
     if p["kind"] in ("remove", "merge") and _referenced(conn) & set(changed_ids(p)):

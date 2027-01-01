@@ -210,6 +210,18 @@ class Approval(Env):
         page = dc.page(self.conn)
         self.assertEqual(([c["id"] for c in page["approved"]], page["done"]), ([first], 2))
 
+    def test_new_search_words_do_not_make_a_text_proposal_stale(self):
+        a = self.add()
+        n = self.propose(shorten(a))[0]
+        self.do("decision.keywords", decision=a, op="add", keywords=["download"])
+        self.approve(n)
+        self.assertIn("download", self.get(a)["effective_keywords"])
+        b = self.add("Export file name", "name the export after the day", judged={a: "fits"})
+        m = self.propose({"kind": "categories", "ids": [b], "reason": "found faster", "after": {"keywords": ["day"]}})[0]
+        self.do("decision.keywords", decision=b, op="add", keywords=["date"])
+        with self.assertRaisesRegex(actions.Conflict, "out of date"):
+            self.approve(m)
+
     def test_a_changed_entry_makes_the_proposal_stale(self):
         a = self.add()
         n = self.propose(shorten(a))[0]
