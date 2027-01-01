@@ -47,7 +47,12 @@ and can lose a rule for good, so **when in doubt, don't propose**.
 - **categories**: few topics, reuse the ones in use (`decision topics`; D-284), never invent one for a single entry.
   A rule that says what the server does gets `backend` too, whatever else it is about (D-665). Search words:
   what someone would search for when the entry matters to them.
-- The reason is one or two plain sentences for the owner, without jargon: what changes and why nothing is lost.
+- The reason is **the one sentence the owner reads** about that item: what this clean-up does and why, in plain
+  words, understandable without knowing any number or the other entry. At most 160 characters (aim for 120), no
+  decision numbers. Examples: "Two messages about the colour of the On button become one." / "Claude's summary
+  goes: it only repeats what you wrote." / "An order for one evening that is over goes away." / "Only its search
+  words change, no text goes." Say "repeats your words" or "repeats what you wrote" only when a summary (or, naming
+  it, the reading) that goes really says nothing else: the page then shows that line instead of the text.
 - A decision of all projects uses context in every project: shortening those is worth the most, and removing or
   merging them needs the most care.
 

@@ -4003,14 +4003,17 @@ NOTICE_JARGON = (
 )
 
 
+LINK_RE = re.compile(r"\bhttps?://[^\s<>()\[\]]+", re.I)        # a full address the owner can press (D-428)
+
+
 def notice_unreadable(title: object, text: object) -> list[str]:
     """What in an owner notice the owner can't read or act on (D-345/D-347): one line per finding,
-    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) is
-    not checked."""
+    empty when it is plain words. A block to copy (owner_text.BLOCK: a command the owner pastes, D-676/D-680) and
+    a full https address (D-428) are not checked."""
     import owner_text
     out = []
     for where, value in (("title", title), ("text", text)):
-        s = owner_text.outside_blocks(str(value))
+        s = LINK_RE.sub(" ", owner_text.outside_blocks(str(value)))
         for rx, what in NOTICE_JARGON:
             m = rx.search(s)
             if m:
@@ -5194,6 +5197,29 @@ def decision_compact_add(conn: sqlite3.Connection, ctx: Ctx, proposals_list: Any
         added.append(store.add_decision_proposal(conn, run, p, ctx.actor))
     out = {"run": run, "added": added, "skipped": skipped}
     return Result(out, run, None, out)
+
+
+@action("decision.compact_sentences", "decision")
+def decision_compact_sentences(conn: sqlite3.Connection, ctx: Ctx, sentences: Any) -> Result:
+    """Replace the reasons of open tidy-up proposals ({number: sentence}), all or none. Only the text the owner
+    reads changes (D-722, D-723), never what an approval would do."""
+    if not isinstance(sentences, dict) or not sentences:
+        raise ValueError('give an object {"number": "sentence"}')
+    waiting = {str(p["id"]): p for p in store.decision_proposals(conn, ("open",))}
+    old: dict[str, str] = {}
+    new: dict[str, str] = {}
+    for number, text in sentences.items():
+        p = waiting.get(str(number))
+        if p is None:
+            raise Conflict(f"no open tidy-up proposal #{number} (nothing was changed)")
+        try:
+            new[str(number)] = decision_compaction.check_sentence(text)
+        except ValueError as e:
+            raise ValueError(f"#{number}: {e} (nothing was changed)") from None
+        old[str(number)] = p["reason"]
+        store.set_decision_proposal_change(conn, p["id"], p["after"], new[str(number)])
+    out = {"changed": [int(n) for n in new]}
+    return Result(out, None, {"reasons": old}, {"reasons": new})
 
 
 @action("decision.compact_close", "decision")

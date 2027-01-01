@@ -306,7 +306,7 @@ class Dashboard(Env):
         self.assertEqual((code, page["total"], page["done"]), (200, 1, 0))
         card = page["open"][0]
         self.assertIn("goes away", card["what"])
-        self.assertEqual(card["global_note"], dc.GLOBAL_NOTE)
+        self.assertIsNone(card["global_note"])                # the item is about the entry that goes
         self.assertIn(OLD, card["full"][0]["text"])
         code, r = self.call("POST", f"{inbox_api.TIDY}/{n}/approve", {})
         self.assertEqual((code, r["page"]["done"], r["page"]["open"]), (200, 1, []))
@@ -488,6 +488,92 @@ class Cards(Env):
         for value in ("p[1]", "r.label", "r.text", "r.title", "r.what", "t[0]", "t[1]", "f.title", "f.text", "c.reason"):
             for at in re.finditer(r"\+ ?" + re.escape(value) + r"\b", code):
                 self.fail(f"{value} goes into the page unescaped: {code[at.start() - 60:at.end()]}")
+
+
+class Dropped(Env):
+    """D-722, D-723: an item shows one sentence and only what is dropped."""
+
+    def card(self, p):
+        self.propose(p)
+        return dc.page(self.conn)["open"][-1]
+
+    def gone(self, card):
+        return {g["who"]: ["".join(t for t, struck in parts if struck).strip() for parts in g["pieces"]]
+                for g in card["dropped"]}
+
+    def test_moved_words_are_not_shown_and_dropped_ones_are(self):
+        a = self.add(words="make the export button green", date="2026-01-01")
+        b = self.add("Export button size", "Keep the export button small. Go and search for it.",
+                     date="2026-02-01", judged={a: "refines"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                       "after": {"words": "keep the Export button small!\nMake the export button green"}})
+        self.assertEqual(self.gone(c), {"yours": ["Go and search for it."]})
+        self.assertEqual((c["sentence"], c["repeats"]), ("one point", []))
+
+    def test_single_words_found_elsewhere_are_in_doubt_and_shown(self):
+        parts = dc.dropped_pieces("never on the weekend", [dc._norm("the button on the left, weekend or not never")])
+        self.assertEqual(parts, [[["never on the weekend", True]]])
+
+    def test_a_filler_left_over_stands_with_its_words_around_it(self):
+        old = "please make the export button really green for me"
+        parts = dc.dropped_pieces(old, [dc._norm("please make the export button green for me")])
+        self.assertEqual(parts, [[["make the export button ", False], ["really", True], [" green for me", False]]])
+
+    def test_a_merge_that_loses_nothing_says_nothing_is_dropped(self):
+        a = self.add(words="make the export button green", date="2026-01-01")
+        b = self.add("Second title", "keep it small", date="2026-02-01", judged={a: "refines"})
+        c = self.card({"kind": "merge", "ids": [a, b], "into": a, "reason": "one point",
+                       "after": {"words": "make the export button green\nkeep it small"}})
+        self.assertEqual((c["dropped"], c["repeats"]), ([], []))       # a replaced title is not dropped
+
+    def test_a_summary_that_repeats_is_one_line_and_else_it_stands_there(self):
+        a = self.add(summary="A colour rule for exporting.")
+        b = self.add("Export button twice", "keep it small", summary="Small it stays.", date="2026-02-01",
+                     judged={a: "fits"})
+        c = self.card({"kind": "shorten", "ids": [a], "after": {"summary": None},
+                       "reason": "Claude's summary goes: it only repeats what you wrote."})
+        self.assertEqual((c["dropped"], c["repeats"]), ([], ["Claude's summary goes, it repeats your words."]))
+        self.assertIn("A colour rule", c["full"][0]["text"])
+        c = self.card({"kind": "shorten", "ids": [b], "reason": "Claude's summary goes.",
+                       "after": {"summary": None}})
+        self.assertEqual((self.gone(c), c["repeats"]), ({"claude": ["Small it stays."]}, []))
+
+    def test_remove_keeps_what_the_entry_holding_now_says(self):
+        a = self.add(words="keep the export button small", summary="A tiny button.", date="2026-01-01")
+        b = self.add("Again", "I said: keep the export button small", date="2026-02-01", judged={a: "fits"})
+        self.assertEqual(self.gone(self.card(remove(a, b))), {"claude": ["A tiny button."]})
+
+    def test_a_one_off_that_is_over_drops_everything(self):
+        a = self.add(words=LONG)
+        c = self.card({"kind": "remove", "ids": [a], "over": True, "reason": "done"})
+        self.assertEqual(self.gone(c), {"yours": [LONG]})
+        self.assertIsNone(c["global_note"])                          # it goes away
+
+    def test_categories_drop_no_text_and_global_is_said_where_one_stays(self):
+        a = self.add(project=None)
+        c = self.card({"kind": "categories", "ids": [a], "reason": "r", "after": {"keywords": ["x"]}})
+        self.assertEqual((c["dropped"], c["repeats"], c["global_note"]), ([], [], dc.GLOBAL_NOTE))
+
+    def test_the_sentence_is_short_and_without_numbers(self):
+        a = self.add()
+        for reason in ("x" * 161, "The same as D-004 says."):
+            with self.assertRaises(ValueError):
+                self.propose({**shorten(a), "reason": reason})
+        self.assertEqual(dc.page(self.conn)["open"], [])
+
+    def test_the_task_manager_replaces_sentences_and_nothing_else(self):
+        a = self.add()
+        n = self.propose(shorten(a))[0]
+        before = store.decision_proposals(self.conn)[0]
+        for bad in ({str(n): "see D-001"}, {str(n): "Fine.", "999": "Fine."}, {}):
+            with self.assertRaises((ValueError, actions.Conflict)):
+                self.do("decision.compact_sentences", sentences=bad, **OWNER)
+        with self.assertRaises(actions.Forbidden):
+            self.do("decision.compact_sentences", sentences={str(n): "Fine."}, **AGENT)
+        self.assertEqual(store.decision_proposals(self.conn)[0], before)
+        self.do("decision.compact_sentences", sentences={str(n): "The filler words go."}, **OWNER)
+        self.assertEqual(store.decision_proposals(self.conn)[0], {**before, "reason": "The filler words go."})
+        self.assertEqual(dc.page(self.conn)["open"][0]["sentence"], "The filler words go.")
 
 
 class Cli(Env):

@@ -1112,11 +1112,13 @@ class KitRenewFlowTest(unittest.TestCase):
     ANCIENT = "7"                          # not in OLD_KITS
     MARK = "f" * 64
 
-    def _main(self, installed, argv=(), layout="services", fail=(), healthy=True, replaced=False, builds=True):
-        """fail: words of the calls that fail (renew, undo, back, check, stop, start, up). replaced: the failed run had
+    def _main(self, installed, argv=(), layout="services", fail=(), healthy=True, replaced=False, builds=True,
+              first=None, other_files=False):
+        """first: the version the kit already has when --renew is run (the container renewed it). fail: words of the calls that fail (renew, undo, back, check, stop, start, up). replaced: the failed run had
         already made a new runner container."""
         events = []
         self.kit = installed
+        self.mark = deploy.host.kit_fingerprint() if first else self.MARK
         self.alerts = []
         self.out = []
         self.envs = []
@@ -1124,6 +1126,8 @@ class KitRenewFlowTest(unittest.TestCase):
 
         def info():
             files = deploy.host.kit_source_hashes() if self.kit == self.MINE else deploy.host.OLD_KITS.get(self.kit, {})
+            if other_files and self.kit == self.MINE:
+                files = dict(files, host_exec_py="other")
             return {"kit_version": self.kit, "files": files}
 
         def run(cmd, **kw):
@@ -1131,6 +1135,8 @@ class KitRenewFlowTest(unittest.TestCase):
                 self.assertEqual(cmd[1], deploy.INSTALLER)
                 mode = cmd[2][2:]
                 events.append(" ".join(cmd[2:]))
+                if first and mode == "renew":
+                    self.kit = first
                 if mode in fail:
                     return FakeCompleted("", 1, f"install_host_bridge: --{mode} failed: {self.why}")
                 self.before, self.kit = self.kit, {"renew": self.MINE, "undo": getattr(self, "before", None),
@@ -1160,7 +1166,8 @@ class KitRenewFlowTest(unittest.TestCase):
              mock.patch.object(deploy, "check_way_back", lambda lay, plan: CHECK_WAY_BACK(lay, plan, info)), \
              mock.patch.object(deploy, "installed_kit_answer", info), \
              mock.patch.object(deploy, "kit_mode", return_value=True), \
-             mock.patch.object(deploy, "committed_as_built", return_value=self.MARK), \
+             mock.patch.object(deploy, "committed_as_built",
+                               return_value=deploy.host.kit_fingerprint() if first else self.MARK), \
              mock.patch.object(deploy, "scheduler_mode", return_value="runner"), \
              mock.patch.object(deploy, "layout", return_value=layout), \
              mock.patch.object(deploy, "check_data", return_value="/d/afclaude.db"), \
@@ -1188,7 +1195,7 @@ class KitRenewFlowTest(unittest.TestCase):
     why = "the disk is full"
 
     def renew_call(self):
-        return f"--renew {self.MINE} {self.MARK}"
+        return f"--renew {self.MINE} {self.mark}"
 
     def text(self):
         self.assertEqual(len(self.alerts), 1, self.alerts)
@@ -1220,6 +1227,16 @@ class KitRenewFlowTest(unittest.TestCase):
         self.assertIn("the disk is full", text)
         self.assertIn(f"new containers with the old host kit {self.BEFORE}. AFClaude works like that", text)
         self.assertIn(f"{deploy.INSTALLER} {self.renew_call()}", text)
+
+    def test_a_kit_the_container_renewed_first_is_only_checked(self):
+        self.why = f"kit {self.MINE} is not newer than the installed kit {self.MINE}"
+        rc, events = self._main(self.BEFORE, fail=("renew",), first=self.MINE)
+        self.assertEqual((rc, events), (0, ["drain", "up -d --build", "health", self.renew_call(), "host check", "prune",
+                                            "prune"]))
+        self.assertEqual(self.alerts, [])
+        rc, _ = self._main(self.BEFORE, fail=("renew",), first=self.MINE, other_files=True)
+        self.assertEqual(rc, 1)
+        self.assertIn(f"host kit {self.MINE}. Check that AFClaude works", self.text())
 
     def test_a_kit_that_needs_the_full_installer_prints_its_line(self):
         self.why = f"kit {self.MINE} needs a new host.json or bridge key: run x"
