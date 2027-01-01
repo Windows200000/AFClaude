@@ -15,7 +15,8 @@ import { compose, diffWords, typoParts } from "./typoModel.ts";
 
 const nothing = (): void => {};
 const ACTIONS: DecisionsActions = { add: nothing, talk: nothing, revert: nothing, close: nothing, settle: nothing,
-  confirm: nothing, fix: nothing, retry: nothing, take: nothing, word: nothing, keep: nothing, takeAll: nothing, undo: nothing };
+  confirm: nothing, fix: nothing, retry: nothing, take: nothing, word: nothing, keep: nothing, takeAll: nothing, undo: nothing,
+  tidyStart: nothing, tidyDecide: nothing, tidyUndo: nothing, offerAnswer: nothing, global: nothing };
 const drawn = (data: DecisionsData, start?: string, startAt?: number): string =>
   render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }),
     ...(startAt === undefined ? {} : { startAt }) }) as VNode);
@@ -267,7 +268,7 @@ test("what touches a decision shows from both ends, and what its text names", ()
   assert.ok(lines("Deleted recipes stay 30 days").some(([how, title]) => how === "Needed by"
     && title === "Photos are stored twice"));
   assert.ok(lines("Centimetres everywhere").some(([how]) => how === "Made more exact by"));
-  assert.ok(drawn(data, FOR_ALL).includes("Partly replaced"), "the title says it already");
+  assert.ok(drawn(data, FOR_ALL, of(data, "Short answers first").id).includes("Partly replaced"), "the title says it already");
   assert.ok(opened(data, of(data, "Short answers first")).includes("No longer holds here: that a warning"));
   // one that is gone is said to be gone
   const old = of(data, "Miles for distances");

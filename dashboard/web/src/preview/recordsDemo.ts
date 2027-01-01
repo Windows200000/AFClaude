@@ -6,12 +6,17 @@ import { BARE, headline, inForce, inScope, mayAdd, mayEdit, running, dismissKey,
 import { compose, typoParts } from "../views/typoModel.ts";
 import { Decisions } from "../views/decisions.ts";
 import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
-import { decisionSample, typoFix, type DecisionState } from "./recordSamples.ts";
+import { decisionSample, typoFix, withTidy, type DecisionState } from "./recordSamples.ts";
+import { tidyOf, type Effects } from "./tidySamples.ts";
+import { NO_TIDY, type Tidy } from "../views/tidyModel.ts";
 
 export interface Held {
   readonly data: DecisionsData;
   /** As it was before the last thing done. */
   readonly before: DecisionsData | null;
+  /** What approving a tidy-up suggestion does, and what it took away (for its Undo). */
+  readonly effects?: Effects;
+  readonly taken?: Readonly<Record<number, readonly Decision[]>>;
 }
 
 export type RecordAction =
@@ -26,6 +31,12 @@ export type RecordAction =
   | { readonly kind: "fix"; readonly project?: string | null }
   | { readonly kind: "fixStep" }
   | { readonly kind: "takeAll" }
+  | { readonly kind: "tidyStart"; readonly project: string }
+  | { readonly kind: "tidyFound"; readonly project: string }
+  | { readonly kind: "tidyDecide"; readonly project: string; readonly suggestion: number; readonly accept: boolean }
+  | { readonly kind: "tidyUndo"; readonly project: string; readonly suggestion: number }
+  | { readonly kind: "offer"; readonly project: string; readonly start: boolean }
+  | { readonly kind: "global"; readonly id: number; readonly accept: boolean }
   | { readonly kind: "undo" };
 
 /** How the made-up AFClaude changes a decision over what was written; a question changes nothing. */
@@ -103,7 +114,66 @@ function checked(data: DecisionsData, id: number, again: boolean): DecisionsData
   return { ...data, fixes };
 }
 
+/** The tidy-up, its popup and the global decisions (D-706 to D-711), in the made-up data. */
+function tidied(held: Held, action: Extract<RecordAction,
+  { kind: "tidyStart" | "tidyFound" | "tidyDecide" | "tidyUndo" | "offer" | "global" }>): Held {
+  const { data } = held;
+  const own = (project: string): Tidy => data.tidy?.[project] ?? NO_TIDY;
+  const put = (project: string, tidy: Tidy, more: Partial<DecisionsData> = {}): Held =>
+    ({ ...held, data: { ...data, ...more, tidy: { ...data.tidy, [project]: tidy } } });
+  if (action.kind === "offer") {
+    const next = { ...held, data: { ...data,
+      offers: (data.offers ?? []).filter((one) => one.project !== action.project) } };
+    return !action.start ? next : tidied(next, { kind: "tidyStart", project: action.project });
+  }
+  if (action.kind === "global") {
+    if (data.role !== "owner") return held;
+    return { ...held, data: { ...data, decisions: data.decisions.map((item) => {
+      if (item.id !== action.id || item.global !== "waits") return item;
+      const { global: _, ...rest } = item;
+      return action.accept ? { ...rest, project: null, confirmed: { at: data.now, by: "you" } } : rest;
+    }) } };
+  }
+  if (!mayAdd(data, action.project === "" ? null : action.project)) return held;
+  const tidy = own(action.project);
+  if (action.kind === "tidyStart") {
+    return tidy.run !== null ? held : put(action.project, { run: { doing: "the first of three groups (data)" },
+      suggestions: tidy.suggestions });
+  }
+  if (action.kind === "tidyFound") {
+    if (tidy.run === null) return held;
+    const made = tidyOf(data, "waiting");
+    const found = made.tidy[action.project]?.suggestions ?? [];
+    return { ...put(action.project, { run: null, suggestions: found }), effects: made.effects };
+  }
+  const one = tidy.suggestions.find((item) => item.id === action.suggestion);
+  if (one === undefined) return held;
+  const change = (status: "open" | "approved" | "rejected", decidedAt: string | null): Tidy => ({ ...tidy,
+    suggestions: tidy.suggestions.map((item) => item === one ? { ...item, status, decidedAt } : item) });
+  const effect = held.effects?.[one.id];
+  if (action.kind === "tidyUndo") {
+    if (one.status !== "approved") return held;
+    const back = held.taken?.[one.id] ?? [];
+    const ids = new Set(back.map((item) => item.id));
+    return { ...put(action.project, change("open", null), { decisions: [...data.decisions.filter((item) => !ids.has(item.id)),
+      ...back] }) };
+  }
+  if (one.status !== "open" && !(one.status === "stale" && !action.accept)) return held;
+  if (!action.accept) return put(action.project, change("rejected", data.now));
+  const gone = new Set(effect?.gone);
+  const touched = data.decisions.filter((item) => gone.has(item.id) || item.id === effect?.change?.id);
+  const decisions = data.decisions.filter((item) => !gone.has(item.id)).map((item) => {
+    if (item.id !== effect?.change?.id) return item;
+    const { id: _, ...patch } = effect.change;
+    return { ...item, ...patch, changed: { at: data.now, by: "you" } };
+  });
+  return { ...put(action.project, change("approved", data.now), { decisions }),
+    taken: { ...held.taken, [one.id]: touched } };
+}
+
 export function applyRecord(held: Held, action: RecordAction): Held {
+  if (action.kind === "tidyStart" || action.kind === "tidyFound" || action.kind === "tidyDecide"
+    || action.kind === "tidyUndo" || action.kind === "offer" || action.kind === "global") return tidied(held, action);
   if (action.kind === "undo") {
     // what was written meanwhile stays
     return held.before === null ? held : { data: { ...held.before, talks: held.data.talks }, before: null };
@@ -208,19 +278,40 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   }
 }
 
-export function DecisionsDemo(props: { readonly state: DecisionState;
-  readonly open?: string | null; readonly onShow?: (key: string | null) => void;
-  /** The Projects page's projects: those the sample of decisions doesn't know have none yet. */
-  readonly also?: readonly Project[];
-  readonly marked?: ReadonlySet<string> }) {
-  const [held, setHeld] = useState<Held>(() => ({ data: decisionSample(props.state), before: null }));
+/** The made-up decisions. The app holds them, not the Decisions page: a tidy-up's popup and what it started
+ * show on every page (D-711), and Claude goes on reading while another is open. */
+export function useDecisionsDemo() {
+  const start = (state: DecisionState): Held =>
+    // the guest's sample carries the waiting state already; the effects are what approving does
+    ({ data: decisionSample(state), before: null, effects: withTidy(decisionSample("normal"), state).effects });
+  const [state, setState] = useState<DecisionState>("normal");
+  /** Counts the states shown: each starts the page afresh, its popup included. */
+  const [round, setRound] = useState(0);
+  const [held, setHeld] = useState<Held>(() => start("normal"));
+  /** Runs started here end after a moment; the one that is shown as reading stays so. */
+  const [started, setStarted] = useState<readonly string[]>([]);
   const act = (action: RecordAction): void => setHeld((current) => applyRecord(current, action));
+  const show = (next: DecisionState): void => {
+    setState(next);
+    setRound((count) => count + 1);
+    setHeld(start(next));
+    setStarted([]);
+  };
   const busy = running(held.data.run);
   useEffect(() => {
     if (!busy) return undefined;
     const timer = setInterval(() => act({ kind: "fixStep" }), 450);
     return () => clearInterval(timer);
   }, [busy]);
+  useEffect(() => {
+    const [project] = started;
+    if (project === undefined) return undefined;
+    const timer = setTimeout(() => {
+      act({ kind: "tidyFound", project });
+      setStarted((all) => all.slice(1));
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [started]);
   const actions: DecisionsActions = {
     add: (project, words) => act({ kind: "add", project, words }),
     talk: (id, text) => {
@@ -238,9 +329,29 @@ export function DecisionsDemo(props: { readonly state: DecisionState;
     keep: (id) => act({ kind: "keep", id }),
     takeAll: () => act({ kind: "takeAll" }),
     undo: () => act({ kind: "undo" }),
+    tidyStart: (project) => {
+      act({ kind: "tidyStart", project });
+      setStarted((all) => [...all, project]);
+    },
+    tidyDecide: (project, suggestion, accept) => act({ kind: "tidyDecide", project, suggestion, accept }),
+    tidyUndo: (project, suggestion) => act({ kind: "tidyUndo", project, suggestion }),
+    offerAnswer: (project, start) => {
+      act({ kind: "offer", project, start });
+      if (start) setStarted((all) => [...all, project]);
+    },
+    global: (id, accept) => act({ kind: "global", id, accept }),
   };
-  const listed = new Set(held.data.projects.map((project) => project.id));
-  const data = { ...held.data, projects: [...held.data.projects,
+  return { state, round, show, data: held.data, actions };
+}
+
+export function DecisionsDemo(props: { readonly demo: ReturnType<typeof useDecisionsDemo>;
+  readonly open?: string | null; readonly onShow?: (key: string | null) => void;
+  /** The Projects page's projects: those the sample of decisions doesn't know have none yet. */
+  readonly also?: readonly Project[];
+  readonly marked?: ReadonlySet<string> }) {
+  const { data: held, actions } = props.demo;
+  const listed = new Set(held.projects.map((project) => project.id));
+  const data = { ...held, projects: [...held.projects,
     ...(props.also ?? []).filter((project) => !listed.has(project.id))] };
   return h(Decisions, { data, actions,
     ...(props.onShow === undefined ? {} : { open: props.open ?? null, onShow: props.onShow }),

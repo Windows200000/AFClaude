@@ -212,7 +212,9 @@ def check_kit(ctx: Ctx) -> Result:
     is_old_kit: Callable[[Any], bool] = getattr(host, "is_old_kit")
     if is_old_kit(info):
         return Result("warn", f"the installed host kit {info['kit_version']} is older than this code's "
-                      f"{getattr(host, 'HOST_KIT_VERSION')}: AFClaude runs as before, but what needs the new kit is off",
+                      f"{getattr(host, 'HOST_KIT_VERSION')}: AFClaude runs as before, but what needs the new kit is off"
+                      + ("; the memory protection waits for the kit install"
+                         if int(info["kit_version"]) < getattr(host, "GUARD_KIT") else ""),
                       KIT_FIX, kit_version=str(info["kit_version"]))
     n = len(info.get("commands") or [])
     return Result("ok", f"host kit {info['kit_version']} ({n} commands), files and repo path match this code",

@@ -586,7 +586,13 @@ def _p_own_login_session(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     return row is not None and who.user_id is not None and row["user_id"] == who.user_id
 
 
+def _p_tidy_proposal(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """D-706: any agent adds tidy-up proposals (they change nothing until the owner approves each one)."""
+    return True
+
+
 PREDICATES: dict[str, Predicate] = {
+    "tidy_proposal": _p_tidy_proposal,
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
     "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
@@ -660,6 +666,9 @@ MATRIX: dict[str, Perm] = {
     "setting.set": OWNER,
     "setting.reset": OWNER,
     "window.set": OWNER,
+    "goal.set": OWNER,                 # the week full by a set date (D-681): the owner's, like the settings
+    "goal.clear": OWNER_RUNNER,        # the runner's when the goal's week is over
+    "goal.moved": INTERNAL,
     "setting.import": DEPLOY,
     "automation.set": Perm(task_manager="self_project", tm_if="pause_clear", runner=True,
                            note="D-283: the AFClaude task-manager clears the install-wide pause"),
@@ -764,6 +773,12 @@ MATRIX: dict[str, Perm] = {
     "decision.covered": _proj("decision"),
     "decision.move": _proj("decision_move"),
     "decision.confirm": Perm(scope="decision", human="owner"),
+    # D-706/D-707: agents add proposals (nothing changes by that); approve, reject and undo are the owner's
+    "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
+    "decision.compact_close": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
+    "decision.compact_approve": OWNER,
+    "decision.compact_reject": OWNER,
+    "decision.compact_undo": OWNER,
     "decision.import": DEPLOY,
     "decision.seed": DEPLOY,
     "decision.activate_own": DEPLOY,

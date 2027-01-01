@@ -313,6 +313,7 @@ export function Entry(props: Listing & { readonly decision: Decision }) {
         onClick: () => props.onToggle(decision.id) }, [
         h("span", { className: "dec-title" }, found(decision.title, typed)),
         waiting ? h(Chip, { tone: "wait", children: "To confirm" }) : null,
+        decision.global === "waits" ? h(Chip, { tone: "wait", children: "Waits to be global" }) : null,
         replaced === undefined ? null : h(Chip, { tone: "plain", children: replaced === "all" ? "Replaced" : "Partly replaced" }),
         h("span", { className: "dec-num" }, numberOf(decision.id)),
       ]) }),

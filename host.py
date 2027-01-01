@@ -98,7 +98,13 @@ LEGACY_HEADS = frozenset(("ka_resume.sh", "claude", "kill-claude", "tmux-has", "
                           "usage-cache", "append-note", "rc-send"))
 # the kit files `kit-version` hashes (host_exec.py's KIT_FILES: installed name, and where this code has the file)
 KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")), ("ka_resume.sh", "ka_resume.sh"),
-             ("afclaude", os.path.join("docker", "host-kit", "afclaude_host.py")))
+             ("afclaude", os.path.join("docker", "host-kit", "afclaude_host.py")),
+             ("session_limit.sh", os.path.join("docker", "host-kit", "session_limit.sh")),
+             ("guard_start.py", os.path.join("docker", "host-kit", "guard_start.py")),
+             ("memory_guard.py", "memory_guard.py"), ("memcap.py", os.path.join("tools", "memcap.py")),
+             ("docker", os.path.join("docker", "host-kit", "tool_shim.py")),
+             ("docker-compose", os.path.join("docker", "host-kit", "tool_shim.py")),
+             ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")))
 # The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
 # files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
 # newer kit command still says so. Drop the entry once no install runs it.
@@ -107,10 +113,24 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
             "14": {"host_exec.py": "c23772230907f5eb6cea7a785c60b033a815f2a014dde01c4c2c7cbb1024a98b",  # public-check: allow (sha256 pin)
                    "ka_resume.sh": "80f940efbbab8de342404e4e7f034eff7d0e7425a52e0a8c890561b607d50539",  # public-check: allow (sha256 pin)
-                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"}}  # public-check: allow (sha256 pin)
+                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+            "15": {"host_exec.py": "eccba8d53de8615d19855d191c78ecb870a23022e89a6857a4930c6e9e041c3e",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "6b034c7c4964a372ad8bee82f5bb9f68c7a016e191afbf01555ffc04ed1874f4",  # public-check: allow (sha256 pin)
+                   "afclaude": "af6f65ec3163f180830a523f819c34f1ba4cc4000c216bcacf0036948105c6ee"},  # public-check: allow (sha256 pin)
+            "16": {"host_exec.py": "c6af88bc0dedf7d04e8e524f8a10b1748721110b34494e904a1e301e9f09af35",  # public-check: allow (sha256 pin)
+                   "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
+                   "afclaude": "872c22fc49adad1d3bd9428f34b9a2d3154f5b7b53cb681ca6fbe713b7c913cf",  # public-check: allow (sha256 pin)
+                   "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
+                   "guard_start.py": "e84a2bd57702b4af332e0d11d0a58f9628f1eb8e87b71ed63874e686084613ab",  # public-check: allow (sha256 pin)
+                   "memory_guard.py": "103940542ee389efca2bf9113d2805c237e7d9ae4253c66fb07db91b9709d414",  # public-check: allow (sha256 pin)
+                   "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
+                   "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                   "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
-KA_FLAGS = ("--new", "--no-remote-control", "--no-tools")      # ka_resume.sh's options without a value
+GUARD_KIT = 16                                         # the first kit with the memory guard, `guard-ensure` and `--push-only`
+KA_FLAGS = ("--new", "--no-remote-control", "--no-tools", "--push-only")      # ka_resume.sh's options without a value
 # rc_send (docs/rc_server_mode.md §4.1, §8; D-288). Kept identical in docker/host_exec.py (it runs
 # alone as the SSH forced command; test_host.py compares them).
 RC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")   # a thread's registry `name` (dir + 2 hex)
@@ -126,7 +146,7 @@ RC_SEND_PROMPT = ("Call the SendMessage tool exactly once, to the agent named ex
                   "Afterwards reply with the tool's result word for word.\nBEGIN\n{text}\nEND")
 # The host kit this code was written for (docker/host_exec.py's HOST_KIT_VERSION; test_host_kit.py compares
 # them): a kit with another version is the first host check's fail, "re-run the host kit install".
-HOST_KIT_VERSION = "15"
+HOST_KIT_VERSION = "17"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SNAPSHOT_TTL = 2.0          # seconds; one preflight reads many pids, a take-over loop polls
 _snapshot = {"at": 0.0, "data": None}
@@ -299,7 +319,7 @@ def bridge_argv(argv):
         return argv
     if head == "host-config" and rest == ["get"]:      # there is no `set`: host.json is the owner's (D-338)
         return argv
-    if head in ("tmux-check", "df", "clock") and not rest:
+    if head in ("tmux-check", "df", "clock", "guard-ensure") and not rest:
         return argv
     if head == "tmux-refuse" and len(rest) == 1 and TMUX_NAME.match("=" + rest[0]):   # no "=" of its own
         return argv
@@ -372,6 +392,12 @@ def for_kit(remote, info):
     return out
 
 
+def default_tmux_env(env=None):
+    """The environment (default: this process's) for a tmux call of AFClaude's own. Its sessions are in the user's default tmux server, and
+    a session's Bash names another one: TMUX_TMPDIR (session_limit.sh in the host kit) and, in a pane, TMUX."""
+    return {k: v for k, v in (os.environ if env is None else env).items() if k not in ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")}
+
+
 def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=True):
     """subprocess.run(argv, capture_output=True, text=True) on the host.
     Returns a CompletedProcess (stdout/stderr are str). In the container `cwd` and
@@ -380,8 +406,10 @@ def run_on_host(argv, input=None, cwd=None, env=None, timeout=None, multiplex=Tr
     within the same timeout: what is sent depends on it (for_kit). When that question fails, its result is the call's
     (nothing else was sent). On the host a
     one-shot `claude -p` gets `--setting-sources user` like the bridge's (docker/host_exec.py): no
-    project or local .claude/settings.json (hooks) of its cwd is ever loaded."""
+    project or local .claude/settings.json (hooks) of its cwd is ever loaded; tmux is the default server (default_tmux_env)."""
     if not in_container():
+        if os.path.basename(argv[0]) == "tmux":
+            env = default_tmux_env(env)
         if os.path.basename(argv[0]) == "claude" and "-p" in argv and "--setting-sources" not in argv:
             argv = [argv[0], "--setting-sources", "user", *argv[1:]]
         return subprocess.run(argv, input=input, cwd=cwd, env=env, capture_output=True, text=True,
@@ -453,6 +481,15 @@ def kit_info(timeout=30):
     the call fails otherwise (bridge down; a kit whose host.json is missing or malformed refuses it too)
     or the answer is not that JSON."""
     return _kit_answer(_ask_kit(timeout))
+
+
+def has_guard_kit(timeout=30):
+    """Is the installed kit GUARD_KIT or newer? On the host itself the scripts are the checkout's own: yes. Raises HostKitError when
+    the bridge does not say."""
+    if not in_container():
+        return True
+    info = kit_info(timeout)
+    return info is not None and info["kit_version"].isdigit() and int(info["kit_version"]) >= GUARD_KIT
 
 
 def check_kit(timeout=30, old_ok=False, oldest=0):

@@ -41,6 +41,8 @@ def owner_settings(**over: Any) -> dict[str, Any]:
 
 
 class ApplyStub(StubKit):
+    memory_hooks = False
+    trim = False
     """StubKit (reads) + `claude-config apply` / `auth-status` as the real kit does them, minus its path checks: the whole
     files, the hook copies, the key-level merge of .claude.json, the root's CLAUDE.md. Two roots: 0 = the working root,
     1 = the owner's root."""
@@ -221,17 +223,21 @@ class Provision(Fixture):
         tpl = claudehome.load_templates()
         cmds = [h["command"] for ev in tpl.settings["hooks"].values() for g in ev for h in g["hooks"]]
         self.assertTrue(cmds)
+        kit_commands = claudehome.MEMORY_HOOKS
         for cmd in cmds:
+            if cmd.endswith(kit_commands):                 # answered by the host kit's wrapper itself (test_session_limit)
+                continue
             words = cmd.split()
             self.assertEqual(words[:2], ["afclaude", "hook"], cmd)
             afclaude.resolve(["hook", *words[2:]])        # raises SystemExit for a route that is not there
         readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md")).read()
         for rule in tpl.settings["permissions"]["allow"]:
             self.assertIn(f"`{rule}`", readme, rule)
-        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays", "autoContinueAtUsageLimit"})
+        self.assertEqual(set(tpl.settings), {"permissions", "hooks", "cleanupPeriodDays", "autoContinueAtUsageLimit",
+                                             *claudehome.TRIM_KEYS})
         # session-rules is not in the user-level template until the repo's own hooks use the identical command (K5 2b)
-        self.assertEqual(set(tpl.settings["hooks"]), {"UserPromptSubmit"})
-        self.assertEqual(cmds, ["afclaude hook delegation-reminder"])
+        self.assertEqual(set(tpl.settings["hooks"]), {"SessionStart", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"})
+        self.assertEqual([c for c in cmds if not c.endswith(kit_commands)], ["afclaude hook delegation-reminder"])
 
     def test_the_spec_has_whole_files_for_templates_hooks_and_the_root_file_only(self) -> None:
         self.provision()
@@ -428,6 +434,26 @@ class Drift(Fixture):
             with self.subTest(what):
                 put(path, text)
                 self.assertEqual(self.findings()["settings.json"].level, "warn")
+
+    def test_the_trim_goes_only_to_a_kit_that_takes_it(self) -> None:
+        """D-703: an older kit refuses the keys, so the template goes without them; a kit 17 gets them, and the host check
+        still reads a settings.json that Claude Code re-sorted and added its own key to."""
+        self.provision()
+        old = json.loads(self.read("settings.json"))
+        self.assertFalse(set(claudehome.TRIM_KEYS) & set(old))
+        self.assertNotIn("deny", old["permissions"])
+        self.kit.trim = True
+        self.provision()
+        s = json.loads(self.read("settings.json"))
+        self.assertIs(s["enableArtifact"], False)
+        self.assertIn("AskUserQuestion", s["permissions"]["deny"])
+        for kept in ("Agent", "Skill", "ToolSearch", "SendMessage", "TaskStop", "Monitor", "Workflow", "PushNotification",
+                     "ListAgents", "Agent(general-purpose)", "Agent(Explore)", "Agent(web-fetch)"):
+            self.assertNotIn(kept, s["permissions"]["deny"])
+        for kept in ("code-review", "security-review", "workflow-authoring", "dataviz"):
+            self.assertNotIn(kept, s["skillOverrides"])
+        put(os.path.join(self.cdir, "settings.json"), json.dumps({k: s[k] for k in sorted(s)} | {"agentPushNotifEnabled": True}, indent=2) + "\n")
+        self.assertEqual(self.findings()["settings.json"].level, "ok")
 
     def test_never_provisioned(self) -> None:
         (f,) = self.sql(lambda c: claudehome.check(c, self.kit))

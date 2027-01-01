@@ -188,6 +188,29 @@ RULES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.I), t) 
     (r"^host check usage failed", "The server's health check couldn't read your Claude usage."),
     (r"^host check \S+ failed",
      "A health check of the server found a problem with the tools AFClaude needs to run Claude."),
+    # the memory guard (memory_watch.py)
+    (r"^the memory guard is not running",
+     "The part of AFClaude that ends commands before they use up the server's memory is not running and could not be "
+     "started, so AFClaude holds new work."),
+    (r"^the memory guard keeps stopping",
+     "The part of AFClaude that ends commands before they use up the server's memory keeps stopping, so AFClaude holds "
+     "new work."),
+    (r"^the memory guard can't end a command",
+     "AFClaude could not end a command that uses too much of the server's memory, so it holds new work."),
+    (r"^the memory guard reports an error|^the look at the memory guard failed",
+     "The part of AFClaude that watches the server's memory reported a problem, so AFClaude holds new work."),
+    (r"^the memory limits can't be used",
+     "A memory limit in AFClaude's settings does not fit this server, so AFClaude holds new work."),
+    (r"^a session keeps hitting the memory limits",
+     "The same Claude session started commands that use too much memory again and again. AFClaude ended each of them."),
+    (r"^too much memory is used and the memory guard finds no command to end \(the most uses \"(?P<program>.+)\": (?P<size>[\d.]+ [GM]B)\)",
+     "The server is short of memory, and no command of AFClaude's is big enough to end for it. The program \"{program}\" "
+     "uses the most: {size}."),
+    (r"^too much memory is used and the memory guard finds no command to end",
+     "The server is short of memory, and none of AFClaude's own commands is big enough to be ended for it."),
+    (r"^a command that may be a session's uses too much memory",
+     "A program in a tmux window uses a lot of the server's memory. It may be yours and not a Claude session's, so AFClaude "
+     "leaves it running."),
     # the usage reviews (usage_review.py)
     (r"review stopped at the usage limit: retried",
      "A review of how much Claude usage AFClaude may use hit your usage limit; it runs again after the limit resets."),
@@ -273,6 +296,7 @@ JOBS = {
     "backup": "the daily backup of AFClaude's database",
     "wal_check": "the check that the database's change archive is up to date",
     "mds_refresh": "the daily check of the security-key list",
+    "memory_watch": "the watch over the server's memory",
     "usage_review": "the regular review of how much Claude usage AFClaude may use",
     "window_start": "the planned start of a work session",
     "at": "a scheduled one-off job",
@@ -320,8 +344,9 @@ def matched(subject: str) -> Optional[str]:
         job = JOBS[m["job"]]
         return f"{job[0].upper()}{job[1:]} {JOB_WHAT[m['what']]}."
     for rx, text in RULES:
-        if rx.search(s):
-            return login_text(claude_auth.login_commands()) if text == LOGIN else text
+        found = rx.search(s)
+        if found:
+            return login_text(claude_auth.login_commands()) if text == LOGIN else text.format(**found.groupdict()) if rx.groupindex else text
     return None
 
 

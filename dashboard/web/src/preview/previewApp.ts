@@ -18,7 +18,9 @@ import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
 import { replay } from "../welcome/pool.ts";
 import { Home } from "../views/home.ts";
-import { NewProjectColor, unasked, useCalmMoment } from "../views/newProjectColor.ts";
+import { useCalmMoment } from "../components/calm.ts";
+import { TidyOfferPopup } from "../views/tidy.ts";
+import { NewProjectColor, unasked } from "../views/newProjectColor.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import { NEW_PATH, Projects, type LinkProps } from "../views/projects.ts";
 import { mayCreate } from "../views/projectTypes.ts";
@@ -33,8 +35,8 @@ import { NOT_DONE } from "./notDone.ts";
 import { applyAction, sentFiles, isSorting, type PreviewAction } from "./previewActions.ts";
 import { ACCOUNT_ANSWERS, AccountDemo, SETUP_ANSWERS, SetupDemo, SIGN_IN_ANSWERS, SignInDemo, type Answer }
   from "./previewAuth.ts";
-import { DecisionsDemo } from "./recordsDemo.ts";
-import { DECISION_STATES, type DecisionState } from "./recordSamples.ts";
+import { DecisionsDemo, useDecisionsDemo } from "./recordsDemo.ts";
+import { DECISION_STATES, OFFER_STATES } from "./recordSamples.ts";
 import { GENERAL_STATES, GeneralDemo, type GeneralState } from "./generalDemo.ts";
 import { HOURS_STATES, HoursDemo, MIXED, type HoursState } from "./hoursDemo.ts";
 import { bars } from "../views/hoursModel.ts";
@@ -248,7 +250,7 @@ export function PreviewApp(props: PreviewAppProps) {
   const [signInAnswer, setSignInAnswer] = useState<Answer>("works");
   const [setupAnswer, setSetupAnswer] = useState<Answer>("new");
   const [accountAnswer, setAccountAnswer] = useState<Answer>("works");
-  const [decisionState, setDecisionState] = useState<DecisionState>("normal");
+  const decisions = useDecisionsDemo();
   const [hoursState, setHoursState] = useState<HoursState>("normal");
   const [chatsState, setChatsState] = useState<ChatsState>("normal");
   const [promptState, setPromptState] = useState<PromptState>("changed");
@@ -347,8 +349,8 @@ export function PreviewApp(props: PreviewAppProps) {
   const choice: Choice = view === "login" ? answers(signInAnswer, SIGN_IN_ANSWERS, setSignInAnswer)
     : view === "setup" ? answers(setupAnswer, SETUP_ANSWERS, setSetupAnswer)
     : view === "account" ? answers(accountAnswer, ACCOUNT_ANSWERS, setAccountAnswer)
-    : view === "decisions" ? { value: decisionState, options: DECISION_STATES,
-      onChange: (next) => setDecisionState(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
+    : view === "decisions" ? { value: decisions.state, options: DECISION_STATES,
+      onChange: (next) => decisions.show(DECISION_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "window" ? { value: hoursState, options: HOURS_STATES,
       onChange: (next) => setHoursState(HOURS_STATES.find((item) => item.id === next)?.id ?? "normal") }
     : view === "prompts" ? { value: promptState, options: PROMPT_STATES,
@@ -381,6 +383,14 @@ export function PreviewApp(props: PreviewAppProps) {
       } }
     : view === "colors" ? { value: viewAs, options: COLOR_ROLES,
       onChange: (next) => setViewAs(COLOR_ROLES.find((item) => item.id === next)?.id ?? "owner") }
+    // Home's list has the tidy-up's popup too
+    : view === "inbox" ? { value: OFFER_STATES.find((item) => item.id === decisions.state)?.id ?? scenario,
+      options: [...SCENARIOS, ...OFFER_STATES], onChange: (next) => {
+        const offer = OFFER_STATES.find((item) => item.id === next);
+        if (offer === undefined && !isScenario(next)) return;
+        decisions.show(offer?.id ?? "normal");
+        show(isScenario(next) ? next : "typical");
+      } }
     : { value: scenario, options: SCENARIOS, onChange: (next) => { if (isScenario(next)) show(next); } };
   const chats = h(ChatsDemo, { key: chatsState, state: chatsState, now: data.now, timeZone: data.timeZone,
     paused: data.paused !== null, projects: seen.projects });
@@ -417,7 +427,7 @@ export function PreviewApp(props: PreviewAppProps) {
       onTogglePause: () => change({ kind: "togglePause" }),
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
-      decisions: h(DecisionsDemo, { key: decisionState, state: decisionState, marked: marks, open: openDecisions,
+      decisions: h(DecisionsDemo, { key: decisions.round, demo: decisions, marked: marks, open: openDecisions,
         also: projectsSeen(colors, projects.data.projects),
         onShow: (key) => env.go(key === null ? href("decisions") : `${href("decisions")}/${key}`) }),
       chats,
@@ -467,6 +477,14 @@ export function PreviewApp(props: PreviewAppProps) {
         projects: data.projects.map((project) => ({ ...project, highlighted: marks.has(project.id) })), colors, onColors: setColors, defaults, role: viewAs,
         onColor: (project, color) => change({ kind: "color", project, color }) }),
     }),
+    // Start leads to the project, where "Claude is reading" shows
+    h(TidyOfferPopup, { key: `offer ${decisions.round}`, data: decisions.data,
+      ready: !fileTest && view !== "login" && view !== "setup" && !askZone && due === null
+        && data.load === "ok",
+      onAnswer: (project: string, start: boolean) => {
+        decisions.actions.offerAnswer(project, start);
+        if (start) env.go(`${href("decisions")}/${project}`);
+      } }),
     askedProject === undefined ? null : h(NewProjectColor, {
       key: askedProject.id,
       project: askedProject,

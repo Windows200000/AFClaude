@@ -8,7 +8,8 @@ import { PreviewApp } from "../preview/previewApp.ts";
 import { sample } from "../preview/samples.ts";
 import type { FakeElement } from "../testing/dom.ts";
 import { browser, mount } from "../testing/mount.ts";
-import { busy, CALM_MS, NewProjectColor, unasked } from "./newProjectColor.ts";
+import { busy, CALM_MS } from "../components/calm.ts";
+import { NewProjectColor, unasked } from "./newProjectColor.ts";
 import type { Role } from "./types.ts";
 
 const OTHERS = sample("typical").projects;
