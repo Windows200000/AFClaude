@@ -360,7 +360,7 @@ test("a choice that another control frees or bars is not washed: paint over and 
   setMotion("vivid");
   const group = new Fake("data-one");
   // no ground in either state, as an outline chip: its disabled look is dimming alone
-  const choice = new Fake("chip flow");
+  const choice = new Fake("button chip flow");
   choice.parentElement = group;
   const ground = getComputedStyle;
   (globalThis as unknown as { getComputedStyle: unknown }).getComputedStyle = () =>
