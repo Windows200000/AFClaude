@@ -217,8 +217,9 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   // the same hook on every render: which one is fixed with the screens
   const useShell = props.screens.shell ?? (() => ({ ...PLACEHOLDER_STATE, role: props.role }));
   const shell = useShell(ctx);
+  const post = (props.screens.postbox ?? (() => undefined))(ctx);
   return h(Fragment, null, [
-    h(Shell, { env, state: shell, ...shellViews(props.screens, ctx),
+    h(Shell, { env, state: shell, ...shellViews(props.screens, ctx), ...(post === undefined ? {} : { postbox: post }),
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
         credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),

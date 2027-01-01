@@ -6,7 +6,7 @@ import type { ApiResult, Client } from "../api/client.ts";
 import type { HomeResponse, MessageOut, NoticeOut, PastOut, QuestionOut } from "../api/types.gen.ts";
 import { Home } from "../views/home.ts";
 import type { Role } from "../views/types.ts";
-import { actionsFor, homeData, readCurrent, readPast, screen, type Current } from "./home.ts";
+import { actionsFor, homeData, readCurrent, readPast, screen, type Current, noticeSeen } from "./home.ts";
 
 const AT = "2027-01-01T10:00:00.000Z";
 const NOW = "2027-01-01T12:00:00.000Z";
@@ -124,4 +124,11 @@ test("a read takes every project's conversations, and one refusal fails it", asy
   assert.ok(fine.asked.includes('project_threads {"project":3,"before":null}'));
   assert.equal((await readCurrent(api("project_threads").api)).ok, false);
   assert.equal((await readPast(api("past").api)).ok, false);
+});
+
+test("a notice is put away as far as its card showed it", () => {
+  const notice = { ...NOTICE, at: "2027-03-17T10:00:00.000Z", replies: [] };
+  assert.equal(noticeSeen(notice), notice.at);
+  const later = { ...NOTICE.replies[0]!, at: "2027-03-17T11:00:00.000Z" };
+  assert.equal(noticeSeen({ ...notice, replies: [later] }), later.at);
 });

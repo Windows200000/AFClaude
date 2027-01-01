@@ -333,10 +333,10 @@ class Boundary(unittest.TestCase):
     def test_read_views_and_the_pages_import_only_what_reads(self):
         pages = glob.glob(os.path.join(HERE, "dashboard", "pages", "*.py"))
         for path in [os.path.join(HERE, "dashboard", "read_views.py"), *pages]:
-            more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED
-            # the settings page reads the registry, whose one source of values and defaults is in actions.py
-            if path.endswith(os.path.join("pages", "settings.py")):
-                more -= {"actions"}
+            # settings.py reads the registry, whose one source of values and defaults is in actions.py; postbox.py is the
+            # one page that writes: a user's own put-away marks, through actions.py (D-635, D-634)
+            also = {"actions"} if os.path.basename(path) in ("settings.py", "postbox.py") else set()
+            more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED - also
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
 
     def test_the_settings_page_takes_only_the_read_from_actions(self):

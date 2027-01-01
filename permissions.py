@@ -743,6 +743,8 @@ MATRIX: dict[str, Perm] = {
     "notice.post": _proj("notice"),
     "notice.dismiss": Perm(scope="notice_dismiss", human="editor", task_manager="own_project",
                            note="out-of-date ones, with a reason (D-564)"),
+    "notice.put_away": Perm(scope="notice", human="viewer", note="for oneself, whoever may see it (D-635)"),
+    "postbox.put_away": Perm(human=None, kinds=("user",), note="a person's own postbox (D-634)"),
     "notice.post_once": INTERNAL,      # a runner's notice, once per source (D-382)
     "refusal.import": INTERNAL,        # the hook's log of refused permission prompts (D-425)
     "refusal.followed": INTERNAL,

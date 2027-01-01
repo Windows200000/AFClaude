@@ -1354,6 +1354,9 @@ class EveryAction(Base):
                                   "attestation_format": "none"}),
             ("passkey.confirm", {"user_id": 3, "passkey_id": 1}),
             ("passkey.rename", {"user_id": 3, "passkey_id": 1, "label": "Key"}),
+            ("grant.set", {"user_id": 3, "scope": "project", "project": "P", "level": "viewer"}),
+            ("notice.put_away", {"notice_id": 1}),
+            ("postbox.put_away", {"entry_id": 1}),
             ("passkey.used", {"user_id": 3, "passkey_id": 1, "old_count": 0, "sign_count": 1, "backed_up": True}),
             ("passkey.disable", {"user_id": 3, "passkey_id": 1, "reason": "counter_not_increased"}),
             ("passkey.remove", {"user_id": 3, "passkey_id": 1}),
@@ -1429,6 +1432,8 @@ class EveryAction(Base):
                     actor = "login"
                 elif name.startswith("passkey."):           # only the person's own (6b)
                     actor = f"user:{params['user_id']}"
+                elif name.endswith(".put_away"):            # a person's own mark (D-635)
+                    actor = "user:3"
                 self.do(name, actor=actor, via="dashboard", idem=f"every-{i:04d}", **params)
             if own_session:                   # gone again: the script's own users keep their ids
                 self.conn.execute("DELETE FROM users WHERE id=7")

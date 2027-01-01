@@ -292,11 +292,20 @@ Sizes are worker turns. Every step: its page test, the TS tests, `test_dashboard
 
 `shell.ts` is touched by S3, S9 and S14: not at the same time. `store.py` by S1 and S2: S2 starts after S1. No dashboard deploy before 8b; only the live steps reach the running system.
 
-State: S5 built (branch `6c-home2`, 1.1.2027): `home` also carries usage, "Holding until", the owner tiles (null for others), the current project's phases, the lineup and the last run (`pages/home_status.py`); the last run is the `fill` section's run with the stages done and blocked in its time (not `agent_runs`). S7 built (branch `6c-projects`, 1.1.2027): `projects`, `projects/{project}` and its `lately` and `threads`; documents listed by title only (S7b). S4 built (branch `6c-home`, 1.1.2027): `home`, `home/questions`, `home/notices` and `past`, conversations from `project_threads`; snapshot sections `login` and `holds`. Still without storage: putting a notice away for oneself (D-635), files on messages (D-579); the postbox's server side (D-634) is not part of it. S8 built (branch `6c-prio`, 1.1.2027): `priority`, `chats` with `chats/finished`, and `requests/{id}`, reading only; no storage for marks, the one list, repeating projects or a session's Claude link.
+State: S5 built (branch `6c-home2`, 1.1.2027): `home` also carries usage, "Holding until", the owner tiles (null for others), the current project's phases, the lineup and the last run (`pages/home_status.py`); the last run is the `fill` section's run with the stages done and blocked in its time (not `agent_runs`). S7 built (branch `6c-projects`, 1.1.2027): `projects`, `projects/{project}` and its `lately` and `threads`; documents listed by title only (S7b). S4 built (branch `6c-home`, 1.1.2027): `home`, `home/questions`, `home/notices` and `past`, conversations from `project_threads`; snapshot sections `login` and `holds`. Putting a notice away for oneself (D-635) and the postbox's server side (D-634) are built (branch `6c-postboxb`, 1.1.2027: `pages/postbox.py`, tables `notice_put_away` and `postbox_put_away`); these two presses are the new dashboard's first writes. Still without storage: files on messages (D-579). S8 built (branch `6c-prio`, 1.1.2027): `priority`, `chats` with `chats/finished`, and `requests/{id}`, reading only; no storage for marks, the one list, repeating projects or a session's Claude link.
 
 S9 built (branch `6c-settings`, 1.1.2027): `settings` (owners only, route too) and the Config page; the board has no endpoint of its own, each tile reads what its page reads (projects, history, account, and for owners `settings`), so the tiles of Hours, Server, People and Prompts stay their names until those pages are built.
 
 Tests per page, beside the contract test: each role of §3.6 including "viewer on A, manager on B"; a response without the fields the role may not see; empty data; a failed snapshot section; paging where there is any.
+
+### Who did it (the postbox, D-634)
+- A decision has no "created by user": `decisions.author` says owner or task-manager, `updated_by` is the last actor. The trace is the audit log: one row per change (never pruned) with `actor`, and before / after.
+- `user:<id>` is a signed-in person. `owner` (the temporary dashboard), `cli`, `task-manager:`, `agent:`, `mcp:` and `machine:` name no person.
+- Claude recording for a user: the row's `evidence` is the owner message it rests on. `inbox:N` leads to `inbox_messages.created_by`, a user if the new dashboard wrote it; `chat:<session>:<uuid>` (a transcript) leads to nobody.
+- Answered questions: `question.answer`, `question.decide`, `task.answer` with the same actor rule. One `question.decide` is one entry (its decision rows are left out).
+- No person behind a row: no entry, since it may have been the reader's own (D-634: "other users"). So today, before the new dashboard writes (7a), the postbox stays nearly empty.
+- Gaps: a chat or terminal statement can't be tied to a user; deleted and expired decisions have no entry (nothing to lead to).
+- First sign-in (D-637): the first `auth.session_login` in the audit log, or an earlier session row; every way of signing in goes through that action.
 
 ## 6. Questions for the owner
 
