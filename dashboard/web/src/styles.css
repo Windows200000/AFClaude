@@ -4570,6 +4570,11 @@ button.pill::before {
   opacity: 0.5;
 }
 
+/* another control frees or bars a choice: its dimming eases, no paint (flow.ts) */
+:root:not([data-motion="off"]) .chips .chip.flow {
+  transition: opacity 0.3s ease, transform 0.15s ease;
+}
+
 /* -- decisions (views/decisions.ts, decisionEntry.ts, 16_pages.md): blocks, one opens into titles -- */
 .decisions {
   max-width: none;
@@ -6378,10 +6383,6 @@ a.pp-tile {
 
 .gs-text {
   max-width: 100%;
-}
-
-.chip.gs-switch {
-  min-width: 4.5rem;
 }
 
 .gs-link {
@@ -9609,6 +9610,18 @@ span.pr-chip[data-marked="true"] {
 .si-part { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .si-part h2 { margin: 0; font-size: 16px; }
 .si-part .entry { align-self: stretch; }
+/* ---- on/off heading (components/switchHeading.ts): the heading is the button, and fills while on */
+.onoff-head { display: flex; align-items: center; align-self: stretch; margin: 0; }
+.onoff-wrap { display: flex; flex: 1; min-width: 0; }
+.onoff {
+  display: flex; flex: 1; align-items: center; justify-content: space-between; gap: 12px; min-width: 0;
+  min-height: 44px; padding: 6px 14px; border: 2px solid var(--edge); border-radius: 14px; background: transparent;
+  color: var(--fg); font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer;
+  --flow-fill: var(--accent); --flow-ink: var(--on-accent); --flow-border: 2px;
+}
+.onoff-name { min-width: 0; overflow-wrap: anywhere; }
+.onoff-word { flex: none; font-size: 13px; }
+
 .si-why { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .si-warn { color: var(--fg); font-weight: 650; }
 .si-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }

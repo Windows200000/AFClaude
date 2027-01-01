@@ -355,3 +355,22 @@ test("D-544: what is filled because it stands open has the fill's text colour, o
   assert.match(rule(":is(.link-button, .attach-button, .phase, .pp-line, .pr-icon)[aria-expanded=\"true\"],"),
     /\[aria-expanded="true"\] \* \{\s*color: var\(--fg\);/);
 });
+
+test("a choice that another control frees or bars is not washed: paint over and back reads as choosing it", () => {
+  setMotion("vivid");
+  const group = new Fake("data-one");
+  // no ground in either state, as an outline chip: its disabled look is dimming alone
+  const choice = new Fake("button chip flow");
+  choice.parentElement = group;
+  const ground = getComputedStyle;
+  (globalThis as unknown as { getComputedStyle: unknown }).getComputedStyle = () =>
+    ({ color: "black", backgroundColor: "transparent", borderTopColor: "grey", getPropertyValue: () => "" });
+  made.length = 0;
+  for (const on of [true, false]) {
+    if (on) choice.setAttribute("disabled", "");
+    else choice.removeAttribute("disabled");
+    observe([{ target: choice, attributeName: "disabled", oldValue: on ? null : "" }]);
+  }
+  (globalThis as unknown as { getComputedStyle: unknown }).getComputedStyle = ground;
+  assert.equal(shapesOf(choice).length, 0);
+});

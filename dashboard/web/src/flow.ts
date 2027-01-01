@@ -350,7 +350,7 @@ function looks(element: HTMLElement, old: ReadonlyMap<string, string | null>, us
 }
 
 /** A button has become usable or unusable (D-518): its paint fills or drains as with a press; one without a
- * ground of its own is washed over. Usable counts at once. */
+ * ground of its own is washed over, but for a choice of a group, whose paint says "chosen". Usable counts at once. */
 function usability(element: Element, old: ReadonlyMap<string, string | null>, watch: MutationObserver): void {
   const usable = usableBy((name) => element.getAttribute(name));
   if (usable === usableBy((name) => old.has(name) ? old.get(name)! : element.getAttribute(name))) return;
@@ -366,6 +366,9 @@ function usability(element: Element, old: ReadonlyMap<string, string | null>, wa
     look = looks(element as HTMLElement, old, usable, watch) ?? undefined;
   }
   if (look === undefined) {
+    // a choice without a ground of its own that another control frees or bars: paint over and back would read as
+    // chosen and dropped again; the style sheet eases its dimming instead
+    if (element.matches(FILLED) && element.closest(ONE) !== null) return;
     // a one-off press that puts its own button out of use is answered by the splat, not by paint over and
     // back (D-597); nor is its coming back, unless something was typed meanwhile
     if (element !== mine && quiet.get(element) !== typed) wash(element);
