@@ -1525,13 +1525,14 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   // D-722, D-725, D-726: open stand only the owner's words that are dropped, and what takes their place
   function tidyDropped(c) {
-    var h = c.dropped.map(function (g) {
+    // the page may be newer than the server that builds the cards: its Claude pieces and no replaced_by
+    var h = c.dropped.filter(function (g) { return g.who === "yours"; }).map(function (g) {
       return '<div class="lbl">Your words, dropped</div>' +
         g.pieces.map(function (parts) {
           return '<div class="txt">' + parts.map(function (p) { return p[1] ? "<del>" + esc(p[0]) + "</del>" : esc(p[0]); }).join("") + "</div>";
         }).join("");
     }).join("") || "<div>None of your words are dropped.</div>";
-    return h + c.replaced_by.map(function (r) {
+    return h + (c.replaced_by || []).map(function (r) {
       return '<div class="lbl">' + (r.kind === "already" ? "Already in" : "Replaced by") + "</div><div>" + esc(r.title) +
         "</div>" + r.pieces.map(function (t) { return '<div class="txt">' + esc(t) + "</div>"; }).join("");
     }).join("");
