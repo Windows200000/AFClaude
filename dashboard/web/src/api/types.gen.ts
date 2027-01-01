@@ -117,6 +117,16 @@ export interface CacheOut {
   readonly fresh_estimated: boolean;
 }
 
+/**
+ * GET /api/v1/chats: what still runs, and for an owner what stopped.
+ */
+export interface ChatsResponse {
+  readonly owner: dashboard__pages__chats__OwnerOut | null;
+  readonly sessions: readonly SessionOut[];
+  readonly paused: boolean;
+  readonly unread: readonly "running"[];
+}
+
 export interface ContextOut {
   readonly tokens: number;
   readonly estimated: boolean;
@@ -235,6 +245,14 @@ export interface FillOut {
 }
 
 /**
+ * GET /api/v1/chats/finished: the chats whose work is over, latest begun first, paged.
+ */
+export interface FinishedResponse {
+  readonly sessions: readonly SessionOut[];
+  readonly next_before: number | null;
+}
+
+/**
  * `error.details` of a 403 with a reason.
  */
 export interface ForbiddenDetails {
@@ -250,6 +268,14 @@ export interface GoalOut {
   readonly id: string;
   readonly text: string;
   readonly state: "done" | "doing" | "open";
+}
+
+export interface HandoffOut {
+  readonly at: string;
+  readonly summary: string;
+  readonly done: readonly string[];
+  readonly doing: readonly string[];
+  readonly next: readonly string[];
 }
 
 /**
@@ -328,7 +354,7 @@ export interface HomeResponse {
   readonly projects: readonly HomeProject[];
   readonly usage: UsageOut;
   readonly holding: HoldingOut;
-  readonly owner: OwnerOut | null;
+  readonly owner: dashboard__pages__home_status__OwnerOut | null;
   readonly plan: PlanOut | null;
   readonly lineup: readonly LineupOut[];
   readonly last_run: LastRunOut | null;
@@ -577,17 +603,14 @@ export interface OptionOut {
 }
 
 /**
- * What only owners get (D-298); a part is null when there is nothing to show.
+ * The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most
+ * `limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries
+ * `next_before`, the cursor of the next page (null: nothing left; routes.page() computes it).
+ * An endpoint with another cap redeclares `limit` with its own default and `le`.
  */
-export interface OwnerOut {
-  readonly fill: FillOut | null;
-  readonly forecast: ForecastOut | null;
-  readonly expected_start: string | null;
-  readonly context: ContextOut | null;
-  readonly cache: CacheOut | null;
-  readonly host: HostOut | null;
-  readonly split: SplitOut | null;
-  readonly review: ReviewOut | null;
+export interface PageParams {
+  readonly limit?: number;
+  readonly before?: number | null;
 }
 
 export interface PasskeyAssertion {
@@ -757,9 +780,25 @@ export interface PictureParams {
   readonly id: number;
 }
 
+export interface PieceOut {
+  readonly id: string;
+  readonly project: number;
+  readonly phase_id: string | null;
+  readonly phase_name: string | null;
+  readonly task: string | null;
+}
+
 export interface PlanOut {
   readonly project: number;
   readonly steps: readonly PhaseOut[];
+}
+
+/**
+ * GET /api/v1/priority.
+ */
+export interface PriorityResponse {
+  readonly projects: readonly ProjectOut[];
+  readonly pieces: readonly PieceOut[];
 }
 
 export interface ProblemOut {
@@ -782,6 +821,13 @@ export interface ProjectCard {
   readonly for_you: number;
   readonly phases: readonly PhaseOut[];
   readonly decisions: number;
+}
+
+export interface ProjectOut {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly highlighted: boolean;
 }
 
 export interface ProjectPageParams {
@@ -882,6 +928,23 @@ export interface RequestOptions {
   readonly allowCredentials: readonly PasskeyDescriptor[];
 }
 
+export interface RequestParams {
+  readonly id: number;
+}
+
+/**
+ * GET /api/v1/requests/{id}.
+ */
+export interface RequestResponse {
+  readonly id: number;
+  readonly kind: string;
+  readonly status: string;
+  readonly asked_at: string;
+  readonly handled_at: string | null;
+  readonly tmux: string | null;
+  readonly reason: string | null;
+}
+
 export interface ReviewOut {
   readonly at: string;
   readonly label: string;
@@ -894,6 +957,13 @@ export interface RotatedResponse {
   readonly csrf_token: string;
 }
 
+export interface RuleOut {
+  readonly id: number;
+  readonly scope: "session" | "project";
+  readonly match: string;
+  readonly decision: "continue" | "ignore";
+}
+
 /**
  * HTML rendered from markdown on the server and allowlist-sanitised (dashboard.markdown.render(),
  * docs/phase6c_plan.md §0, design §9.8): the only HTML a response may carry. Validation always
@@ -903,6 +973,19 @@ export interface RotatedResponse {
  * nothing else. Responses only: never a request field.
  */
 export type SanitizedHtml = string & { readonly __brand: "SanitizedHtml" };
+
+export interface SessionOut {
+  readonly id: string;
+  readonly name: string;
+  readonly claude_name: string;
+  readonly kind: "manager" | "stall" | "review";
+  readonly project: ProjectOut | null;
+  readonly state: "working" | "saving" | "waiting" | "done" | "unknown";
+  readonly started_at: string;
+  readonly last_at: string;
+  readonly url: string | null;
+  readonly handoff: HandoffOut | null;
+}
 
 /**
  * POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the
@@ -1011,6 +1094,17 @@ export interface StepUpRequest {
   readonly passkey?: AssertionCredential | null;
 }
 
+export interface StoppedOut {
+  readonly id: string;
+  readonly title: string;
+  readonly folder: string;
+  readonly stopped_at: string;
+  readonly reset_at: string | null;
+  readonly remote: boolean;
+  readonly decision: "continue" | "ignore" | null;
+  readonly now: boolean;
+}
+
 export interface SubtaskOut {
   readonly id: string;
   readonly title: string;
@@ -1076,10 +1170,30 @@ export interface UsageOut {
   readonly read_at: string | null;
 }
 
+export interface dashboard__pages__chats__OwnerOut {
+  readonly stopped: readonly StoppedOut[];
+  readonly more_stopped: number;
+  readonly rules: readonly RuleOut[];
+}
+
 export interface dashboard__pages__home_status__DoneOut {
   readonly project: number;
   readonly done: readonly string[];
   readonly stuck: string | null;
+}
+
+/**
+ * What only owners get (D-298); a part is null when there is nothing to show.
+ */
+export interface dashboard__pages__home_status__OwnerOut {
+  readonly fill: FillOut | null;
+  readonly forecast: ForecastOut | null;
+  readonly expected_start: string | null;
+  readonly context: ContextOut | null;
+  readonly cache: CacheOut | null;
+  readonly host: HostOut | null;
+  readonly split: SplitOut | null;
+  readonly review: ReviewOut | null;
 }
 
 export interface dashboard__pages__projects__DoneOut {
@@ -1139,6 +1253,9 @@ export const ENDPOINTS = {
   account_sessions_end_others: { method: "POST", path: "/api/v1/account/sessions/end-others", access: "session", role: "signed_in", idempotent: false },
   account_device_forget: { method: "POST", path: "/api/v1/account/devices/forget", access: "session", role: "signed_in", idempotent: false },
   account_devices_forget_all: { method: "POST", path: "/api/v1/account/devices/forget-all", access: "session", role: "signed_in", idempotent: false },
+  chats: { method: "GET", path: "/api/v1/chats", access: "session", role: "viewer", idempotent: false },
+  chats_finished: { method: "GET", path: "/api/v1/chats/finished", access: "session", role: "viewer", idempotent: false },
+  request: { method: "GET", path: "/api/v1/requests/{id}", access: "session", role: "viewer", idempotent: false },
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
@@ -1146,6 +1263,7 @@ export const ENDPOINTS = {
   home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
   home_notices: { method: "GET", path: "/api/v1/home/notices", access: "session", role: "viewer", idempotent: false },
   past: { method: "GET", path: "/api/v1/past", access: "session", role: "viewer", idempotent: false },
+  priority: { method: "GET", path: "/api/v1/priority", access: "session", role: "viewer", idempotent: false },
   projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
@@ -1201,6 +1319,9 @@ export interface EndpointTypes {
   readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
   readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
   readonly account_devices_forget_all: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
+  readonly chats: { readonly params: null; readonly request: null; readonly response: ChatsResponse };
+  readonly chats_finished: { readonly params: PageParams; readonly request: null; readonly response: FinishedResponse };
+  readonly request: { readonly params: RequestParams; readonly request: null; readonly response: RequestResponse };
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
@@ -1208,6 +1329,7 @@ export interface EndpointTypes {
   readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };
   readonly home_notices: { readonly params: HomeListParams; readonly request: null; readonly response: NoticesResponse };
   readonly past: { readonly params: HomeListParams; readonly request: null; readonly response: PastResponse };
+  readonly priority: { readonly params: null; readonly request: null; readonly response: PriorityResponse };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };

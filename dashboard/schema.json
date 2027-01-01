@@ -368,6 +368,49 @@
     "title": "CacheOut",
     "type": "object"
    },
+   "ChatsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/chats: what still runs, and for an owner what stopped.",
+    "properties": {
+     "owner": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/dashboard__pages__chats__OwnerOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "paused": {
+      "title": "Paused",
+      "type": "boolean"
+     },
+     "sessions": {
+      "items": {
+       "$ref": "#/components/schemas/SessionOut"
+      },
+      "title": "Sessions",
+      "type": "array"
+     },
+     "unread": {
+      "items": {
+       "const": "running",
+       "type": "string"
+      },
+      "title": "Unread",
+      "type": "array"
+     }
+    },
+    "required": [
+     "owner",
+     "sessions",
+     "paused",
+     "unread"
+    ],
+    "title": "ChatsResponse",
+    "type": "object"
+   },
    "ContextOut": {
     "additionalProperties": false,
     "properties": {
@@ -1039,6 +1082,36 @@
     "title": "FillOut",
     "type": "object"
    },
+   "FinishedResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/chats/finished: the chats whose work is over, latest begun first, paged.",
+    "properties": {
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "sessions": {
+      "items": {
+       "$ref": "#/components/schemas/SessionOut"
+      },
+      "title": "Sessions",
+      "type": "array"
+     }
+    },
+    "required": [
+     "sessions",
+     "next_before"
+    ],
+    "title": "FinishedResponse",
+    "type": "object"
+   },
    "ForbiddenDetails": {
     "additionalProperties": false,
     "description": "`error.details` of a 403 with a reason.",
@@ -1106,6 +1179,49 @@
      "state"
     ],
     "title": "GoalOut",
+    "type": "object"
+   },
+   "HandoffOut": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "doing": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Doing",
+      "type": "array"
+     },
+     "done": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Done",
+      "type": "array"
+     },
+     "next": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Next",
+      "type": "array"
+     },
+     "summary": {
+      "title": "Summary",
+      "type": "string"
+     }
+    },
+    "required": [
+     "at",
+     "summary",
+     "done",
+     "doing",
+     "next"
+    ],
+    "title": "HandoffOut",
     "type": "object"
    },
    "HealthResponse": {
@@ -1438,7 +1554,7 @@
      "owner": {
       "anyOf": [
        {
-        "$ref": "#/components/schemas/OwnerOut"
+        "$ref": "#/components/schemas/dashboard__pages__home_status__OwnerOut"
        },
        {
         "type": "null"
@@ -2587,103 +2703,32 @@
     "title": "OptionOut",
     "type": "object"
    },
-   "OwnerOut": {
+   "PageParams": {
     "additionalProperties": false,
-    "description": "What only owners get (D-298); a part is null when there is nothing to show.",
+    "description": "The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most\n`limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries\n`next_before`, the cursor of the next page (null: nothing left; routes.page() computes it).\nAn endpoint with another cap redeclares `limit` with its own default and `le`.",
     "properties": {
-     "cache": {
+     "before": {
       "anyOf": [
        {
-        "$ref": "#/components/schemas/CacheOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "context": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/ContextOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "expected_start": {
-      "anyOf": [
-       {
-        "type": "string"
+        "minimum": 1,
+        "type": "integer"
        },
        {
         "type": "null"
        }
       ],
-      "title": "Expected Start"
+      "default": null,
+      "title": "Before"
      },
-     "fill": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/FillOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "forecast": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/ForecastOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "host": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/HostOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "review": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/ReviewOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
-     },
-     "split": {
-      "anyOf": [
-       {
-        "$ref": "#/components/schemas/SplitOut"
-       },
-       {
-        "type": "null"
-       }
-      ]
+     "limit": {
+      "default": 50,
+      "maximum": 200,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
      }
     },
-    "required": [
-     "fill",
-     "forecast",
-     "expected_start",
-     "context",
-     "cache",
-     "host",
-     "split",
-     "review"
-    ],
-    "title": "OwnerOut",
+    "title": "PageParams",
     "type": "object"
    },
    "PasskeyAssertion": {
@@ -3468,6 +3513,61 @@
     "title": "PictureParams",
     "type": "object"
    },
+   "PieceOut": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "phase_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Phase Id"
+     },
+     "phase_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Phase Name"
+     },
+     "project": {
+      "title": "Project",
+      "type": "integer"
+     },
+     "task": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Task"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "phase_id",
+     "phase_name",
+     "task"
+    ],
+    "title": "PieceOut",
+    "type": "object"
+   },
    "PlanOut": {
     "additionalProperties": false,
     "properties": {
@@ -3488,6 +3588,32 @@
      "steps"
     ],
     "title": "PlanOut",
+    "type": "object"
+   },
+   "PriorityResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/priority.",
+    "properties": {
+     "pieces": {
+      "items": {
+       "$ref": "#/components/schemas/PieceOut"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/ProjectOut"
+      },
+      "title": "Projects",
+      "type": "array"
+     }
+    },
+    "required": [
+     "projects",
+     "pieces"
+    ],
+    "title": "PriorityResponse",
     "type": "object"
    },
    "ProblemOut": {
@@ -3606,6 +3732,35 @@
      "decisions"
     ],
     "title": "ProjectCard",
+    "type": "object"
+   },
+   "ProjectOut": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "highlighted"
+    ],
+    "title": "ProjectOut",
     "type": "object"
    },
    "ProjectPageParams": {
@@ -4004,6 +4159,88 @@
     "title": "RequestOptions",
     "type": "object"
    },
+   "RequestParams": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "RequestParams",
+    "type": "object"
+   },
+   "RequestResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/requests/{id}.",
+    "properties": {
+     "asked_at": {
+      "title": "Asked At",
+      "type": "string"
+     },
+     "handled_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Handled At"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "title": "Kind",
+      "type": "string"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "status": {
+      "title": "Status",
+      "type": "string"
+     },
+     "tmux": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tmux"
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "status",
+     "asked_at",
+     "handled_at",
+     "tmux",
+     "reason"
+    ],
+    "title": "RequestResponse",
+    "type": "object"
+   },
    "ReviewOut": {
     "additionalProperties": false,
     "properties": {
@@ -4038,11 +4275,138 @@
     "title": "RotatedResponse",
     "type": "object"
    },
+   "RuleOut": {
+    "additionalProperties": false,
+    "properties": {
+     "decision": {
+      "enum": [
+       "continue",
+       "ignore"
+      ],
+      "title": "Decision",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "match": {
+      "title": "Match",
+      "type": "string"
+     },
+     "scope": {
+      "enum": [
+       "session",
+       "project"
+      ],
+      "title": "Scope",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "scope",
+     "match",
+     "decision"
+    ],
+    "title": "RuleOut",
+    "type": "object"
+   },
    "SanitizedHtml": {
     "description": "HTML rendered from markdown on the server and allowlist-sanitised (dashboard.markdown.render(),\ndocs/phase6c_plan.md §0, design §9.8): the only HTML a response may carry. Validation always\nrefuses, so a handler can't pass a plain string where a response field is SanitizedHtml; render()\nis the only place that makes one (model_construct, checked by a test). The schema names it with\n`x-brand`, and the generated TS type is branded, so the frontend's one raw-HTML sink takes\nnothing else. Responses only: never a request field.",
     "title": "SanitizedHtml",
     "type": "string",
     "x-brand": "SanitizedHtml"
+   },
+   "SessionOut": {
+    "additionalProperties": false,
+    "properties": {
+     "claude_name": {
+      "title": "Claude Name",
+      "type": "string"
+     },
+     "handoff": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HandoffOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "kind": {
+      "enum": [
+       "manager",
+       "stall",
+       "review"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "last_at": {
+      "title": "Last At",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ProjectOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "started_at": {
+      "title": "Started At",
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "working",
+       "saving",
+       "waiting",
+       "done",
+       "unknown"
+      ],
+      "title": "State",
+      "type": "string"
+     },
+     "url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Url"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "claude_name",
+     "kind",
+     "project",
+     "state",
+     "started_at",
+     "last_at",
+     "url",
+     "handoff"
+    ],
+    "title": "SessionOut",
+    "type": "object"
    },
    "SetupBeginRequest": {
     "additionalProperties": false,
@@ -4468,6 +4832,73 @@
     "title": "StepUpRequest",
     "type": "object"
    },
+   "StoppedOut": {
+    "additionalProperties": false,
+    "properties": {
+     "decision": {
+      "anyOf": [
+       {
+        "enum": [
+         "continue",
+         "ignore"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Decision"
+     },
+     "folder": {
+      "title": "Folder",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "now": {
+      "title": "Now",
+      "type": "boolean"
+     },
+     "remote": {
+      "title": "Remote",
+      "type": "boolean"
+     },
+     "reset_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reset At"
+     },
+     "stopped_at": {
+      "title": "Stopped At",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "title",
+     "folder",
+     "stopped_at",
+     "reset_at",
+     "remote",
+     "decision",
+     "now"
+    ],
+    "title": "StoppedOut",
+    "type": "object"
+   },
    "SubtaskOut": {
     "additionalProperties": false,
     "properties": {
@@ -4791,6 +5222,36 @@
     "title": "UsageOut",
     "type": "object"
    },
+   "dashboard__pages__chats__OwnerOut": {
+    "additionalProperties": false,
+    "properties": {
+     "more_stopped": {
+      "title": "More Stopped",
+      "type": "integer"
+     },
+     "rules": {
+      "items": {
+       "$ref": "#/components/schemas/RuleOut"
+      },
+      "title": "Rules",
+      "type": "array"
+     },
+     "stopped": {
+      "items": {
+       "$ref": "#/components/schemas/StoppedOut"
+      },
+      "title": "Stopped",
+      "type": "array"
+     }
+    },
+    "required": [
+     "stopped",
+     "more_stopped",
+     "rules"
+    ],
+    "title": "OwnerOut",
+    "type": "object"
+   },
    "dashboard__pages__home_status__DoneOut": {
     "additionalProperties": false,
     "properties": {
@@ -4823,6 +5284,105 @@
      "stuck"
     ],
     "title": "DoneOut",
+    "type": "object"
+   },
+   "dashboard__pages__home_status__OwnerOut": {
+    "additionalProperties": false,
+    "description": "What only owners get (D-298); a part is null when there is nothing to show.",
+    "properties": {
+     "cache": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CacheOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "context": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ContextOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "expected_start": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expected Start"
+     },
+     "fill": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FillOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "forecast": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ForecastOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "host": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HostOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "review": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ReviewOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "split": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SplitOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "fill",
+     "forecast",
+     "expected_start",
+     "context",
+     "cache",
+     "host",
+     "split",
+     "review"
+    ],
+    "title": "OwnerOut",
     "type": "object"
    },
    "dashboard__pages__projects__DoneOut": {
@@ -6087,6 +6647,101 @@
     "x-role": "signed_in"
    }
   },
+  "/api/v1/chats": {
+   "get": {
+    "operationId": "chats",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ChatsResponse"
+        }
+       }
+      },
+      "description": "The chats AFClaude is in, of the reader's projects; for owners also the stopped ones and rules."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The chats AFClaude is in, of the reader's projects; for owners also the stopped ones and rules.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/chats/finished": {
+   "get": {
+    "operationId": "chats_finished",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 50,
+       "maximum": 200,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FinishedResponse"
+        }
+       }
+      },
+      "description": "The finished chats the reader may see, paged."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The finished chats the reader may see, paged.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/PageParams"
+    },
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/decisions": {
    "get": {
     "operationId": "decisions",
@@ -6701,6 +7356,36 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/priority": {
+   "get": {
+    "operationId": "priority",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PriorityResponse"
+        }
+       }
+      },
+      "description": "The reader's open work in the order it is taken, first at the top."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The reader's open work in the order it is taken, first at the top.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/projects": {
    "get": {
     "operationId": "projects",
@@ -6925,6 +7610,52 @@
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/ThreadPageParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/requests/{id}": {
+   "get": {
+    "operationId": "request",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RequestResponse"
+        }
+       }
+      },
+      "description": "The state of a run-now request. 404: none, or not yours to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The state of a run-now request. 404: none, or not yours to see.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/RequestParams"
     },
     "x-role": "viewer"
    }
