@@ -694,6 +694,8 @@ MATRIX: dict[str, Perm] = {
     "inbox.fail": INTERNAL,
     "typed.record": INTERNAL,
     "log.prune": INTERNAL,
+    "host.renew": Perm(task_manager="self_project", note="the host part's renewal: owners (D-718), our task-manager (D-712)"),
+    "host.renew_claim": INTERNAL,
     "runner.prune": INTERNAL,
     "picture.prune": INTERNAL,
     # --- hand-offs (§3.7: an agent's own, direct)

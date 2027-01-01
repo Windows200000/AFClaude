@@ -26,7 +26,7 @@ Status: `[x]` done · `[~]` in progress · `[ ]` open · `[!]` blocked (open que
 22. [x] More honest usage numbers: the forecast's error is measured every day, live since 1.1.
 23. [~] Tidying up the decisions: since 1.1. 16:14 each item shows one sentence and only what is dropped; then the new dashboard
 24. [~] A smaller fresh start: what Claude Code itself loads is cut and waits for the owner's yes; decisions and hand-off are in work
-25. [~] AFClaude's part on the server updates itself: every deploy does it since 1.1.; the button on the page comes next
+25. [~] AFClaude's part on the server updates itself: with every deploy, and since 1.1. 19:26 also by itself at a quiet moment; the button on the page comes next, first as a picture
 26. [x] Earlier work: night starts, stalled sessions, task store, MCP server, usage model, design of the dashboard, phases 1 to 4
 
 ## Details of the earlier goals
