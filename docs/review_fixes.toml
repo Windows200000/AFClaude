@@ -2754,3 +2754,95 @@ tests = [
 ]
 commit = "daa36f1"
 decisions = ["D-418"]
+
+[[fix]]
+id = "RF-178"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "kit-renew held renew.lock while git read the commit, so repeated refused calls kept the owner's own --renew out."
+protects = "A refused kit-renew never keeps the installer's --renew or --back out: everything is asked without the lock."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "kit_renew_start"},
+]
+tests = [
+  "test_kit_renew.py::Renew.test_kit_renew_a_flood_of_refused_calls_never_keeps_the_installer_out",
+  "test_kit_renew.py::Renew.test_kit_renew_a_refused_call_never_takes_the_lock",
+]
+commit = "d63ad231"
+decisions = ["D-692"]
+
+[[fix]]
+id = "RF-179"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "The installed version was read before the lock: a renewal ending in between turned done into failed."
+protects = "The installed version and the state are read again under the lock before anything is written."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "kit_renew_start"},
+]
+tests = [
+  "test_kit_renew.py::Renew.test_kit_renew_a_renewal_that_ends_before_the_lock_is_taken_stays_done",
+]
+commit = "d63ad231"
+decisions = ["D-692"]
+
+[[fix]]
+id = "RF-180"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "A deploy whose --renew was refused because the containers had renewed first alerted and skipped the host check."
+protects = "An installed kit with the wanted version and files is checked; any other failed renewal still alerts."
+places = [
+  {file = "tools/deploy.py", symbol = "renew_after"},
+  {file = "tools/deploy.py", symbol = "renewed_already"},
+]
+tests = [
+  "test_deploy.py::KitRenewFlowTest.test_a_kit_the_container_renewed_first_is_only_checked",
+]
+commit = "8fe4d8c2"
+decisions = ["D-692"]
+
+[[fix]]
+id = "RF-181"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "In a partial clone a missing object made git cat-file run the uploadpack program of the repo's config."
+protects = "Reading the checkout for a renewal never fetches, so no program named by the repo's config runs."
+places = [
+  {file = "docker/kit_renew.py", symbol = "git"},
+]
+tests = [
+  "test_kit_renew.py::Renew.test_git_never_fetches_a_missing_object",
+]
+commit = "d63ad231"
+decisions = ["D-338", "D-692"]
+
+[[fix]]
+id = "RF-182"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "A renewal state that could not be written ended in a traceback with no log line."
+protects = "A state that can't be written is denied with its reason and logged."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "kit_renew_start"},
+]
+tests = [
+  "test_kit_renew.py::Renew.test_kit_renew_a_state_that_cannot_be_written_is_refused_and_logged",
+]
+commit = "d63ad231"
+decisions = ["D-692"]
+
+[[fix]]
+id = "RF-183"
+review = "review: host part kit-renew"
+date = "2027-01-01"
+wrong = "No test noticed when GIT_NO_REPLACE_OBJECTS was taken away."
+protects = "A replace ref in the checkout never changes what is installed."
+places = [
+  {file = "docker/kit_renew.py", symbol = "git"},
+]
+tests = [
+  "test_kit_renew.py::Renew.test_a_replace_ref_never_changes_what_is_installed",
+]
+commit = "d63ad231"
+decisions = ["D-692"]

@@ -49,9 +49,18 @@ KA_REPO use it, none given = `repo`; D-406):
                            for claude and keepalive.py processes (preflight / watcher lookup)
   usage-cache              JSON of ~/.claude.json "cachedUsageUtilization" (fetchedAtMs, utilization only)
   append-note PROGRESS.md|ALERTS.md   append stdin (<= 16 KB UTF-8 text) to that repo file
-  kit-version              JSON {kit_version, whitelist_hash, commands, config_format, files}: the caller
-                           compares kit_version and the sha256 of each kit file (`files`) with its own
+  kit-version              JSON {kit_version, whitelist_hash, commands, config_format, files, renew, platform}: the caller
+                           compares kit_version and the sha256 of each kit file (`files`) with its own; `renew` = how the
+                           last renewal or way back stands ({state: idle|running|done|failed|unknown, action, version,
+                           from, at, reason}), `platform` = {system, wsl} of this host
                            (a mismatch = re-run the install)
+  kit-renew <version> <fingerprint>
+                           the kit renews itself from the commit checked out in host.json's `repo` (D-692;
+                           docs/host_part_update_plan.md): a number and 64 hex characters, nothing else, no --repo. Starts
+                           this kit's kit_renew.py as a process of its own and answers {"started": true, "version"} at once.
+                           Denied for a version that is not higher than the installed one, while a renewal or way back
+                           runs, for RENEW_BACKOFF seconds after a failed one, and when the commit's kit has another
+                           version or fingerprint (nothing is written then)
   host-config get          the host.json content (JSON) and `claude_config_shared`: {"open": <the default Claude folder can be
                            exported now>, "why": <the reason when not>}, and `resolved`: {"roots", "data"}, the allowed roots and
                            every data folder with links followed, as the trust marks are judged; read-only, the install is its
@@ -166,6 +175,7 @@ import base64
 import datetime
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -182,19 +192,19 @@ from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
 # host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
 # protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`; 17: the config dir's settings.json may switch off
-# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703; 18: the wrapper runs `afclaude setup` in the runner's container). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703; 18: the wrapper runs `afclaude setup` in the runner's container; 19: `kit-renew`, kit_renew.py in the kit). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "18"
+HOST_KIT_VERSION = "19"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
 COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",
-            "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
+            "kill-claude", "kit-renew", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
             "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-refuse", "tmux-rename", "transcript-read",
             "transcripts", "usage-cache")
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
 KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude", "session_limit.sh", "guard_start.py", "memory_guard.py", "memcap.py",
-             "docker", "docker-compose", "systemd-run")   # what `kit-version` hashes (the install copies exactly these;
+             "docker", "docker-compose", "systemd-run", "kit_renew.py")   # what `kit-version` hashes (the install copies exactly these;
                                                          # `afclaude` is docker/host-kit/afclaude_host.py, the host wrapper, K5)
 # Run by sshd (a forced command with a client command) SSH_ORIGINAL_COMMAND is set: then no env override below
 # is read (sshd's AcceptEnv / PermitUserEnvironment must never be able to move host.json or the log) and the
@@ -257,6 +267,9 @@ TX_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+(/[A-Za-z0-9_.@+=-]+)*\.jsonl\Z")
 META_MAX = 64 * 1024                                        # bytes of one subagent .meta.json (subagent-meta)
 META_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+/[A-Za-z0-9_.@+=-]+/subagents/agent-[A-Za-z0-9_-]+\.meta\.json\Z")
 UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument (str.isdigit() takes Unicode digits)
+RENEW_VERSION = re.compile(r"[1-9][0-9]{0,5}\Z")           # kit-renew's two arguments (kit_renew.VERSION_RE, FINGERPRINT_RE)
+RENEW_FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+RENEW_BACKOFF = 600                                          # seconds after a failed renewal in which the next is refused
 CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
 GUARD_TIMEOUT = 100                                         # guard-ensure: above guard_start.BUDGET, below the container's 120 s
 CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
@@ -604,12 +617,14 @@ def whitelist_hash() -> str:
 def kit_file(name: str) -> str:
     """The path of a kit file: next to this file when installed (<share>/afclaude/host-kit/<version>/). Run from a
     checkout (docker/host-kit/, the tests and the install's --print-version) ka_resume.sh, memory_guard.py and
-    tools/memcap.py are the repo's own, `afclaude` is afclaude_host.py and the three shims are tool_shim.py beside this file."""
+    tools/memcap.py are the repo's own, kit_renew.py is docker/'s, `afclaude` is afclaude_host.py and the three shims are tool_shim.py beside this file."""
     path = os.path.join(KIT_DIR, name)
     if not os.path.exists(path) and os.path.basename(os.path.dirname(KIT_DIR)) == "docker":
         beside = {"afclaude": "afclaude_host.py", "docker": "tool_shim.py", "docker-compose": "tool_shim.py", "systemd-run": "tool_shim.py"}
         if name in beside:
             return os.path.join(KIT_DIR, beside[name])
+        if name == "kit_renew.py":
+            return os.path.join(os.path.dirname(KIT_DIR), name)
         return os.path.join(os.path.dirname(os.path.dirname(KIT_DIR)), *(("tools", name) if name == "memcap.py" else (name,)))
     return path
 
@@ -886,7 +901,128 @@ def emit(text: str) -> None:
 def kit_version_json() -> str:
     return json.dumps({"kit_version": HOST_KIT_VERSION, "whitelist_hash": whitelist_hash(),
                        "commands": sorted(COMMANDS), "config_format": CONFIG_FORMAT,
-                       "files": kit_file_hashes()}) + "\n"
+                       "files": kit_file_hashes(), "renew": renew_state(), "platform": platform_info()}) + "\n"
+
+
+# ------------------------------------------------------------------ kit-renew
+
+def platform_info() -> Dict[str, Any]:
+    u = os.uname()
+    return {"system": u.sysname, "wsl": "microsoft" in u.release.lower()}
+
+
+def renew_module() -> Any:
+    """kit_renew.py of this kit (never the checkout's working folder); no bytecode is written into the version folder."""
+    spec = importlib.util.spec_from_file_location("kit_renew", kit_file("kit_renew.py"))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = before
+    return module
+
+
+def renew_state() -> Dict[str, str]:
+    """How the last renewal or way back stands (kit_renew.status). What can't be read is told as `unknown` with the reason:
+    kit-version itself must keep answering, every host call asks it."""
+    try:
+        kr = renew_module()
+        state = kr.status(kr.Install(os.path.dirname(HOST_JSON)))
+        out = {k: str(v)[:500] for k, v in state.items() if k in ("state", "action", "version", "from", "at", "reason")}
+    except Exception as e:
+        return {"state": "unknown", "reason": f"{type(e).__name__}: {e}"[:500]}
+    return out if out.get("state") else {"state": "idle"}
+
+
+def refused_since(state: Dict[str, str]) -> Optional[str]:
+    """Why a failed (or cut off) last run still holds the next kit-renew back, or None."""
+    if state.get("state") not in ("failed", "running"):       # `running` with the lock in our hand: cut off
+        return None
+    at = datetime.datetime.strptime(state["at"], SHARED_FMT).replace(tzinfo=datetime.timezone.utc)
+    if abs((datetime.datetime.now(datetime.timezone.utc) - at).total_seconds()) >= RENEW_BACKOFF:
+        return None
+    return (f"the last run failed less than {RENEW_BACKOFF // 60} minutes ago (started or ended {state['at']}: "
+            f"{state.get('reason', 'stopped halfway')[:300]}); try again later")
+
+
+def kit_renew_start(version: str, fingerprint: str) -> int:
+    """Take the renewal's lock, write `running` and hand both to this kit's kit_renew.py, a process of its own session with
+    no pipe to the caller: the bridge call may break off, the renewal goes on. Its words go into renew.log beside host.json.
+
+    Everything a call can be refused for is asked without the lock: a caller that repeats refused calls never keeps the
+    installer's own `--renew` or `--back` out. What a renewal that ends meanwhile changes is asked again under it."""
+    kr = renew_module()
+    install = kr.Install(os.path.dirname(HOST_JSON))
+
+    def newer_than_installed() -> str:
+        try:
+            installed = str(install.current())
+        except kr.Refused as e:
+            deny(f"kit-renew: {e}")
+        if int(version) <= int(installed):
+            deny(f"kit-renew: kit {version} is not newer than the installed kit {installed}")
+        return installed
+
+    def take_lock() -> int:
+        try:
+            return int(install.take_lock())
+        except (kr.Refused, OSError) as e:
+            deny(f"kit-renew: {e}")
+
+    def held_back() -> None:
+        try:
+            why = refused_since(install.read_state())
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            why = f"{install.state} can't be read ({type(e).__name__}: {e})"
+        if why:
+            deny(f"kit-renew: {why}")
+
+    newer_than_installed()
+    try:
+        running = install.read_state().get("state") == "running"
+    except (OSError, ValueError, KeyError, TypeError):
+        running = False                  # held_back() says that it can't be read
+    if running:
+        os.close(take_lock())            # "is running", or it was cut off
+    held_back()
+    # what the commit holds, asked before anything is written: a request it can't fulfil leaves no trace in the state, so it
+    # neither holds the next one back nor hides what a deploy's --undo needs. The renewal reads and compares it again.
+    try:
+        kit = kr.Kit(install.conf()["repo"])
+        if (kit.version, kr.fingerprint(kit.files)) != (version, fingerprint):
+            deny(f"kit-renew: the checkout holds kit {kit.version}, not the kit {version} with this fingerprint: pull and build first")
+    except kr.Refused as e:
+        deny(f"kit-renew: {e}")
+    lock = take_lock()
+    installed = newer_than_installed()
+    held_back()
+    about = {"action": "renew", "from": installed, "version": version}
+    try:
+        install.write_state(state="running", **about)
+    except OSError as e:
+        deny(f"kit-renew: {install.state} can't be written: {e}")
+    env = dict(ENV, XDG_DATA_HOME=os.path.dirname(install.base), **{kr.LOCK_FD_ENV: str(lock)})
+    # the version folder, not the `current` link: the link moves while this program runs
+    program = os.path.realpath(kit_file("kit_renew.py"))
+    try:
+        out = os.open(os.path.join(install.base, "renew.log"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        try:
+            subprocess.Popen([sys.executable, "-I", "-B", program, "--renew", version, fingerprint], env=env, cwd=safe_cwd(),
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=out, pass_fds=(lock,), start_new_session=True)
+        finally:
+            os.close(out)
+    except OSError as e:
+        try:
+            install.write_state(state="failed", reason=f"could not be started: {e}", **about)
+        except OSError as second:
+            deny(f"kit-renew: could not be started: {e}; and {install.state} can't be written: {second}")
+        deny(f"kit-renew: could not be started: {e}")
+    os.close(lock)                       # the renewal holds it through its own descriptor
+    log(f"OK kit-renew {version} {fingerprint}")
+    emit(json.dumps({"started": True, "version": version}) + "\n")
+    return 0
 
 
 def _owned_dir(path: str, may_be_new: bool = False) -> str:
@@ -2501,6 +2637,9 @@ def main() -> int:
         cmd = ["python3", "-I", "-B", kit_file("guard_start.py"), "ensure"]
     elif head == "tmux-check" and not args:
         return tmux_check()
+    elif head == "kit-renew" and len(args) == 2 and _named_repo is None and RENEW_VERSION.match(args[0]) \
+            and RENEW_FINGERPRINT.match(args[1]):
+        return kit_renew_start(args[0], args[1])
     elif head == "kit-version" and not args:
         emit(kit_version_json())
         log("OK kit-version")

@@ -30,7 +30,7 @@ import validate_restore
 from test_host_kit import HERE, SID, write_json
 from tools import deploy
 
-OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7", "16": "8a4807d"}       # the kit versions of host.OLD_KITS as installed
+OLD_COMMITS = {"8": "8a0ecca", "14": "6e2ae10", "15": "3f293a7", "16": "8a4807d", "18": "8fbe2036"}       # the kit versions of host.OLD_KITS as installed
 OLD_SOURCES = {"host_exec.py": "docker/host-kit/host_exec.py", "ka_resume.sh": "ka_resume.sh",
                "afclaude": "docker/host-kit/afclaude_host.py"}
 NEW_SOURCES = {n: os.path.join(HERE, p) for n, p in host.KIT_FILES}
@@ -207,12 +207,37 @@ class Kit14(Bridge):
 
     def test_the_last_kit_s_checksums_are_the_ones_of_its_commit(self):
         for name, rel in host.KIT_FILES:
+            if name == "kit_renew.py":                     # newer than kit 16
+                continue
             r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMITS['16']}:{rel}"], capture_output=True, timeout=60)
             if r.returncode:
                 self.skipTest("no history here")
             self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), host.OLD_KITS["16"][name], name)
-        self.assertEqual(set(host.OLD_KITS["16"]), {n for n, _ in host.KIT_FILES})
+        self.assertEqual(set(host.OLD_KITS["16"]), {n for n, _ in host.KIT_FILES} - {"kit_renew.py"})
         self.assertTrue(host.is_old_kit({"kit_version": "16", "commands": [], "files": host.OLD_KITS["16"]}, host.NEW_ARGS_KIT))
+
+    def test_kit_18_is_accepted_and_refuses_kit_renew(self):
+        """The release before `kit-renew`: the new code runs with it, and asking it to renew is denied, nothing more."""
+        files, sources = {}, dict(host.KIT_FILES)
+        for name in host.OLD_KITS["18"]:
+            r = subprocess.run(["git", "-C", HERE, "show", f"{OLD_COMMITS['18']}:{sources[name]}"], capture_output=True, timeout=60)
+            if r.returncode:
+                self.skipTest("no history here")
+            files[name] = r.stdout
+            self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), host.OLD_KITS["18"][name], name)
+        self.assertEqual(set(files), set(sources) - {"kit_renew.py"})
+        self.assertTrue(host.is_old_kit({"kit_version": "18", "commands": [], "files": host.OLD_KITS["18"]}, host.NEW_ARGS_KIT))
+        kit = os.path.join(self.tmp, "kit18", "host-kit", "18")
+        os.makedirs(kit)
+        for name, content in files.items():
+            with open(os.path.join(kit, name), "wb") as fh:
+                fh.write(content)
+        env = {"PATH": os.environ["PATH"], "HOME": self.tmp, "AFCLAUDE_HOST_JSON": self.hj}
+        r = subprocess.run([sys.executable, "-B", os.path.join(kit, "host_exec.py"), "--run", f"kit-renew 19 {'0' * 64}"],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 126, r.stdout + r.stderr)
+        self.assertIn("denied (not whitelisted", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_from_kit_14_on(self):
         files = {"host_exec.py": "a"}
