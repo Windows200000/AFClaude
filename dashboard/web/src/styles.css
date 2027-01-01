@@ -9760,25 +9760,99 @@ span.pr-chip[data-marked="true"] {
   font-size: 14px;
 }
 
-.tidy-side p {
+/* what changes, first: the line about the owner's words leads */
+.tidy-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.tidy-lines li:first-child {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.tidy-text {
   padding: 0.4rem 0.6rem;
   border-radius: var(--radius);
   background: var(--surface-2);
-  white-space: pre-line;
+  white-space: pre-wrap;
   line-height: 1.6;
 }
 
-/* never colour alone: struck through before, underlined after (C5) */
-.tidy-side del {
+.tidy-note {
+  font-weight: 650;
+}
+
+.tidy-from {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tidy-more {
+  min-height: 32px;
+  padding: 0 0.3rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  text-decoration: underline dotted;
+  cursor: pointer;
+}
+
+/* never colour alone: what goes is struck through, what is new underlined (C5) */
+.tidy-item del {
   text-decoration: line-through 2px var(--status-error);
 }
 
-.tidy-side ins {
+.tidy-item ins {
   padding: 0 0.15rem;
   border-radius: 3px;
   background: color-mix(in srgb, var(--status-ok) 28%, transparent);
   text-decoration: underline 2px;
   text-underline-offset: 3px;
+}
+
+.tidy-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+/* each as tall as its text (a note elsewhere takes a whole row, here that would be the whole screen) */
+.tidy-body > * {
+  flex: none;
+}
+
+/* alone, it is one screen: the text scrolls, Approve and Reject stay where they are */
+.tidy-one {
+  scroll-margin-top: 4.5rem;
+}
+
+.tidy-item--alone {
+  height: calc(100vh - 13rem);
+  height: calc(100dvh - 13rem);
+  min-height: 22rem;
+}
+
+.tidy-item--alone .tidy-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tidy-acts .tooltip {
+  flex: 1;
+}
+
+.tidy-acts button {
+  width: 100%;
+  min-height: 44px;
 }
 
 .tidy-fold {

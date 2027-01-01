@@ -11,6 +11,9 @@ store.py's (decision_compactions, decision_proposals, decision_replaced).
 Kinds: remove (entries that are fully overtaken, by `by`, or over), merge (several into `into`, which keeps
 its number), shorten (title, words, interpretation, summary of one), categories (topics and keywords of one).
 A removed or merged number is never given out again and leads to what took its place (store.decision_successor).
+
+Exact duplicates (exact_duplicate, D-713) are no proposal the owner decides: the code removes them itself
+(actions.decision_compact_duplicates, also first thing in compact_add), with Undo on the page.
 """
 from __future__ import annotations
 
@@ -30,7 +33,10 @@ CATEGORY_FIELDS = ("topics", "keywords")
 UNDO_DAYS, UNDO_MAX = 7, 30             # approved proposals the page still shows with Undo
 PORTION_CHARS = 30000
 ID_RE = re.compile(r"\b[DM]-\d{3,}\b")
+WORD_RE, APOSTROPHE_RE = re.compile(r"\w+"), re.compile("['\u2019]")
+PIECE_RE = re.compile(r'"?\s\.\.\.\s"?')
 GLOBAL_NOTE = "This decision holds for all projects: it uses context in every project."
+DUPLICATE_BY = "AFClaude"               # who removes an exact duplicate (D-713): never an owner's click
 LABELS = {"title": "Title", "words": "Your words", "interpretation": "Claude's reading", "summary": "Summary",
           "topics": "Topics", "keywords": "Search words"}
 HEADINGS = {"remove": "Remove", "merge": "Merge", "shorten": "Shorten", "categories": "Better categories"}
@@ -226,6 +232,92 @@ def stale_why(conn: sqlite3.Connection, p: Mapping[str, Any]) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- exact duplicates (D-713)
+
+def message_of(source: object) -> str | None:
+    """Which message of the owner a source names (without what a tidy-up appended); None: none."""
+    return re.sub(r"; (merged from |words shortened with ).*$", "", str(source or "")).strip() or None
+
+
+def _flat(text: str) -> str:
+    """The words alone: case, spaces and punctuation aside, padded so that only whole words match."""
+    return f" {' '.join(WORD_RE.findall(APOSTROPHE_RE.sub('', text.lower())))} "
+
+
+def _pieces(text: object) -> list[str]:
+    """The excerpts of a quote (pieces joined by " ... "), each flat."""
+    return [f for f in map(_flat, PIECE_RE.split(str(text or ""))) if f.strip()]
+
+
+def words_within(words: object, other: object) -> bool:
+    """Every piece of `words` stands completely in one piece of `other`."""
+    mine, theirs = _pieces(words), _pieces(other)
+    return bool(mine) and all(any(p in t for t in theirs) for p in mine)
+
+
+def _own(value: object) -> str | None:
+    text = str(value or "").strip()
+    return None if text.rstrip(".").lower() in ("", "none") else text
+
+
+def exact_duplicate(d: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether `d` is an exact duplicate of `other` (D-713): both the owner's, from the same message, every word of
+    d's in other's, and d has no reading, summary, scope or supersedes with something of its own."""
+    if d["id"] == other["id"] or d["author"] != "owner" or other["author"] != "owner":
+        return False
+    if d["state"] != "active" or other["state"] != "active":
+        return False
+    said = message_of(d["source"])
+    if said is None or said != message_of(other["source"]) or not words_within(d["words"], other["words"]):
+        return False
+    theirs = [t for t in (other[f] for f in ("words", "summary", "interpretation", "scope")) if _own(t)]
+    for f in ("summary", "interpretation", "scope"):
+        if _own(d[f]) and not any(words_within(d[f], t) for t in theirs):
+            return False
+    return not _own(d["supersedes"]) or d["supersedes"] == other["supersedes"]
+
+
+def _says_more(d: Mapping[str, Any]) -> tuple[bool, bool, bool, int]:
+    """Of two identical entries the greatest stays: reading, summary, all projects, then the older number."""
+    return (bool(_own(d["interpretation"])), bool(_own(d["summary"])), d["project_id"] is None,
+            -int(str(d["id"])[2:]))
+
+
+def _left_alone(conn: sqlite3.Connection) -> set[str]:
+    """Entries the code never removes: the owner said no (rejected, or undone), a waiting change names them, or a
+    conflict is open."""
+    out = _referenced(conn)
+    for p in store.decision_proposals(conn, ("rejected",)):
+        if p["kind"] in ("remove", "merge") and p["decided_by"] != DUPLICATE_BY:
+            out |= set(changed_ids(p))
+    for c in store.decision_conflicts(conn):
+        if not c["resolved_at"]:
+            out |= {c["newer"], c["older"]}
+    return out
+
+
+def duplicates(conn: sqlite3.Connection) -> list[tuple[store.Row, store.Row]]:
+    """[(goes, stays)] of every exact duplicate among the current entries. One that holds for a project only stays
+    for a global one only by becoming global (nothing gets narrower); between two projects neither goes."""
+    rows = store.list_decision_entries(conn, decisions.CURRENT)
+    skip = _left_alone(conn)
+    better: dict[str, list[store.Row]] = {}
+    for d in rows:
+        if d["id"] in skip:
+            continue
+        found = [o for o in rows if exact_duplicate(d, o)
+                 and not (exact_duplicate(o, d) and _says_more(o) < _says_more(d))
+                 and (d["project_id"] is None or o["project_id"] in (None, d["project_id"]))]
+        if found:
+            better[d["id"]] = found
+    out = []
+    for d in rows:
+        stays = [o for o in better.get(d["id"], []) if o["id"] not in better]
+        if stays:
+            out.append((d, max(stays, key=_says_more)))
+    return out
+
+
 # ---------------------------------------------------------------- what the reviewing agent reads
 
 def _block(d: Mapping[str, Any]) -> str:
@@ -269,57 +361,385 @@ def summary(conn: sqlite3.Connection, run: int | None = None) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- what the owner sees (the dashboard)
 
-def diff(old: str, new: str) -> tuple[list[list[Any]], list[list[Any]]]:
-    """Word-wise differences: ([[changed, text]] of the old, the same of the new)."""
-    a, b = re.findall(r"\s+|[^\s]+", old), re.findall(r"\s+|[^\s]+", new)
-    left: list[list[Any]] = []
-    right: list[list[Any]] = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
-        if i2 > i1:
-            left.append([tag != "equal", "".join(a[i1:i2])])
-        if j2 > j1:
-            right.append([tag != "equal", "".join(b[j1:j2])])
-    return left, right
+# What a card shows is worked out here, once, so that both dashboards say the same (D-714). Word matching
+# ignores quote marks and list dashes; "Show both in full" has the exact texts.
+
+FOLD_OVER, FOLD_KEEP = 24, 6            # an unchanged stretch of more words is folded, these stay around a change
+SHORT_CHARS = 200                       # a removed entry and the one that holds now: what shows before the tap
+_TOKEN = re.compile(r"(?:\s+|(?<!\S)[-•/](?=\s))*\S+")      # a "-" or "/" that stands alone only separates
+_SENTENCE_END = re.compile(r'(?<=[.!?])(?=\s)|(?<=[.!?]["”’)])(?=\s)|(?=\n)|(?= / )')
+_QUOTES = '"“”„«»'
 
 
-def _shown(v: Any) -> str:
-    return ", ".join(v) if isinstance(v, list) else str(v or "")
+def _sentences(text: str) -> list[list[str]]:
+    """The text as sentences of words, each word with the space before it."""
+    return [t for t in (_TOKEN.findall(x) for x in _SENTENCE_END.split(text)) if t]
+
+
+def _key(token: str) -> str:
+    bare = re.sub(r"^(?:\s|[-•/](?=\s))+", "", token)
+    return re.sub(r'\\(?=["\'])', "", bare).strip(_QUOTES)      # a quote written with a backslash is a quote
+
+
+def _word(token: str) -> str:
+    """The bare word, for "is it still there": no punctuation, no capitals."""
+    return re.sub(r"^\W+|\W+$", "", _key(token)).casefold() or _key(token)
+
+
+def _pairs(a: list[list[str]], b: list[list[str]]) -> list[tuple[int, int, int, int]]:
+    """Which sentences of the old became which of the new, in order and only when alike enough: (old from,
+    old to, new from, new to). One may have become up to three, and the other way round."""
+    def words(s: list[list[str]]) -> list[str]:
+        return [_word(t) for x in s for t in x]
+
+    score: dict[tuple[int, int, int, int], float] = {}
+    for i in range(len(a)):
+        for j in range(len(b)):
+            for n, m in ((1, 1), (1, 2), (2, 1), (1, 3), (3, 1)):
+                if i + n > len(a) or j + m > len(b):
+                    continue
+                x, y = words(a[i:i + n]), words(b[j:j + m])
+                r = difflib.SequenceMatcher(a=x, b=y, autojunk=False).ratio()
+                if r >= 0.4:                     # several only when that fits clearly better than one
+                    score[i, i + n, j, j + m] = (r - 0.05 * (n + m - 2)) * (len(x) + len(y))
+    best = [[0.0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    take: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+    for i in range(len(a), -1, -1):
+        for j in range(len(b), -1, -1):
+            if i < len(a):
+                best[i][j] = best[i + 1][j]
+            if j < len(b):
+                best[i][j] = max(best[i][j], best[i][j + 1])
+            for n, m in ((1, 1), (1, 2), (2, 1), (1, 3), (3, 1)):
+                k = (i, i + n, j, j + m)
+                if k in score and score[k] + best[i + n][j + m] >= best[i][j]:
+                    best[i][j] = score[k] + best[i + n][j + m]
+                    take[i, j] = k
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if (i, j) in take:
+            out.append(take[i, j])
+            i, j = take[i, j][1], take[i, j][3]
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _sentence_diff(a: list[str], b: list[str]) -> list[tuple[str, str]]:
+    ops = difflib.SequenceMatcher(a=[_key(t) for t in a], b=[_key(t) for t in b], autojunk=False).get_opcodes()
+    changed = [o for o in ops if o[0] != "equal"]
+    size = sum(max(o[2] - o[1], o[4] - o[3]) for o in changed)
+    if changed and (len(changed) >= 3 or 2 * size > max(len(a), len(b))):   # reads better replaced as a whole
+        return [("del", "".join(a)), ("ins", "".join(b))]
+    out: list[tuple[str, str]] = []
+    for n, (tag, i1, i2, j1, j2) in enumerate(ops):
+        if tag == "equal" and not (0 < n < len(ops) - 1 and i2 - i1 <= 2):
+            out.append(("same", "".join(b[j1:j2])))
+        else:                                   # a word or two between two changes goes with them
+            out += [("del", "".join(a[i1:i2])), ("ins", "".join(b[j1:j2]))]
+    return out
+
+
+def diff(old: str, new: str) -> list[list[Any]]:
+    """One text showing both: [[op, text]] with op same|del|ins, and [["fold", text, words]] for a long
+    unchanged stretch. Sentences are matched first, then words inside a changed sentence."""
+    a, b = _sentences(old), _sentences(new)
+    raw: list[tuple[str, str]] = []
+    i = j = 0
+    for x, x2, y, y2 in _pairs(a, b) + [(len(a), len(a), len(b), len(b))]:
+        raw += [("del", "".join(s)) for s in a[i:x]] + [("ins", "".join(s)) for s in b[j:y]]
+        if x < len(a):
+            raw += _sentence_diff([t for s in a[x:x2] for t in s], [t for s in b[y:y2] for t in s])
+        i, j = x2, y2
+    runs: list[list[str]] = []                  # [same, del, ins] per stretch: one crossed out, one new
+    for op, text in raw:
+        if not text:
+            continue
+        if op == "same":
+            if not runs or runs[-1][1] or runs[-1][2]:
+                runs.append(["", "", ""])
+            runs[-1][0] += text
+        else:
+            if not runs:
+                runs.append(["", "", ""])
+            runs[-1][1 if op == "del" else 2] += text
+    out: list[list[Any]] = []
+    for n, (same, gone, added) in enumerate(runs):
+        if same:
+            out += _folded(same, before=n > 0 or bool(out), after=bool(gone or added) or n < len(runs) - 1)
+        if gone:
+            out.append(["del", gone])
+        if added:
+            out.append(["ins", added if not gone or added[:1].isspace() else " " + added])
+    return out
+
+
+def _folded(text: str, before: bool, after: bool) -> list[list[Any]]:
+    """An unchanged stretch; `before` / `after`: a change stands before / behind it."""
+    words = _TOKEN.findall(text)
+    head = FOLD_KEEP if before else 0
+    tail = FOLD_KEEP if after else 0
+    if len(words) <= FOLD_OVER:
+        return [["same", text]]
+    middle = words[head:len(words) - tail]
+    parts: list[list[Any]] = [["same", "".join(words[:head])], ["fold", "".join(middle), len(middle)],
+             ["same", "".join(words[len(words) - tail:])]]
+    return [p for p in parts if p[1]]
+
+
+def _matched(src: list[str], dst: list[str]) -> dict[int, int]:
+    """{position in src: position in dst} of the words that are still there, wherever they moved to. Three
+    words in a row (or a whole short text) count anywhere; a single one only between its old neighbours,
+    so that a stray "the" somewhere else never counts as kept."""
+    found: dict[int, int] = {}
+    used: set[int] = set()
+    while True:
+        a = [w if i not in found else f"\0a{i}" for i, w in enumerate(src)]
+        b = [w if j not in used else f"\0b{j}" for j, w in enumerate(dst)]
+        m = difflib.SequenceMatcher(a=a, b=b, autojunk=False).find_longest_match(0, len(a), 0, len(b))
+        if not m.size or m.size < min(3, len(src), len(dst)):
+            break
+        for k in range(m.size):
+            found[m.a + k] = m.b + k
+            used.add(m.b + k)
+    i = 0
+    while i < len(src):
+        if i in found:
+            i += 1
+            continue
+        end = i
+        while end < len(src) and end not in found:
+            end += 1
+        lo = found[i - 1] + 1 if i else 0
+        hi = found[end] if end < len(src) else len(dst)
+        if hi > lo:
+            for m in difflib.SequenceMatcher(a=src[i:end], b=dst[lo:hi], autojunk=False).get_matching_blocks():
+                # a lone word counts only right beside words that stayed, never somewhere in a long gap
+                beside = (m.a == 0 and m.b == 0) or (m.a + m.size == end - i and m.b + m.size == hi - lo)
+                for k in range(m.size if m.size > 1 or beside else 0):
+                    if lo + m.b + k not in used:
+                        found[i + m.a + k] = lo + m.b + k
+                        used.add(lo + m.b + k)
+        i = end
+    return found
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for s in _sentences(text) for t in s]
+
+
+def _stretches(tokens: list[str], keep: set[int]) -> list[str]:
+    """The runs of the tokens that are not in `keep`, as texts."""
+    out: list[str] = []
+    for i, t in enumerate(tokens):
+        if i in keep:
+            continue
+        if i and i - 1 not in keep and out:
+            out[-1] += t
+        else:
+            out.append(t)
+    return [x.strip() for x in out]
+
+
+def _provenance(sources: Mapping[str, str], result: str) -> tuple[list[list[str]], dict[str, list[str]]]:
+    """A merged text: ([[numbers it comes from | "new", text]], {number: the stretches of it that go})."""
+    res = _tokens(result)
+    dst = [_word(t) for t in res]
+    came: list[list[str]] = [[] for _ in res]
+    lost: dict[str, list[str]] = {}
+    for did, text in sources.items():
+        src = _tokens(text)
+        found = _matched([_word(t) for t in src], dst)
+        for j in found.values():
+            came[j].append(did)
+        gone = _stretches(src, set(found))
+        if gone:
+            lost[did] = gone
+    pieces: list[list[str]] = []
+    for t, ids in zip(res, came):
+        mark = ", ".join(ids) or "new"
+        if pieces and pieces[-1][0] == mark:
+            pieces[-1][1] += t
+        else:
+            pieces.append([mark, t])
+    return pieces, lost
+
+
+def _n(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _words_line(before: Mapping[str, Mapping[str, Any]], ids: Sequence[str], new: str | None) -> str:
+    """What happens to the owner's words, as the first thing a card says. new: the words after (None: kept as
+    they are)."""
+    olds = [str(before[i]["words"]) for i in ids if before[i]["words"]]
+    if not olds and not new:
+        return "No words of yours in it"
+    if new is None or (len(ids) == 1 and olds == [new]):
+        return "Your words stay exactly as they are"
+    dst = [_word(t) for t in _tokens(new)]
+    total = going = 0
+    kept: set[int] = set()
+    whole = 0                               # sentences that go entirely, -1 once a sentence goes only in part
+    for text in olds:
+        sentences = _sentences(text)
+        src = [_word(t) for s in sentences for t in s]
+        found = _matched(src, dst)
+        kept.update(found.values())
+        total += len(src)
+        going += len(src) - len(found)
+        at = 0
+        for s in sentences:
+            hit = sum(at + k in found for k in range(len(s)))
+            at += len(s)
+            if not hit and whole >= 0:
+                whole += 1
+            elif hit < len(s):
+                whole = -1
+    added = len(dst) - len(kept)
+    if not going and not added:
+        return "Your words: all stay, only punctuation, quote marks or their order change"
+    if not added and whole > 0:
+        return f"{_n(whole, 'sentence')} of yours {'goes' if whole == 1 else 'go'}"
+    parts = [f"{going} of {total} go" if going else f"all {total} stay"]
+    if added:
+        parts.append(f"{added} new")
+    return "Your words: " + ", ".join(parts)
+
+
+def _list_change(old: Sequence[str], new: Sequence[str]) -> tuple[list[str], list[str]]:
+    have, want = {x.lower() for x in old}, {x.lower() for x in new}
+    return [x for x in new if x.lower() not in have], [x for x in old if x.lower() not in want]
+
+
+def _gone(labels: str, texts: Mapping[str, str]) -> dict[str, Any]:
+    size = sum(len(t) for t in texts.values())
+    text = "\n\n".join(t if len(texts) == 1 else f"{i}: {t}" for i, t in texts.items())
+    return {"type": "gone", "label": f"{labels} ({size} characters)", "text": text}
+
+
+def _changes_of(p: Mapping[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+    """A shorten, merge or categories proposal: the card's lines after the owner's words, and its rows."""
+    after, before = p["after"], p["before"]
+    merge = p["kind"] == "merge"
+    kept_id = after.get("into") or next(iter(before))
+    kept = before[kept_id]
+    lines: list[str] = []
+    rows: list[dict[str, Any]] = []
+    for f in (*TEXT_FIELDS, *CATEGORY_FIELDS):
+        if f not in after:
+            continue
+        label = LABELS[f]
+        if f in CATEGORY_FIELDS:
+            added, removed = _list_change(kept[f], after[f])
+            if added or removed:
+                counts = [f"+{len(added)}"] * bool(added) + [f"-{len(removed)}"] * bool(removed)
+                lines.append(f"{label}: {', '.join(counts)}")
+                rows.append({"type": "list", "label": label, "added": added, "removed": removed})
+            continue
+        new = str(after[f] or "")
+        olds = {i: str(v[f]) for i, v in before.items() if v[f]} if merge and f != "title" else \
+            {kept_id: str(kept[f])} if kept[f] else {}
+        if f == "interpretation":                   # "none." is no reading
+            olds = {i: t for i, t in olds.items() if t.strip().rstrip(".").lower() != "none"}
+        if list(olds.values()) == ([new] if new else []):
+            continue
+        if not new:
+            name = "Claude's summaries" if f == "summary" and len(olds) > 1 else \
+                   "Claude's summary" if f == "summary" else "Claude's reading" if f == "interpretation" else label
+            rows.append(_gone(f"{name} {'go' if len(olds) > 1 else 'goes'}", olds))
+            if f != "words":                # the words line already says it
+                repeats = f == "summary" and re.search(r"repeats? your words", p["reason"], re.I)
+                lines.append(f"{name} {'go' if len(olds) > 1 else 'goes'}" +
+                             (", it repeats your words" if repeats else ""))
+            continue
+        if f == "title":
+            lines.append("New title")
+        elif f != "words":
+            lines.append(f"{label} {'is new' if not olds else 'changes'}")
+        if merge and f in ("words", "interpretation"):
+            pieces, lost = _provenance(olds, new)
+            rows.append({"type": "from", "label": f"{label}, merged", "pieces": pieces})
+            rows += [{"type": "lost", "label": f"{label}: goes from {i}", "texts": texts} for i, texts in lost.items()]
+            if f == "words" and not lost:
+                rows.append({"type": "note", "text": "Nothing of your words is lost."})
+        else:
+            rows.append({"type": "diff", "label": label, "parts": diff("\n".join(olds.values()), new)})
+    return lines, rows
+
+
+def _entry_row(label: str, v: Mapping[str, Any]) -> dict[str, Any]:
+    """A removed entry, or the one that holds now: the owner's words (else what Claude wrote), short."""
+    field = next((f for f in ("words", "summary", "interpretation", "title") if v[f]), "title")
+    text = str(v[field])
+    cut = text if len(text) <= SHORT_CHARS else text[:SHORT_CHARS].rsplit(" ", 1)[0]
+    return {"type": "entry", "label": label, "title": v["title"],
+            "what": "Your words" if field == "words" else LABELS[field], "text": cut, "more": text[len(cut):]}
+
+
+def _new_body(p: Mapping[str, Any]) -> str:
+    """The text the entry has after the approval."""
+    after = p["after"]
+    kept_id = after.get("into") or next(iter(p["before"]))
+    new = {**p["before"][kept_id], **after}
+    return decisions.render_body(
+        kept_id, new["title"], type=new["type"], date=new["date"], status=new["status"], summary=new["summary"],
+        words=new["words"], source=new["source"], scope=new["scope"], interpretation=new["interpretation"],
+        supersedes=new["supersedes"])
 
 
 def card(p: Mapping[str, Any]) -> dict[str, Any]:
-    """One proposal for the page: plain words, before and after with the differences marked."""
+    """One proposal for the page: `lines` say what changes (the owner's words first), `rows` show only that,
+    `full` holds the whole old and new texts."""
     after, before = p["after"], p["before"]
     ids = changed_ids(p)
-    if p["kind"] == "remove":
-        what = f"{', '.join(ids)} goes away: " + (f"{after['by']} says what holds now." if after.get("by")
-                                                   else "it was a one-off that is over.")
-    elif p["kind"] == "merge":
-        what = f"{', '.join(ids)} become one entry, {after['into']}."
-    else:
-        what = f"{ids[0]}: {'shorter text' if p['kind'] == 'shorten' else 'other topics or search words'}."
+    by = after.get("by")
     rows: list[dict[str, Any]] = []
-    if p["kind"] != "remove":
-        kept = before[after.get("into") or ids[0]]
-        for f in (*TEXT_FIELDS, *CATEGORY_FIELDS):
-            if f not in after:
-                continue
-            old = _shown(kept[f])
-            if p["kind"] == "merge" and f in ("words", "interpretation"):
-                old = "\n".join(f"{i}: {v[f]}" for i, v in before.items() if v[f])
-            left, right = diff(old, _shown(after[f]))
-            rows.append({"label": LABELS[f], "before": left, "after": right})
-    return {"id": p["id"], "kind": p["kind"], "heading": HEADINGS[p["kind"]], "what": what, "reason": p["reason"],
+    if p["kind"] == "remove":
+        what = f"{ids[0]} goes away: {by} says all of it. Exact duplicate, removed without asking." if after.get(
+            "duplicate") else f"{', '.join(ids)} goes away: " + (f"{by} says what holds now." if by
+                                                   else "it was a one-off that is over.")
+        count = sum(len(_tokens(str(before[i]["words"] or ""))) for i in ids)
+        mine = [_word(t) for i in ids for t in _tokens(str(before[i]["words"] or ""))]
+        there = [_word(t) for t in _tokens(str(before[by]["words"] or ""))] if by else []
+        if not count:
+            lines = ["No words of yours go"]
+        elif len(_matched(mine, there)) == len(mine):
+            lines = [f"Your words: all {count} are also in {by}"]
+        else:
+            lines = [f"Your words: all {count} go with {'the entry' if len(ids) == 1 else 'the entries'}"]
+        if not by:
+            lines.append("A one-off that is over")
+        rows = [_entry_row(f"{i} goes", before[i]) for i in ids]
+        if by:
+            rows.append(_entry_row(f"{by} holds now", before[by]))
+    else:
+        what = (f"{', '.join(ids)} become one entry, {after['into']}." if p["kind"] == "merge" else
+                f"{ids[0]}: {'shorter text' if p['kind'] == 'shorten' else 'other topics or search words'}.")
+        rest, rows = _changes_of(p)
+        lines = [_words_line(before, ids, after.get("words") if "words" in after else None), *rest]
+    full = [{"title": f"{i} {'holds now' if i == by else 'now'}", "text": v["body"]} for i, v in before.items()]
+    if p["kind"] in ("merge", "shorten"):
+        full.append({"title": f"{after.get('into') or ids[0]} after approval", "text": _new_body(p)})
+    elif p["kind"] == "categories":
+        full += [{"title": f"{LABELS[f]} after approval", "text": ", ".join(after[f])}
+                 for f in CATEGORY_FIELDS if f in after]
+    heading = "Exact duplicate" if after.get("duplicate") else HEADINGS[p["kind"]]
+    return {"id": p["id"], "kind": p["kind"], "heading": heading, "what": what, "lines": lines,
+            "reason": p["reason"],
             "global_note": GLOBAL_NOTE if any(before[i]["project_id"] is None for i in ids) else None,
-            "fields": rows, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"],
-            "entries": [{"id": i, "title": v["title"], "full": v["body"], "overtakes": i == after.get("by")}
-                        for i, v in before.items()]}
+            "rows": rows, "full": full, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"]}
 
 
 def page(conn: sqlite3.Connection) -> dict[str, Any]:
     """The dashboard's "Tidy up decisions": the open proposals (a stale one says so and can only be
     rejected), the approved ones of the last week, newest first (undo), and the progress."""
-    rows = store.decision_proposals(conn)
+    rows = [p for p in store.decision_proposals(conn)          # a withdrawn one is never shown
+            if not (p["status"] == "rejected" and p["decided_by"] == DUPLICATE_BY)]
     waiting, done, recent = [], [], []
+    by_code = 0
     week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
     for p in rows:
         if p["status"] == "open":
@@ -329,12 +749,13 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
             waiting.append(card(p))
         elif p["status"] == "approved":
             done.append(chars_saved(p))
+            by_code += p["decided_by"] == DUPLICATE_BY      # no decision of the owner's: not in "N of M decided"
             if str(p["decided_at"]) >= week_ago:
                 recent.append(p)
     recent.sort(key=lambda p: str(p["decided_at"]), reverse=True)
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) + rejected,
-            "total": len(rows), "saved": sum(done)}
+    return {"open": waiting, "approved": [card(p) for p in recent[:UNDO_MAX]], "done": len(done) - by_code + rejected,
+            "total": len(rows) - by_code, "saved": sum(done)}
 
 
 # ---------------------------------------------------------------- an approval's writes (inside its transaction)

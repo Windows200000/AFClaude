@@ -1193,7 +1193,8 @@ def decision_write(conn, args):
 
 def gone_line(gone):
     """A removed or merged number leads to what took its place (D-706)."""
-    head = f"{gone['id']} was tidied away (tidy-up #{gone['proposal']}, approved by the owner)"
+    how = "exact duplicate, removed without asking" if gone.get("duplicate") else "approved by the owner"
+    head = f"{gone['id']} was tidied away (tidy-up #{gone['proposal']}, {how})"
     head += f": {gone['new']} holds now." if gone["new"] else ": it was a one-off that is over."
     return head + (f"\nIts words then: \"{gone['words']}\"" if gone["words"] else "")
 
@@ -1219,7 +1220,19 @@ def decision_compact(conn, args):
             with open(args.file, encoding="utf-8") as fh:
                 raw = json.load(fh)
         r = act(conn, "decision.compact_add", proposals_list=raw if isinstance(raw, list) else [raw])
-        return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added'])}")
+        for i in r["skipped"]:
+            print(f"{i}: an exact duplicate, the code removed it (D-713); its proposal was not needed")
+        return print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+    if args.compact_cmd == "duplicates":
+        if args.dry_run:
+            found = decision_compaction.duplicates(conn)
+            for gone, kept in found:
+                print(f"{gone['id']} would go: {kept['id']} says all of it")
+            return print(f"{len(found)} exact duplicate(s); nothing was changed (dry run)")
+        removed = act(conn, "decision.compact_duplicates")["removed"]
+        for x in removed:
+            print(f"{x['id']} removed: {x['by']} says all of it (undo on the dashboard)")
+        return print(f"{len(removed)} exact duplicate(s) removed")
     if args.compact_cmd == "close":
         return dump(act(conn, "decision.compact_close", run=args.run))
     rows = store.decision_proposals(conn, run=args.run)
@@ -2335,6 +2348,8 @@ def parser():
     c.add_argument("--size", type=int, default=30000, help="characters per portion (default 30000)")
     c = cps.add_parser("add", help="add proposals from a JSON file (- = stdin): one object or a list")
     c.add_argument("file")
+    c = cps.add_parser("duplicates", help="remove exact duplicates at once, without asking (D-713)")
+    c.add_argument("--dry-run", action="store_true", help="only list them")
     c = cps.add_parser("close", help="close a run with its summary")
     c.add_argument("run", type=int)
     c = cps.add_parser("show", parents=[js], help="the proposals and the summary")
