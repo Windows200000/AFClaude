@@ -64,7 +64,7 @@
 #
 # What it does, in this order (docs/phase5b_plan.md §3.2):
 #   1. copies the kit (host_exec.py, ka_resume.sh, docker/host-kit/afclaude_host.py as `afclaude`, the host wrapper
-#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, docker-compose, systemd-run = tool_shim.py) to <share>/afclaude/host-kit/<version>/ (share =
+#      of K5, and the memory protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py, and docker, docker-compose, systemd-run = tool_shim.py, and kit_renew.py for the bridge's kit-renew) to <share>/afclaude/host-kit/<version>/ (share =
 #      $XDG_DATA_HOME or ~/.local/share); a version dir is never changed: a different file under an
 #      installed version means HOST_KIT_VERSION was not bumped, and the install stops
 #   2. writes <share>/afclaude/host.json (mode 0600) unless there is one that passes the kit's own check
@@ -248,9 +248,9 @@ for d in ${DROP_REPO[@]+"${DROP_REPO[@]}"}; do EDITS+=(--drop-repo "$d"); done
 command -v ssh-keygen >/dev/null || die "ssh-keygen is needed"
 
 SRC_EXEC="$DIR/host-kit/host_exec.py"; SRC_KA="$REPO/ka_resume.sh"; SRC_AF="$DIR/host-kit/afclaude_host.py"; SRC_LIM="$DIR/host-kit/session_limit.sh"
-SRC_START="$DIR/host-kit/guard_start.py"; SRC_GUARD="$REPO/memory_guard.py"; SRC_CAP="$REPO/tools/memcap.py"; SRC_SHIM="$DIR/host-kit/tool_shim.py"
+SRC_START="$DIR/host-kit/guard_start.py"; SRC_GUARD="$REPO/memory_guard.py"; SRC_CAP="$REPO/tools/memcap.py"; SRC_SHIM="$DIR/host-kit/tool_shim.py"; SRC_RENEW="$DIR/kit_renew.py"
 [ -f "$SRC_EXEC" ] && [ -f "$SRC_KA" ] && [ -f "$SRC_AF" ] && [ -f "$SRC_LIM" ] && [ -f "$SRC_START" ] && [ -f "$SRC_GUARD" ] && [ -f "$SRC_CAP" ] \
-  && [ -f "$SRC_SHIM" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM, $SRC_START, $SRC_GUARD, $SRC_CAP, $SRC_SHIM)"
+  && [ -f "$SRC_SHIM" ] && [ -f "$SRC_RENEW" ] || die "kit sources not found ($SRC_EXEC, $SRC_KA, $SRC_AF, $SRC_LIM, $SRC_START, $SRC_GUARD, $SRC_CAP, $SRC_SHIM, $SRC_RENEW)"
 VERSION="$(python3 -I "$SRC_EXEC" --print-version)"
 [[ "$VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || die "bad kit version '$VERSION'"
 VDIR="$KITS/$VERSION"
@@ -423,6 +423,7 @@ if [ -d "$VDIR" ]; then
     && cmp -s "$SRC_LIM" "$VDIR/session_limit.sh" && cmp -s "$SRC_START" "$VDIR/guard_start.py" \
     && cmp -s "$SRC_GUARD" "$VDIR/memory_guard.py" && cmp -s "$SRC_CAP" "$VDIR/memcap.py" \
     && cmp -s "$SRC_SHIM" "$VDIR/docker" && cmp -s "$SRC_SHIM" "$VDIR/docker-compose" && cmp -s "$SRC_SHIM" "$VDIR/systemd-run" \
+    && cmp -s "$SRC_RENEW" "$VDIR/kit_renew.py" \
     || die "kit version $VERSION is installed with different files: bump HOST_KIT_VERSION in docker/host-kit/host_exec.py (a new whitelist command or a changed shape is a new version)"
   echo "kit version $VERSION already installed: $VDIR"
 else
@@ -437,6 +438,7 @@ else
   install -m 755 "$SRC_SHIM" "$STAGE/docker"
   install -m 755 "$SRC_SHIM" "$STAGE/docker-compose"
   install -m 755 "$SRC_SHIM" "$STAGE/systemd-run"
+  install -m 644 "$SRC_RENEW" "$STAGE/kit_renew.py"
 fi
 
 # 2. host.json (the data directory first: the kit refuses every path it names inside that directory)

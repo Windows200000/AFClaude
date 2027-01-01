@@ -104,7 +104,8 @@ KIT_FILES = (("host_exec.py", os.path.join("docker", "host-kit", "host_exec.py")
              ("memory_guard.py", "memory_guard.py"), ("memcap.py", os.path.join("tools", "memcap.py")),
              ("docker", os.path.join("docker", "host-kit", "tool_shim.py")),
              ("docker-compose", os.path.join("docker", "host-kit", "tool_shim.py")),
-             ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")))
+             ("systemd-run", os.path.join("docker", "host-kit", "tool_shim.py")),
+             ("kit_renew.py", os.path.join("docker", "kit_renew.py")))
 # The older kit this code still runs with until the owner has installed the current one (the pattern of D-341): exactly these
 # files. check_host and tools/deploy.py accept it, for_kit() leaves out what it does not know; everything that needs a
 # newer kit command still says so. Drop the entry once no install runs it.
@@ -137,6 +138,8 @@ OLD_KITS = {"8": {"host_exec.py": "b1e183cd3057be68f0a9e4567cc6259b09003a6adf9a6
                    "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                    "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
+KIT_NUMBER = re.compile(r"[1-9][0-9]{0,5}\Z")         # kit-renew's arguments (host_exec.py's RENEW_VERSION, RENEW_FINGERPRINT)
+KIT_MARK = re.compile(r"[0-9a-f]{64}\Z")
 NEW_ARGS_KIT = 14                                      # the first installed kit that knows `--repo` and MODEL_OPTIONS
 MODEL_OPTIONS = ("--opus-model", "--sonnet-model")     # ka_resume.sh: what the aliases mean in the session (D-408)
 GUARD_KIT = 16                                         # the first kit with the memory guard, `guard-ensure` and `--push-only`
@@ -326,6 +329,8 @@ def bridge_argv(argv):
     if head == "rc-send" and len(rest) == 1 and RC_NAME.match(rest[0]):
         return argv
     if head == "kit-version" and not rest:
+        return argv
+    if head == "kit-renew" and len(rest) == 2 and KIT_NUMBER.match(rest[0]) and KIT_MARK.match(rest[1]):
         return argv
     if head == "host-config" and rest == ["get"]:      # there is no `set`: host.json is the owner's (D-338)
         return argv
@@ -525,6 +530,33 @@ def kit_source_hashes():
         with open(os.path.join(HERE, rel), "rb") as fh:
             out[name] = hashlib.sha256(fh.read()).hexdigest()
     return out
+
+
+def kit_fingerprint(files=None):
+    """One sha256 over all files of a kit ({name: sha256}; default: this code's own), as kit_renew.fingerprint computes it."""
+    files = kit_source_hashes() if files is None else files
+    return hashlib.sha256("".join(f"{name} {files[name]}\n" for name in sorted(files)).encode()).hexdigest()
+
+
+def renewal_of(info):
+    """How the installed kit's last renewal stands, from its kit-version answer: {state: idle|running|done|failed|unknown,
+    action, version, from, at, reason}. None: the kit is from before `kit-renew` and reports none."""
+    state = (info or {}).get("renew")
+    return state if isinstance(state, dict) and isinstance(state.get("state"), str) else None
+
+
+def platform_of(info):
+    """The host's {system, wsl} from a kit-version answer; None from a kit that reports none."""
+    platform = (info or {}).get("platform")
+    return platform if isinstance(platform, dict) and isinstance(platform.get("system"), str) else None
+
+
+def request_kit_renew(timeout=30):
+    """Ask the installed kit to renew itself to this code's kit (`kit-renew`, over the bridge): it starts and answers at once,
+    renewal_of(kit_info()) tells how it ends. HostKitError with the kit's reason when it refuses or does not know the command."""
+    r = run_on_host(["kit-renew", HOST_KIT_VERSION, kit_fingerprint()], timeout=timeout)
+    if r.returncode != 0:
+        raise HostKitError(f"the host part did not start its renewal (rc {r.returncode}): {(r.stderr or r.stdout).strip()[:500]}")
 
 
 def host_config(timeout=30):

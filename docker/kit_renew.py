@@ -8,7 +8,10 @@ The kit's files are read with `git cat-file` from the commit checked out in host
 folder, and VERSION and FINGERPRINT are compared with that commit (parsed, not run) before anything of it runs.
 
 One lock (renew.lock) and one state file (renew.state: running, done or failed, with reason and time) beside host.json.
-`running` with the lock free is a run that was cut off (`status`). Nothing tries again by itself. Stdlib only, Python 3.9."""
+`running` with the lock free is a run that was cut off (`status`). Nothing tries again by itself. Stdlib only, Python 3.9.
+
+A copy is part of the kit: the bridge's `kit-renew` (host_exec.py) runs that installed copy, never the checkout's working folder,
+and hands it the lock it already holds (LOCK_FD_ENV)."""
 
 from __future__ import annotations
 
@@ -29,7 +32,8 @@ from typing import Any, Dict, List, Mapping, Optional
 VERSION_RE = re.compile(r"[1-9][0-9]{0,5}\Z")
 FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
-PLAIN = ("session_limit.sh", "memory_guard.py", "memcap.py")   # installed 0644, every other kit file 0755
+PLAIN = ("session_limit.sh", "memory_guard.py", "memcap.py", "kit_renew.py")   # installed 0644, every other kit file 0755
+LOCK_FD_ENV = "AFCLAUDE_RENEW_LOCK_FD"   # the descriptor of renew.lock, taken by host_exec.py before it started this program
 STAGE_PREFIX, LINK_PREFIX = ".renew.", ".current.renew."       # its own names: the installer's .stage.* is never touched
 GUARD_WAIT = 90.0
 
@@ -151,11 +155,13 @@ class Kit:
 # --- the folders ---
 
 class Install:
-    def __init__(self) -> None:
-        share = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-        if not os.path.isabs(share):
-            raise Refused(f"the share directory '{share}' is not absolute")
-        self.base = os.path.join(share, "afclaude")
+    def __init__(self, base: Optional[str] = None) -> None:
+        if base is None:
+            share = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+            if not os.path.isabs(share):
+                raise Refused(f"the share directory '{share}' is not absolute")
+            base = os.path.join(share, "afclaude")
+        self.base = base
         self.kits = os.path.join(self.base, "host-kit")
         self.link = os.path.join(self.kits, "current")
         self.host_json = os.path.join(self.base, "host.json")
@@ -211,6 +217,18 @@ class Install:
         except BlockingIOError:
             os.close(fd)
             raise Refused("another renewal or way back of the host part is running")
+        return fd
+
+    def inherited_lock(self, value: str) -> int:
+        """The lock the caller took and left open for this process; refused when `value` is not that file."""
+        try:
+            fd = int(value)
+            if os.fstat(fd).st_ino != os.stat(self.lock).st_ino:
+                raise ValueError("another file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.set_inheritable(fd, False)
+        except (ValueError, OSError) as e:
+            raise Refused(f"{LOCK_FD_ENV} is not the renewal's lock ({e})")
         return fd
 
     def sweep(self) -> None:
@@ -432,6 +450,9 @@ def status(install: Install) -> Dict[str, str]:
     except Refused:
         return state
     os.close(fd)
+    state = install.read_state()            # it may have ended between the first read and the lock
+    if state.get("state") != "running":
+        return state
     now = install.current()
     return dict(state, state="failed", reason=f"stopped halfway, version {now} is still running")
 
@@ -448,13 +469,14 @@ def main(argv: List[str]) -> int:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, ended)
     action = argv[0][2:]
+    handed = os.environ.pop(LOCK_FD_ENV, None)      # no program started from here sees it
     try:
         install = Install()
         install.current()                       # nothing is made where no kit is installed
-        lock = install.take_lock()
+        lock = install.take_lock() if handed is None else install.inherited_lock(handed)
         try:
             cut = install.read_state()
-            if cut.get("state") == "running":
+            if handed is None and cut.get("state") == "running":     # (handed: the caller has just written it)
                 print(f"install_host_bridge: the run of {cut.get('at')} was cut off; version {install.current()} is the current one",
                       file=sys.stderr)
             install.sweep()

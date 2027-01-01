@@ -211,7 +211,7 @@ class Kit14(Bridge):
             if r.returncode:
                 self.skipTest("no history here")
             self.assertEqual(hashlib.sha256(r.stdout).hexdigest(), host.OLD_KITS["16"][name], name)
-        self.assertEqual(set(host.OLD_KITS["16"]), {n for n, _ in host.KIT_FILES})
+        self.assertEqual(set(host.OLD_KITS["16"]), {n for n, _ in host.KIT_FILES} - {"kit_renew.py"})
         self.assertTrue(host.is_old_kit({"kit_version": "16", "commands": [], "files": host.OLD_KITS["16"]}, host.NEW_ARGS_KIT))
 
     def test_from_kit_14_on(self):

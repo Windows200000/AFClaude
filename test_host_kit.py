@@ -86,7 +86,7 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                        "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"},  # public-check: allow (sha256 pin)
                 # 18 = 17 + the wrapper runs `afclaude setup` in the runner's container (#166)
-                "18": {"whitelist": "e390a5a123012fed", "host_exec.py": "235e40bea7846c0df6618373679a422055d4519a97f9329f778f9d9a5619e2e4",  # public-check: allow (sha256 pin)
+                "18": {"whitelist": "1ae1dbdd657e0232", "host_exec.py": "556f61dfc2ccfd2de7c4c530e6e8fa38faeb6ca8e02ba107b3709173e1085dff",  # public-check: allow (sha256 pin)
                        "ka_resume.sh": "f2228f349880f33784d15a23643a2b154f7355ca12cc52e2b598522678827f0c",  # public-check: allow (sha256 pin)
                        "afclaude": "f2cf22ded04500d2734b2f4560409675e6750a9cbc94956319d64bb3bf8354f9",  # public-check: allow (sha256 pin)
                        "session_limit.sh": "c2e778822da421564a3c70625f714be7d6e17ee56b0d1ee636f66d9b913bbadc",  # public-check: allow (sha256 pin)
@@ -95,7 +95,8 @@ KIT_VERSIONS = {"6": {"whitelist": "69a25c72326e80b0", "host_exec.py": "7e9475ef
                        "memcap.py": "8fe214bc8aebf11ca58745801df784b3c2c2199b080930ebb930b43b3a4a64cf",  # public-check: allow (sha256 pin)
                        "docker": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
                        "docker-compose": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
-                       "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22"}}  # public-check: allow (sha256 pin)
+                       "systemd-run": "995ec00ab898b1d9c8926e4a799f207a70e38217f396d759591b3e51eb4c1f22",  # public-check: allow (sha256 pin)
+                       "kit_renew.py": "07763479d5c5c3c0fe128056aeb78cd03af781bba2a0b2fff33a63d8e8762631"}}  # public-check: allow (sha256 pin)
 SID = "abcdef01-0000-4000-8000-000000000001"
 
 
@@ -326,7 +327,8 @@ class KitVersion(TempDir):
         he = load_he(self.hj)
         self.assertEqual(info, {"kit_version": he.HOST_KIT_VERSION, "whitelist_hash": he.whitelist_hash(),
                                 "commands": sorted(he.COMMANDS), "config_format": he.CONFIG_FORMAT,
-                                "files": host.kit_source_hashes()})     # run from the checkout: the files are the image's
+                                "files": host.kit_source_hashes(),      # run from the checkout: the files are the image's
+                                "renew": {"state": "idle"}, "platform": he.platform_info()})
 
     def test_every_bridge_shape_the_image_builds_for_the_kit_is_accepted(self):
         for argv in (["kit-version"], ["host-config", "get"]):
@@ -388,6 +390,45 @@ class ImageSide(unittest.TestCase):
                 host.check_host()
             with self.answer(rc=126, err="host_exec: denied (not whitelisted)"):
                 self.assertIsNone(host.check_host())           # the pre-kit bridge: reported by the first host check
+
+    def test_the_renewal_and_platform_are_read_and_an_older_kit_reports_neither(self):
+        state = {"state": "failed", "action": "renew", "reason": "faked", "at": "2027-01-01T00:00:00Z"}
+        new = dict(json.loads(self.info(host.HOST_KIT_VERSION)), renew=state, platform={"system": "Linux", "wsl": False})
+        with self.answer(out=json.dumps(new)):
+            info = host.kit_info()
+        self.assertEqual((host.renewal_of(info), host.platform_of(info)), (state, {"system": "Linux", "wsl": False}))
+        with self.answer(out=self.info("17", host.OLD_KITS["17"])):
+            info = host.check_kit(old_ok=True)                  # an older kit still passes
+        self.assertEqual((host.renewal_of(info), host.platform_of(info)), (None, None))
+        self.assertEqual((host.renewal_of(None), host.platform_of({"renew": "x", "platform": []})), (None, None))
+
+    def test_asking_for_a_renewal_sends_the_version_and_fingerprint_only(self):
+        sys.path.insert(0, os.path.join(HERE, "docker"))
+        import kit_renew
+        mark = host.kit_fingerprint()
+        files = {}
+        for name, rel in host.KIT_FILES:
+            with open(os.path.join(HERE, rel), "rb") as fh:
+                files[name] = fh.read()
+        self.assertEqual(mark, kit_renew.fingerprint(files))
+        he = load_he(os.devnull)
+        self.assertEqual((host.KIT_NUMBER.pattern, host.KIT_MARK.pattern),
+                         (he.RENEW_VERSION.pattern, he.RENEW_FINGERPRINT.pattern))
+        with mock.patch.dict(os.environ, {"AFCLAUDE_IN_CONTAINER": "1"}):
+            with self.answer(out='{"started": true}') as run:
+                host.request_kit_renew()
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[0][-1], f"kit-renew {host.HOST_KIT_VERSION} {mark}")
+            with self.answer(rc=126, err="host_exec: denied (kit-renew: another renewal is running)"), \
+                    self.assertRaisesRegex(host.HostKitError, "another renewal is running"):
+                host.request_kit_renew()
+            with self.answer(rc=126, err="host_exec: denied (not whitelisted)"), \
+                    self.assertRaisesRegex(host.HostKitError, "does not know"):
+                host.request_kit_renew()                        # a kit from before the command
+        for argv in (["kit-renew"], ["kit-renew", "1"], ["kit-renew", "0", mark], ["kit-renew", "1", mark, "x"],
+                     ["kit-renew", "/x", mark]):
+            with self.assertRaises(Exception, msg=argv):
+                host.bridge_argv(argv)
 
     def test_a_newer_installed_kit_says_deploy_the_matching_code_not_reinstall(self):
         newer = str(int(host.HOST_KIT_VERSION) + 1)
@@ -1518,7 +1559,8 @@ class LegacyBridge(unittest.TestCase):
         he = load_he(os.devnull)
         self.assertEqual(set(he.COMMANDS) - host.LEGACY_HEADS,
                          {"kit-version", "guard-ensure", "host-config", "transcripts", "transcript-read", "subagent-meta", "sessions", "doc-files", "tmux-check", "tmux-refuse",
-                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify"}, "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
+                          "df", "clock", "claude-config", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "kit-renew"},
+                         "a new kit command: the pre-kit bridge denies it (rc 126 not whitelisted -> HostKitError)")
 
     def test_the_runner_shapes_are_accepted_by_the_legacy_bridge(self):
         shapes = ([["tmux", verb, *rest] for verb, rest in (
