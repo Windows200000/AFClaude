@@ -17,7 +17,7 @@ const nothing = (): void => {};
 const ACTIONS: DecisionsActions = { add: nothing, talk: nothing, revert: nothing, close: nothing, settle: nothing,
   confirm: nothing, fix: nothing, retry: nothing, take: nothing, word: nothing, keep: nothing, takeAll: nothing, undo: nothing,
   tidyStart: nothing, tidyDecide: nothing, tidyUndo: nothing, offerAnswer: nothing, global: nothing };
-const drawn = (data: DecisionsData, start?: string, startAt?: number): string =>
+const drawn = (data: DecisionsData, start?: string, startAt?: string): string =>
   render(h(Decisions, { data, actions: ACTIONS, ...(start === undefined ? {} : { start }),
     ...(startAt === undefined ? {} : { startAt }) }) as VNode);
 /** What one opened decision shows. */
@@ -145,10 +145,10 @@ test("a typo run counts up per project; corrections are taken, kept, tried again
   assert.equal(of(applyRecord(taken, { kind: "undo" }).data, frost.title).words, frost.words);
   assert.equal(after(done, { kind: "keep", id: frost.id }).data.fixes[frost.id], undefined);
   const failed = Object.entries(done.fixes).find(([, fix]) => fix.words === null)!;
-  assert.ok(drawn(done, data.decisions.find((d) => d.id === Number(failed[0]))!.project ?? FOR_ALL)
+  assert.ok(drawn(done, data.decisions.find((d) => d.id === failed[0])!.project ?? FOR_ALL)
     .includes("Try again"));
-  const again = after(done, { kind: "retry", id: Number(failed[0]) });
-  assert.equal(typeof again.data.fixes[Number(failed[0])]!.words, "string");
+  const again = after(done, { kind: "retry", id: failed[0] });
+  assert.equal(typeof again.data.fixes[failed[0]]!.words, "string");
   const all = after(done, { kind: "takeAll" });
   assert.ok(Object.values(all.data.fixes).every((fix) => fix.words === null));
   assert.equal(typoFix("Nothing wrong here.", false), undefined);
@@ -208,9 +208,9 @@ function pressable(data: DecisionsData, actions: DecisionsActions = ACTIONS) {
 
 test("a project opens into titles; a title opens into everything, with the box to change it", async () => {
   const data = decisionSample("normal");
-  const closed: number[] = [];
+  const closed: string[] = [];
   const { view, all, press, buttons, row } = pressable(data,
-    { ...ACTIONS, close: (id: number) => closed.push(id) });
+    { ...ACTIONS, close: (id: string) => closed.push(id) });
   assert.equal(all().filter((node) => node.localName === "li").length, 0);
   await press(buttons().filter((node) => node.className.startsWith("block-link"))[1]);
   const garden = data.decisions.filter((d) => d.project === "garden");
@@ -245,7 +245,7 @@ test("everything a decision carries is shown, and nothing it does not have", () 
   assert.ok(html.indexOf("Your words") < html.indexOf("Decisions linked to it")
     && html.indexOf("Decisions linked to it") < html.indexOf("What holds, in full"), "the most telling first");
   assert.ok(opened(data, of(data, "A copy before every import")).includes("Confirmed by you"));
-  const bare: Decision = { ...BARE, id: 900, title: "Bare", words: "Only words.", by: { name: "Sam", you: false },
+  const bare: Decision = { ...BARE, id: "D-900", title: "Bare", words: "Only words.", by: { name: "Sam", you: false },
     project: "garden", at: data.now };
   const plain = opened({ ...data, decisions: [bare] }, bare);
   assert.ok(plain.includes("Sam&#39;s words") || plain.includes("Sam's words"));
@@ -272,7 +272,7 @@ test("what touches a decision shows from both ends, and what its text names", ()
   assert.ok(opened(data, of(data, "Short answers first")).includes("No longer holds here: that a warning"));
   // one that is gone is said to be gone
   const old = of(data, "Miles for distances");
-  const gone = { ...old, links: [{ to: 7777, kind: "replaces" as const, part: null }] };
+  const gone = { ...old, links: [{ to: "D-7777", kind: "replaces" as const, part: null }] };
   assert.ok(opened({ ...data, decisions: [gone] }, gone).includes("D-7777, no longer kept"));
 });
 
@@ -298,10 +298,10 @@ test("a title it touches opens that one, with a way back; a keyword shows the ot
 
 test("search looks in every field and shows where it hit", () => {
   const data = decisionSample("normal");
-  const full: Decision = { ...BARE, id: 901, title: "Theme", words: "alpha", by: { name: "Sam", you: false },
+  const full: Decision = { ...BARE, id: "D-901", title: "Theme", words: "alpha", by: { name: "Sam", you: false },
     project: "garden", at: data.now, also: [{ label: "Added later", words: "bravo", at: null }], rule: "charlie",
     reading: "delta", scope: "echo", keywords: ["foxtrot"], topics: ["golf"], source: "hotel", status: "india",
-    supersedes: "juliett", links: [{ to: 1, kind: "replaces", part: "kilo" }], before: "lima",
+    supersedes: "juliett", links: [{ to: "D-001", kind: "replaces", part: "kilo" }], before: "lima",
     changed: { at: data.now, by: "mike" }, confirmed: { at: data.now, by: "november" } };
   const all = { ...data, decisions: [full] };
   for (const [word, label] of [["alpha", "Words"], ["bravo", "Added later"], ["charlie", "What holds"],

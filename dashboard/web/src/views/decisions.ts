@@ -12,7 +12,7 @@ import { NO_TIDY, openOnes, suggestions } from "./tidyModel.ts";
 import {
   FOR_ALL, inScope, keyOf, listOf, mayAdd, progressOf, replacedOnes, running, search, typedWords,
   waitingGlobal, waitingIds,
-  type Decision, type DecisionsActions, type DecisionsData,
+  type Decision, type DecisionId, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Field, themed } from "./parts.ts";
 import { Block, BlockButton, Blocks, Chip, PageHead } from "./shapes.ts";
@@ -52,7 +52,7 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   /** Open at the start where the address does not say (tests). */
   readonly start?: string;
   /** The decision open at the start (tests). */
-  readonly startAt?: number;
+  readonly startAt?: DecisionId;
   /** The open project's key (`FOR_ALL` for the common ones) where the address holds it, and how to open
    * another (D-555). Without them the page holds it itself. */
   readonly open?: string | null;
@@ -63,11 +63,11 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
   const [text, setText] = useState("");
   const [held, setProject] = useState<string | null>(props.start ?? null);
   const project = props.onShow === undefined ? held : props.open ?? null;
-  const [current, setOpened] = useState<number | null>(props.startAt ?? null);
-  const [trail, setTrail] = useState<readonly number[]>([]);
+  const [current, setOpened] = useState<DecisionId | null>(props.startAt ?? null);
+  const [trail, setTrail] = useState<readonly DecisionId[]>([]);
   /** The box for a new decision is open. */
   const [adding, setAdding] = useState(false);
-  const [sought, setSought] = useState<number | null>(null);
+  const [sought, setSought] = useState<DecisionId | null>(null);
   const root = useRef<HTMLDivElement | null>(null);
   // one opened by the address (a link, Back, a reload) may stand below the fold: it is brought up
   const pressed = useRef<string | null>(null);
@@ -78,8 +78,12 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const timer = setTimeout(() => opened.current?.previousElementSibling?.scrollIntoView?.({ block: "start" }), 0);
     return () => clearTimeout(timer);
   }, [project]);
+  // the entry that is open, read where the page only has its title
+  useEffect(() => {
+    if (current !== null) actions.open?.(current);
+  }, [current]);
   /** Opens one decision, or none; what was written under the one closed is put away. */
-  const put = (id: number | null): void => {
+  const put = (id: DecisionId | null): void => {
     if (current !== null && current !== id) actions.close(current);
     setOpened(id);
   };
@@ -91,7 +95,11 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     setProject(key);
     props.onShow?.(key);
   };
-  const reach = (id: number): boolean => {
+  const type = (next: string): void => {
+    setText(next);
+    actions.search?.(next);
+  };
+  const reach = (id: DecisionId): boolean => {
     const found = data.decisions.find((decision) => decision.id === id);
     if (found === undefined) return false;
     if (keyOf(found.project) !== project || text !== "") {
@@ -99,13 +107,13 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
       setProject(keyOf(found.project));
       props.onShow?.(keyOf(found.project));
     }
-    setText("");
+    type("");
     setAdding(false);
     setSought(id);
     put(id);
     return true;
   };
-  const go = (id: number): void => {
+  const go = (id: DecisionId): void => {
     const from = current;
     if (reach(id) && from !== null) setTrail([...trail, from]);
   };
@@ -113,24 +121,25 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     const to = trail.at(-1);
     if (to !== undefined && reach(to)) setTrail(trail.slice(0, -1));
   };
-  const toggle = (id: number): void => {
+  const toggle = (id: DecisionId): void => {
     setTrail([]);
     put(current === id ? null : id);
   };
   const listing: Listing = { data, actions, opened: current, sought, trail, typed: typedWords(text),
     replaced: replacedOnes(data.decisions), onToggle: toggle, onGo: go, onBack: back };
   const busy = running(data.run);
-  const fixIds = Object.keys(data.fixes).map(Number);
+  const fixIds = Object.keys(data.fixes);
   const pending = fixIds.filter((id) => typeof data.fixes[id]?.words === "string");
   const failed = fixIds.length - pending.length;
-  const canAdd = data.role === "owner" || data.projects.some((item) => mayAdd(data, item.id));
+  const canAdd = data.load === undefined
+    && (data.role === "owner" || data.projects.some((item) => mayAdd(data, item.id)));
   /** Where "New" puts its box: the open project, else the first the reader may add to. */
   const addKey = project !== null && mayAdd(data, project === FOR_ALL ? null : project) ? project
     : data.role === "owner" ? FOR_ALL : data.projects.find((item) => mayAdd(data, item.id))?.id;
   const openNew = (): void => {
     const open = adding && project === addKey;
     show(addKey ?? null);
-    setText("");
+    type("");
     setAdding(!open);
   };
   const blocks: readonly { readonly key: string; readonly item: Project | null }[] = [
@@ -196,18 +205,26 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
         : h(Entries, { ...listing, key: `list ${key}`, decisions: withFix.length > 0 ? withFix : all }),
     ]);
   };
-  const found = text.trim() === "" ? null : search(data, text);
-  const list = found !== null ? h("div", { className: "dec-hits" }, found.length === 0
+  /** The server's answer to what stands in the box; undefined: none yet. */
+  const answer = data.found?.text === text ? data.found : undefined;
+  const byId = new Map(data.decisions.map((decision) => [decision.id, decision]));
+  const found = text.trim() === "" ? null : actions.search === undefined ? search(data, text)
+    : (answer?.ids ?? []).flatMap((id) => byId.get(id) ?? []);
+  const asked = actions.search === undefined ? null : answer === undefined || answer.state === "loading"
+    ? "Searching." : answer.state === "failed" ? "The search could not be run. Type again to retry." : null;
+  const list = found !== null ? h("div", { className: "dec-hits" }, asked !== null
+    ? h("p", { className: "empty", role: "status" }, asked) : found.length === 0
     ? h("p", { className: "empty" }, "Nothing found.")
     : blocks.filter(({ key }) => found.some((decision) => keyOf(decision.project) === key)).map(({ key, item }) =>
       h("section", { key, ...themed("dec-hit", item) }, [
         block(key, item, { num: found.filter((decision) => keyOf(decision.project) === key).length,
           onOpen: () => {
-            setText("");
+            type("");
             show(key);
           } }),
         h(Entries, { ...listing, decisions: listOf(data, key, found) }),
-      ])))
+      ])).concat(answer !== undefined && answer.total > found.length ? [h("p", { key: "more", className: "empty" },
+      `The newest ${found.length} of ${answer.total} are shown. Type more to narrow them.`)] : []))
     : h(Blocks, { kind: "column", choice: true, className: project === null ? "dec-projects" : "dec-projects dec-projects--open" }, blocks.flatMap(({ key, item }) => {
       const isOpen = project === key;
       const progress = progressOf(data, key);
@@ -242,8 +259,9 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
       className: "finder-box",
       children: h("input", { type: "search", value: text, placeholder: "Search all decisions",
         "aria-label": "Search all decisions",
-        onInput: (event: Event) => setText((event.target as HTMLInputElement).value) }),
+        onInput: (event: Event) => type((event.target as HTMLInputElement).value) }),
     })),
+    data.notice?.id !== null ? null : h("p", { className: "unbuilt", role: "status" }, data.notice.words),
     said === null ? null : h("div", { className: "dec-run", role: "status" }, [
       h("span", null, said),
       busy || pending.length === 0 ? null : h(Button, { label: "Take all that are left",
@@ -251,7 +269,12 @@ export function Decisions(props: { readonly data: DecisionsData; readonly action
     ]),
     data.done !== null && data.done.decision === null ? h(Undone, {
       words: data.done.what === "kept" ? "Not taken on." : "All taken.", onUndo: actions.undo }) : null,
-    data.decisions.length > 0 ? list : h("div", { className: "dec-panel" }, [
+    data.load !== undefined ? h("div", { className: "dec-panel" }, data.load === "loading"
+      ? h("p", { className: "empty", role: "status" }, "Loading.")
+      : [h("p", { key: "failed", className: "empty", role: "alert" }, "The decisions could not be loaded."),
+        h(Button, { key: "again", label: "Try again", tip: "Reads them once more.",
+          onClick: () => actions.reload?.() })])
+    : data.decisions.length > 0 ? list : h("div", { className: "dec-panel" }, [
       h("p", { className: "empty" }, "Nothing decided yet."),
       adding ? box(null) : null,
     ]),
