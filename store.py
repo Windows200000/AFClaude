@@ -940,6 +940,27 @@ CREATE TRIGGER IF NOT EXISTS doc_entries_no_delete BEFORE DELETE ON doc_entries
 BEGIN SELECT RAISE(ABORT, 'doc_entries is append-only'); END;
 """
 
+# ---- a project's Markdown files, mirrored (phase 6c S7b, project_docs.py): what each file holds now, so the
+# dashboard can open it; written only by actions.docs_mirror. A copy of the folder, not a record: no history, a
+# row goes when its file does, and no foreign key (delete_project drops the rows). A table of its own, not a
+# kind of `docs`: those are never deleted, keep every version and are written back to files. left_out: why a
+# file is listed without its text. Additive, no schema_version bump.
+PROJECT_FILES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS project_files (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id  INTEGER NOT NULL,
+    path        TEXT NOT NULL,           -- relative to the project's folder, '/' separated
+    left_out    TEXT CHECK (left_out IN ('large', 'text', 'unreadable', 'cap')),
+    size        INTEGER NOT NULL,
+    mtime_ns    INTEGER NOT NULL,
+    sha256      TEXT,
+    body        TEXT,
+    UNIQUE (project_id, path),
+    CHECK ((left_out IS NULL) = (body IS NOT NULL))
+);
+"""
+FILES_STATE = "docs_mirror:"             # meta key prefix (+ project id): {"unread", "more"}
+
 # ---- prompt defaults (D-227): the code's current prompts/*.md imported into the DB, every
 # deploy (`python3 store.py import-prompts`, run by docker/entrypoint.sh after the DB volume is
 # mounted; the action is actions.prompt_defaults_sync, actor runner:deploy). Defaults still ship
@@ -2008,6 +2029,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(BACKUPS_SCHEMA)
     conn.executescript(BACKUP_PROBLEMS_SCHEMA)
     conn.executescript(DOCS_SCHEMA)
+    conn.executescript(PROJECT_FILES_SCHEMA)
     conn.executescript(PROMPT_DEFAULTS_SCHEMA)
     conn.executescript(PROMPT_VARS_SCHEMA)
     conn.executescript(DECISIONS_SCHEMA)
@@ -3391,6 +3413,8 @@ def delete_project(conn: sqlite3.Connection, ref: object) -> Row:
         blockers = project_blockers(conn, int(p["id"]))
         if blockers:
             raise ValueError(f"project {p['name']!r} can't be deleted, it still has: {'; '.join(blockers)}")
+        conn.execute("DELETE FROM project_files WHERE project_id=?", (p["id"],))   # a copy of the folder
+        conn.execute("DELETE FROM meta WHERE key=?", (f"{FILES_STATE}{p['id']}",))
         conn.execute("DELETE FROM projects WHERE id=?", (p["id"],))
         ts = now_iso()
         for rank, pid in enumerate([r[0] for r in conn.execute("SELECT id FROM projects ORDER BY rank, id")], 1):
@@ -6864,6 +6888,25 @@ def doc_entries(conn: sqlite3.Connection, doc_id: int, limit: int = 20) -> list[
     rows = conn.execute("SELECT * FROM (SELECT * FROM doc_entries WHERE doc_id=? ORDER BY id DESC LIMIT ?) "
                         "ORDER BY id", (doc_id, int(limit)))
     return [dict(r) for r in rows]
+
+
+def project_files(conn: sqlite3.Connection, project_id: int) -> list[Row]:
+    """The mirrored files of a project without their text, by path. A database from before the mirror: none."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'project_files'").fetchone():
+        return []
+    rows = conn.execute("SELECT id, path, left_out, size, mtime_ns, sha256 FROM project_files "
+                        "WHERE project_id=? ORDER BY path", (project_id,))
+    return [dict(r) for r in rows]
+
+
+def files_state(conn: sqlite3.Connection, project_id: int) -> tuple[str, int]:
+    """(what of the folder could not be read at the last look: "", "folder" or "part"; how many files beyond
+    the cap are not even listed)."""
+    raw = get_meta(conn, f"{FILES_STATE}{project_id}")
+    if not raw:
+        return "", 0
+    state = json.loads(raw)
+    return str(state["unread"]), int(state["more"])
 
 
 def doc_counts(conn: sqlite3.Connection) -> dict[str, int]:

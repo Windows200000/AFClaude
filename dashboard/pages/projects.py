@@ -1,6 +1,6 @@
 """Projects, a project's page and the colours (docs/phase6c_plan.md §4.2, §4.4, §5 S7), over read_views. Reading
 only: every writing button stays for phases 7a and 7b. A project without a grant is in no list and no count and
-answers 404; documents are listed by title, opening one is S7b.
+answers 404; documents are listed by title (opening one: pages/docs.py).
 
 `projects` is the list (blocks and the colours); `projects/{project}` adds goals, documents and suggestions;
 what can grow without end (what was done, the conversations) pages on its own endpoints."""
@@ -9,7 +9,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import Field
 
@@ -17,6 +17,7 @@ import permissions
 import store
 from dashboard import login, read_views
 from dashboard.api_types import Model, PageParams, Params
+from dashboard.pages.docs import doc_title, file_time, file_title
 from dashboard.routes import Call, Endpoint, Reply, page
 
 Activity = Literal["working", "you", "turn", "idle"]
@@ -85,6 +86,9 @@ class ReportOut(Model):
     at: str
 
 
+FilesUnread = Literal["", "folder", "part"]         # what of the project's folder the last look could not read
+
+
 class SuggestionOut(Model):
     id: str
     text: str
@@ -93,8 +97,10 @@ class SuggestionOut(Model):
 class ProjectResponse(Model):
     """GET /api/v1/projects/{project}: what the list doesn't hold."""
     goals: tuple[GoalOut, ...]
-    reports: tuple[ReportOut, ...]      # every document of the project (D-084); opening one is S7b
+    reports: tuple[ReportOut, ...]      # every document of the project (D-084), newest first
     suggestions: tuple[SuggestionOut, ...]
+    files_unread: FilesUnread
+    files_more: int                     # files left out that aren't even listed
 
 
 class DoneOut(Model):
@@ -215,21 +221,18 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
 
 # ---- a project's page ---------------------------------------------------------------------------
 
-_DOC_TITLES = {"progress": "Progress", "goals": "Goals", "alerts": "Alerts", "exceptions": "Exceptions"}
-
-
-def doc_title(name: str) -> str:
-    if name.startswith("review:"):
-        return f"Review {name.removeprefix('review:')}"
-    return _DOC_TITLES.get(name, name)
-
-
 def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_id: int) -> ProjectResponse:
     read_views.project_ref(conn, reader, project_id)
     goals_doc = store.get_doc(conn, project_id, "goals")
     parsed = read_views.parse_goals(store.doc_render(conn, int(goals_doc["id"]))) if goals_doc else []
     states: dict[str, Literal["done", "doing", "open"]] = {"x": "done", "~": "doing"}
-    docs = sorted(store.list_docs(conn, project_id), key=lambda d: str(d["updated_at"]), reverse=True)
+    reports = [ReportOut(id=f"d{d['id']}", title=doc_title(str(d["name"])), at=str(d["updated_at"]))
+               for d in store.list_docs(conn, project_id)]
+    reports += [ReportOut(id=f"f{f['id']}", at=file_time(int(f["mtime_ns"])),
+                          title=file_title(str(f["path"])) + (" (left out)" if f["left_out"] else ""))
+                for f in store.project_files(conn, project_id)]
+    reports.sort(key=lambda r: r.at, reverse=True)
+    unread, more = store.files_state(conn, project_id)
     owner = read_views.is_owner(reader)
     # a proposal about a decision is the owner's to see (§3.6)
     proposals = [p for p in store.list_proposals(conn, project_id, status="proposed")
@@ -237,8 +240,7 @@ def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_i
     return ProjectResponse(
         goals=tuple(GoalOut(id=str(i), text=text, state=states.get(marker, "open"))
                     for i, (marker, text) in enumerate(parsed)),
-        reports=tuple(ReportOut(id=str(d["id"]), title=doc_title(str(d["name"])), at=str(d["updated_at"]))
-                      for d in docs),
+        reports=tuple(reports), files_unread=cast(FilesUnread, unread), files_more=more,
         suggestions=tuple(SuggestionOut(id=str(p["id"]), text=str(p["summary"])) for p in proposals))
 
 

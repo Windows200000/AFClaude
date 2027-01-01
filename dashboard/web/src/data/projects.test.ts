@@ -5,7 +5,7 @@ import { render } from "preact-render-to-string";
 import type { ProjectsResponse, ThreadOut } from "../api/types.gen.ts";
 import { DEFAULT_PALETTE } from "../palette.ts";
 import { Projects } from "../views/projects.ts";
-import { colors, coloursProjects, NO_DOCUMENTS, openedIn, ownChange, projectInfo, projectsData, readAll, screen,
+import { colors, coloursProjects, filesLines, openedIn, ownChange, projectInfo, projectsData, readAll, screen,
   thread, type Detail } from "./projects.ts";
 
 const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
@@ -21,7 +21,7 @@ const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, messages: [
     sorting: false, suggestions: ["Yes, sow the north bed"], held_until: null, by: null, pictures: [] }] };
 const DETAIL: Detail = { unread: [], threads: [TALK], lately: [{ id: 2, at: "2027-01-01T09:00:00.000Z", text: "Dug the bed" }],
   project: { goals: [{ id: "0", text: "Sow", state: "open" }], suggestions: [{ id: "1", text: "Add a bin" }],
-    reports: [{ id: "9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }] } };
+    reports: [{ id: "d9", title: "Progress", at: "2027-01-01T08:00:00.000Z" }], files_unread: "", files_more: 0 } };
 
 test("both pages are connected", () => assert.ok(screen !== null && colors !== null));
 
@@ -29,7 +29,10 @@ test("the list is read into the view; only the opened project has its page's par
   const data = projectsData(LIST, { id: 3, detail: DETAIL }, "viewer", "UTC", "2027-01-01T12:00:00.000Z");
   const project = data.projects[0]!;
   assert.deepEqual([project.id, project.forYou, project.threads[0]?.id, project.reports[0]?.blocks, data.places.offered],
-    ["3", 2, "5", [{ text: NO_DOCUMENTS }], "server"]);
+    ["3", 2, "5", [], "server"]);
+  assert.deepEqual(filesLines(DETAIL.project), []);
+  assert.equal(filesLines({ ...DETAIL.project, files_unread: "folder", files_more: 3 }).length, 2);
+  assert.equal(projectInfo(LIST.projects[0]!, DETAIL, (id) => id).reports[0]?.body?.(), "d9");
   assert.deepEqual(projectInfo(LIST.projects[0]!).threads, []);
   assert.deepEqual(coloursProjects(LIST)[0]?.color, "#19838f");
 });

@@ -397,6 +397,21 @@ class SanitizedHtml(RootModel[str]):
         raise ValueError("SanitizedHtml comes only from dashboard.markdown.render()")
 
 
+# --- rendered documents ------------------------------------------------------------------------
+
+DocTag = Literal["a", "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "s", "code", "pre",
+                 "blockquote", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td"]
+
+
+class DocNode(Model):
+    """One element of a rendered document (dashboard.markdown.tree()): the sanitised HTML as data, so the page
+    builds its elements one by one and never takes a string as HTML. A string child is text."""
+    tag: DocTag
+    children: tuple[str | DocNode, ...] = ()
+    href: str | None = None             # `a` only: http(s), mailto, or "#doc-<name>" (another document)
+    start: int | None = None            # `ol` only: its first number
+
+
 # ---------------------------------------------------------------- setup links (§3.5, dashboard/registration.py)
 
 LinkKind = Literal["first_owner", "reset"]

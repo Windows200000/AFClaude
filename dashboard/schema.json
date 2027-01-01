@@ -1182,6 +1182,189 @@
     "title": "DiskOut",
     "type": "object"
    },
+   "DocNode": {
+    "additionalProperties": false,
+    "description": "One element of a rendered document (dashboard.markdown.tree()): the sanitised HTML as data, so the page\nbuilds its elements one by one and never takes a string as HTML. A string child is text.",
+    "properties": {
+     "children": {
+      "default": [],
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/components/schemas/DocNode"
+        }
+       ]
+      },
+      "title": "Children",
+      "type": "array"
+     },
+     "href": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Href"
+     },
+     "start": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Start"
+     },
+     "tag": {
+      "enum": [
+       "a",
+       "p",
+       "br",
+       "hr",
+       "h1",
+       "h2",
+       "h3",
+       "h4",
+       "h5",
+       "h6",
+       "strong",
+       "em",
+       "s",
+       "code",
+       "pre",
+       "blockquote",
+       "ul",
+       "ol",
+       "li",
+       "table",
+       "thead",
+       "tbody",
+       "tr",
+       "th",
+       "td"
+      ],
+      "title": "Tag",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tag",
+     "children",
+     "href",
+     "start"
+    ],
+    "title": "DocNode",
+    "type": "object"
+   },
+   "DocParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "project": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project",
+     "name"
+    ],
+    "title": "DocParams",
+    "type": "object"
+   },
+   "DocResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/projects/{project}/docs/{name}: one page of a document.",
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "left_out": {
+      "anyOf": [
+       {
+        "enum": [
+         "large",
+         "text",
+         "unreadable",
+         "cap"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Left Out"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "nodes": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "$ref": "#/components/schemas/DocNode"
+        }
+       ]
+      },
+      "title": "Nodes",
+      "type": "array"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "at",
+     "left_out",
+     "nodes",
+     "next_before"
+    ],
+    "title": "DocResponse",
+    "type": "object"
+   },
    "DoubtOut": {
     "additionalProperties": false,
     "description": "A part that can't be counted as fine: never run, old, or not readable.",
@@ -4924,6 +5107,19 @@
     "additionalProperties": false,
     "description": "GET /api/v1/projects/{project}: what the list doesn't hold.",
     "properties": {
+     "files_more": {
+      "title": "Files More",
+      "type": "integer"
+     },
+     "files_unread": {
+      "enum": [
+       "",
+       "folder",
+       "part"
+      ],
+      "title": "Files Unread",
+      "type": "string"
+     },
      "goals": {
       "items": {
        "$ref": "#/components/schemas/GoalOut"
@@ -4949,7 +5145,9 @@
     "required": [
      "goals",
      "reports",
-     "suggestions"
+     "suggestions",
+     "files_unread",
+     "files_more"
     ],
     "title": "ProjectResponse",
     "type": "object"
@@ -9315,6 +9513,79 @@
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/ProjectParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects/{project}/docs/{name}": {
+   "get": {
+    "operationId": "project_doc",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DocResponse"
+        }
+       }
+      },
+      "description": "One page of a project's document, rendered. 404: none, or not yours to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "One page of a project's document, rendered. 404: none, or not yours to see.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/DocParams"
     },
     "x-role": "viewer"
    }

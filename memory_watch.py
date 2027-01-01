@@ -403,7 +403,7 @@ class Look:
 def container_kills() -> Optional[tuple[str, int, int]]:
     """(this container's life, processes the kernel ended for memory in it, its limit in MB or 0); None outside a container or
     where the kernel does not count them."""
-    if not host.in_container():  # type: ignore[no-untyped-call]  # host.py is untyped legacy
+    if not host.in_container():
         return None
     for events, limit in CGROUPS:
         try:

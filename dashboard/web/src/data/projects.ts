@@ -1,7 +1,7 @@
 // Projects, a project's page and the Personalisation page (docs/phase6c_plan.md §4.2, §4.4, §5 S7):
 // views/projects.ts over `projects`, and for an opened one `project`, `project_lately` and `project_threads`.
 // Reading only: every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b).
-import { Fragment, h, type VNode } from "preact";
+import { Fragment, h, type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
 import type { LatelyResponse, MessageOut, PictureOut, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
@@ -13,12 +13,16 @@ import { Projects, NEW_PATH } from "../views/projects.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
 import type { Message, Picture, Project, Role, Thread } from "../views/types.ts";
+import { DocumentBody } from "./docs.ts";
 import { useLoaded, type Loaded } from "./load.ts";
 import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
 
 export const UNBUILT = "This isn't built yet. Nothing was changed.";
 export const NOT_KEPT = "Your own colours aren't kept yet: they are gone when you leave this page.";
-export const NO_DOCUMENTS = "Opening documents isn't built yet.";
+const FILES_UNREAD: Readonly<Record<Exclude<ProjectResponse["files_unread"], "">, string>> = {
+  folder: "The project's folder could not be read, so its files are as they were last read.",
+  part: "Part of the project's folder could not be read; those files are as they were last read.",
+};
 const UNREAD: Readonly<Record<ProjectsResponse["unread"][number], string>> = {
   running: "What is being worked on right now could not be read.",
   eta: "Finish estimates could not be read or are out of date, so none are shown.",
@@ -55,7 +59,18 @@ export function thread(item: ThreadOut): Thread {
   return { id: String(item.id), needsYou: item.needs_you, quiet: item.quiet, messages: item.messages.map(message) };
 }
 
-export function projectInfo(card: ProjectCard, detail?: Detail): ProjectInfo {
+/** What is said about the project's files, if anything. */
+export function filesLines(project: ProjectResponse): readonly string[] {
+  return [
+    ...(project.files_unread === "" ? [] : [FILES_UNREAD[project.files_unread]]),
+    ...(project.files_more === 0 ? [] : [`${project.files_more} more files are left out: a project keeps at most 400.`]),
+  ];
+}
+
+/** What an opened document of the list shows. */
+export type ReportView = (report: string) => ComponentChildren;
+
+export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportView): ProjectInfo {
   return {
     id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write,
     current: card.activity === "working", about: card.about, activity: card.activity, paused: card.paused,
@@ -66,17 +81,19 @@ export function projectInfo(card: ProjectCard, detail?: Detail): ProjectInfo {
     lately: detail === undefined ? [] : detail.lately.map((done) => ({ id: String(done.id), at: done.at,
       text: done.text })),
     goals: detail?.project.goals ?? [],
-    reports: (detail?.project.reports ?? []).map((report) => ({ ...report, blocks: [{ text: NO_DOCUMENTS }] })),
+    reports: (detail?.project.reports ?? []).map((report) => ({ ...report, blocks: [],
+      ...(body === undefined ? {} : { body: () => body(report.id) }) })),
     suggestions: detail?.project.suggestions ?? [],
   };
 }
 
 export function projectsData(list: ProjectsResponse, open: { readonly id: number; readonly detail: Detail } | null,
-    role: Role, timeZone: string, now: string): ProjectsData {
+    role: Role, timeZone: string, now: string, body?: ReportView): ProjectsData {
   return { now, timeZone, role, viewersRead: true,
     // chats run on the server until there are spaces of their own (#131): nothing to choose
     places: { offered: "server", usual: "server" },
-    projects: list.projects.map((card) => projectInfo(card, card.id === open?.id ? open.detail : undefined)) };
+    projects: list.projects.map((card) => card.id === open?.id ? projectInfo(card, open.detail, body)
+      : projectInfo(card)) };
 }
 
 /** Every page of a paged list; the first refusal is the answer. */
@@ -147,9 +164,11 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
   const shown = props.detail === null || open === null ? null : { id: Number(open), detail: props.detail };
   return h(Fragment, null, [
     h(Notes, { key: "notes", said,
-      lines: [...new Set([...list.unread, ...(props.detail?.unread ?? [])])].map((part) => UNREAD[part]) }),
+      lines: [...[...new Set([...list.unread, ...(props.detail?.unread ?? [])])].map((part) => UNREAD[part]),
+        ...(props.detail === null ? [] : filesLines(props.detail.project))] }),
     h(Projects, { key: "projects",
-      data: projectsData(list, shown, ctx.role, ctx.timeZone, new Date(ctx.live.now()).toISOString()), open,
+      data: projectsData(list, shown, ctx.role, ctx.timeZone, new Date(ctx.live.now()).toISOString(),
+        shown === null ? undefined : (name) => h(DocumentBody, { key: name, ctx, project: shown.id, name })), open,
       link: (to) => ctx.link(to === null ? href("queue") : `${href("queue")}/${to}`),
       page: (name, at) => page(ctx, name, at),
       onCreated: () => undefined,

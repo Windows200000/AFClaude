@@ -169,7 +169,7 @@ class Endpoints(Data):
         body = self.get("editor a").json()
         self.assertEqual(body["unread"], [])
         self.assertEqual((body["projects"][0]["phases"], body["projects"][0]["activity"]), ([], "idle"))
-        for tail, empty in (("", {"goals": [], "reports": [], "suggestions": []}),
+        for tail, empty in (("", {"goals": [], "reports": [], "suggestions": [], "files_unread": "", "files_more": 0}),
                             ("/lately", {"items": [], "next_before": None}),
                             ("/threads", {"threads": [], "next_before": None, "unread": []})):
             self.assertEqual(self.get("editor a", f"/{self.a}{tail}").json(), empty)

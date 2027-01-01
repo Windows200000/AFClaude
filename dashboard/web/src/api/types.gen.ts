@@ -263,6 +263,34 @@ export interface DiskOut {
 }
 
 /**
+ * One element of a rendered document (dashboard.markdown.tree()): the sanitised HTML as data, so the page
+ * builds its elements one by one and never takes a string as HTML. A string child is text.
+ */
+export interface DocNode {
+  readonly tag: "a" | "p" | "br" | "hr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "em" | "s" | "code" | "pre" | "blockquote" | "ul" | "ol" | "li" | "table" | "thead" | "tbody" | "tr" | "th" | "td";
+  readonly children: readonly (string | DocNode)[];
+  readonly href: string | null;
+  readonly start: number | null;
+}
+
+export interface DocParams {
+  readonly project: number;
+  readonly name: string;
+  readonly before?: number | null;
+}
+
+/**
+ * GET /api/v1/projects/{project}/docs/{name}: one page of a document.
+ */
+export interface DocResponse {
+  readonly title: string;
+  readonly at: string;
+  readonly left_out: "large" | "text" | "unreadable" | "cap" | null;
+  readonly nodes: readonly (string | DocNode)[];
+  readonly next_before: number | null;
+}
+
+/**
  * A part that can't be counted as fine: never run, old, or not readable.
  */
 export interface DoubtOut {
@@ -1054,6 +1082,8 @@ export interface ProjectResponse {
   readonly goals: readonly GoalOut[];
   readonly reports: readonly ReportOut[];
   readonly suggestions: readonly SuggestionOut[];
+  readonly files_unread: "" | "folder" | "part";
+  readonly files_more: number;
 }
 
 /**
@@ -1548,6 +1578,7 @@ export const ENDPOINTS = {
   request: { method: "GET", path: "/api/v1/requests/{id}", access: "session", role: "viewer", idempotent: false },
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
+  project_doc: { method: "GET", path: "/api/v1/projects/{project}/docs/{name}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
   home: { method: "GET", path: "/api/v1/home", access: "session", role: "viewer", idempotent: false },
   home_questions: { method: "GET", path: "/api/v1/home/questions", access: "session", role: "viewer", idempotent: false },
@@ -1621,6 +1652,7 @@ export interface EndpointTypes {
   readonly request: { readonly params: RequestParams; readonly request: null; readonly response: RequestResponse };
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
+  readonly project_doc: { readonly params: DocParams; readonly request: null; readonly response: DocResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
   readonly home: { readonly params: null; readonly request: null; readonly response: HomeResponse };
   readonly home_questions: { readonly params: HomeListParams; readonly request: null; readonly response: QuestionsResponse };

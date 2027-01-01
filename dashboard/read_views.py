@@ -48,7 +48,7 @@ def is_owner(reader: Reader) -> bool:
     return reader.role_on(None) == "owner"
 
 
-def _not_found() -> ApiError:
+def not_found() -> ApiError:
     return ApiError(404, "not_found", "not found")
 
 
@@ -81,7 +81,7 @@ def project_ref(conn: sqlite3.Connection, reader: Reader, project_id: int) -> Pr
     """One project; 404 both for none and for one the reader has no grant on."""
     found = next((p for p in projects(conn, reader) if p.id == project_id), None)
     if found is None:
-        raise _not_found()
+        raise not_found()
     return found
 
 
@@ -91,7 +91,7 @@ def project_ref(conn: sqlite3.Connection, reader: Reader, project_id: int) -> Pr
 def _one(conn: sqlite3.Connection, sql: str, key: object) -> sqlite3.Row:
     row: sqlite3.Row | None = conn.execute(sql, (key,)).fetchone()
     if row is None:
-        raise _not_found()
+        raise not_found()
     return row
 
 

@@ -45,6 +45,10 @@ ALERTS.md and the reviews are never written (no local exports, D-181): the alert
 data/reviews/*.md is still imported (unchanged files are no-ops). data/ALERTS.fallback.md stays a
 file: the DB-broken path (§7.8, D-171).
 
+The scheduled import also mirrors every project's Markdown files into the DB (phase 6c S7b, D-084: they open
+on the project's page), one way only: table project_files, never a file written, never a doc touched
+(mirror_all). Which files: what the temp dashboard's list takes, inside the project's own folder.
+
     python3 project_docs.py status          docs, entries, sync marks
 (tasks.py doc list|show|append|set|import|export is the same for the task-manager, MCP afclaude_doc.)
 """
@@ -52,10 +56,12 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import importlib
 import json
 import os
 import sqlite3
+import stat
 import sys
 import tempfile
 from typing import Any, Callable, Optional
@@ -82,6 +88,19 @@ INSTRUCTION_FILES = ("claude.md", "claude.local.md", "agents.md")
 IMPORT_ACTOR = "runner:import"
 CONFLICT_MARK = "docs_conflict_alerted:"      # meta key prefix (+ project/name): the --cron alert's episode
 NOTE_PAYLOAD_MAX = 64 * 1024                 # characters of a note kept in the fallback file
+
+
+# ---- the mirror's limits and the folders it never enters
+MIRROR_ACTION = "docs.mirror"
+FILE_MAX = 512 * 1024                        # bytes of one file; a larger one is listed without its text
+FILES_MAX = 400                              # files with text per project
+LEFT_OUT_MAX = 100                           # files beyond the cap that are still listed by name
+WALK_MAX = 100_000                           # entries looked at in one folder; more: the folder counts as unread
+SKIP_DIRS = frozenset({"node_modules", "__pycache__", "venv", "worktrees", "build", "dist", "target"})
+SKIP_TOP = frozenset({"data", "run", "probe", "prompts"})     # as the temp dashboard (export_quickview.EXCLUDE_DIRS)
+RETIRED = frozenset({"OPEN_QUESTIONS.md", "DECISIONS.md"})    # in the DB since phase 4b
+MIRROR_MARK = "docs_mirror_alerted:"         # meta key prefix (+ project id): what was already alerted
+REPO_MOUNT = "/host/repo"                    # the repo as the runner's container has it (compose.host-mounts.yml)
 
 
 def reviews_dir_default(db_path: Optional[str] = None) -> str:
@@ -255,6 +274,241 @@ def doc_text(name: str, repo: Optional[str] = None, db_path: Optional[str] = Non
         conn.close()
 
 
+# ---- the mirror of a project's Markdown files (one way: folder -> project_files) ----------------
+
+def project_folder(path: str) -> Optional[str]:
+    """Where this process reads the project folder `path` (a host path), or None when it can't. In the
+    container only this checkout is there, mounted read-only (the image's own copy is not the folder)."""
+    if not host.in_container():
+        return path
+    root = host.repo_dir()
+    path = os.path.normpath(path)
+    if path != root and not path.startswith(root + os.sep):
+        return None
+    return os.environ.get("AFCLAUDE_REPO_MOUNT", REPO_MOUNT) + path[len(root):]
+
+
+def _wanted(rel: str) -> bool:
+    """Whether the file at `rel` (relative to the folder) is one of the documents."""
+    parts = rel.split("/")
+    if any(p.startswith(".") or p in SKIP_DIRS for p in parts):
+        return False
+    if len(parts) > 1 and parts[0] in SKIP_TOP:
+        return False
+    return parts[-1].endswith(".md") and rel not in RETIRED
+
+
+def scan_folder(root: str, apart: frozenset[str]) -> tuple[Optional[dict[str, tuple[str, os.stat_result]]], list[str]]:
+    """(the folder's documents as {relative path: (real file, its stat)}, the subfolders that could not be
+    read, as "dir/" prefixes). None instead of the documents: the folder itself can't be read. `apart`: real
+    paths of folders that are not this project's (other projects, the data dir). A link is followed only to a
+    file that is itself one of this folder's documents; a nested checkout or worktree is not entered."""
+    real_root = os.path.realpath(root)
+    if real_root in ("/", os.path.realpath(os.path.expanduser("~"))):
+        return None, []
+    try:
+        os.listdir(real_root)
+    except OSError:
+        return None, []
+    found: dict[str, tuple[str, os.stat_result]] = {}
+    failed: list[str] = []
+    looked = 0
+
+    def unreadable(e: OSError) -> None:
+        failed.append(os.path.relpath(str(e.filename), real_root).replace(os.sep, "/") + "/")
+
+    for here, dirs, files in os.walk(real_root, onerror=unreadable):
+        looked += len(dirs) + len(files)
+        if looked > WALK_MAX:
+            return None, []
+        rel_here = os.path.relpath(here, real_root)
+        prefix = "" if rel_here == "." else rel_here.replace(os.sep, "/") + "/"
+        keep = []
+        for d in dirs:
+            full = os.path.join(here, d)
+            if (d.startswith(".") or d in SKIP_DIRS or (not prefix and d in SKIP_TOP) or full in apart
+                    or os.path.lexists(os.path.join(full, ".git"))
+                    or os.path.lexists(os.path.join(full, "pyvenv.cfg"))):
+                continue
+            keep.append(d)
+        dirs[:] = keep
+        for f in files:
+            rel = prefix + f
+            if not _wanted(rel):
+                continue
+            real = os.path.realpath(os.path.join(here, f))
+            if not real.startswith(real_root + os.sep):
+                continue
+            if not _wanted(os.path.relpath(real, real_root).replace(os.sep, "/")):
+                continue
+            if any(real.startswith(a + os.sep) for a in apart if a.startswith(real_root + os.sep)):
+                continue
+            try:
+                st = os.stat(real)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                failed.append(rel)
+                continue
+            if stat.S_ISREG(st.st_mode):
+                found[rel] = (real, st)
+    return found, failed
+
+
+def _read_file(real: str, root: str) -> bytes:
+    """The file's first FILE_MAX + 1 bytes; OSError if it is no longer a file inside `root` (swapped for a
+    link or a pipe since the scan)."""
+    fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise OSError("not a regular file")
+        if not os.readlink(f"/proc/self/fd/{fh.fileno()}").startswith(os.path.realpath(root) + os.sep):
+            raise OSError("leads out of the folder")
+        return fh.read(FILE_MAX + 1)
+
+
+def _file_row(rel: str, real: str, st: os.stat_result, old: Optional[store.Row], root: str) -> dict[str, Any]:
+    """The row a file should have now. body None on a stored file: its text is the one stored already."""
+    row: dict[str, Any] = {"path": rel, "left_out": None, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                           "sha256": None, "body": None}
+    if st.st_size > FILE_MAX:
+        return dict(row, left_out="large")
+    try:
+        data = _read_file(real, root)
+    except OSError:
+        return dict(row, left_out="unreadable")
+    if len(data) > FILE_MAX:
+        return dict(row, left_out="large")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return dict(row, left_out="text")
+    if "\0" in text:
+        return dict(row, left_out="text")
+    sha = hashlib.sha256(data).hexdigest()
+    if old is not None and old["left_out"] is None and old["sha256"] == sha:
+        return dict(row, sha256=sha)
+    return dict(row, sha256=sha, body=text)
+
+
+def plan_mirror(root: Optional[str], apart: frozenset[str], old: dict[str, store.Row], doc_paths: frozenset[str]
+                ) -> tuple[list[dict[str, Any]], list[str], str, int, list[str]]:
+    """What a project's mirror needs to read like its folder: (rows to write, paths to drop, what could not be
+    read: "", "folder" or "part", files beyond the cap not even listed, the problems to tell the owner).
+    A file with the size and time it had is not opened. `doc_paths`: files that are a doc of the project
+    already (PROGRESS.md and so on), which the doc stands for."""
+    found: Optional[dict[str, tuple[str, os.stat_result]]] = None
+    failed: list[str] = []
+    if root is not None:
+        found, failed = scan_folder(root, apart)
+    # an empty folder where there were files: a disk that is not mounted reads like this
+    if found is None or (not found and old and root is not None and not os.listdir(root)):
+        return [], [], "folder", 0, ["folder"]
+    assert root is not None
+    changed: list[dict[str, Any]] = []
+    problems: list[str] = ["part"] if failed else []
+    keeping: set[str] = set()
+    stored = left = more = 0
+    order = sorted((r for r in found if r not in doc_paths), key=lambda r: (r.count("/"), r.casefold(), r))
+    unseen = [r for r, row in old.items() if r not in found and row["left_out"] is None
+              and any(r == f or r.startswith(f) for f in failed)]
+    stored += len(unseen)                       # kept as they were, so they count
+    keeping.update(r for r in old if any(r == f or r.startswith(f) for f in failed))
+    for rel in order:
+        try:
+            rel.encode("utf-8")
+        except UnicodeEncodeError:
+            problems.append("name")             # a name that is not text can't be stored or shown
+            continue
+        real, st = found[rel]
+        had = old.get(rel)
+        same = had is not None and (had["size"], had["mtime_ns"]) == (st.st_size, st.st_mtime_ns)
+        if stored >= FILES_MAX:
+            problems.append("cap")
+            if left >= LEFT_OUT_MAX:
+                more += 1
+                continue
+            left += 1
+            row = {"path": rel, "left_out": "cap", "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                   "sha256": None, "body": None}
+        elif same and had is not None and had["left_out"] in (None, "large", "text"):
+            row = dict(had)
+        else:
+            row = _file_row(rel, real, st, had, root)
+        keeping.add(rel)
+        if row["left_out"] is None:
+            stored += 1
+        elif row["left_out"] != "cap":
+            problems.append(f"{row['left_out']}:{rel}")
+        if had is None or "id" not in row and any(row[k] != had[k] for k in
+                                                   ("left_out", "size", "mtime_ns", "sha256")):
+            changed.append(row)
+    removed = sorted(r for r in old if r not in keeping)
+    return changed, removed, "part" if failed else "", more, sorted(set(problems))
+
+
+def _mirror_words(problem: str) -> str:
+    kind, _, path = problem.partition(":")
+    words = {"folder": "the project's folder could not be read; the files stay as they were last read",
+             "part": "a subfolder could not be read; its files stay as they were last read",
+             "cap": f"more than {FILES_MAX} files: the rest is left out",
+             "name": "a file whose name is not text is left out",
+             "large": f"left out, larger than {FILE_MAX // 1024} KiB",
+             "text": "left out, not text", "unreadable": "left out, it could not be read"}[kind]
+    return f"{path}: {words}" if path else words
+
+
+def mirror_project(conn: sqlite3.Connection, project: store.Row, others: list[str]) -> dict[str, Any]:
+    """Mirror one project's files; alerts once for each new problem. -> the counts of what changed."""
+    pid = int(project["id"])
+    root = project_folder(str(project["path"]))
+    real = os.path.realpath(root) if root is not None else ""
+    # the data dir (where the database lies) is never a project's documents
+    apart = {os.path.realpath(os.path.dirname(str(conn.execute("PRAGMA database_list").fetchone()[2])))}
+    for other in others:                        # another project's folder inside this one is not this one's
+        there = project_folder(other)
+        if there is not None:
+            apart.add(os.path.realpath(there))
+    apart.discard(real)
+    doc_paths: set[str] = set()
+    for name, fname in FILES:
+        if store.get_doc(conn, pid, name) is not None:
+            doc_paths.add(fname)
+    old = {str(r["path"]): r for r in store.project_files(conn, pid)}
+    changed, removed, unread, more, problems = plan_mirror(root, frozenset(apart), old, frozenset(doc_paths))
+    counts = {"added": 0, "updated": 0, "removed": 0}
+    if changed or removed or (unread, more) != store.files_state(conn, pid):
+        counts = actions.perform(conn, MIRROR_ACTION, {"project": project["name"], "changed": changed,
+                                                       "removed": removed, "unread": unread, "more": more},
+                                 actor=IMPORT_ACTOR, via="runner")
+    key = f"{MIRROR_MARK}{pid}"
+    told = set(json.loads(store.get_meta(conn, key) or "[]"))
+    if set(problems) - told:
+        _alert(f"project documents left out or not read: {project['name']}",
+               "\n".join(_mirror_words(p) for p in problems[:50]))
+    if set(problems) != told:
+        with store.transaction(conn):
+            store.set_meta(conn, key, json.dumps(problems))
+    return counts
+
+
+def mirror_all(db_path: Optional[str] = None, project: Optional[str] = None) -> str:
+    """Mirror the files of every project (or of the named one). -> a line about what changed, or ""."""
+    conn = store.connect(db_path)
+    try:
+        every = store.list_projects(conn)
+        parts = []
+        for p in every:
+            if project is not None and p["name"] != project:
+                continue
+            c = mirror_project(conn, p, [str(o["path"]) for o in every if o["id"] != p["id"]])
+            if c["added"] or c["updated"] or c["removed"]:
+                parts.append(f"{p['name']}: +{c['added']} ~{c['updated']} -{c['removed']}")
+        return f"{store.now_iso()} docs files " + ", ".join(parts) if parts else ""
+    finally:
+        conn.close()
+
+
 def cron_import(db_path: Optional[str] = None, repo: Optional[str] = None,
                 reviews_dir: Optional[str] = None, project: Optional[str] = None) -> tuple[int, str]:
     """The scheduled import (the runner's docs_import job): import_all, then a one-line summary (only when
@@ -295,6 +549,7 @@ def cron_import(db_path: Optional[str] = None, repo: Optional[str] = None,
                  for n, d in r["docs"].items() if d["outcome"] in ("imported", "merged", "conflict")
                  or d.get("verified") is False]
         line = f"{store.now_iso()} docs import {r['project']}: " + ", ".join(parts)
+    line = "\n".join(part for part in (line, mirror_all(db_path, project)) if part)
     return (1 if t["conflict"] or t["unverified"] else 0), line
 
 

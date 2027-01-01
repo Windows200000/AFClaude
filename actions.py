@@ -4787,6 +4787,47 @@ def doc_sync(conn: sqlite3.Connection, ctx: Ctx, project: Any, name: Any, text: 
                               replaced=keep < len(chunks)), target, before, after, changed=True)
 
 
+@action("docs.mirror", "doc", secret=("changed",))
+def docs_mirror(conn: sqlite3.Connection, ctx: Ctx, project: Any, changed: Any, removed: Any, unread: Any,
+                more: Any) -> Result:
+    """Make a project's mirrored files (store.PROJECT_FILES_SCHEMA) read as project_docs.py found the folder:
+    `changed` are rows to add or rewrite (body None on a stored file: only its size and time changed),
+    `removed` paths that are gone. The audit row names paths, never text; new sizes and times alone leave none."""
+    p = store._project_row(conn, project)
+    if unread not in ("", "folder", "part"):
+        raise ValueError(f"unread must be '', 'folder' or 'part', got {unread!r}")
+    added: list[str] = []
+    updated: list[str] = []
+    for row in changed:
+        path, left_out, body = str(row["path"]), row["left_out"], row["body"]
+        old = conn.execute("SELECT left_out, sha256, body FROM project_files WHERE project_id=? AND path=?",
+                           (p["id"], path)).fetchone()
+        if left_out is None and body is None:
+            if old is None or old["left_out"] is not None or old["sha256"] != row["sha256"]:
+                raise ValueError(f"no stored text for {path} to keep")
+            body = old["body"]
+        conn.execute("INSERT INTO project_files(project_id, path, left_out, size, mtime_ns, sha256, body) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, path) DO UPDATE SET "
+                     "left_out=excluded.left_out, size=excluded.size, mtime_ns=excluded.mtime_ns, "
+                     "sha256=excluded.sha256, body=excluded.body",
+                     (p["id"], path, left_out, int(row["size"]), int(row["mtime_ns"]), row["sha256"], body))
+        if old is None:
+            added.append(path)
+        elif (old["left_out"], old["sha256"]) != (left_out, row["sha256"]):
+            updated.append(path)
+    gone: list[str] = []
+    for path in removed:
+        if conn.execute("DELETE FROM project_files WHERE project_id=? AND path=?", (p["id"], str(path))).rowcount:
+            gone.append(str(path))
+    was = store.files_state(conn, p["id"])
+    now = (str(unread), int(more))
+    store.set_meta(conn, f"{store.FILES_STATE}{p['id']}", json.dumps({"unread": now[0], "more": now[1]}))
+    result = {"project": p["name"], "added": len(added), "updated": len(updated), "removed": len(gone)}
+    before = {"unread": was[0], "more": was[1]}
+    after = {"unread": now[0], "more": now[1], "added": added, "updated": updated, "removed": gone}
+    return Result(result, p["name"], before, after, changed=bool(added or updated or gone or was != now))
+
+
 # ---------------------------------------------------------------- the decision store (D-242, phase 4b)
 
 KEYWORD_MAX = 60

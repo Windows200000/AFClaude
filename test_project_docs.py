@@ -508,6 +508,169 @@ class CronImport(Env):
         self.assertEqual(self.alerts, ["docs import: conflict in P/progress"])
 
 
+class Mirror(Env):
+    """The scheduled run's mirror of a project's Markdown files (mirror_all): which files, what costs nothing,
+    limits, what is kept when the folder can't be read, and that nothing else is touched."""
+    def setUp(self):
+        super().setUp()
+        self.alerts = []
+        saved = pd._alert
+        pd._alert = lambda subject, body: self.alerts.append((subject, body))
+        self.addCleanup(setattr, pd, "_alert", saved)
+
+    def put(self, path, text):
+        full = os.path.join(self.repo, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as fh:
+            fh.write(text if isinstance(text, bytes) else text.encode())
+
+    def mirrored(self, project="P"):
+        with self.conn() as c:
+            return {r["path"]: r["left_out"] for r in store.project_files(c, store.get_project(c, project)["id"])}
+
+    def state(self):
+        with self.conn() as c:
+            return store.files_state(c, store.get_project(c, "P")["id"])
+
+    def audits(self):
+        with self.conn() as c:
+            return c.execute("SELECT COUNT(*) FROM audit_log WHERE action='docs.mirror'").fetchone()[0]
+
+    def test_the_files_the_temp_dashboard_lists_inside_the_folder(self):
+        yes = ["README.md", "docs/a.md", "backlog/b.md", "docs/data/c.md"]
+        no = ["data/reviews/r.md", "run/x.md", "probe/x.md", "prompts/p.md", ".git/x.md", ".claude/x.md",
+              "node_modules/x.md", "web/node_modules/x.md", ".venv/x.md", "worktrees/x.md", "dist/x.md",
+              "docs/build/x.md", "DECISIONS.md", "OPEN_QUESTIONS.md", "notes.txt", "sub/x.md", "env/x.md",
+              "other/x.md"]
+        for path in yes + no:
+            self.put(path, path)
+        self.put("sub/.git", "gitdir: elsewhere")
+        self.put("env/pyvenv.cfg", "")
+        with self.conn() as c:
+            store.add_project(c, "Q", None, os.path.join(self.repo, "other"))
+        outside = os.path.join(self.tmp, "outside.md")
+        with open(outside, "w") as fh:
+            fh.write("secret")
+        os.symlink(outside, os.path.join(self.repo, "out.md"))
+        os.symlink(self.tmp, os.path.join(self.repo, "outdir"))
+        self.put(".env", "KEY=1")
+        os.symlink(".env", os.path.join(self.repo, "env.md"))
+        os.symlink("docs/a.md", os.path.join(self.repo, "same.md"))
+        pd.mirror_all(self.db)
+        self.assertEqual(sorted(self.mirrored()), sorted(yes + ["same.md"]))
+        self.assertEqual(self.mirrored("Q"), {"x.md": None})
+        self.assertEqual(self.alerts, [])
+
+    def test_a_doc_stands_for_its_file_and_nothing_else_is_touched(self):
+        self.put("GOALS.md", "- from the file\n")
+        self.put("PROGRESS.md", "- no doc for this one\n")
+        self.act("doc.set", project="P", name="goals", text="- from the DB\n")
+        before = {f: self.read(f) for f in os.listdir(self.repo)}
+        pd.mirror_all(self.db)
+        self.assertEqual(self.mirrored(), {"PROGRESS.md": None})
+        self.assertEqual(self.render("goals"), "- from the DB\n")
+        self.assertEqual({f: self.read(f) for f in os.listdir(self.repo)}, before)
+
+    def test_unchanged_files_cost_nothing_and_a_gone_one_leaves(self):
+        self.put("a.md", "one")
+        self.put("b.md", "two")
+        self.assertIn("P: +2 ~0 -0", pd.mirror_all(self.db))
+        with mock.patch.object(pd, "_read_file", side_effect=AssertionError("opened")), \
+                mock.patch.object(pd.actions, "perform", side_effect=AssertionError("written")):
+            self.assertEqual(pd.mirror_all(self.db), "")
+        n = self.audits()
+        os.utime(os.path.join(self.repo, "a.md"), ns=(5 * 10**18, 5 * 10**18))
+        self.assertEqual(pd.mirror_all(self.db), "")             # touched, same text: no audit row
+        self.assertEqual(self.audits(), n)
+        with mock.patch.object(pd, "_read_file", side_effect=AssertionError("opened")):
+            self.assertEqual(pd.mirror_all(self.db), "")
+        self.put("a.md", "three")
+        os.remove(os.path.join(self.repo, "b.md"))
+        self.assertIn("P: +0 ~1 -1", pd.mirror_all(self.db))
+        with self.conn() as c:
+            self.assertEqual([tuple(r) for r in c.execute("SELECT path, body FROM project_files")], [("a.md", "three")])
+
+    def test_limits_list_the_file_without_text_and_alert_once(self):
+        self.put("big.md", "x" * (pd.FILE_MAX + 1))
+        self.put("fits.md", "x" * pd.FILE_MAX)
+        self.put("latin.md", b"\xff\xfe")
+        pd.mirror_all(self.db)
+        self.assertEqual(self.mirrored(), {"big.md": "large", "fits.md": None, "latin.md": "text"})
+        pd.mirror_all(self.db)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("big.md: left out, larger than 512 KiB", self.alerts[0][1])
+        self.assertNotIn(self.repo, self.alerts[0][1])
+        self.put("fits.md", "x" * (pd.FILE_MAX + 1))       # a stored file that grows loses its text
+        pd.mirror_all(self.db)
+        self.assertEqual((self.mirrored()["fits.md"], len(self.alerts)), ("large", 2))
+
+    def test_the_count_cap(self):
+        with mock.patch.object(pd, "FILES_MAX", 2), mock.patch.object(pd, "LEFT_OUT_MAX", 2):
+            for i in range(6):
+                self.put(f"{i}.md", str(i))
+            pd.mirror_all(self.db)
+            self.assertEqual(self.mirrored(), {"0.md": None, "1.md": None, "2.md": "cap", "3.md": "cap"})
+            self.assertEqual(self.state(), ("", 2))
+            n = self.audits()
+            pd.mirror_all(self.db)
+            self.assertEqual((self.audits(), len(self.alerts)), (n, 1))
+            os.remove(os.path.join(self.repo, "0.md"))
+            pd.mirror_all(self.db)
+            self.assertEqual(self.mirrored(), {"1.md": None, "2.md": None, "3.md": "cap", "4.md": "cap"})
+
+    def test_a_folder_that_cannot_be_read_keeps_the_list(self):
+        self.put("a.md", "one")
+        self.put("d/b.md", "two")
+        pd.mirror_all(self.db)
+        os.rename(self.repo, self.repo + ".away")
+        pd.mirror_all(self.db)
+        pd.mirror_all(self.db)
+        self.assertEqual((self.mirrored(), self.state(), len(self.alerts)),
+                         ({"a.md": None, "d/b.md": None}, ("folder", 0), 1))
+        os.mkdir(self.repo)                               # as a disk that is not mounted
+        pd.mirror_all(self.db)
+        self.assertEqual((len(self.mirrored()), self.state()), (2, ("folder", 0)))
+        os.rmdir(self.repo)
+        os.rename(self.repo + ".away", self.repo)
+        pd.mirror_all(self.db)
+        self.assertEqual(self.state(), ("", 0))
+        walk = os.walk                                    # a subfolder that refuses (root would read a chmod 0)
+
+        def refused(top, onerror=None, **more):
+            for here, dirs, files in walk(top, onerror=onerror, **more):
+                if "d" in dirs:
+                    dirs.remove("d")
+                    onerror(PermissionError(13, "denied", os.path.join(here, "d")))
+                yield here, dirs, files
+        with mock.patch.object(pd.os, "walk", refused):
+            pd.mirror_all(self.db)
+        self.assertEqual((sorted(self.mirrored()), self.state()), (["a.md", "d/b.md"], ("part", 0)))
+
+    def test_in_the_container_only_the_repo_mount_is_the_folder(self):
+        mount = os.path.join(self.tmp, "mount")
+        with mock.patch.object(pd.host, "in_container", lambda: True), \
+                mock.patch.object(pd.host, "repo_dir", lambda: "/work/repo"), \
+                mock.patch.dict(os.environ, {"AFCLAUDE_REPO_MOUNT": mount}):
+            self.assertEqual(pd.project_folder("/work/repo"), mount)
+            self.assertEqual(pd.project_folder("/work/repo/sub"), mount + "/sub")
+            self.assertIsNone(pd.project_folder("/work/repo-other"))
+            self.assertIsNone(pd.project_folder("/work"))
+
+    def test_a_deleted_project_takes_its_copy_along(self):
+        self.put("a.md", "one")
+        pd.mirror_all(self.db)
+        with self.conn() as c:
+            store.delete_project(c, "P")
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM project_files").fetchone()[0], 0)
+
+    def test_the_scheduled_run_mirrors_and_says_what_changed(self):
+        self.put("a.md", "one")
+        code, line = pd.cron_import(self.db, self.repo, self.reviews)
+        self.assertEqual(code, 0)
+        self.assertIn("docs files P: +1 ~0 -0", line)
+        self.assertEqual(pd.cron_import(self.db, self.repo, self.reviews), (0, ""))
+
+
 class Cli(Env):
     def cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
