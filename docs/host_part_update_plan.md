@@ -1,6 +1,6 @@
 # The host part renews itself with an update (plan, task #166)
 
-Built: steps 1 to 3 of section 6 (the installer's `--renew` / `--back` / `--undo`, `tools/deploy.py`, and the bridge's `kit-renew` with the state and platform in `kit-version`); steps 4 to 7 are not. Apart from them, the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
+Built: steps 1 to 4 of section 6 (the installer's `--renew` / `--back` / `--undo`, `tools/deploy.py`, and the bridge's `kit-renew` with the state and platform in `kit-version`, and step 4: `host_renew.py`, see "Step 4 as built" below); steps 5 to 7 are not. Apart from them, the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
 D-694 (state and renewal in the dashboard, other platforms), D-696 (Kubernetes: AFClaude says it can't manage it; Coolify: protected too, D-720;
 plain Docker on a server works fully), D-666 to D-668 and D-690 (memory protection on every deployment, no extra container, same limit
 for all), D-121 / D-338 / D-712 (who installs; `host.json` is written only on the host), D-235 (nothing fails silently), D-630 (look of the
@@ -171,6 +171,15 @@ Each fits one worker (about 70 turns). Steps 1 and 2 alone already fulfil D-692 
 
 Order: 1, 2, 3, 4, 6, 7, and 5 whenever the look is approved. Until step 3 is installed, the button can't exist: the installed kit doesn't know the
 command. Step 2 brings it in, so nobody has to type the installer line for that on a server that uses the deploy command.
+
+**Step 4 as built (`host_renew.py`), where it differs or adds.**
+- The runner looks inside its `memory_watch` job (every minute; no new job or setting). A failure of the look alerts and never pauses.
+- Quiet: no drain, no session-acting run, open run-now request or open sprint, no window start 30 minutes ahead or behind, no planned step or scheduled job within 30 minutes, no run going on (`keepalive.run_active`) and no live tmux session of AFClaude, an idle one too. When one of these can't be asked, nothing is.
+- A kit before 19 can't be asked at all: the renewal from 18 needs the deploy command or the line.
+- AFClaude's own task-manager may press (D-712; section 3 said no session may). It is refused while a session is open, its own included.
+- Under Coolify and Kubernetes nothing is asked; Coolify is known by `COOLIFY_RESOURCE_UUID`, which `compose.services.yml` now passes in.
+- The alert's line is `docker/install_host_bridge.sh --renew VERSION FINGERPRINT`, run in the checkout. Only a way back that failed too pauses.
+- `host.renew` from a process without the bridge is taken by the runner within a minute.
 
 **Kept from reviews (D-679):** no bridge command writes `host.json`; the kit trusts nothing in the data folder; the public key is derived; `from=` takes no
 wildcards. Each has a test in `docs/review_fixes.toml`, and steps 1 and 3 must leave those tests unchanged.
