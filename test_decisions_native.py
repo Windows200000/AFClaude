@@ -96,7 +96,7 @@ class Env(unittest.TestCase):
     def add(self, title="Show titles", topics=("lists",), **kw):
         kw.setdefault("words", OWNER_WORDS)
         kw.setdefault("author", "owner")
-        return self.do("decision.add", title=title, topics=list(topics), **kw)
+        return self.do("decision.add", title=title, topics=list(topics), **{"project": "none", **kw})
 
     def imp(self):
         return dec.import_file(self.src, self.db, actor="cli", via="cli", conn=self.conn)
@@ -194,7 +194,7 @@ class Migration(V4Env):
             names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'decisions'")}
             self.assertIn("decisions_version", names)                       # the trigger is back
             # writable now, and the new state is allowed
-            r = actions.perform(conn, "decision.add", {"title": "T", "topics": ["a"], "author": "task-manager"},
+            r = actions.perform(conn, "decision.add", {"project": "none", "title": "T", "topics": ["a"], "author": "task-manager"},
                                 actor="cli", via="cli")
             self.assertEqual(r["state"], "active")
             before = conn.execute("SELECT version FROM decisions WHERE id = 'D-001'").fetchone()[0]
@@ -320,7 +320,7 @@ class DeployGap(V4Env):
                         actor="cli", via="cli")
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'doc.append'").fetchone()[0], 1)
         self.assertIsNotNone(p)
-        for name, params in (("decision.add", {"title": "T", "topics": ["x"], "author": "owner", "words": "w"}),
+        for name, params in (("decision.add", {"project": "none", "title": "T", "topics": ["x"], "author": "owner", "words": "w"}),
                              ("decision.keywords", {"decision": "D-001", "op": "add", "keywords": ["x"]}),
                              ("decision.import", {"path": os.path.join(self.tmp, "DECISIONS.md")})):
             with self.assertRaises(store.MigrationNeeded, msg=name) as cm:
@@ -471,7 +471,7 @@ class Add(Env):
     def test_task_manager_entry_is_active_at_once(self):
         """D-322: its own entry needs no confirmation: active, no question, its author may change it."""
         self.task_manager("abc")
-        r = self.do("decision.add", title="Rename X", topics=["naming"], author="task-manager")
+        r = self.do("decision.add", project="none", title="Rename X", topics=["naming"], author="task-manager")
         self.assertEqual((r["state"], r["status"], r["type"], r["confirmed_at"]), ("active", "active", "task-manager",
                                                                                  None))
         self.assertNotIn("question", r)
@@ -483,20 +483,20 @@ class Add(Env):
     def test_task_manager_entry_changing_an_owners_waits_for_the_owner(self):
         """D-322: supersedes names an owner's entry (a replacement, rewording or merge): proposed + question."""
         o = self.add()
-        r = self.do("decision.add", title="Rename X", topics=["naming"], author="task-manager", supersedes=[o["id"]])
+        r = self.do("decision.add", project="none", title="Rename X", topics=["naming"], author="task-manager", supersedes=[o["id"]])
         self.assertEqual((r["state"], r["supersedes"]), ("proposed", o["id"]))
         self.assertTrue(r["status"].startswith("proposed"))
         self.assertIn("**Status:** proposed", store.get_decision_entry(self.conn, r["id"])["body"])
         self.assertEqual(store.open_decision_question(self.conn, r["id"])["id"], r["question"])
         # an owner-confirmed task-manager entry is the owner's now: changing it waits too
         r2 = self.do("decision.confirm", decision=r["id"])
-        r3 = self.do("decision.add", title="Again", topics=["naming"], author="task-manager", supersedes=[r["id"]])
+        r3 = self.do("decision.add", project="none", title="Again", topics=["naming"], author="task-manager", supersedes=[r["id"]])
         self.assertEqual((r2["state"], r3["state"]), ("active", "proposed"))
 
     def test_supersedes_only_the_task_managers_own_unconfirmed_entries_is_refused(self):
-        mine = self.do("decision.add", title="Mine", topics=["naming"], author="task-manager")
+        mine = self.do("decision.add", project="none", title="Mine", topics=["naming"], author="task-manager")
         with self.assertRaisesRegex(ValueError, "yours to change"):
-            self.do("decision.add", title="Better", topics=["naming"], author="task-manager",
+            self.do("decision.add", project="none", title="Better", topics=["naming"], author="task-manager",
                     supersedes=[mine["id"]])
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0], 1)
 
@@ -513,7 +513,7 @@ class Add(Env):
         self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):
             self.add(actor="task-manager:abc", via="mcp", autonomous=True)
-        r = self.do("decision.add", title="Mine", topics=["x"], author="task-manager", actor="task-manager:abc", via="mcp",
+        r = self.do("decision.add", project="none", title="Mine", topics=["x"], author="task-manager", actor="task-manager:abc", via="mcp",
                     autonomous=True)
         self.assertEqual(r["state"], "active")
 
@@ -580,7 +580,7 @@ class Edit(Env):
                     self.do("decision.edit", decision="D-001", **kw, **who)
         d = store.get_decision_entry(self.conn, "D-001")
         self.assertEqual((d["words"], d["summary"], d["version"]), (OWNER_WORDS, "old summary", 0))
-        own = self.do("decision.add", title="Mine", topics=["t"], author="task-manager", words="a", summary="b")
+        own = self.do("decision.add", project="none", title="Mine", topics=["t"], author="task-manager", words="a", summary="b")
         self.assertEqual(self.do("decision.edit", decision=own["id"], summary="c")["summary"], "c")   # its own: free
         self.do("decision.topics", decision="D-001", op="add", topics=["more"])                       # topics stay allowed
         self.do("decision.keywords", decision="D-001", op="add", keywords=["k"])
@@ -595,7 +595,7 @@ class Edit(Env):
         self.task_manager("abc")
         with self.assertRaises(actions.Forbidden):                              # D-104
             self.do("decision.edit", decision="D-001", scope="x", actor="task-manager:abc", via="mcp", autonomous=True)
-        own = self.do("decision.add", title="Own", topics=["t"], author="task-manager")
+        own = self.do("decision.add", project="none", title="Own", topics=["t"], author="task-manager")
         r = self.do("decision.edit", decision=own["id"], title="Reworded", actor="task-manager:abc", via="mcp", autonomous=True)
         self.assertEqual(r["title"], "Reworded")
 
@@ -661,7 +661,8 @@ class Confirm(Env):
     def prop(self, title="Prop", **kw):
         """A task-manager entry that changes an owner's one: the only kind that waits (D-322)."""
         o = self.add(title=f"Base of {title}")
-        return self.do("decision.add", title=title, topics=["x"], author="task-manager", supersedes=[o["id"]], **kw)
+        return self.do("decision.add", title=title, topics=["x"], author="task-manager", supersedes=[o["id"]],
+                       **{"project": "none", **kw})
 
     def test_the_owner_confirms_a_proposal(self):
         p = self.prop(words="reworded")
@@ -813,9 +814,9 @@ class Import(Env):
 class Tldr(Env):
     def test_titles_only_proposals_left_out(self):
         for n in range(1, 241):             # about the size of the live store
-            self.do("decision.add", title=f"Decision number {n} about some topic of the project", topics=["t"],
+            self.do("decision.add", project="none", title=f"Decision number {n} about some topic of the project", topics=["t"],
                     words="w", author="owner")
-        self.do("decision.add", title="Waiting for the owner", topics=["t"], author="task-manager",
+        self.do("decision.add", project="none", title="Waiting for the owner", topics=["t"], author="task-manager",
                 supersedes=["D-001"])
         lines = dec.tldr_lines(self.conn)
         self.assertEqual(len(lines), 240)
@@ -844,15 +845,15 @@ class CliEnv(Env):
 class Cli(CliEnv):
     def test_commands(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):   # --author is required
-            self.cli("add", "--title", "Keep titles", "--topic", "lists", "--words", "exact words")
-        code, out, _ = self.cli("add", "--title", "Keep titles", "--topic", "lists", "--words", "exact words",
+            self.cli("add", "--project", "none", "--title", "Keep titles", "--topic", "lists", "--words", "exact words")
+        code, out, _ = self.cli("add", "--project", "none", "--title", "Keep titles", "--topic", "lists", "--words", "exact words",
                                 "--author", "owner", "--keyword", "tldr")
         self.assertEqual((code, out.splitlines()[0]), (0, "D-001 (state: active; topics: lists)"))
         self.assertIn("new topics: lists", out)
-        code, _, err = self.cli("add", "--title", "No words", "--topic", "x", "--author", "owner")
+        code, _, err = self.cli("add", "--project", "none", "--title", "No words", "--topic", "x", "--author", "owner")
         self.assertEqual(code, 1)
         self.assertIn("exact words", err)
-        code, out, _ = self.cli("add", "--title", "Mine", "--topic", "lists", "--topic", "naming", "--author",
+        code, out, _ = self.cli("add", "--project", "none", "--title", "Mine", "--topic", "lists", "--topic", "naming", "--author",
                                 "task-manager", "--supersedes", "D-001")
         self.assertIn("proposed", store.get_decision_entry(self.conn, "D-002")["state"])
         self.assertNotIn("new topics: lists", out)
@@ -879,7 +880,7 @@ class Cli(CliEnv):
         self.assertIn("removed (expired: carried out)", out)
         self.assertEqual(self.cli("tldr")[1].count("\nD-"), 0)                  # D-001 was replaced by D-002
         self.assertEqual(self.cli("delete", "D-001", "--reason", "gone")[0], 1)
-        self.assertEqual(self.cli("add", "--title", "Own", "--topic", "t", "--author", "task-manager")[0], 0)
+        self.assertEqual(self.cli("add", "--project", "none", "--title", "Own", "--topic", "t", "--author", "task-manager")[0], 0)
         self.assertEqual(self.cli("delete", "D-003", "--reason", "gone")[0], 0)
         self.assertEqual(self.cli("delete", "D-003", "--reason", "again")[0], 1)
 
@@ -890,7 +891,7 @@ class CliAuthority(CliEnv):
         super().setUp()
         self.owner = self.add(title="Owner's", words="exact")["id"]                      # D-001, active
         base = self.add(title="Base", words="exact")["id"]                               # D-002, the one D-003 changes
-        self.tm = self.do("decision.add", title="Mine", topics=["t"], author="task-manager",
+        self.tm = self.do("decision.add", project="none", title="Mine", topics=["t"], author="task-manager",
                           supersedes=[base])["id"]
         self.oneoff = self.add(title="Lapsed", status="active until 2001-01-01 19:00 (one-off, D-278)")["id"]
         self.future = self.add(title="Future", status="active until 2999-01-01 19:00")["id"]
@@ -904,7 +905,7 @@ class CliAuthority(CliEnv):
         self.assertRegex(err, "refused|is not an agent's|waiting for the task-manager", argv)
 
     def test_an_unattended_session_may_not_record_confirm_or_change_the_owners(self):
-        self.refused("add", "--title", "Fake", "--topic", "t", "--author", "owner", "--words", "w")
+        self.refused("add", "--project", "none", "--title", "Fake", "--topic", "t", "--author", "owner", "--words", "w")
         self.refused("confirm", self.tm)                                              # its own proposal either
         self.refused("edit", self.owner, "--title", "Changed")
         self.refused("delete", self.owner, "--reason", "x")
@@ -919,7 +920,7 @@ class CliAuthority(CliEnv):
         self.task_manager("sid-tm")
         os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-tm"
         self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
-        code, out, _ = self.cli("add", "--title", "Its own", "--topic", "t", "--author", "task-manager")
+        code, out, _ = self.cli("add", "--project", "none", "--title", "Its own", "--topic", "t", "--author", "task-manager")
         self.assertEqual((code, out.splitlines()[0]), (0, "D-006 (state: active; topics: t)"))
         self.assertEqual(self.cli("edit", self.tm, "--title", "Reworded")[0], 0)           # its own entry
         self.assertEqual(self.cli("topics", self.owner, "add", "more")[0], 0)              # topics and keywords
@@ -941,7 +942,7 @@ class CliAuthority(CliEnv):
         os.environ.pop("CLAUDE_GUARD_DISABLE")
         self.assertEqual(self.cli("confirm", self.tm)[0], 0)
         self.assertEqual(self.cli("edit", self.owner, "--title", "Fixed typo")[0], 0)
-        self.assertEqual(self.cli("add", "--title", "Said", "--topic", "t", "--author", "owner", "--words", "w")[0], 0)
+        self.assertEqual(self.cli("add", "--project", "none", "--title", "Said", "--topic", "t", "--author", "owner", "--words", "w")[0], 0)
         self.assertEqual(self.cli("expire", self.future, "--reason", "done")[0], 0)
         code, _, err = self.cli("edit", self.owner, "--summary", "reworded")                # words / summary: nobody
         self.assertEqual(code, 1)

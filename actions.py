@@ -5669,8 +5669,8 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
     supersedes are deleted when it is confirmed. `author` is
     always given (no default). At least one topic (D-284). The id is the next D-NNN from the DB alone (no
     id parameter, never the file's numbers); the slug (default: from the title) is unique per project;
-    project None: the project of the entries it supersedes, else install-wide ("none" says install-wide;
-    permissions.decision_home). The result's "where" names the place."""
+    project None: the project of the entries it supersedes; without one, or if they differ, refused ("none"
+    says install-wide; permissions.decision_home). The result's "where" names the place."""
     store._enum(author, store.DECISION_AUTHORS, "author")
     quotes = _quotes(words)
     autonomous = author == "owner" and decision_autonomous(conn, ctx)

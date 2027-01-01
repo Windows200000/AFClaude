@@ -25,6 +25,7 @@ class MoveBase(Base):
         self.words = self.add("owner's one", author="owner", words="keep this exactly")
 
     def add(self, title, author="task-manager", **kw):
+        kw.setdefault("project", "none")
         return self.cli("decision.add", title=title, topics=["x"], author=author, **kw)["id"]
 
     def entry(self, did):
@@ -141,7 +142,9 @@ class Cli(MoveBase):
 
     def test_add_says_where_it_went(self):
         base = ("add", "--title", "n", "--topic", "x", "--author", "task-manager")
-        self.assertIn("went to: for all projects (change: tasks.py decision move", self.run_cli(*base))
+        self.assertIn("name the project (--project", self.run_cli(*base, rc=1))
+        self.assertIn("went to: for all projects (change: tasks.py decision move",
+                      self.run_cli(*base, "--project", "none"))
         self.assertIn("went to: alpha (", self.run_cli(*base, "--project", "alpha"))
 
 
@@ -159,12 +162,22 @@ class Inherit(MoveBase):
 
     def test_mixed_projects_need_the_flag(self):
         both = [self.in_a, self.words]
-        with self.assertRaisesRegex(ValueError, "different projects"):
+        with self.assertRaisesRegex(ValueError, "NOT SAVED: the superseded decisions are in different projects"):
             self.cli("decision.add", title="n", topics=["x"], author="task-manager", supersedes=both)
         for project, pid in (("none", None), ("beta", self.B)):
             r = self.cli("decision.add", title="n " + project, topics=["x"], author="task-manager",
                          supersedes=both, project=project)
             self.assertEqual(self.entry(r["id"])["project_id"], pid)
+
+    def test_a_new_entry_names_its_project(self):
+        count = lambda: (len(store.list_decision_entries(self.conn)),
+                         self.conn.execute("SELECT COUNT(*) FROM agent_proposals").fetchone()[0])
+        before = count()
+        for who in ("cli", "agent"):
+            with self.assertRaisesRegex(ValueError, "name the project .* none only .*Projects: .*alpha, beta"):
+                actions.perform(self.conn, "decision.add", {"title": "n", "topics": ["x"], "author": "task-manager"},
+                                actor=self.actor.get(who, who), via="cli")
+        self.assertEqual(count(), before)
 
     def test_the_matrix_reads_the_inherited_project(self):
         check = lambda who, **p: permissions.check(self.conn, "decision.add", p, self.actor[who]).outcome

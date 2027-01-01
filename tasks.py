@@ -128,8 +128,8 @@ stalled sessions, on store.py's SQLite DB (data/afclaude.db).
                                            kept apart from the imported Keywords line)
     tasks.py decision topics [ID add|remove T...]   an entry's topics (D-284: free keywords, "all" allowed,
                                            keep few); without ID: every topic in use, with counts
-    tasks.py decision add --title T --topic T... --author owner|task-manager [--words W ...]
-                          [--from inbox:N|chat:S:UUID] [--supersedes ID ...]   write a decision into the DB
+    tasks.py decision add --title T --topic T... --author owner|task-manager --project NAME|none
+                          [--words W ...] [--from inbox:N|chat:S:UUID] [--supersedes ID ...]   write a decision into the DB
                                            (owner: active at once, exact --words required, D-285; task-manager:
                                            active at once, D-322; --supersedes: owner's entries it replaces,
                                            then it waits as a proposal for the owner's confirmation and they
@@ -2405,8 +2405,9 @@ def parser():
     for f in ("summary", "scope", "source", "interpretation", "date", "status", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--keyword", action="append", help="a keyword (repeat)")
-    q.add_argument("--project", help="a project, or none for all projects (default: that of the superseded "
-                                     "entries, else all projects)")
+    q.add_argument("--project", help="required: the project's name for what concerns that project only, none "
+                   "only for a rule every project follows (left out only with --supersedes: then the project of "
+                   "those entries, if they share one)")
     q.add_argument("--judge", action="append", metavar="ID=VERDICT", help="fits | refines | replaces[:QUOTE] | "
                    "conflicts, for each current decision the refused add listed (repeat)")
     q.add_argument("--none-touch", metavar="WHY", help="none of the listed ones touches this, and why (kept); "
