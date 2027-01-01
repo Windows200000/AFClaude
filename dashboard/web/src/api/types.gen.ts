@@ -188,6 +188,12 @@ export interface DecisionsResponse {
   readonly next_before: string | null;
 }
 
+export interface DoneOut {
+  readonly id: number;
+  readonly at: string;
+  readonly text: string;
+}
+
 export interface ErrorBody {
   readonly code: "unauthenticated" | "step_up_required" | "forbidden" | "not_found" | "gone" | "method_not_allowed" | "conflict" | "last_way_in" | "passkey_limit" | "validation" | "payload_too_large" | "rate_limited" | "maintenance" | "unavailable" | "internal";
   readonly message: string;
@@ -215,6 +221,12 @@ export interface FactorRequest {
  */
 export interface ForbiddenDetails {
   readonly reason: "no_session" | "csrf_token" | "no_second_factor" | "sso_only";
+}
+
+export interface GoalOut {
+  readonly id: string;
+  readonly text: string;
+  readonly state: "done" | "doing" | "open";
 }
 
 /**
@@ -262,6 +274,14 @@ export interface HistoryResponse {
 export interface Hit {
   readonly label: string;
   readonly text: string;
+}
+
+/**
+ * GET /api/v1/projects/{project}/lately: what was done, newest first.
+ */
+export interface LatelyResponse {
+  readonly items: readonly DoneOut[];
+  readonly next_before: number | null;
 }
 
 /**
@@ -343,6 +363,16 @@ export interface MeUser {
   readonly name: string;
   readonly time_zone_set: boolean;
   readonly time_zone_moves_run_hours: boolean;
+}
+
+export interface MessageOut {
+  readonly mine: boolean;
+  readonly text: string;
+  readonly at: string;
+  readonly failed: boolean;
+  readonly noted: boolean;
+  readonly sorting: boolean;
+  readonly suggestions: readonly string[];
 }
 
 export interface OidcBeginRequest {
@@ -548,8 +578,59 @@ export interface PasswordChangeRequest {
   readonly new_password: string;
 }
 
+export interface PhaseOut {
+  readonly id: string;
+  readonly name: string;
+  readonly state: "done" | "doing" | "finishing" | "blocked" | "pending";
+  readonly eta_ms: number | null;
+  readonly subtasks: readonly SubtaskOut[];
+}
+
 export interface PictureParams {
   readonly id: number;
+}
+
+export interface ProjectCard {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly default_color: string;
+  readonly highlighted: boolean;
+  readonly can_write: boolean;
+  readonly built_in: boolean;
+  readonly about: string;
+  readonly activity: "working" | "you" | "turn" | "idle";
+  readonly paused: boolean;
+  readonly for_you: number;
+  readonly phases: readonly PhaseOut[];
+  readonly decisions: number;
+}
+
+export interface ProjectPageParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+  readonly project: number;
+}
+
+export interface ProjectParams {
+  readonly project: number;
+}
+
+/**
+ * GET /api/v1/projects/{project}: what the list doesn't hold.
+ */
+export interface ProjectResponse {
+  readonly goals: readonly GoalOut[];
+  readonly reports: readonly ReportOut[];
+  readonly suggestions: readonly SuggestionOut[];
+}
+
+/**
+ * GET /api/v1/projects.
+ */
+export interface ProjectsResponse {
+  readonly projects: readonly ProjectCard[];
+  readonly unread: readonly ("running" | "eta")[];
 }
 
 /**
@@ -585,6 +666,12 @@ export interface RemoveRequest {
 
 export interface RemovedResponse {
   readonly removed: number;
+}
+
+export interface ReportOut {
+  readonly id: string;
+  readonly title: string;
+  readonly at: string;
 }
 
 export interface RequestOptions {
@@ -714,6 +801,38 @@ export interface StepUpRequest {
   readonly passkey?: AssertionCredential | null;
 }
 
+export interface SubtaskOut {
+  readonly id: string;
+  readonly title: string;
+  readonly state: "done" | "doing" | "finishing" | "blocked" | "pending";
+}
+
+export interface SuggestionOut {
+  readonly id: string;
+  readonly text: string;
+}
+
+export interface ThreadOut {
+  readonly id: number;
+  readonly needs_you: boolean;
+  readonly quiet: boolean;
+  readonly messages: readonly MessageOut[];
+}
+
+export interface ThreadPageParams {
+  readonly limit?: number;
+  readonly before?: number | null;
+  readonly project: number;
+}
+
+/**
+ * GET /api/v1/projects/{project}/threads: the conversations, newest first.
+ */
+export interface ThreadsResponse {
+  readonly threads: readonly ThreadOut[];
+  readonly next_before: number | null;
+}
+
 /**
  * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
  * choice is also the run windows' (docs/phase6a_plan.md §S8, D-446).
@@ -794,6 +913,10 @@ export const ENDPOINTS = {
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
+  projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
+  project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
+  project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
+  project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -848,5 +971,9 @@ export interface EndpointTypes {
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
+  readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
+  readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
+  readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
+  readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }

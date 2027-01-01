@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
@@ -186,9 +187,93 @@ def for_you(conn: sqlite3.Connection, reader: Reader) -> int:
             + sum(t.needs_you and t.can_write for t in threads(conn, reader)))
 
 
+CHAT_RESET_HOURS = 5.0          # actions' default of ui_chat_reset_hours (a test compares)
+
+
+@dataclass(frozen=True)
+class Message:
+    """One bubble of a thread: what a person wrote, or one reply of the task-manager (D-387). The flags are a
+    waiting message's own."""
+    mine: bool              # written by a person, not by the task-manager
+    text: str
+    at: str
+    failed: bool = False
+    noted: bool = False     # kept for the next message into the chat
+    sorting: bool = False   # not yet decided whether it is answered now (D-246)
+    suggestions: tuple[str, ...] = ()   # D-440: still offered, on the newest reply only
+
+
+def messages(thread: Thread) -> list[Message]:
+    """The thread's messages and replies, oldest first (inbox.message_view's states; a test compares)."""
+    rows = thread.messages
+    covered = {m["id"] for m in rows if m["status"] not in ("answered", "error")   # D-377
+               and any(r["answered_at"] and r["id"] > m["id"] and r["answered_at"] >= m["created_at"] for r in rows)}
+    out: list[Message] = []
+    for m in rows:
+        waits = m["id"] not in covered and m["status"] != "answered"
+        out.append(Message(True, str(m["text"]), str(m["created_at"]),
+                           failed=waits and m["status"] == "error",
+                           noted=waits and m["status"] in ("noted", "included"),
+                           sorting=waits and m["status"] == "pending" and m["verdict"] is None))
+        out += [Message(False, r["text"], str(r["at"])) for r in store.inbox_replies(m)]
+    out.sort(key=lambda msg: msg.at)
+    if thread.needs_you:
+        last = max((m for m in rows if m["answered_at"]), key=lambda m: str(m["answered_at"]))
+        replies = store.inbox_replies(last)
+        offered = tuple(replies[-1].get("options", ())) if replies else ()
+        at = next((i for i in range(len(out) - 1, -1, -1) if not out[i].mine), None)
+        if offered and at is not None:
+            out[at] = replace(out[at], suggestions=offered)
+    return out
+
+
+def quiet(conn: sqlite3.Connection, thread: Thread, now: datetime) -> bool:
+    """D-324: not waiting for anyone and nothing happened for ui_chat_reset_hours, so its card folds."""
+    if thread.needs_you:
+        return False
+    row = store.get_setting_row(conn, "ui_chat_reset_hours")
+    hours = float(row["value"]) if row and row["value"] is not None else CHAT_RESET_HOURS
+    stamps = (m.get(k) for m in thread.messages
+              for k in ("created_at", "triaged_at", "delivered_at", "included_at", "answered_at", "error_at"))
+    last = max(t for s in stamps if s and (t := store.parse_iso(s)) is not None)
+    return now - last > timedelta(hours=hours)
+
+
+# ---- goals (D-298: a project's goals document) ---------------------------------------------------
+
+_GOAL_RE = re.compile(r"^\d+\.\s*\[( |x|X|~|!)\]\s*(.+)$")
+_SIDE_RE = re.compile(r"^-\s*\[( |x|X|~|!)\]\s*(.+)$")
+
+
+def parse_goals(markdown: str) -> list[tuple[str, str]]:
+    """(marker, text) per numbered goal line and per bullet under "Side work", as export_quickview.parse_goals
+    reads them (a test compares them); long lines are cut to about 140 characters."""
+    out: list[tuple[str, str]] = []
+    side = False
+    for line in markdown.splitlines():
+        if line.strip().lower().startswith("side work"):
+            side = True
+            continue
+        found = (_SIDE_RE if side else _GOAL_RE).match(line)
+        if not found:
+            continue
+        marker, text = found.group(1).lower(), re.sub(r"\s+", " ", found.group(2).strip())
+        parts = text.split(". Follow-up:")[0].split(": ", 1)
+        short = parts[0] if len(parts) == 1 else text
+        if len(short) > 140:
+            short = short[:137].rstrip() + "..."
+        out.append((marker if marker in "x~!" else " ", short))
+    return out
+
+
 # ---- the status snapshot (§3.3) ------------------------------------------------------------------
 
-SNAPSHOT_STALE = timedelta(minutes=3)       # three times its job's cadence (§0)
+SNAPSHOT_STALE = timedelta(minutes=3)       # three times its job's cadence (§0), for the every-minute sections
+
+
+def stale_after(name: str) -> timedelta:
+    """Three times the section's own cadence (store.SNAPSHOT_CADENCE; else every minute)."""
+    return timedelta(seconds=3 * store.SNAPSHOT_CADENCE[name]) if name in store.SNAPSHOT_CADENCE else SNAPSHOT_STALE
 
 
 @dataclass(frozen=True)
@@ -209,7 +294,7 @@ def section(conn: sqlite3.Connection, name: str, now: datetime) -> Section:
     if row["state"] != "ok":
         return Section("failed", computed_at=at, error=row["error"])
     computed = store.parse_iso(at)
-    if computed is None or now - computed > SNAPSHOT_STALE:
+    if computed is None or now - computed > stale_after(name):
         return Section("stale", computed_at=at)
     try:
         payload = json.loads(row["payload"])
