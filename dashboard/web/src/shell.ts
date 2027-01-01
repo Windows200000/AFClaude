@@ -102,14 +102,14 @@ export const SETTINGS_PAGES: readonly KnownView[] = [
 const TILES: readonly TileName[] = ["window", "colors", "host", "people", "account", "signin", "audit", "prompts", "general"];
 
 /** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
- * A manager also needs Config, to let people into a project (D-192). The other pages show each reader their
- * own projects. This only keeps the menu honest: what a page holds is decided by the server, per request
+ * Config is among them; a manager lets people into a project on People (D-192). The other pages show each
+ * reader their own projects. This only keeps the menu honest: what a page holds is decided by the server, per request
  * (dashboard/routes.py: every endpoint declares its role, the default is owner). */
 const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
   window: ["owner"],
   prompts: ["owner"],
   host: ["owner"],
-  general: ["owner", "manager"],
+  general: ["owner"],
   people: ["owner", "manager"],
   signin: ["owner"],
 };

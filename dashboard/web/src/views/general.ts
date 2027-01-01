@@ -10,8 +10,8 @@ import { join, plain, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import type { LinkProps } from "./projects.ts";
 import { LOG_NAMES, SETTING_TEXTS, type Meta } from "./generalTexts.ts";
-import { AUTO, differs, ELSEWHERE, fixed, GONE, grouped, CATEGORIES, groupOf, onPage, resettable, toReset, unadvised,
-  valuesOf, type Group, type Held, type Place, type Setting, type Value } from "./generalModel.ts";
+import { AUTO, changedByYou, differs, ELSEWHERE, fixed, GONE, grouped, groupOf, onPage, resettable, toReset,
+  unadvised, valuesOf, type Group, type Held, type Place, type Setting, type Value } from "./generalModel.ts";
 import { unmet } from "./visibility.ts";
 
 export interface GeneralData extends Held {
@@ -39,6 +39,11 @@ export function textsOf(key: string): Meta {
   return meta;
 }
 
+/** The page's words for a setting. One the registry got after this page was written shows with the server's line,
+ * until it has a text (test_dashboard_page_settings.py fails until then). */
+export const metaOf = (setting: Setting): Meta => SETTING_TEXTS[setting.key]
+  ?? { name: setting.key.replaceAll("_", " "), about: setting.doc ?? "No explanation for this setting yet." };
+
 const DAY_WORDS: Readonly<Record<string, string>> = {
   mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun",
 };
@@ -55,7 +60,7 @@ function hoursText(value: Value): string {
 
 /** A value in words, as the page shows it. */
 export function shown(setting: Setting, value: Value = setting.value): string {
-  const meta = textsOf(setting.key);
+  const meta = metaOf(setting);
   const unit = meta.unit === undefined ? "" : meta.unit === "%" || meta.unit === "×" ? meta.unit : ` ${meta.unit}`;
   if (setting.key === "automation_paused") return value === true ? "Paused" : "On";
   if (value === null || value === "") return "none";
@@ -75,7 +80,8 @@ export function shown(setting: Setting, value: Value = setting.value): string {
       const rate = value as Record<string, number>;
       return `${rate["account_failures"]} per account, ${rate["ip_failures"]} per address, in ${rate["window_min"]} min`;
     }
-    default: return String(value);
+    case "periods": return (value as { reason: string }[]).map((period) => period.reason).join(", ") || "none";
+    default: return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
 }
 
@@ -131,7 +137,7 @@ const RATE_PARTS = [["account_failures", "per account"], ["ip_failures", "per ad
 /** The control for one value, by its type; on or off has none, its row's heading is the button. */
 function Control(props: { readonly setting: Setting; readonly actions: GeneralActions }) {
   const { setting, actions } = props;
-  const meta = textsOf(setting.key);
+  const meta = metaOf(setting);
   const set = (value: Value): void => actions.set(setting.key, value);
   const min = setting.min ?? 0;
   const max = setting.max ?? 1_000_000;
@@ -154,7 +160,7 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
           h(Press, { label: "Automatic", on: !own, tip: "AFClaude works the number out itself, from what it measures.",
             onClick: () => set(AUTO) }),
           h(Press, { label: "My number", on: own, tip: "You give the number, and it stays as you set it.",
-            onClick: () => { if (!own) set(setting.key === "reserve_threshold" ? 85 : 10); } }),
+            onClick: () => { if (!own) set(setting.key === "reserve_threshold" ? 85 : Math.max(min, 10)); } }),
         ]),
         own ? h(Stepper, { name: meta.name, value: Number(setting.value), min, max, step, unit: meta.unit,
           onSet: set }) : null,
@@ -239,7 +245,7 @@ const hasDefault = (setting: Setting): boolean => setting.default !== null && se
 
 function Row(props: Shared & { readonly setting: Setting }) {
   const { setting, data, actions } = props;
-  const meta = textsOf(setting.key);
+  const meta = metaOf(setting);
   const changed = differs(setting) && !fixed(setting);
   const why = fixed(setting) ? [] : unadvised(setting.key, data.settings);
   const standard = hasDefault(setting) ? ` Default: ${shown(setting, setting.default)}.` : "";
@@ -277,7 +283,7 @@ function Reset(props: { readonly at: Place; readonly label: string; readonly set
       note("p", "What the reset changes. It can be undone.", { className: "gs-warn" },
         `This sets ${changed.length} setting${changed.length === 1 ? "" : "s"} back to the default:`),
       h("ul", { className: "gs-changes" }, changed.map((setting) => h("li", { key: setting.key }, note("span",
-        textsOf(setting.key).about, {}, `${textsOf(setting.key).name}: now ${shown(setting)}, default ${
+        metaOf(setting).about, {}, `${metaOf(setting).name}: now ${shown(setting)}, default ${
           shown(setting, setting.default)}`)))),
       h("div", { className: "actions" }, [
         h(Press, { label: "Reset", className: "button", tip: "Sets all of these back. You can undo it.",
@@ -329,7 +335,7 @@ function Door(props: { readonly group: Group; readonly all: readonly Setting[]; 
 /** Where a setting that is not here is set, or why it has no effect now, and the way there. */
 function Away(props: Shared & { readonly setting: Setting; readonly onShow: (key: string) => void }) {
   const { setting, data } = props;
-  const meta = textsOf(setting.key);
+  const meta = metaOf(setting);
   const need = unmet(setting.key, valuesOf(data.settings));
   const to = need === null ? setting.key : need.to;
   const place = ELSEWHERE[to];
@@ -341,7 +347,7 @@ function Away(props: Shared & { readonly setting: Setting; readonly onShow: (key
       : h("p", { className: "gs-why" }, place === "hours" ? `Set on Hours. Now: ${shown(setting)}.`
         : `Switched at the top of the screen. Now: ${shown(setting)}.`),
     onHours ?? (need === null || place === "pause" ? null
-      : h(Press, { label: `Go to ${textsOf(to).name}`, className: "chip flow", tip: "Shows it, to choose there.",
+      : h(Press, { label: `Go to ${metaOf(data.settings.find((one) => one.key === to)!).name}`, className: "chip flow", tip: "Shows it, to choose there.",
         onClick: () => props.onShow(to) })),
   ]);
 }
@@ -352,8 +358,8 @@ export function found(settings: readonly Setting[], query: string): readonly Set
   if (words.length === 0) return [];
   return settings.filter((setting) => {
     if (GONE.has(setting.key)) return false;
-    const meta = textsOf(setting.key);
-    const group = CATEGORIES.find((one) => one.id === groupOf(setting))?.name ?? "";
+    const meta = metaOf(setting);
+    const group = grouped([setting])[0]!.name;
     const text = `${meta.name} ${plain(meta.about)} ${group}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
@@ -380,7 +386,7 @@ export function GeneralSettings(props: GeneralProps) {
     setGoTo(key);
   };
   // one just set back stays until the next change, so that its "Undo" has its place
-  const changed = here.filter((setting) => !fixed(setting) && (differs(setting) || data.done?.at === setting.key));
+  const changed = here.filter((setting) => !fixed(setting) && (changedByYou(setting) || data.done?.at === setting.key));
   return h("div", { className: "general", ref: root }, [
     data.mayEdit ? null : note("p", "These settings steer AFClaude for everyone, so only the owner changes them.",
       { key: "read", className: "gs-warn", role: "status" }, "You can read these. Only the owner can change them."),

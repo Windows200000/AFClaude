@@ -987,6 +987,28 @@ export interface SessionOut {
   readonly handoff: HandoffOut | null;
 }
 
+export interface SettingOut {
+  readonly key: string;
+  readonly section: string;
+  readonly type: string;
+  readonly important: boolean;
+  readonly doc: string;
+  readonly value: JsonValue;
+  readonly default: JsonValue;
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly choices: readonly string[] | null;
+  readonly readonly: boolean;
+  readonly by_you: boolean;
+}
+
+/**
+ * GET /api/v1/settings: every setting of the registry, in its order.
+ */
+export interface SettingsResponse {
+  readonly settings: readonly SettingOut[];
+}
+
 /**
  * POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the
  * password.
@@ -1268,6 +1290,7 @@ export const ENDPOINTS = {
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
   project_threads: { method: "GET", path: "/api/v1/projects/{project}/threads", access: "session", role: "viewer", idempotent: false },
+  settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -1334,5 +1357,6 @@ export interface EndpointTypes {
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
   readonly project_threads: { readonly params: ThreadPageParams; readonly request: null; readonly response: ThreadsResponse };
+  readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }

@@ -156,6 +156,8 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   auth_oidc_settings: OIDC_SETTINGS,
   auth_oidc_test: { ok: true, problem: null },
   auth_oidc_settings_save: OIDC_SETTINGS,
+  settings: { settings: [{ key: "session_stop_pct", section: "budget", type: "number", important: false,
+    doc: "Sample line.", value: 92, default: 95, min: 50, max: 99, choices: null, readonly: false, by_you: true }] },
   history: { items: [{ id: 2, at: "2026-10-01T10:00:00.000Z", actor: { kind: "person", name: "Sam" },
     project: { id: 1, name: "Balcony" }, action: "task.finish", target_type: "task" }], next_before: null },
 };
