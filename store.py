@@ -6182,6 +6182,12 @@ def set_decision_proposal(conn: sqlite3.Connection, number: int, status: str, by
                                   None if status == "open" else by, number))
 
 
+def set_decision_proposal_change(conn: sqlite3.Connection, number: int, after: Mapping[str, Any],
+                                 reason: str) -> None:
+    conn.execute("UPDATE decision_proposals SET after = ?, reason = ? WHERE id = ?",
+                 (json.dumps(dict(after), ensure_ascii=False), reason, number))
+
+
 def set_decision_replaced(conn: sqlite3.Connection, old: str, new: str | None, number: int) -> None:
     conn.execute("INSERT OR REPLACE INTO decision_replaced(old_id, new_id, proposal_id, at) VALUES (?, ?, ?, ?)",
                  (old, new, number, now_iso()))
@@ -6203,10 +6209,11 @@ def decision_successor(conn: sqlite3.Connection, decision: object) -> Row | None
         if n is None:
             break
         new = n[0]
-    p = conn.execute("SELECT before, after FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
+    p = conn.execute("SELECT before, after, decided_by FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
     words = json.loads(p[0]).get(did, {}).get("words") if p else None
-    dup = bool(p and json.loads(p[1]).get("duplicate"))
-    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": dup}
+    after = json.loads(p[1]) if p else {}
+    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": bool(after.get("duplicate")),
+            "contained_in": after.get("by") if p and p[2] == "AFClaude" else None}      # gone without asking
 
 
 def snapshot_decisions(conn: sqlite3.Connection, ids: Sequence[str]) -> Row:

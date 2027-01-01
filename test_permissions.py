@@ -86,6 +86,7 @@ CLASSES = [
     (["doc.append"], exp("AAAARRARARRPA")),
     (["doc.sync"], exp("AAAARRARARRRA")),
     (["decision.compact_add", "decision.compact_close", "decision.compact_duplicates"], exp("AARRRRRRAAAAR")),   # D-706: any agent proposes
+    (["decision.compact_confirm", "decision.compact_decline"], exp("AARRRRRRARRRR")),   # D-715: owner and task-manager
     (["user_model.set", "cost_model.set"], exp("AARRRRRRRRRRA")),
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)
     (["automation.set_project"], exp("AAARRRRRARRRA")),               # D-335: the project's manager; tm: a clear only
