@@ -164,6 +164,10 @@ class Base(unittest.TestCase):
                       "dp": (dp.DATA_DIR, dp.STATE_FILE, dp.LOG_FILE, dp.LOCK_FILE, dp.CONFIG_FILE),
                       "own": stalled.OWN_LIST, "alert": ka.alert}
         self.alerts, self.logs = [], []
+        # the owner's folders lie in the temp dir: one under a path named like AFClaude's own must not make them its own
+        own = mock.patch.object(stalled, "OWN_CWD_MARKERS", tuple(m for m in stalled.OWN_CWD_MARKERS if m not in d))
+        own.start()
+        self.addCleanup(own.stop)
         self.saved["log"] = dp.log
         dp.log = self.logs.append                                    # quiet; tests read self.logs
         ka.alert = lambda subject, body="": self.alerts.append(subject)   # never ALERTS.md / a push
