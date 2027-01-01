@@ -586,6 +586,8 @@ class RoleMatrix(unittest.TestCase):
                 continue
             if "{" in ep.path:                  # an item's id in the path: the page's test_dashboard_page_*
                 continue
+            if ep.step_up and ep in PAGE_ENDPOINTS:     # needs a fresh sign-in: its page's test_dashboard_page_*
+                continue
             for who in (*PRINCIPALS, "nobody"):
                 self.who = who
                 if ep.name in OWN_SIGN_IN and self.expected(ep, who) == 200:

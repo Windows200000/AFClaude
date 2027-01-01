@@ -1,6 +1,6 @@
 # The host part renews itself with an update (plan, task #166)
 
-Built: steps 1 to 4 of section 6 (the installer's `--renew` / `--back` / `--undo`, `tools/deploy.py`, and the bridge's `kit-renew` with the state and platform in `kit-version`, and step 4: `host_renew.py`, see "Step 4 as built" below); steps 5 to 7 are not. Apart from them, the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
+Built: steps 1 to 5 of section 6 (step 5: "Step 5 as built" below; the installer's `--renew` / `--back` / `--undo`, `tools/deploy.py`, and the bridge's `kit-renew` with the state and platform in `kit-version`, and step 4: `host_renew.py`, see "Step 4 as built" below); steps 6 and 7 are not. Apart from them, the wrapper fix at the end. Binding inputs: D-692 (the installation does it itself),
 D-694 (state and renewal in the dashboard, other platforms), D-696 (Kubernetes: AFClaude says it can't manage it; Coolify: protected too, D-720;
 plain Docker on a server works fully), D-666 to D-668 and D-690 (memory protection on every deployment, no extra container, same limit
 for all), D-121 / D-338 / D-712 (who installs; `host.json` is written only on the host), D-235 (nothing fails silently), D-630 (look of the
@@ -197,6 +197,15 @@ wildcards. Each has a test in `docs/review_fixes.toml`, and steps 1 and 3 must l
 
 **Chosen here, not decided by the owner:** the checkout as the source instead of a download; automatic renewal at a quiet moment besides the button (read from
 D-692); only owners may press; no clean-up of old version folders (a few hundred KB each).
+
+**Step 5 as built (`host_view.py`, the Server page), where it differs or adds.**
+- The page never calls the server: it reads `kit_seen` (what the bridge and kit checks and `host_renew.step` last heard), `kit_renew`,
+  the press, the guard's heartbeat file and the memory watch's last look. Older than 3 hours is "Not known" or "No answer".
+- Where AFClaude can't update itself (Coolify, Kubernetes, no checkout) a waiting update is "Update available" in yellow without a
+  button (D-729); Coolify keeps its line to type. Where nothing tells whether one exists, none is mentioned.
+- The kit, bridge and memory checks beside the section are set to agree with it: a waiting update is no fault; a failed, too old or
+  silent part and a guard that doesn't run never leave "All fine".
+- The button is `POST /api/v1/server/renew` (owners, fresh sign-in): action `host.renew`, its refusal shown in its own words.
 
 ## 7. Questions for the owner
 
