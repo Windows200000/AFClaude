@@ -4507,7 +4507,7 @@ def _queued_since(path, queue, since, delivered):
     session's own does not (`delivered`: the ids handed to the session; a fork may hold a copy); or it still
     waits although the session is idle (session_idle: for COMPACT_QUIET at least). An idle session gets its own
     notice within milliseconds, as a prompt that starts a turn (1.1.2027: 169 notices waited 30 s or more beside
-    an idle session, none was its own), a working subagent only at its next tool round. Who started
+    an idle session; of the 156 looked up none was its own), a working subagent only at its next tool round. Who started
     the command proves nothing, and all else counts: a missed input is lost at
     the /clear, one too many costs a hand-off."""
     def notice(e):
