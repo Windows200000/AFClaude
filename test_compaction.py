@@ -141,6 +141,7 @@ class Env(unittest.TestCase):
         ka._COMPACT_TRIED.clear()
         ka._COMPACT_LINE = None
         ct._CACHE.clear()
+        testenv.seen_sizes(**{"claude-opus-5-5 ": {"high": 500_000}})      # no version in these transcripts: no cap
         self.idle_transcript()
         self.addCleanup(testenv.unpause)
 
@@ -393,6 +394,30 @@ class CompactWhenIdle(Env):
         self.assertFalse(d.due)
         self.assertIn("below the threshold 150k", d.reason)
         self.assertEqual((self.sent, rec), ([], None))
+
+    def test_a_model_new_to_this_claude_code_is_cleared_below_200k_and_the_log_says_why(self):
+        """Claude Code may compact it by itself at about 167k: a higher point would never be reached."""
+        testenv.set_setting("compaction_threshold_tokens", 190_000)
+        testenv.seen_sizes()
+        self.idle_transcript(ctx=160_000)
+        lines = []
+        with mock.patch.object(ka, "_compact_log", lines.append), mock.patch.object(ka, "log", lines.append):
+            d, rec = self.compact()
+        self.assertEqual((d.due, rec["status"], rec["threshold"]), (True, "compacted", 150_000))
+        self.assertIn("was not seen above 200k yet", rec["capped"])
+        self.assertIn("threshold 150k (instead of 190k: claude-opus-5-5 under Claude Code", "\n".join(lines))
+
+    def test_a_session_never_below_its_point_since_the_clear_is_not_cleared_again(self):
+        """D-418's loop guard holds the idle trigger too: the clear would leave it above the point again."""
+        last = self.now - timedelta(minutes=55)
+        clear = {"type": "user", "timestamp": (last - timedelta(minutes=9)).isoformat(),
+                 "message": {"role": "user", "content": ct.CLEAR_MARK}}
+        self.write([clear, assistant(last - timedelta(minutes=5), ctx=155_000, write=5000),
+                    assistant(last, ctx=170_000, write=5000)])
+        self.make_old()
+        d, rec = self.compact()
+        self.assertEqual((d.due, d.missed, self.sent, rec), (False, False, [], None))
+        self.assertIn("has not been below the threshold since", d.reason)
 
     def test_not_before_50_min_idle(self):
         self.idle_transcript(idle=timedelta(minutes=30))

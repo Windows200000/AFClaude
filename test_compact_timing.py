@@ -23,11 +23,12 @@ import store  # noqa: E402
 UTC = timezone.utc
 T0 = datetime(2026, 10, 13, 8, 0, tzinfo=UTC)
 _N = [0]
+SEEN = {ct.size_key("claude-opus-5-5", ""): {"high": 500_000}}      # these transcripts name no version: nothing caps them
 
 
-def req(ts, ctx, write=0, out=400, model="claude-opus-5-5", rid=None, sidechain=False):
+def req(ts, ctx, write=0, out=400, model="claude-opus-5-5", rid=None, sidechain=False, version=""):
     _N[0] += 1
-    return {"type": "assistant", "timestamp": ts.isoformat(), "requestId": rid or f"r{_N[0]}", "isSidechain": sidechain,
+    return {"version": version, "type": "assistant", "timestamp": ts.isoformat(), "requestId": rid or f"r{_N[0]}", "isSidechain": sidechain,
             "message": {"model": model, "usage": {"input_tokens": 2, "cache_creation_input_tokens": write,
                                                   "cache_read_input_tokens": ctx - write - 2, "output_tokens": out,
                                                   "cache_creation": {"ephemeral_1h_input_tokens": write}}}}
@@ -178,7 +179,7 @@ class Transcript(unittest.TestCase):
                          [(300_000, 400, True), (301_000, 400, False)])
         self.assertEqual([p.kind for p in s.prompts], ["owner", "keepalive", "other", "summary"])
         self.assertEqual(s.compactions, [T0 + timedelta(minutes=9)])
-        st = ct.context_state(s, self.m, T0 + timedelta(minutes=10))
+        st = ct.context_state(s, self.m, T0 + timedelta(minutes=10), seen=SEEN)
         self.assertEqual((st["context"], st["estimated"]), (45_000, True))     # reset since: the base
         self.assertFalse(st["above"])
 
@@ -209,17 +210,17 @@ class Transcript(unittest.TestCase):
             req(T0 + timedelta(seconds=5), 45_000, write=45_000)])
         s = ct.scan(self.path)
         self.assertEqual(s.compactions, [T0])
-        st = ct.context_state(s, self.m, T0 + timedelta(minutes=1))
+        st = ct.context_state(s, self.m, T0 + timedelta(minutes=1), seen=SEEN)
         self.assertEqual((st["context"], st["estimated"]), (45_400, False))
 
     def test_context_state(self):
         write(self.path, [prompt(T0, "q"), req(T0 + timedelta(seconds=3), 250_000, write=2000)])
-        st = ct.context_state(ct.scan(self.path), self.m, T0 + timedelta(minutes=20))
+        st = ct.context_state(ct.scan(self.path), self.m, T0 + timedelta(minutes=20), seen=SEEN)
         self.assertEqual((st["context"], st["estimated"], st["warm"], st["above"]), (250_400, False, True, True))
         self.assertEqual(st["cache_expires_at"], T0 + timedelta(minutes=60, seconds=3))
         self.assertAlmostEqual(st["minutes_left"], 40.05, places=2)
         self.assertAlmostEqual(st["reread_cost"], 250_400 * 15.3e-6, places=6)
-        self.assertEqual(ct.context_state(ct.Scan(), self.m, T0)["context"], None)
+        self.assertEqual(ct.context_state(ct.Scan(), self.m, T0, seen=SEEN)["context"], None)
 
     def test_owner_messages_and_the_daily_split(self):
         write(self.path, [
@@ -272,6 +273,8 @@ class Decide(unittest.TestCase):
                          "a keep-alive run is using the session")
         self.assertEqual(ct.decide(now, st, run_using=False, run_ended=False, busy="a turn is running").reason,
                          "a turn is running")
+        d = ct.decide(now, st, run_using=False, run_ended=True, busy=None, never_below="not below since 10:00")
+        self.assertEqual((d.due, d.missed, d.reason), (False, False, "not below since 10:00"))
         st, now = self.state(idle=timedelta(minutes=10))
         d = ct.decide(now, st, run_using=False, run_ended=True, busy=None)
         self.assertEqual((d.due, d.trigger), (True, "run-end"))                    # the run end: at once
@@ -370,17 +373,17 @@ class MidRunHold(unittest.TestCase):
         for tokens, level in ((124_999, "ok"), (125_000, "amber"), (149_999, "amber"), (150_000, "red")):
             self.assertEqual(ct.context_level(tokens, lim), level, tokens)
         self.assertEqual(ct.context_limits(m, 300_000)["amber_tokens"], 275_000)       # another clearing point
-        st = ct.context_state(ct.Scan(), m, T0, 200_000)
+        st = ct.context_state(ct.Scan(), m, T0, 200_000, seen=SEEN)
         self.assertEqual((st["level"], st["amber_tokens"], st["red_tokens"]), (None, 175_000, 200_000))
 
     def test_context_state_threshold(self):
         m = ct.builtin()
         s = self.scan([(T0, 160_000)])
-        st = ct.context_state(s, m, T0, 150_000)
+        st = ct.context_state(s, m, T0, 150_000, seen=SEEN)
         self.assertEqual((st["level"], st["red_tokens"]), ("red", 150_000))
         self.assertEqual((st["threshold"], st["above"], st["break_even"]), (150_000, True, ct.break_even(m)))
         s = self.scan([(T0, 60_000), (T0 + timedelta(minutes=5), 100_000)])        # no fixed one: its own point
-        st = ct.context_state(s, m, T0)
+        st = ct.context_state(s, m, T0, seen=SEEN)
         self.assertEqual((st["start"], st["threshold"], st["above"]), (60_000, ct.clearing_point(m, 60_000, 0), False))
 
 
@@ -422,14 +425,73 @@ class ClearingPoint(unittest.TestCase):
     def test_the_start_is_the_first_request_after_the_last_reset(self):
         m = ct.builtin()
         s = self.scan([(0, 50_000, 50_000), (5, 180_000, 2_000), (12, 75_000, 52_212), (20, 190_000, 3_000)], [10])
-        st = ct.context_state(s, m, T0 + timedelta(minutes=21))
+        st = ct.context_state(s, m, T0 + timedelta(minutes=21), seen=SEEN)
         self.assertEqual((st["start"], st["threshold"]), (75_000, ct.clearing_point(m, 75_000, 52_212)))
         self.assertEqual((st["level"], st["amber_tokens"]), ("amber", st["threshold"] - 25_000))     # D-618
 
     def test_right_after_a_reset_nothing_is_due(self):
         m = ct.builtin()
-        st = ct.context_state(self.scan([(0, 300_000, 9_000)], [10]), m, T0 + timedelta(minutes=11))
+        st = ct.context_state(self.scan([(0, 300_000, 9_000)], [10]), m, T0 + timedelta(minutes=11), seen=SEEN)
         self.assertEqual((st["start"], st["estimated"], st["above"]), (m["compaction"]["base_tokens"], True, False))
+
+
+def auto(ts, tokens, version, trigger="auto"):
+    return {"type": "system", "subtype": "compact_boundary", "timestamp": ts.isoformat(), "version": version,
+            "compactMetadata": {"trigger": trigger, "preTokens": tokens}}
+
+
+class Cap(unittest.TestCase):
+    """The clearing point stays below the size at which Claude Code compacts by itself."""
+    MODEL = "claude-opus-5-6"
+
+    def state(self, seen, version="2.1.312", ctx=160_000, threshold=None):
+        s = ct.Scan(requests=[ct.Request(T0, self.MODEL, read=22_788, write=52_212, version=version),
+                              ct.Request(T0 + timedelta(hours=1), self.MODEL, read=ctx, version=version)])
+        return ct.context_state(s, ct.builtin(), T0 + timedelta(hours=1, minutes=1), threshold, seen=seen)
+
+    def test_below_the_lowest_automatic_compaction_of_this_model_and_version(self):
+        seen = {ct.size_key(self.MODEL, "2.1.312"): {"high": 237_000, "auto": 190_000},
+                ct.size_key(self.MODEL, "2.1.358"): {"high": 364_085, "auto": 365_004}}
+        st = self.state(seen, ctx=176_000)
+        self.assertEqual((st["threshold"], st["red_tokens"], st["above"]), (175_000, 175_000, True))
+        self.assertEqual(st["uncapped"], ct.clearing_point(ct.builtin(), 75_000, 52_212))
+        self.assertIn("compacted claude-opus-5-6 under Claude Code 2.1.312 by itself at 190k", st["capped"])
+        st = self.state(seen, version="2.1.358")                                # another version: its own sizes
+        self.assertEqual((st["threshold"], st["capped"]), (st["uncapped"], None))
+        self.assertEqual(self.state(seen, threshold=400_000, version="2.1.358")["threshold"], 350_004)     # the owner's size too
+
+    def test_a_pair_not_seen_above_200k_is_held_at_150k(self):
+        for seen in ({}, {ct.size_key(self.MODEL, "2.1.312"): {"high": 200_000}},
+                     {ct.size_key(self.MODEL, "2.1.358"): {"high": 364_085}}):
+            st = self.state(seen)
+            self.assertEqual((st["threshold"], st["above"]), (150_000, True))
+            self.assertIn("was not seen above 200k yet", st["capped"])
+        self.assertIsNone(self.state({ct.size_key(self.MODEL, "2.1.312"): {"high": 200_001}})["capped"])
+        low = {ct.size_key(self.MODEL, "2.1.312"): {"high": 170_753, "auto": 164_181}}
+        self.assertEqual(self.state(low)["threshold"], 149_181)                 # both hold: the lower one
+        self.assertEqual(self.state({}, threshold=120_000)["capped"], None)     # already lower
+
+    def test_read_from_the_transcripts_subagents_included(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "p", "s", "subagents"))
+            write(os.path.join(d, "p", "s.jsonl"), [req(T0, 166_000, model=self.MODEL, version="2.1.312"),
+                                                    auto(T0, 167_000, "2.1.312"), auto(T0, 40_000, "2.1.312", "manual")])
+            write(os.path.join(d, "p", "s", "subagents", "agent-1.jsonl"), [
+                auto(T0, 164_181, "2.1.312"),                                   # no request before it: the next one's model
+                req(T0, 90_000, model=self.MODEL, version="2.1.312"),
+                req(T0, 210_000, model=self.MODEL, version="2.1.358")])
+            self.assertEqual(ct.read_sizes(d), {ct.size_key(self.MODEL, "2.1.312"): {"high": 166_000, "auto": 164_181},
+                                                ct.size_key(self.MODEL, "2.1.358"): {"high": 210_000}})
+
+    def test_remembered_and_merged(self):
+        testenv.fresh_db(self)
+        self.assertEqual(ct.context_sizes(), {})
+        k = ct.size_key(self.MODEL, "2.1.312")
+        self.assertEqual(ct.note_sizes({k: {"high": 166_000, "auto": 165_000}}, "runner:sampler", "runner"),
+                         {k: {"high": 166_000, "auto": 165_000}})
+        ct.note_sizes({k: {"high": 170_000, "auto": 166_000}}, "runner:sampler", "runner")
+        self.assertEqual(ct.context_sizes(), {k: {"high": 170_000, "auto": 165_000}})
+        self.assertEqual(ct.note_sizes({k: {"high": 9}}, "runner:sampler", "runner"), {})       # read again: nothing new
 
 
 class Fit(unittest.TestCase):

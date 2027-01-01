@@ -5407,13 +5407,14 @@ def compaction_plan(sid, now, args):
     sc = ct.scan_cached(path)
     if getattr(args, "arm", False):
         note_auto_compactions(sid, sc, now)
-    state = ct.context_state(sc, model, now, cfg["compaction_threshold_tokens"])
+    state = ct.context_state(sc, model, now, cfg["compaction_threshold_tokens"], seen=ct.context_sizes())
     threshold = state["threshold"]
     st = load_state()
     using = run_active(sid, now, st) is not None or (state["above"] and run_waits(sid, path, st, now))
     mid = ct.mid_run_hold(sc, now, threshold) if using and state["above"] else ct.MID_RUN_UNCHECKED
     d = ct.decide(now, state, run_using=using, run_ended=not using and run_ended(sid, sc, st, now),
-                  busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid)
+                  busy=compaction_busy_reason(path, now, subagents=not using, sid=sid, st=st), mid_run_hold=mid,
+                  never_below=ct.never_below(sc, threshold))
     if d.key and (d.key in (st.get("compactions") or {}) or d.key in _COMPACT_TRIED):
         return d, None
     if d.due:
@@ -5421,10 +5422,11 @@ def compaction_plan(sid, now, args):
         if why:
             d = ct.Decision(False, None, why, d.key)
     ctx = state.get("context")
-    head = (f"compaction of {sid[:8]}: context {ctx / 1000:.0f}k, threshold {threshold / 1000:.0f}k: "
+    head = (f"compaction of {sid[:8]}: context {ctx / 1000:.0f}k, threshold {threshold / 1000:.0f}k"
+            + (f" (instead of {state['uncapped'] / 1000:.0f}k: {state['capped']})" if state["capped"] else "") + ": "
             if ctx is not None else f"compaction of {sid[:8]}: ")
     rec = {"at": now, "trigger": d.trigger, "reason": d.reason, "context": ctx, "threshold": threshold,
-           "start": state["start"], "break_even": state["break_even"],
+           "capped": state["capped"], "start": state["start"], "break_even": state["break_even"],
            "est_cost_pct": round(state["compaction_cost"], 2) if ctx is not None else None,
            "saves_per_reread_pct": (round(ct.reread_cost(model, ctx - model["compaction"]["base_tokens"]), 2)
                                     if ctx is not None else None)}

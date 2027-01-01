@@ -685,7 +685,7 @@ def context_block(now):
                                # D-328: the reset's end and the context before -> after it (the new session's first turn)
                                "done_at_berlin": bstr(ka.parse_ts(c["done_at"])) if c.get("done_at") else None,
                                "project": names.get(c.get("new_session")) or names.get(c.get("session") or own),
-                               **{k: c.get(k) for k in ("status", "trigger", "reason", "context", "threshold",
+                               **{k: c.get(k) for k in ("status", "trigger", "reason", "context", "threshold", "capped",
                                                         "break_even", "est_cost_pct", "saves_per_reread_pct", "error",
                                                         "last_hold", "pre_tokens", "post_tokens", "new_session")}}
                               for c in comps[:COMPACTIONS_SHOWN]]
