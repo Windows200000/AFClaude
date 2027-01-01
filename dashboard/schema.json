@@ -4647,6 +4647,115 @@
     "title": "SessionOut",
     "type": "object"
    },
+   "SettingOut": {
+    "additionalProperties": false,
+    "properties": {
+     "by_you": {
+      "title": "By You",
+      "type": "boolean"
+     },
+     "choices": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Choices"
+     },
+     "default": {
+      "$ref": "#/components/schemas/JsonValue"
+     },
+     "doc": {
+      "title": "Doc",
+      "type": "string"
+     },
+     "important": {
+      "title": "Important",
+      "type": "boolean"
+     },
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "max": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max"
+     },
+     "min": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min"
+     },
+     "readonly": {
+      "title": "Readonly",
+      "type": "boolean"
+     },
+     "section": {
+      "title": "Section",
+      "type": "string"
+     },
+     "type": {
+      "title": "Type",
+      "type": "string"
+     },
+     "value": {
+      "$ref": "#/components/schemas/JsonValue"
+     }
+    },
+    "required": [
+     "key",
+     "section",
+     "type",
+     "important",
+     "doc",
+     "value",
+     "default",
+     "min",
+     "max",
+     "choices",
+     "readonly",
+     "by_you"
+    ],
+    "title": "SettingOut",
+    "type": "object"
+   },
+   "SettingsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/settings: every setting of the registry, in its order.",
+    "properties": {
+     "settings": {
+      "items": {
+       "$ref": "#/components/schemas/SettingOut"
+      },
+      "title": "Settings",
+      "type": "array"
+     }
+    },
+    "required": [
+     "settings"
+    ],
+    "title": "SettingsResponse",
+    "type": "object"
+   },
    "SetupBeginRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/setup/begin: the link's token, the sign-in name (a reset link has one already) and the\npassword.",
@@ -8070,6 +8179,36 @@
     "summary": "This API's OpenAPI 3.1 document.",
     "x-access": "session",
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/settings": {
+   "get": {
+    "operationId": "settings",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SettingsResponse"
+        }
+       }
+      },
+      "description": "Every setting with its value, default and bounds; secrets only as set or not. Owners only."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Every setting with its value, default and bounds; secrets only as set or not. Owners only.",
+    "x-access": "session",
+    "x-role": "owner"
    }
   },
   "/api/v1/setup/begin": {

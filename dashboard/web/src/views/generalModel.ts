@@ -24,6 +24,10 @@ export interface Described {
 
 export interface Setting extends Described {
   readonly value: Value;
+  /** The server's own line: the explanation of a setting the page has no text for yet. */
+  readonly doc?: string;
+  /** False: no person set this value (set-up or AFClaude did, or it can't be told); left out: not known. */
+  readonly byYou?: boolean;
 }
 
 export const AUTO = "auto";
@@ -59,8 +63,17 @@ export function onPage(settings: readonly Setting[]): readonly Setting[] {
     && visible(setting.key, values));
 }
 
-/** Shown only: written by an action of its own, or moved rather than changed (working_root). */
-export const fixed = (setting: Described): boolean => setting.readonly === true || setting.key === "working_root";
+/** The types the page has a control for, or shows on the page that sets them. */
+const CHANGEABLE: ReadonlySet<string> = new Set(["number", "auto|number", "bool", "enum", "text", "login_rate",
+  "component_days", "address_ranges", "tz", "window_days"]);
+
+/** Shown only: written by an action of its own, moved rather than changed (working_root), or of a type the page
+ * can't change. */
+export const fixed = (setting: Described): boolean => setting.readonly === true || setting.key === "working_root"
+  || !CHANGEABLE.has(setting.type);
+
+/** What "Changed by you" lists: away from its default, and not by someone else than a person. */
+export const changedByYou = (setting: Setting): boolean => differs(setting) && setting.byYou !== false;
 
 export const editable = (setting: Described): boolean => !fixed(setting) && ELSEWHERE[setting.key] === undefined;
 
@@ -236,7 +249,8 @@ export interface Category {
 export const CATEGORIES: readonly Category[] = [
   { id: "usage", name: "Your usage", about: "How much of your Claude usage AFClaude takes, and how much stays yours.",
     keys: ["session_stop_pct", "last_stretch_target_pct", "reserve_threshold", "last_mile_hours", "usage_model",
-      "pacing_session_cap", "projection_threshold", "cutoff_after_window_hours", "stage_share"] },
+      "pacing_session_cap", "projection_threshold", "cutoff_after_window_hours", "stage_share",
+      "usage_abnormal_periods"] },
   { id: "when", name: "When it works", about: "When AFClaude starts work, and how it stays out of your way.",
     keys: ["automation_paused", "automation_paused_reason", "window_days", "window_tz", "pacing_idle_min",
       "pacing_last_mile_yield", "fillup_enabled", "fillup_factor", "run_start_factor", "window_ping",
@@ -268,21 +282,23 @@ export const CATEGORIES: readonly Category[] = [
       "auth_oidc_backchannel_logout"] },
   { id: "server", name: "Claude and server", about: "Set once: your plan, the folders AFClaude uses and what it was tried with.",
     keys: ["claude_plan", "session_hours", "claude_config_mode", "owner_session_continuation",
-      "claude_transcript_retention_days", "working_root", "working_root_origin", "host_claude_tested_version"] },
+      "claude_transcript_retention_days", "working_root", "working_root_origin", "host_claude_tested_version",
+      "memory_session_mb", "memory_total_mb", "memory_floor_mb", "memory_procs"] },
   { id: "limits", name: "Job time limits", about: "So a stuck job can't hang for ever: how long each background job may take.",
     keys: [] },
 ];
 
+/** Where a setting the server has and this page has no place for yet stands, so that none is left out. */
+const OTHER: Category = { id: "other", name: "Other", about: "Settings that have no group of their own yet.", keys: [] };
+
 export function groupOf(setting: Described): string {
   if (setting.key.startsWith("runner_timeout_")) return "limits";
-  const found = CATEGORIES.find((category) => category.keys.includes(setting.key));
-  if (found === undefined) throw new Error(`setting in no category: ${setting.key}`);
-  return found.id;
+  return (CATEGORIES.find((category) => category.keys.includes(setting.key)) ?? OTHER).id;
 }
 
 /** Each setting given in its category, in the category's order; a category with none is left out. */
 export function grouped(settings: readonly Setting[]): readonly Group[] {
-  return CATEGORIES.map(({ id, name, about, keys }) => ({ id, name, about,
+  return [...CATEGORIES, OTHER].map(({ id, name, about, keys }) => ({ id, name, about,
     settings: settings.filter((setting) => groupOf(setting) === id)
       .sort((one, other) => keys.indexOf(one.key) - keys.indexOf(other.key)) }))
     .filter((group) => group.settings.length > 0);
