@@ -14,7 +14,7 @@ import { FOR_ALL, mayAdd, type DecisionsActions, type DecisionsData } from "./de
 import { note } from "./explain.ts";
 import {
   approvedOnes, count, KIND_SIGNS, KIND_WORDS, lastDecided, NO_TIDY, openOnes, savedBy, suggestions, TIDY_KINDS,
-  tidyState, type Offer, type Part, type Row, type Suggestion, type TidyKind,
+  tidyState, type Offer, type Part, type ReplacedBy, type Row, type Suggestion, type TidyKind,
 } from "./tidyModel.ts";
 
 const KIND_TIPS: Readonly<Record<TidyKind, string>> = {
@@ -100,23 +100,31 @@ function Change(props: { readonly row: Row }) {
   }
 }
 
-const DROPPED_WORDS: Readonly<Record<"yours" | "claude", string>> = {
-  yours: "Your words, dropped", claude: "Written by Claude, dropped",
+const REPLACED_WORDS: Readonly<Record<ReplacedBy["kind"], readonly [string, string]>> = {
+  already: ["Already in", "This decision says it too, so it is not lost."],
+  replaced: ["Replaced by", "This decision says what holds in its place afterwards."],
 };
 
-/** What goes and stands nowhere afterwards (D-722): each piece whole, what goes of it crossed out. */
+/** The owner's words that go (D-722, D-725), each piece whole with what goes of it crossed out, and what holds
+ * them or took their place (D-726). */
 function dropped(one: Suggestion) {
-  if (one.dropped.length === 0) {
-    // a text that only repeats the owner's words: the sentence is the line that says so
-    return one.repeats.length > 0 ? null : note("p", "Nothing would be missing from the decisions afterwards.",
-      { key: "none" }, "Nothing is dropped.");
-  }
-  return one.dropped.map((group) => h("div", { key: group.who, className: "tidy-field" }, [
-    note("h4", "What is crossed out would stand nowhere afterwards. What only moves is not listed.",
-      { key: "name", className: "tidy-dropped-name" }, DROPPED_WORDS[group.who]),
-    ...group.pieces.map((piece, at) => h("p", { key: at, className: "tidy-text" },
-      piece.map(([text, goes], run) => goes ? h("del", { key: run }, text) : text))),
-  ]));
+  const pieces = one.dropped.flatMap((group) => group.pieces);
+  const name = (label: string, tip: string) => note("h4", tip, { key: "name", className: "tidy-dropped-name" }, label);
+  return [
+    pieces.length === 0
+      ? note("p", "Everything you said is still in the decisions afterwards.", { key: "none" },
+        "None of your words are dropped.")
+      : h("div", { key: "yours", className: "tidy-field" }, [
+        name("Your words, dropped", "What is crossed out would stand nowhere in this decision afterwards."),
+        ...pieces.map((piece, at) => h("p", { key: at, className: "tidy-text" },
+          piece.map(([text, goes], run) => goes ? h("del", { key: run }, text) : text))),
+      ]),
+    ...one.replacedBy.map((by, at) => h("div", { key: `by ${at}`, className: "tidy-field" }, [
+      name(...REPLACED_WORDS[by.kind]),
+      h("p", { key: "title" }, by.title),
+      ...by.pieces.map((words, i) => h("p", { key: i, className: "tidy-text" }, words)),
+    ])),
+  ];
 }
 
 /** Everything else about a suggestion, behind its closed line. */
@@ -135,9 +143,12 @@ const whole = (one: Suggestion) => [
   ])),
 ];
 
-/** One suggestion: a sentence, what is dropped, the buttons and one closed line with the rest (D-722). */
+/** One suggestion: a sentence, what is dropped and what replaces it, the buttons and one closed line with the
+ * rest (D-722, D-726). */
 function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActions; readonly project: string;
   readonly may: boolean; readonly done?: boolean;
+  /** There is more than one project: only then is it said that one holds for every project (D-727). */
+  readonly several: boolean;
   /** With the suggestion that follows this one on the page, if one does. */
   readonly onDecided?: (next: Element | null) => void }) {
   const { one, actions, project } = props;
@@ -154,8 +165,8 @@ function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActi
     h("div", { key: "body", className: "tidy-body" }, [
       note("p", "What this suggestion does.", { key: "say", className: "tidy-say" }, one.sentence),
       !stale ? null : h("p", { key: "stale", className: "tidy-warn" }, "Out of date, it can only be rejected."),
-      dropped(one),
-      one.globalNote === null ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
+      ...dropped(one),
+      one.globalNote === null || !props.several ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
     ]),
     !props.may ? null : h("div", { key: "acts", className: "dec-buttons tidy-acts" }, props.done === true
       ? [h(Button, { label: "Undo", quiet: true, tip: "Takes the approval back: the entries read as before. For a week.",
@@ -175,6 +186,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   readonly may: boolean }) {
   const { data, actions, project, may } = props;
   const tidy = data.tidy?.[project] ?? NO_TIDY;
+  const several = data.projects.length > 1;
   const [byKind, setByKind] = useState(false);
   const [at, setAt] = useState(0);
   const open = openOnes(tidy);
@@ -185,7 +197,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   const toStart = (to: () => Element | null) => setTimeout(() => to()?.scrollIntoView?.({ block: "start" }), 0);
   const toTop = () => toStart(() => top.current);
   const card = (one: Suggestion) =>
-    h(Card, { key: one.id, one, actions, project, may, onDecided: (next) => toStart(() => next) });
+    h(Card, { key: one.id, one, actions, project, may, several, onDecided: (next) => toStart(() => next) });
   const choice = (label: string, on: boolean, tip: string, press: () => void) => h(Tooltip, { text: tip,
     control: true, children: h("button", { type: "button", className: "chip flow", "aria-pressed": on ? "true" : "false",
       onClick: press }, label) });
@@ -215,7 +227,7 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
           onClick: () => { setAt(Math.min(open.length - 1, index + 1)); toTop(); } }),
       ]),
       open.length === 0 ? null
-        : h(Card, { key: open[index]!.id, one: open[index]!, actions, project, may, onDecided: toTop }),
+        : h(Card, { key: open[index]!.id, one: open[index]!, actions, project, may, several, onDecided: toTop }),
     ]),
   ]);
 }
@@ -228,7 +240,7 @@ function Approved(props: { readonly data: DecisionsData; readonly actions: Decis
   return h(Fold, { label: `Approved lately (${ones.length}), with Undo`,
     tip: "What you approved in the last week. Each can be taken back.",
     children: () => ones.map((one) => h(Card, { key: one.id, one, actions: props.actions, project: props.project,
-      may: props.may, done: true })) });
+      may: props.may, several: props.data.projects.length > 1, done: true })) });
 }
 
 /** The state of tidying one project, above its decisions. Suggestions that wait stand open there (D-716). */

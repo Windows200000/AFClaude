@@ -23,8 +23,8 @@ export const GARDEN_CARDS: readonly Spec[] = [
       lines: ["Your words: 9 of 29 go", "Claude's summary goes"],
       reason: "Both say when to water. Your two sentences become one entry.",
       sentence: "Two wishes about when to water become one entry.",
-      dropped: [{"who": "yours", "pieces": [[["Please", true], [" water in the morning", false]], [["Go and look up how others do it.", true]]]}, {"who": "claude", "pieces": [[["Water early.", true]]]}],
-      repeats: [],
+      dropped: [{"who": "yours", "pieces": [[["Please", true], [" water in the morning", false]], [["Go and look up how others do it.", true]]]}],
+      replacedBy: [{"kind": "replaced", "title": "Water in the morning", "pieces": ["Water in the morning before we leave the house.\nNo watering when it is hot at midday, the leaves burn."]}],
       rows: [
         {"type": "from", "label": "Your words, merged", "pieces": [["D-025", "Water in the morning before we leave the house."], ["D-026", "\nNo watering when it is hot at midday, the leaves burn."]]},
         {"type": "lost", "label": "Your words: goes from D-025", "texts": ["Please"]},
@@ -50,7 +50,7 @@ export const GARDEN_CARDS: readonly Spec[] = [
       reason: "Your words, shorter, with the typos fixed; that the morning is too late stays.",
       sentence: "Your frost wish, shorter and with the typos fixed.",
       dropped: [{"who": "yours", "pieces": [[["Tell me abotu frost the evning", true], [" before, not on ", false], ["teh", true], [" morning when its too", false]]]}],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "diff", "label": "Your words", "parts": [["del", "Tell me abotu frost the evning before, not on teh morning when its too late."], ["ins", " Frost: tell me the evening before, not on the morning when it's too late."]]},
       ],
@@ -72,7 +72,7 @@ export const GARDEN_CARDS: readonly Spec[] = [
       reason: "A single request that was carried out: the plan was printed. It sets no rule.",
       sentence: "A single print of the bed plan, done and over.",
       dropped: [{"who": "yours", "pieces": [[["Print me the bed plan for this Saturday's planting, just this once.", true]]]}],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "entry", "label": "D-027 goes", "title": "Bed plan for Saturday", "what": "Your words", "text": "Print me the bed plan for this Saturday's planting, just this once.", "also": []},
       ],
@@ -93,7 +93,7 @@ export const GARDEN_CARDS: readonly Spec[] = [
       reason: "Someone looking for the Latin name now finds it. What was decided stays.",
       sentence: "Looking for the Latin name now finds this; what was decided stays.",
       dropped: [],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "list", "label": "Search words", "added": ["latin name", "plant names"], "removed": ["tomatoes"]},
       ],
@@ -115,7 +115,7 @@ export const GARDEN_CARDS: readonly Spec[] = [
       reason: "The summary repeats your words. Only \"Write\" and \"as\" go.",
       sentence: "How dates are written, shorter; the summary only repeats your words.",
       dropped: [{"who": "yours", "pieces": [[["Write", true], [" dates as 3 April, never ", false], ["as", true], [" 04/03. Half of us", false]]]}],
-      repeats: ["Claude's summary goes, it repeats your words."],
+      replacedBy: [],
       rows: [
         {"type": "diff", "label": "Your words", "parts": [["del", "Write dates"], ["ins", " Dates"], ["same", " as 3 April, never"], ["del", " as"], ["same", " 04/03. Half of us read that the wrong way round."]]},
         {"type": "gone", "label": "Claude's summary goes (35 characters)", "text": "Dates are written as day and month."},
@@ -125,6 +125,31 @@ export const GARDEN_CARDS: readonly Spec[] = [
         {"title": "D-024 after approval", "text": "### D-024 Dates as day and month\n- **Type:** owner\n- **Date:** 2026-12-12\n- **Owner's words:** \"Dates as 3 April, never 04/03. Half of us read that the wrong way round.\"\n- **Source:** Said in Garden planner\n- **Status:** active\n- **Interpretation (task-manager, not binding):** This goes for reminders and printed pages too, not only the list."},
       ],
       saved: 44,
+      globalNote: null,
+      staleWhy: null,
+    } },
+  { titles: ["Printed bed plan"], gone: [], change: "words",
+    next: "Print the bed plan with big letters.", stale: null,
+    card: {
+      kind: "shorten",
+      heading: "Shorten",
+      what: "D-031: shorter text.",
+      lines: ["2 sentences of yours go"],
+      reason: "Two other entries say the same about dates and lengths.",
+      sentence: "Your bed plan wish, without what two other decisions say.",
+      dropped: [{"who": "yours", "pieces": [[["Write dates as 3 April on it.", true]], [["Use centimetres everywhere on it.", true]]]}],
+      replacedBy: [
+        {"kind": "already", "title": "Dates as day and month", "pieces": ["Write dates as 3 April, never as 04/03. Half of us read that the wrong way round."]},
+        {"kind": "already", "title": "Centimetres everywhere", "pieces": ["Use centimetres everywhere, also for the old beds we measured in inches."]},
+      ],
+      rows: [
+        {"type": "diff", "label": "Your words", "parts": [["same", "Print the bed plan with big letters."], ["del", " Write dates as 3 April on it. Use centimetres everywhere on it."]]},
+      ],
+      full: [
+        {"title": "D-031 now", "text": "### D-031 Printed bed plan\n- **Type:** owner\n- **Owner's words:** \"Print the bed plan with big letters. Write dates as 3 April on it. Use centimetres everywhere on it.\"\n- **Status:** active"},
+        {"title": "D-031 after approval", "text": "### D-031 Printed bed plan\n- **Type:** owner\n- **Owner's words:** \"Print the bed plan with big letters.\"\n- **Status:** active"},
+      ],
+      saved: 64,
       globalNote: null,
       staleWhy: null,
     } },
@@ -141,7 +166,7 @@ export const COMMON_CARDS: readonly Spec[] = [
       reason: "Read in every project, so shorter helps everywhere.",
       sentence: "Your wish for short answers, in fewer words.",
       dropped: [{"who": "yours", "pieces": [[["Answer me in", true], [" two or three lines.", false]], [["I will ask for it.", true]]]}],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "diff", "label": "Your words", "parts": [["del", "Answer me in two or three lines."], ["ins", " Answer in 2-3 lines."], ["same", " If I want the long version"], ["del", " I will ask for it."], ["ins", " I'll ask."]]},
       ],
@@ -163,7 +188,7 @@ export const COMMON_CARDS: readonly Spec[] = [
       reason: "The summary only repeats your words.",
       sentence: "Quiet before nine: the summary only repeats your words.",
       dropped: [],
-      repeats: ["Claude's summary goes, it repeats your words."],
+      replacedBy: [],
       rows: [
         {"type": "gone", "label": "Claude's summary goes (48 characters)", "text": "No notifications before 9:00; night events wait."},
       ],
@@ -185,7 +210,7 @@ export const COMMON_CARDS: readonly Spec[] = [
       reason: "The later wish replaced the fixed dark start.",
       sentence: "Your later wish, light or dark as your phone is set, replaced the dark start.",
       dropped: [{"who": "yours", "pieces": [[["Start everything dark. Light only", true], [" if I switch ", false], ["it.", true]]]}],
-      repeats: [],
+      replacedBy: [{"kind": "replaced", "title": "Light and dark as the phone is set", "pieces": ["Actually take light or dark from how my phone is set, and remember it if I switch."]}],
       rows: [
         {"type": "entry", "label": "D-010 goes", "title": "Dark by default", "what": "Your words", "text": "Start everything dark. Light only if I switch it.", "also": []},
         {"type": "entry", "label": "D-029 holds now", "title": "Light and dark as the phone is set", "what": "Your words", "text": "Actually take light or dark from how my phone is set, and remember it if I switch.", "also": []},
@@ -208,7 +233,7 @@ export const COMMON_CARDS: readonly Spec[] = [
       reason: "Both are about the safety copies.",
       sentence: "Making safety copies and keeping three become one entry.",
       dropped: [],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "diff", "label": "Title", "parts": [["del", "A copy before every import"], ["ins", " A copy before every import, the last three kept"]]},
         {"type": "from", "label": "Your words, merged", "pieces": [["D-008", "Make a safety copy before anything imports or converts data."], ["D-030", "\nAnd keep the last 3 copies, never fewer."]]},
@@ -233,7 +258,7 @@ export const COMMON_CARDS: readonly Spec[] = [
       reason: "One sentence says nothing to follow.",
       sentence: "One sentence of yours that asks for nothing goes.",
       dropped: [{"who": "yours", "pieces": [[["I think I mentioned this before somewhere.", true]]]}],
-      repeats: [],
+      replacedBy: [],
       rows: [
         {"type": "diff", "label": "Your words", "parts": [["fold", "Do not sign up for anything that costs money without asking me, not even a free trial that needs a card. I had one of those last year and it ran for months before I noticed it on the statement. Free things are fine as long as they stay free and you", 52], ["same", " tell me which ones you used."], ["del", " I think I mentioned this before somewhere."], ["same", " If something was free and starts"], ["fold", " costing, stop using it the same day and tell me, at most one message about it. Never put my card anywhere.", 21]]},
       ],

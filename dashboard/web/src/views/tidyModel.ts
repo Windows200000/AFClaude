@@ -47,10 +47,17 @@ export type Row =
 /** A piece of an old text: its runs, each with whether it goes. */
 export type Piece = readonly (readonly [string, boolean])[];
 
-/** What is in the old entries and in none afterwards (D-722), of the owner's words or of Claude's. */
+/** What is in the old entries and in none afterwards (D-722), of the owner's words only (D-725). */
 export interface Dropped {
-  readonly who: "yours" | "claude";
+  readonly who: "yours";
   readonly pieces: readonly Piece[];
+}
+
+/** An entry that holds what goes (D-726): it says the same already, or says what holds now. */
+export interface ReplacedBy {
+  readonly kind: "already" | "replaced";
+  readonly title: string;
+  readonly pieces: readonly string[];
 }
 
 /** What the server says about one suggestion. */
@@ -62,13 +69,11 @@ export interface CardData {
   /** What changes, in plain words; the first is always about the owner's words. */
   readonly lines: readonly string[];
   readonly reason: string;
-  /** What the suggestion does, in one short sentence (D-723). It, `dropped` and `globalNote` stand open; the
-   * rest is behind one closed line. */
+  /** What the suggestion does, in one short sentence (D-723). It, `dropped`, `replacedBy` and `globalNote` stand
+   * open; the rest is behind one closed line. */
   readonly sentence: string;
   readonly dropped: readonly Dropped[];
-  /** A line for each text of Claude's that is not in `dropped` because the sentence says it only repeats the
-   * owner's words. */
-  readonly repeats: readonly string[];
+  readonly replacedBy: readonly ReplacedBy[];
   /** Set when it changes a decision that holds for every project. */
   readonly globalNote: string | null;
   readonly rows: readonly Row[];
