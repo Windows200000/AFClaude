@@ -178,5 +178,6 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], next_before: null,
     people: [{ id: 1, name: "Sam", owner: true, owner_group: null, grants: [], version: 0 }] },
   history: { items: [{ id: 2, at: "2026-10-01T10:00:00.000Z", actor: { kind: "person", name: "Sam" },
-    project: { id: 1, name: "Balcony" }, action: "task.finish", target_type: "task" }], next_before: null },
+    project: { id: 1, name: "Balcony", color: "#19838f", highlighted: false }, say: "A task was finished",
+    before: null, after: null, secret: false }], next_before: null, stopped: false },
 };

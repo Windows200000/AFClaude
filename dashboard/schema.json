@@ -1674,16 +1674,34 @@
    "HistoryItem": {
     "additionalProperties": false,
     "properties": {
-     "action": {
-      "title": "Action",
-      "type": "string"
-     },
      "actor": {
       "$ref": "#/components/schemas/HistoryActor"
+     },
+     "after": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After"
      },
      "at": {
       "title": "At",
       "type": "string"
+     },
+     "before": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before"
      },
      "id": {
       "title": "Id",
@@ -1699,16 +1717,13 @@
        }
       ]
      },
-     "target_type": {
-      "anyOf": [
-       {
-        "type": "string"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Target Type"
+     "say": {
+      "title": "Say",
+      "type": "string"
+     },
+     "secret": {
+      "title": "Secret",
+      "type": "boolean"
      }
     },
     "required": [
@@ -1716,8 +1731,10 @@
      "at",
      "actor",
      "project",
-     "action",
-     "target_type"
+     "say",
+     "before",
+     "after",
+     "secret"
     ],
     "title": "HistoryItem",
     "type": "object"
@@ -1765,6 +1782,14 @@
    "HistoryProject": {
     "additionalProperties": false,
     "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
      "id": {
       "title": "Id",
       "type": "integer"
@@ -1776,7 +1801,9 @@
     },
     "required": [
      "id",
-     "name"
+     "name",
+     "color",
+     "highlighted"
     ],
     "title": "HistoryProject",
     "type": "object"
@@ -1801,11 +1828,16 @@
        }
       ],
       "title": "Next Before"
+     },
+     "stopped": {
+      "title": "Stopped",
+      "type": "boolean"
      }
     },
     "required": [
      "items",
-     "next_before"
+     "next_before",
+     "stopped"
     ],
     "title": "HistoryResponse",
     "type": "object"
