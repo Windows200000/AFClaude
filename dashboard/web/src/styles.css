@@ -258,6 +258,8 @@ sup {
   max-height: calc(100dvh - 56px - 6rem);
   overflow: hidden auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
   padding: 0.25rem 0.75rem;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -284,6 +286,12 @@ sup {
 .postbox-entry[data-swiping] {
   user-select: none;
   cursor: grabbing;
+}
+
+/* no hint rides along on a swipe, nor leaves with the entry */
+.postbox-entry[data-swiping] .tooltip-bubble,
+.postbox-entry[data-leaving] .tooltip-bubble {
+  display: none !important;
 }
 
 .postbox-open,
@@ -328,10 +336,20 @@ sup {
   font-size: 14px;
 }
 
-.postbox-put:not(:focus-visible) {
+.postbox-put-wrap {
+  position: absolute;
+}
+
+.postbox-put-wrap:focus-within {
+  position: static;
+}
+
+.postbox-put:not(:focus) {
   position: absolute;
   width: 1px;
   height: 1px;
+  min-height: 0;
+  padding: 0;
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;

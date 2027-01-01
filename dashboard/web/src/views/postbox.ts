@@ -200,6 +200,7 @@ function Entry(props: { readonly entry: PostEntry; readonly postbox: PostboxProp
     h(Tooltip, {
       text: "Puts this entry away, for you alone. The decision or answer itself stays.",
       control: true,
+      className: "postbox-put-wrap",
       children: h("button", { type: "button", className: "link-button postbox-put",
         "aria-label": `Dismiss: ${entry.title}`,
         onClick: byKey }, "Dismiss"),
