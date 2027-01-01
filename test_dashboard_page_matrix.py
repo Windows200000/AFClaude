@@ -7,10 +7,11 @@ Markers: QALPHA / QBETA (a project's own texts), QOWN (AFClaude's own project an
 anyone with a grant, as the decisions for all projects), QOWNER (owners alone)."""
 import json
 import re
+import struct
 import unittest
+import zlib
 
 from test_dashboard import PUBLIC, SKIP
-from test_dashboard_page_home import PNG
 from test_dashboard_read_views import Data
 from test_dashboard_sessions import KEY, _dist
 
@@ -38,13 +39,24 @@ READS = {"owner": "ab", "manager a": "a", "editor a": "a", "viewer a": "a", "vie
 AFTER = "2099-01-01T00:00:00.000Z"
 
 
-@unittest.skipIf(bool(SKIP), SKIP)
-class Matrix(Data):
+def _chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+# 2x3, a picture a browser draws (the marker bytes follow its end)
+PNG = (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 3, 8, 2, 0, 0, 0))
+       + _chunk(b"IDAT", zlib.compress((b"\x00" + b"\x80\x40\xc0" * 2) * 3)) + _chunk(b"IEND", b""))
+
+
+class Fixture(Data):
+    """One database with something of every kind and one signed-in person per reader (test_dashboard_web_pages
+    draws its pages in a browser)."""
+
     def setUp(self):
         super().setUp()
         self.app = create_app(PUBLIC, _dist(self), sessions.SessionStore(self.db, pre_key=KEY), db_path=self.db)
         self.ids = {"own": self.own, "a": self.a, "b": self.b}
-        self.users, self.clients = {}, {}
+        self.users, self.clients, self.raws = {}, {}, {}
         self.person("owner", "QOWNER_boss", ("owner", None, None))
         self.person("manager a", "QALPHA_manager", ("project", self.a, "manager"))
         self.person("editor a", "QALPHA_editor", ("project", self.a, "editor"))
@@ -60,7 +72,9 @@ class Matrix(Data):
         uid = self.users[who] = store.add_user(self.conn, kind, label, "test")["id"]
         for grant in grants:
             store.add_grant(self.conn, uid, *grant, "manual", "test")
-        raw = sessions.new_id()
+        if kind == "person":
+            store.add_person_login(self.conn, uid, label.lower(), "UTC")
+        raw = self.raws[who] = sessions.new_id()
         store.add_auth_session(self.conn, sessions.id_sha256(raw), uid, sessions.csrf_sha256(raw),
                                factors=["password", "totp"], user_agent=f"{label}_agent", authenticated_at=store.now_iso())
         self.conn.commit()
@@ -174,6 +188,9 @@ class Matrix(Data):
         self.conn.commit()
         return made
 
+
+@unittest.skipIf(bool(SKIP), SKIP)
+class Matrix(Fixture):
     def paths(self):
         """Every page endpoint -> the (project it names, path) pairs asked for each reader; None: none named."""
         of = self.made
