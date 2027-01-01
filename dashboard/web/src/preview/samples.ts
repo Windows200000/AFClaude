@@ -1,7 +1,7 @@
 // Made-up data for the owner preview (docs/phase6a_plan.md §3.1, step S1): invented projects,
 // questions and numbers, one set per state Home can be in. Nothing here comes from a real
 // install. Times are fixed, so the page reads the same whenever it is opened.
-import type { HomeData, Thread } from "../views/types.ts";
+import type { HomeData, PostEntry, Thread } from "../views/types.ts";
 import { SENT } from "./sampleFiles.ts";
 import { FROST, GONE, GROUPINGS } from "./samplePictures.ts";
 
@@ -11,6 +11,8 @@ export const SCENARIOS = [
   { id: "problem", label: "Something is wrong" },
   { id: "editor", label: "Someone who helps on two projects" },
   { id: "guest", label: "Read-only guest" },
+  { id: "one", label: "Someone on one project only" },
+  { id: "first", label: "First sign-in" },
   { id: "loading", label: "Still loading" },
   { id: "offline", label: "No connection" },
 ] as const;
@@ -51,6 +53,20 @@ const PRINTING: Thread = {
     },
   ],
 };
+
+/** What other users did since, for the postbox (D-634). */
+const POST: readonly PostEntry[] = [
+  { id: "po-1", who: "Kim", what: "answered", project: "garden", at: ago(20),
+    title: "Should the plan show the paths between the beds?", answer: "Yes, as thin grey lines." },
+  { id: "po-2", who: "Sam", what: "changed", project: "recipes", at: ago(2 * HOURS), title: "Units in recipes",
+    change: { before: "Show amounts in cups and spoons.", after: "Show amounts in grams and spoons." } },
+  { id: "po-3", who: "Alex", what: "decided", project: "bikes", at: ago(6 * HOURS),
+    title: "Rides under one kilometre are not counted" },
+  { id: "po-4", who: "Kim", what: "decided", project: "garden", at: ago(1 * DAYS),
+    title: "Reminders come in the evening, not at night" },
+  { id: "po-5", who: "Alex", what: "changed", project: null, at: ago(2 * DAYS), title: "When work may start",
+    change: { before: "Work may start at ten at night.", after: "Work may start at eleven at night, never on Sunday." } },
+];
 
 const TYPICAL: HomeData = {
   load: "ok",
@@ -110,7 +126,10 @@ const TYPICAL: HomeData = {
       text: "All photos were shrunk so the list loads faster. The originals are kept for 30 days; reply if you "
         + "want them back.",
       at: ago(1 * DAYS),
-      replies: [],
+      replies: [
+        { from: "other", by: "Sam", text: "Please keep the originals of the soups.", at: ago(20 * HOURS) },
+        { from: "assistant", text: "Done: those are kept for good.", at: ago(19 * HOURS) },
+      ],
     },
     {
       id: "n-train",
@@ -129,7 +148,10 @@ const TYPICAL: HomeData = {
         + "https://example.org/garden-planner/help/weather/frost-warnings#how-it-is-worked-out.",
       pictures: [FROST],
       at: ago(2 * DAYS),
-      replies: [],
+      // put away by the reader, and back since somebody replied (D-636)
+      dismissedAt: ago(1 * DAYS),
+      replies: [{ from: "other", by: "Kim", text: "The warning for bed 3 is wrong, it stands by the wall.",
+        at: ago(2 * HOURS) }],
     },
   ],
   usage: {
@@ -286,6 +308,7 @@ const TYPICAL: HomeData = {
       threads: [],
     },
   ],
+  post: POST,
   past: [
     { id: "h1", project: "garden", text: "Which unit for bed sizes?", outcome: "Answered: centimetres",
       at: ago(3 * DAYS) },
@@ -302,6 +325,7 @@ const TYPICAL: HomeData = {
 
 const QUIET: HomeData = {
   ...TYPICAL,
+  post: [],
   runner: "working",
   questions: [],
   proposals: [],
@@ -388,7 +412,27 @@ const EDITOR: HomeData = {
   lastRun: TYPICAL.lastRun && { ...TYPICAL.lastRun,
     projects: TYPICAL.lastRun.projects.filter((item) => item.project !== "bikes" && item.project !== "trips") },
   questions: TYPICAL.questions.filter((question) => question.project !== "bikes"),
+  // only what is about their two projects (D-620)
+  post: POST.filter((entry) => entry.project === "garden" || entry.project === "recipes"),
 };
+
+/** Someone let into one project only: nothing about any other reaches them, in the postbox either. */
+const ONE: HomeData = {
+  ...EDITOR,
+  projects: EDITOR.projects.filter((project) => project.id === "recipes").map((project) => ({ ...project, canWrite: true })),
+  notices: TYPICAL.notices.filter((notice) => notice.project === "recipes"),
+  questions: TYPICAL.questions.filter((question) => question.project === "recipes"),
+  proposals: [],
+  phases: null,
+  lineup: TYPICAL.lineup.filter((item) => item.project === "recipes"),
+  past: TYPICAL.past.filter((item) => item.project === "recipes"),
+  lastRun: TYPICAL.lastRun && { ...TYPICAL.lastRun,
+    projects: TYPICAL.lastRun.projects.filter((item) => item.project === "recipes") },
+  post: POST.filter((entry) => entry.project === "recipes"),
+};
+
+/** A first sign-in: nothing from before it (D-637). */
+const FIRST: HomeData = { ...EDITOR, notices: [], post: [], past: [] };
 
 const GUEST: HomeData = {
   ...EDITOR,
@@ -405,6 +449,8 @@ export function sample(scenario: Scenario): HomeData {
     case "problem": return PROBLEM;
     case "editor": return EDITOR;
     case "guest": return GUEST;
+    case "one": return ONE;
+    case "first": return FIRST;
     case "loading": return { ...TYPICAL, load: "loading" };
     case "offline": return { ...TYPICAL, load: "unreachable", runner: "problem" };
   }

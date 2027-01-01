@@ -18,7 +18,8 @@ import { saying, type Message, type Project, type Thread } from "./types.ts";
 /** The index of the first message with no reply after it (= length when the last is a reply). */
 export function firstUnanswered(messages: readonly Message[]): number {
   let index = messages.length;
-  while (index > 0 && messages[index - 1]?.from === "you") index -= 1;
+  // only AFClaude answers: what another user writes after it leaves it waiting (D-636)
+  while (index > 0 && messages[index - 1]?.from !== "assistant") index -= 1;
   return index;
 }
 
@@ -101,6 +102,7 @@ export function Bubbles(props: { readonly messages: readonly Message[]; readonly
       message.pictures === undefined && message.files === undefined ? null
         : h(Files, { files: message.files, pictures: message.pictures }),
       h("span", { className: "bubble-meta" }, [
+        message.from === "other" ? h("span", { className: "bubble-by" }, message.by) : null,
         open ? h(MessageState, { message, clock: props.clock }) : null,
         open && message.failed === true && props.onRetry !== undefined
           ? h(Tooltip, {

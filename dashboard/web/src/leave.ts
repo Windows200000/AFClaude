@@ -32,8 +32,11 @@ interface Held {
 interface Pressed {
   /** The parts around the button, the innermost first. */
   readonly held: readonly Held[];
-  readonly button: Element;
+  /** Where the paint comes from: the pressed button, or the side a swiped part started from. */
+  readonly button: Pick<Element, "getBoundingClientRect">;
   readonly label: string;
+  /** A swiped part under "minimal" slides on this far as it fades (D-628). */
+  readonly slide?: number;
   readonly ink: string;
   readonly scrolled: number;
   /** How far the page was scrolled while the part still stood: not the same as what its going scrolls. */
@@ -102,12 +105,28 @@ function remember(event: Event): void {
   for (const one of pressed) {
     if (popup !== null || one.button === button || parts.includes(one.held[0]!.part)) pressed.delete(one);
   }
-  pressed.add({ button, label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
+  hold(parts, { button, label: button.getAttribute("aria-label") ?? button.textContent?.trim() ?? "",
+    ink: motionLevel() === "vivid" ? inkOf(button) : "" });
+}
+
+/** Notes how `parts` stand now, to show them leaving if they go. */
+function hold(parts: readonly HTMLElement[], how: Pick<Pressed, "button" | "label" | "ink" | "slide">): void {
+  pressed.add({ ...how,
     held: parts.map((part) => ({ part, box: part.getBoundingClientRect(), places: around(part),
       dim: part.localName === "dialog" ? getComputedStyle(part, "::backdrop").backgroundColor : "" })),
-    ink: motionLevel() === "vivid" ? inkOf(button) : "",
     scrolled: window.scrollY, scroll: window.scrollY, until: performance.now() + WAIT_MS });
   watch?.observe(document.body, { childList: true, subtree: true });
+}
+
+/** A part about to be put away by a swipe or a key rather than a button: the same movement as for a press
+ * (D-551), in `ink`, coming from `from`. */
+export function putAway(part: HTMLElement, how: { readonly ink: string; readonly from: Box; readonly label: string;
+  readonly slide?: number }): void {
+  if (typeof window === "undefined" || watch === null) return;
+  // a button's press on it has been noted already: this one speaks for it
+  for (const one of pressed) if (one.held[0]!.part === part) pressed.delete(one);
+  hold([part], { button: { getBoundingClientRect: () => how.from as DOMRect }, label: how.label,
+    ink: motionLevel() === "vivid" ? how.ink : "", ...(how.slide === undefined ? {} : { slide: how.slide }) });
 }
 
 function onScroll(): void {
@@ -197,8 +216,9 @@ function show(one: Pressed, part: HTMLElement, box: Box, dim: string, top: Eleme
   setOver(part, box);
   part.style.zIndex = "5";
   if (motionLevel() === "minimal") {
-    part.animate([{ opacity: 1 }, { opacity: 0 }], { duration: MS.quick, fill: "forwards" }).onfinish =
-      () => outer.remove();
+    const slid = one.slide === undefined ? [{}, {}] : [{ translate: "0 0" }, { translate: `${one.slide}px 0` }];
+    part.animate([{ opacity: 1, ...slid[0] }, { opacity: 0, ...slid[1] }], { duration: MS.quick, fill: "forwards" })
+      .onfinish = () => outer.remove();
     return;
   }
   const ms = LEAVE_MS;
