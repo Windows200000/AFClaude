@@ -30,7 +30,7 @@ export const REGISTRY: readonly Described[] = [
   {"key": "run_start_factor", "section": "budget", "type": "number", "important": false, "default": 1.5, "min": 0, "max": 5},
   {"key": "window_ping", "section": "budget", "type": "bool", "important": false, "default": true},
   {"key": "compaction_enabled", "section": "automation", "type": "bool", "important": false, "default": true},
-  {"key": "compaction_threshold_tokens", "section": "automation", "type": "number", "important": false, "default": 150000, "min": 50000, "max": 1000000},
+  {"key": "compaction_threshold_tokens", "section": "automation", "type": "auto|number", "important": false, "default": "auto", "min": 50000, "max": 1000000},
   {"key": "automation_paused", "section": "automation", "type": "bool", "important": true, "default": false},
   {"key": "automation_paused_reason", "section": "automation", "type": "text", "important": false, "default": ""},
   {"key": "ui_chat_reset_hours", "section": "automation", "type": "number", "important": false, "default": 5, "min": 1, "max": 168},

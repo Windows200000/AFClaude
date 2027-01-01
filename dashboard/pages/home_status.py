@@ -58,7 +58,8 @@ class ForecastOut(Model):
 class ContextOut(Model):
     tokens: int
     estimated: bool
-    threshold: int                      # the chat's own clearing point (D-608)
+    threshold: int                      # the chat's own clearing point (D-608): red from here
+    amber: int | None                   # amber from here (D-618)
     break_even: int
 
 
@@ -71,6 +72,9 @@ class CacheOut(Model):
     fresh_session: float
     fresh_week: float
     fresh_estimated: bool
+    fresh_amber: float | None           # fresh_session from which it is amber, red: against the usual cost
+    fresh_red: float | None             # null: too few clears yet to say what is usual
+    fresh_clears: int
 
 
 class HostIssueOut(Model):
@@ -102,6 +106,7 @@ class OwnerOut(Model):
     forecast: ForecastOut | None
     expected_start: str | None
     context: ContextOut | None
+    no_chat: bool                       # there is no task-manager chat, so nothing to measure
     cache: CacheOut | None
     host: HostOut | None
     split: SplitOut | None
@@ -212,20 +217,23 @@ def _forecast(sections: Sections, next_run: sm.NextRun | None) -> ForecastOut | 
     return ForecastOut(week_end=week_end, threshold=threshold)
 
 
-def _context(sections: Sections) -> tuple[ContextOut | None, CacheOut | None]:
+def _context(sections: Sections) -> tuple[ContextOut | None, bool, CacheOut | None]:
+    """(the context, there is no chat, the cache)."""
     found = sections.get("context", sm.Context, "context")
     live = None if found is None else found.live
     if live is None:
-        return None, None
+        return None, found is not None, None
     context = None if live.context is None else ContextOut(
-        tokens=live.context, estimated=live.estimated, threshold=live.threshold, break_even=live.break_even)
+        tokens=live.context, estimated=live.estimated, threshold=live.threshold, amber=live.amber_tokens,
+        break_even=live.break_even)
     if (live.cache_expires_at is None or live.reread_cost is None or live.reread_weekly is None
             or live.fresh_cost is None or live.fresh_weekly is None):
-        return context, None
-    return context, CacheOut(
+        return context, False, None
+    return context, False, CacheOut(
         expires_at=live.cache_expires_at, reread_session=live.reread_cost, reread_week=live.reread_weekly,
         reread_amber=live.amber_cost, reread_red=live.red_cost, fresh_session=live.fresh_cost,
-        fresh_week=live.fresh_weekly, fresh_estimated=live.fresh_estimated)
+        fresh_week=live.fresh_weekly, fresh_estimated=live.fresh_estimated, fresh_amber=live.fresh_amber,
+        fresh_red=live.fresh_red, fresh_clears=live.fresh_clears)
 
 
 def _host(conn: sqlite3.Connection) -> HostOut | None:
@@ -255,11 +263,11 @@ def _review(sections: Sections) -> ReviewOut | None:
 
 def owner(conn: sqlite3.Connection, sections: Sections) -> OwnerOut:
     next_run = sections.get("next_run", sm.NextRun, "next_run")
-    context, cache = _context(sections)
+    context, no_chat, cache = _context(sections)
     expected = None if next_run is None or next_run.expected is None else next_run.expected.at
     return OwnerOut(
         fill=_fill(sections), forecast=_forecast(sections, next_run), expected_start=expected,
-        context=context, cache=cache, host=_host(conn), split=_split(sections), review=_review(sections))
+        context=context, no_chat=no_chat, cache=cache, host=_host(conn), split=_split(sections), review=_review(sections))
 
 
 def _phase_out(phase: read_views.Phase) -> PhaseOut:

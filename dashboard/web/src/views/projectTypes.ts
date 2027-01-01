@@ -3,7 +3,7 @@
 // is Home's `Project` (name, colour, conversations) with what only these pages need.
 import type { ComponentChildren } from "preact";
 import { DAY_NAMES, DAYS, type Day } from "./hoursModel.ts";
-import type { Phase, Project, Role } from "./types.ts";
+import type { Phase, Project, ProjectChat, Role } from "./types.ts";
 
 import type { Place, Places } from "./places.ts";
 /** What a project is doing: a pause goes before the rest, and is told apart by `paused`. */
@@ -100,6 +100,8 @@ export interface ProjectInfo extends Project {
   readonly reports: readonly Report[];
   /** What its agents propose and nobody has answered yet. */
   readonly suggestions: readonly Suggestion[];
+  /** Its task-manager chat's size, for owners (D-298); left out or null: no chat, or not for this reader. */
+  readonly chat?: ProjectChat | null;
 }
 
 export interface ProjectsData {

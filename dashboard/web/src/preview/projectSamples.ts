@@ -58,6 +58,8 @@ const homeProject = (id: string) => HOME.projects.find((project) => project.id =
 const GARDEN: ProjectInfo = {
   ...base, ...homeProject("garden"), activity: "working", place: "own", newcomers: ["Kim", "Noa"], about: "Plan what grows where in the vegetable beds, "
     + "with reminders for sowing and watering.", phases: HOME.phases!.steps, decisions: 23, highlighted: true,
+  chat: { state: "ok", context: 172_000, threshold: 185_000, amber: 160_000, freshSession: 1.6, freshAmber: 2.0,
+    freshRed: 2.4, freshClears: 10 },
   lately: lately("garden", 1, ["The beds are drawn to scale", "Sowing months added for 40 plants",
     "Watering reminders follow the weather", "Plant list sorted by family", "Photos can be added to a bed",
     "Frost dates for the region", "Print view for the shed wall"]),
@@ -92,6 +94,8 @@ const RECIPES: ProjectInfo = {
 };
 const BIKES: ProjectInfo = {
   ...base, ...homeProject("bikes"), about: "A log of every ride, with distances and the bike used.",
+  chat: { state: "ok", context: 64_000, threshold: 170_000, amber: 145_000, freshSession: null, freshAmber: null,
+    freshRed: null, freshClears: 0 },
   decisions: 9, lately: lately("bike", 4, ["A ride can be logged from the phone"]), phases: phases("bike", [["Log a ride", "done", null], ["Old rides", "blocked", 16],
     ["Yearly totals", "pending", 20]]),
 };

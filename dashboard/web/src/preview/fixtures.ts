@@ -48,7 +48,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
       subtasks: [] }] }] },
   project: { goals: [{ id: "0", text: "Measure the sill", state: "open" }],
     reports: [{ id: "d1", title: "Progress", at: "2026-10-01T10:00:00.000Z" }], suggestions: [], files_unread: "",
-    files_more: 0 },
+    files_more: 0, clearing: null },
   project_doc: { title: "Progress", at: "2026-10-01T10:00:00.000Z", left_out: null,
     nodes: [{ tag: "p", children: ["Chose the soil."], href: null, start: null }], next_before: null },
   project_lately: { items: [{ id: 3, at: "2026-10-01T10:00:00.000Z", text: "Chose the soil" }], next_before: null },

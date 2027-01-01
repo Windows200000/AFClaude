@@ -11,7 +11,7 @@ import { join, kw, say, type Text } from "../glossary.ts";
 import { formatAge, formatDuration, formatFull } from "../format.ts";
 import type { StatusLevel } from "../theme.ts";
 import { WhenText, type Clock } from "./parts.ts";
-import type { CacheStatus, ContextStatus, HomeData, HostIssue, HostStatus, Meter, OwnerStatus } from "./types.ts";
+import type { CacheStatus, HomeData, HostIssue, HostStatus, Meter, OwnerStatus, ProjectChat } from "./types.ts";
 
 const MINUTE_MS = 60_000;
 /** The prompt cache is about to run out. */
@@ -20,10 +20,6 @@ const CACHE_SOON_MIN = 10;
  * review sets the final limits. */
 const REREAD_WARN = 2.5;
 const REREAD_ERROR = 4;
-/** The same for a fresh start after a clear, which is usually about 0.7%: amber from about twice
- * that, red where it is as heavy as the chats that get cleared (150k, about 2.3%). */
-const FRESH_WARN = 1.5;
-const FRESH_ERROR = 2.5;
 /** The host checks run hourly; older results no longer say how the server is now. */
 const HOST_STALE_MS = 150 * MINUTE_MS;
 /** Usage is read every few minutes; an older reading no longer says what is used now. */
@@ -39,16 +35,25 @@ export function rereadLevel(percent: number, warn = REREAD_WARN, error = REREAD_
   return percent >= warn ? "warn" : "ok";
 }
 
-export function freshLevel(percent: number): StatusLevel {
-  if (percent >= FRESH_ERROR) return "error";
-  return percent >= FRESH_WARN ? "warn" : "ok";
+/** Against the limits the server takes from the project's usual cost; undefined without them. */
+export function freshLevel(percent: number, warn: number | null = null, error: number | null = null): StatusLevel | undefined {
+  if (warn === null || error === null) return undefined;
+  if (percent >= error) return "error";
+  return percent >= warn ? "warn" : "ok";
 }
 
-/** Red at the chat's own clearing point, amber from 25,000 before it (D-618). */
-export function contextLevel(context: ContextStatus): StatusLevel {
+/** Red at the chat's own clearing point, amber from where the server says (D-618). */
+export function contextLevel(context: { readonly tokens: number; readonly threshold: number;
+  readonly amber: number | null }): StatusLevel {
   if (context.tokens >= context.threshold) return "error";
-  return context.tokens >= context.threshold - 25_000 ? "warn" : "ok";
+  return context.amber !== null && context.tokens >= context.amber ? "warn" : "ok";
 }
+
+const NO_CHAT = "There is no task-manager chat yet, so there is nothing to measure.";
+/** What the colour of a cost after a clear says, in words. */
+const freshWords = (level: StatusLevel | undefined): string | null => level === "warn" ? "That is more than usual here."
+  : level === "error" ? "That is far more than usual here." : null;
+const NO_USUAL = "No colour yet: it takes three clears to know what is usual here.";
 
 const kTokens = (tokens: number): string => `${Math.round(tokens / 1000)}k`;
 const percentText = (value: number): string => `${value.toFixed(1)}%`;
@@ -265,14 +270,15 @@ function Holding(props: { readonly data: HomeData; readonly clock: Clock }) {
   });
 }
 
-function Context(props: { readonly context: ContextStatus | null }) {
-  const { context } = props;
+function Context(props: { readonly owner: OwnerStatus }) {
+  const { context, noChat } = props.owner;
   return h(Tile, {
     name: "context",
     caption: "Context",
-    value: context === null ? "?" : `${context.estimated ? "~" : ""}${kTokens(context.tokens)}`,
+    value: context === null ? noChat ? "none" : "?"
+      : `${context.estimated ? "~" : ""}${kTokens(context.tokens)}`,
     paint: context === null ? "neutral" : contextLevel(context),
-    tip: context === null ? "How heavy the task-manager's chat has become could not be read." : lines(
+    tip: context === null ? noChat ? NO_CHAT : "How heavy the task-manager's chat has become could not be read." : lines(
       say`So messages stay cheap: the ${kw("context", "context")} of the project's main chat.`,
       `${kTokens(context.tokens)} of ${kTokens(context.threshold)}; then the chat is cleared and goes on from its notes.`,
       `Clearing saves usage above about ${kTokens(context.breakEven)}.`,
@@ -280,17 +286,17 @@ function Context(props: { readonly context: ContextStatus | null }) {
   });
 }
 
-function Cache(props: { readonly cache: CacheStatus | null; readonly clock: Clock }) {
-  const { cache, clock } = props;
+function Cache(props: { readonly cache: CacheStatus | null; readonly noChat: boolean; readonly clock: Clock }) {
+  const { cache, noChat, clock } = props;
   const left = cache === null ? 0 : cacheMinutes(cache, clock.now);
   let level: StatusLevel | undefined;
   if (cache !== null) level = left === 0 ? "info" : left <= CACHE_SOON_MIN ? "warn" : "ok";
   return h(Tile, {
     name: "cache",
     caption: "Cache",
-    value: cache === null ? "?" : left === 0 ? "cold" : `${left}m`,
+    value: cache === null ? noChat ? "none" : "?" : left === 0 ? "cold" : `${left}m`,
     paint: level ?? "neutral",
-    tip: cache === null ? "Whether the next message is cheap could not be read." : lines(
+    tip: cache === null ? noChat ? NO_CHAT : "Whether the next message is cheap could not be read." : lines(
       say`While warm, a message costs little extra: the ${kw("cache", "cache")}.`,
       left === 0 ? `Cold since ${formatFull(cache.expiresAt, clock.timeZone)}.`
         : `Warm until ${formatFull(cache.expiresAt, clock.timeZone)}.`,
@@ -302,7 +308,7 @@ function Cache(props: { readonly cache: CacheStatus | null; readonly clock: Cloc
  * the next message costs extra (D-237). */
 function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   const { cache } = props.owner;
-  if (cache === null || cacheMinutes(cache, props.clock.now) > 0) return h(Fresh, { cache });
+  if (cache === null || cacheMinutes(cache, props.clock.now) > 0) return h(Fresh, { cache, noChat: props.owner.noChat === true });
   return h(Tile, {
     name: "reread",
     caption: "Next message",
@@ -316,23 +322,71 @@ function Reread(props: { readonly owner: OwnerStatus; readonly clock: Clock }) {
   });
 }
 
-function Fresh(props: { readonly cache: CacheStatus | null }) {
-  const { cache } = props;
-  const level = cache === null ? null : freshLevel(cache.freshSession);
+function Fresh(props: { readonly cache: CacheStatus | null; readonly noChat: boolean }) {
+  const { cache, noChat } = props;
+  // a guess from the cost model is not this project's own cost: no colour
+  const level = cache === null || cache.freshEstimated ? undefined
+    : freshLevel(cache.freshSession, cache.freshAmber, cache.freshRed);
   return h(Tile, {
     name: "reread",
     caption: "Cost after clear",
-    value: cache === null ? "?" : `${cache.freshEstimated ? "~" : ""}${percentText(cache.freshSession)}`,
+    value: cache === null ? noChat ? "none" : "?" : `${cache.freshEstimated ? "~" : ""}${percentText(cache.freshSession)}`,
     paint: level ?? "neutral",
     className: "tile--long",
-    tip: cache === null ? "What a cleared chat costs to start could not be read." : lines(
+    tip: cache === null ? noChat ? NO_CHAT : "What a cleared chat costs to start could not be read." : lines(
       "So you know what a clear costs: the first message of the emptied chat.",
-      // the colour's meaning in words
-      level === "ok" ? null : level === "warn" ? "That is more than usual." : "That is so much that clearing saves little.",
+      freshWords(level),
       `About ${cache.freshWeek.toFixed(2)}% of the week.`,
-      cache.freshEstimated ? "A guess until the first clear." : null,
+      cache.freshEstimated ? "A guess until the first clear." : cache.freshAmber === undefined ? NO_USUAL : null,
     ),
   });
+}
+
+/** One project's own three values on its page (D-603, D-608, D-618), as Home's small tiles. */
+export function ProjectTiles(props: { readonly chat: ProjectChat }) {
+  const { chat } = props;
+  const failed = chat.state !== "ok";
+  const why = chat.state === "error" ? "Working it out from the project's chat failed, so there is nothing to trust."
+    : "There is no current reading of this project's chat.";
+  const paint: PaintColour = chat.state === "error" ? "error" : "neutral";
+  const { context, threshold, amber, freshSession } = chat;
+  const level = freshSession === null ? undefined : freshLevel(freshSession, chat.freshAmber, chat.freshRed);
+  return h("section", { className: "tiles", "aria-label": "Its chat" }, [
+    h(Tile, {
+      name: "context",
+      caption: "Context",
+      value: failed ? "?" : context === null ? "–" : kTokens(context),
+      paint: failed ? paint : context === null || threshold === null ? "neutral"
+        : contextLevel({ tokens: context, threshold, amber }),
+      tip: lines(
+        say`So messages stay cheap: the ${kw("context", "context")} of this project's main chat.`,
+        failed ? why : context === null ? "Nothing is measured since its last clear." : null,
+      ),
+    }),
+    h(Tile, {
+      name: "point",
+      caption: "Clears at",
+      value: failed ? "?" : threshold === null ? "–" : kTokens(threshold),
+      paint: failed ? paint : "purple",
+      tip: lines(
+        "So long chats don't get costly: at this size the chat is cleared and goes on from its notes.",
+        failed ? why : threshold === null ? "It is set with the first message after the last clear."
+          : "It is this project's own, from what its chat starts with.",
+      ),
+    }),
+    h(Tile, {
+      name: "reread",
+      caption: "Cost after clear",
+      value: failed ? "?" : freshSession === null ? "none yet" : percentText(freshSession),
+      paint: failed ? paint : level ?? "neutral",
+      className: "tile--long",
+      tip: lines(
+        say`So you know what a clear costs: the first message of the emptied chat, in percent of a ${kw("session", "session")}.`,
+        failed ? why : freshSession === null ? "This project's chat was not cleared yet."
+          : chat.freshAmber === null ? NO_USUAL : freshWords(level),
+      ),
+    }),
+  ]);
 }
 
 /** About two lines of names: a hint has to leave the magnifier its room (D-572). */
@@ -447,8 +501,8 @@ export function UsageTiles(props: { readonly data: HomeData; readonly clock: Clo
     h(Holding, { data, clock }),
     h(Usage, { data, clock }),
     ...(owner === null ? [] : [
-      h(Context, { context: owner.context }),
-      h(Cache, { cache: owner.cache, clock }),
+      h(Context, { owner }),
+      h(Cache, { cache: owner.cache, noChat: owner.noChat === true, clock }),
       h(Reread, { owner, clock }),
       h(HostChecks, { host: owner.host, clock }),
       h(Split, { owner }),

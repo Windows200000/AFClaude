@@ -23,6 +23,7 @@ import { mayManage, scheduleWords, type Background, type ProjectInfo, type Proje
   type Report } from "./projectTypes.ts";
 import type { LinkProps, ProjectsProps } from "./projects.ts";
 import { Block, BlockButton, Blocks, openOut } from "./shapes.ts";
+import { ProjectTiles } from "./tiles.ts";
 import { newestFirst, threadTimes } from "./types.ts";
 
 interface PageProps {
@@ -399,6 +400,7 @@ export function ProjectPage(props: PageProps & { readonly back: LinkProps; reado
     h(Head, props),
     h(Conversation, props),
     project.background === null ? h(Plan, props) : h(Flow, { ...props, background: project.background }),
+    project.chat === undefined || project.chat === null ? null : h(ProjectTiles, { chat: project.chat }),
     h(Tiles, { ...props, decisions: page("decisions", project.id) }),
     h(Settings, props),
   ]);

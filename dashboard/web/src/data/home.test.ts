@@ -24,9 +24,11 @@ const HOME: HomeResponse = { paused: { since: AT, reason: "Something broke.", by
 const OWNER: NonNullable<HomeResponse["owner"]> = {
   fill: { to_full_ms: 7_200_000, last_run: { at: AT, start_pct: 3, end_pct: 96 }, top_up_at: null },
   forecast: { week_end: 78, threshold: 94 }, expected_start: "2027-01-02T03:00:00Z",
-  context: { tokens: 80_000, estimated: false, threshold: 150_000, break_even: 140_000 },
+  context: { tokens: 80_000, estimated: false, threshold: 150_000, amber: 125_000, break_even: 140_000 },
+  no_chat: false,
   cache: { expires_at: AT, reread_session: 2.1, reread_week: 0.2, reread_amber: 1.9, reread_red: 2.3,
-    fresh_session: 0.7, fresh_week: 0.11, fresh_estimated: false },
+    fresh_session: 0.7, fresh_week: 0.11, fresh_estimated: false, fresh_amber: null, fresh_red: null,
+    fresh_clears: 0 },
   host: { ran_at: AT, total: 18, issues: [{ level: "warn", name: "disk", detail: "Little room left", fix: null }] },
   split: { afclaude_points: 23, own_points: 38 }, review: { at: "2027-02-01T09:00:00Z", label: "Monthly usage review" } };
 const QUESTION: QuestionOut = { id: 7, project: 3, proposal: false, text: "Which colour?", blocking: true, at: AT,
