@@ -191,6 +191,69 @@ class RoundTrip(Base):
         self.assertIn("already holds a database", err.getvalue())
 
 
+class LiveWritersGoOn(Base):
+    """1.1.2027 04:40: the daily backup forced its copies (hundreds of MB) to the disk as a whole, and every commit on
+    the live database waited behind them: no file it writes may go out in more than WRITE_STEP at a time."""
+    STEP = 64 * 1024
+
+    def fill(self, rows, drop=0):
+        conn = sqlite3.connect(self.src)
+        try:
+            conn.execute("CREATE TABLE ballast(id INTEGER PRIMARY KEY, v BLOB)")
+            conn.executemany("INSERT INTO ballast(v) VALUES (?)", [(os.urandom(4000),) for _ in range(rows)])
+            conn.execute("DELETE FROM ballast WHERE id <= ?", (drop,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_every_copy_is_written_in_steps(self):
+        self.fill(600)
+        calls = []
+        real = backup._step
+        with mock.patch.object(backup, "WRITE_STEP", self.STEP), \
+                mock.patch.object(backup, "_step", lambda write: (calls.append(1), real(write))):
+            backup.snapshot(self.src, os.path.join(self.tmp, "copy.db"))
+            size = os.path.getsize(os.path.join(self.tmp, "copy.db"))
+            self.assertEqual(len(calls), -(-size // self.STEP))
+            calls.clear()
+            bundle = backup.create(self.out, self.src)["path"]
+            self.assertGreaterEqual(len(calls), 2 * size // (self.STEP + backup.CHUNK) + os.path.getsize(bundle) // (2 * self.STEP))
+
+    def test_sqlite_does_not_force_the_copy_out_itself(self):
+        said = []
+        real = sqlite3.connect
+
+        def connect(path, *a, **kw):
+            conn = real(path, *a, **kw)
+            if str(path).endswith("copy.db"):
+                conn.set_trace_callback(said.append)
+            return conn
+        with mock.patch.object(backup.sqlite3, "connect", connect):
+            backup.snapshot(self.src, os.path.join(self.tmp, "copy.db"))
+        self.assertEqual(said[0], "PRAGMA synchronous=OFF")
+        self.assertNotIn("VACUUM", said)                                # nothing free: not written twice more
+
+    def test_a_copy_with_many_free_pages_is_vacuumed(self):
+        self.fill(600, drop=500)
+        dst = os.path.join(self.tmp, "copy.db")
+        backup.snapshot(self.src, dst)
+        self.assertLess(os.path.getsize(dst), os.path.getsize(self.src) / 2)
+        conn = sqlite3.connect(dst)
+        try:
+            self.assertEqual(conn.execute("PRAGMA freelist_count").fetchone()[0], 0)
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM ballast").fetchone()[0], 100)
+        finally:
+            conn.close()
+
+    def test_a_rest_follows_each_step(self):
+        slept = []
+        with mock.patch.object(backup.time, "sleep", slept.append), \
+                mock.patch.object(backup.time, "monotonic", iter([10.0, 10.5]).__next__):
+            backup._step(lambda: None)
+        self.assertEqual(slept, [0.5 * backup.WRITE_REST])
+
+
 class Refusals(Base):
     def setUp(self):
         super().setUp()
