@@ -12,6 +12,7 @@ from test_dashboard_page_priority import Api
 
 if not SKIP:
     import dispatcher
+    import names
     import runner_state
     import store
     from dashboard import routes
@@ -38,6 +39,9 @@ class Chats(Api):
 
     def get(self, who):
         return self.api(who, "chats").json()
+
+    def test_every_kind_of_session_afclaude_starts_is_known(self):
+        self.assertEqual(sorted(chats._KINDS), sorted(names.KINDS))
 
     def test_the_endpoints_and_who_may_ask(self):
         self.assertEqual([(e.name, e.access, e.role) for e in chats.ENDPOINTS],

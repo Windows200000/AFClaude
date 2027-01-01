@@ -14,7 +14,6 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-import names
 import store
 from dashboard import login, read_views
 from dashboard.api_types import Model, PageParams, Params
@@ -30,7 +29,8 @@ RC_APP_ONLY = "app-only"            # dispatcher.note_rc: a Remote Control chat 
 
 Verdict = Literal["continue", "ignore"]
 SessionState = Literal["working", "saving", "waiting", "done", "unknown"]
-# a "request" session works on a project as its task-manager does (names.KINDS)
+# names.KINDS as the view knows them (a test compares): a "request" session works on a project as its
+# task-manager does
 _KINDS: Mapping[str, Literal["manager", "stall", "review"]] = {
     "task-manager": "manager", "request": "manager", "stall": "stall", "review": "review"}
 
@@ -133,7 +133,7 @@ def _sessions(conn: sqlite3.Connection, reader: read_views.Reader, ended: bool) 
     rows: list[sqlite3.Row] = conn.execute(
         f"SELECT rowid AS seq, * FROM driven_sessions WHERE ended_at IS {'NOT NULL' if ended else 'NULL'} "
         "ORDER BY rowid DESC").fetchall()
-    return [row for row in rows if row["kind"] in names.KINDS
+    return [row for row in rows if row["kind"] in _KINDS
             and read_views.sees(reader, None if row["kind"] == "stall" else row["project_id"])]
 
 
