@@ -6999,9 +6999,10 @@ def decision_successor(conn: sqlite3.Connection, decision: object) -> Row | None
         if n is None:
             break
         new = n[0]
-    p = conn.execute("SELECT before FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
+    p = conn.execute("SELECT before, after FROM decision_proposals WHERE id = ?", (r[1],)).fetchone()
     words = json.loads(p[0]).get(did, {}).get("words") if p else None
-    return {"id": did, "new": new, "proposal": r[1], "words": words}
+    dup = bool(p and json.loads(p[1]).get("duplicate"))
+    return {"id": did, "new": new, "proposal": r[1], "words": words, "duplicate": dup}
 
 
 def snapshot_decisions(conn: sqlite3.Connection, ids: Sequence[str]) -> Row:
