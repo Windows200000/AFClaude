@@ -19,6 +19,8 @@ export interface Override {
   /** The default is no longer the one this edit was made against (base_sha256). */
   readonly defaultChanged: boolean;
   readonly updatedAt: string;
+  /** False: it no longer has the text's placeholders, so AFClaude sends nothing. */
+  readonly fits?: boolean;
 }
 
 export interface Prompt {
@@ -34,6 +36,8 @@ export interface Prompt {
   readonly usedBy: readonly string[];
   readonly text: string;
   readonly override: Override | null;
+  /** For a reader who is not the owner: the owner's words are in use and not shown. */
+  readonly replaced?: boolean;
 }
 
 export interface Variable {

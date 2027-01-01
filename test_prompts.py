@@ -94,6 +94,32 @@ class RegistryTest(unittest.TestCase):
             with open(os.path.join(HERE, "prompts", name + ".md")) as fh:
                 self.assertEqual(prompts.default(name), fh.read())
 
+    def test_every_prompt_and_variable_has_the_words_the_prompts_page_shows(self):
+        self.assertEqual(set(prompts.LABELS), set(prompts.PROMPTS))
+        names = set()
+        for name, spec in prompts.PROMPTS.items():
+            self.assertIn(spec.moment, prompts.MOMENTS, name)
+            for words in (spec.name, spec.what, *spec.gets):
+                self.assertTrue(words, name)
+                self.assertIsNone(re.search(r"\w\.(py|md|sh|toml)\b|[a-z]_[a-z]|\bD-\d|\{|keepalive", words), f"{name}: {words}")
+            self.assertTrue(spec.gets, name)
+            names |= prompts.variables(name)
+        self.assertEqual(set(prompts.VARIABLES), names, "a placeholder without a text, or a text without one")
+        for name, var in prompts.VARIABLES.items():
+            for meaning in (var, *var.only_in.values()):
+                self.assertTrue(meaning.what and (meaning.example or meaning.sample), name)
+
+    def test_the_pages_words_are_no_part_of_what_is_rendered(self):
+        for name, spec in prompts.PROMPTS.items():
+            system = {v: f"<{v}>" for v in spec.system}
+            body = prompts.default(name)
+            values = {**system, **{v: prompts.DERIVED[v]() for v in spec.derived},
+                      **{v: prompts.PROJECT_VARS[v].default for v in spec.project}}
+            for v in spec.project:
+                if not values[v]:
+                    body = re.sub(rf"(?m)^\{{{v}\}}\n", "", body)
+            self.assertEqual(prompts._render(name, None, system, {}), body.format(**values), name)
+
     def test_unknown_name(self):
         for bad in ("nope", "continue.md", "../continue", None, ""):
             with self.assertRaises(prompts.UnknownPrompt):

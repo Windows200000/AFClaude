@@ -3851,6 +3851,35 @@
     "title": "OptionOut",
     "type": "object"
    },
+   "OverrideOut": {
+    "additionalProperties": false,
+    "properties": {
+     "body": {
+      "title": "Body",
+      "type": "string"
+     },
+     "default_changed": {
+      "title": "Default Changed",
+      "type": "boolean"
+     },
+     "fits": {
+      "title": "Fits",
+      "type": "boolean"
+     },
+     "updated_at": {
+      "title": "Updated At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "body",
+     "default_changed",
+     "fits",
+     "updated_at"
+    ],
+    "title": "OverrideOut",
+    "type": "object"
+   },
    "PageParams": {
     "additionalProperties": false,
     "description": "The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most\n`limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries\n`next_before`, the cursor of the next page (null: nothing left; routes.page() computes it).\nAn endpoint with another cap redeclares `limit` with its own default and `le`.",
@@ -5438,6 +5467,200 @@
      "unread"
     ],
     "title": "ProjectsResponse",
+    "type": "object"
+   },
+   "PromptOut": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "moment": {
+      "title": "Moment",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "override": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OverrideOut"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "project": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Project",
+      "type": "array"
+     },
+     "replaced": {
+      "title": "Replaced",
+      "type": "boolean"
+     },
+     "system": {
+      "items": {
+       "type": "string"
+      },
+      "title": "System",
+      "type": "array"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "used_by": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Used By",
+      "type": "array"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "moment",
+     "name",
+     "what",
+     "system",
+     "project",
+     "used_by",
+     "text",
+     "override",
+     "replaced"
+    ],
+    "title": "PromptOut",
+    "type": "object"
+   },
+   "PromptProjectOut": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "rank": {
+      "title": "Rank",
+      "type": "integer"
+     },
+     "values": {
+      "items": {
+       "$ref": "#/components/schemas/ValueOut"
+      },
+      "title": "Values",
+      "type": "array"
+     }
+    },
+    "required": [
+     "id",
+     "rank",
+     "name",
+     "color",
+     "highlighted",
+     "values"
+    ],
+    "title": "PromptProjectOut",
+    "type": "object"
+   },
+   "PromptsParams": {
+    "additionalProperties": false,
+    "properties": {
+     "before": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Before"
+     },
+     "limit": {
+      "default": 100,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Limit",
+      "type": "integer"
+     }
+    },
+    "title": "PromptsParams",
+    "type": "object"
+   },
+   "PromptsResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/prompts: the texts and placeholders (first page only) and a page of projects' values.",
+    "properties": {
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Before"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/PromptProjectOut"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "prompts": {
+      "items": {
+       "$ref": "#/components/schemas/PromptOut"
+      },
+      "title": "Prompts",
+      "type": "array"
+     },
+     "read_only": {
+      "title": "Read Only",
+      "type": "boolean"
+     },
+     "variables": {
+      "items": {
+       "$ref": "#/components/schemas/VariableOut"
+      },
+      "title": "Variables",
+      "type": "array"
+     }
+    },
+    "required": [
+     "read_only",
+     "prompts",
+     "variables",
+     "projects",
+     "next_before"
+    ],
+    "title": "PromptsResponse",
     "type": "object"
    },
    "PutAwayResponse": {
@@ -7226,6 +7449,73 @@
      "sun"
     ],
     "title": "UsualOut",
+    "type": "object"
+   },
+   "ValueOut": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "value": {
+      "title": "Value",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "value"
+    ],
+    "title": "ValueOut",
+    "type": "object"
+   },
+   "VariableOut": {
+    "additionalProperties": false,
+    "properties": {
+     "example": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Example"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "prompt": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Prompt"
+     },
+     "sample": {
+      "title": "Sample",
+      "type": "string"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "prompt",
+     "what",
+     "sample",
+     "example"
+    ],
+    "title": "VariableOut",
     "type": "object"
    },
    "WeekOut": {
@@ -10015,6 +10305,71 @@
      "$ref": "#/components/schemas/ThreadPageParams"
     },
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/prompts": {
+   "get": {
+    "operationId": "prompts",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 100,
+       "maximum": 100,
+       "minimum": 1,
+       "title": "Limit",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null,
+       "title": "Before"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PromptsResponse"
+        }
+       }
+      },
+      "description": "The texts AFClaude sends: all of them for an owner, the values of their own projects for a manager or editor."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The texts AFClaude sends: all of them for an owner, the values of their own projects for a manager or editor.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/PromptsParams"
+    },
+    "x-role": "editor"
    }
   },
   "/api/v1/requests/{id}": {

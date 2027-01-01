@@ -103,11 +103,12 @@ const TILES: readonly TileName[] = ["window", "colors", "host", "people", "accou
 
 /** The pages about the whole install are the owner's: the hours, the budget and the server (D-149, D-298).
  * Config is among them; a manager lets people into a project on People (D-192). The other pages show each
- * reader their own projects. This only keeps the menu honest: what a page holds is decided by the server, per request
+ * reader their own projects, Prompts included (D-197). This only keeps the menu honest: what a page holds is decided by the server, per request
  * (dashboard/routes.py: every endpoint declares its role, the default is owner). */
 const RESTRICTED: Partial<Record<ViewName, readonly Role[]>> = {
   window: ["owner"],
-  prompts: ["owner"],
+  // managers and editors see their own projects' values in the texts (D-197)
+  prompts: ["owner", "manager", "editor"],
   host: ["owner"],
   general: ["owner"],
   people: ["owner", "manager"],
