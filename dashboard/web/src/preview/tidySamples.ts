@@ -16,8 +16,17 @@ export interface Effect {
 
 export type Effects = Readonly<Record<number, Effect>>;
 
-/** Both sides of a change, the differing runs marked. */
+/** Both sides of a change, the differing runs marked; line by line where both have as many, so that each keeps
+ * its line breaks. */
 export function pieces(old: string, next: string): { readonly before: Piece[]; readonly after: Piece[] } {
+  const olds = old.split("\n");
+  const nexts = next.split("\n");
+  if (olds.length > 1 && olds.length === nexts.length) {
+    const sides = olds.map((line, at) => pieces(line, nexts[at]!));
+    const joined = (side: "before" | "after"): Piece[] =>
+      sides.flatMap((one, at) => at === 0 ? one[side] : [[false, "\n"] as const, ...one[side]]);
+    return { before: joined("before"), after: joined("after") };
+  }
   const before: Piece[] = [];
   const after: Piece[] = [];
   for (const part of diffWords(old, next)) {
