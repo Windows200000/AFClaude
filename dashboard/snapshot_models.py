@@ -172,10 +172,33 @@ class Live(Section_):
     fresh_cost: float | None = None         # percent of a session a start after a clear costs (D-700)
     fresh_weekly: float | None = None
     fresh_estimated: bool = False
+    amber_tokens: int | None = None         # the context from which it is amber; red at threshold (D-618)
+    fresh_clears: int = 0                   # earlier clears behind the usual cost of a fresh start
+    fresh_usual: float | None = None        # percent of a session, their median
+    fresh_amber: float | None = None        # fresh_cost from which it is amber, red
+    fresh_red: float | None = None
 
 
 class Context(Section_):
     live: Live | None
+
+
+class ProjectContext(Section_):
+    """One project's own values (D-603, D-608): None where its sessions have nothing measured."""
+    project_id: int
+    context: int | None = None
+    threshold: int | None = None
+    amber_tokens: int | None = None
+    fresh_cost: float | None = None
+    fresh_clears: int = 0
+    fresh_usual: float | None = None
+    fresh_amber: float | None = None
+    fresh_red: float | None = None
+    error: str | None = None
+
+
+class Contexts(Section_):
+    projects: list[ProjectContext]
 
 
 class Review(Section_):
@@ -273,7 +296,7 @@ class Holds(Section_):
 
 MODELS: dict[str, type[Section_]] = {
     "usage": Usage, "next_run": NextRun, "threshold": Threshold, "runner": Runner, "eta": Eta, "fill": FillSection,
-    "context": Context, "review": Review, "limits": Limits, "split": Split, "usual": Usual, "runtime": Runtime,
+    "context": Context, "contexts": Contexts, "review": Review, "limits": Limits, "split": Split, "usual": Usual, "runtime": Runtime,
     "host": Host, "history": History, "login": Login, "holds": Holds}
 
 

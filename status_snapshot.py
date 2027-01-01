@@ -17,6 +17,7 @@ phase 6c R1 can build status.json from the same values):
   eta        every open stage's ETA (stage_eta)
   fill       fill times, the planned fill-up, the expected start
   context    the task-manager chat's size and prompt cache
+  contexts   per project with a task-manager chat: context, clearing point, cost of a fresh start
   review     the next usage review
   limits     the session/weekly figures of the latest usage sample
   split      AFClaude's and the owner's part of the week
@@ -46,7 +47,7 @@ import actions
 import store
 
 BUILDER = 1                         # the payload format's version (status_snapshot.builder)
-SECTIONS = ("usage", "next_run", "threshold", "runner", "eta", "fill", "context", "review", "limits", "split",
+SECTIONS = ("usage", "next_run", "threshold", "runner", "eta", "fill", "context", "contexts", "review", "limits", "split",
             "usual", "runtime", "host", "history",
             "login", "holds")
 ACTOR = "runner:status_snapshot"
@@ -100,14 +101,69 @@ def _fill(qv, now, next_run):
                         "expected_start": next_run["payload"].get("expected")}}
 
 
-def _context(qv, now):
+def _usual_fresh(conn, ka, family, m):
+    """The usual cost of a fresh start from the sessions before the newest one of `family` (a task-manager's
+    cleared chain, oldest first), with its colour limits (compact_timing.usual_fresh)."""
+    import compact_timing as ct
+    return ct.usual_fresh((ka.transcript_path(s, conn) for s in reversed(family[:-1])), m)
+
+
+def _context(qv, conn, ka, now):
     """The task-manager chat's size and prompt cache (D-237); live None while there is no task-manager."""
-    if not qv.self_session()[0]:
+    session, error = qv.self_session()
+    if not session:
+        p = store.get_project(conn, qv.STAGES_PROJECT)
+        if error and p is not None and p.get("manager_session"):    # there is a chat: not the same as none (D-235)
+            return {"error": str(error)}
         return {"payload": {"live": None}}
     block = qv.context_block(now)
     if "error" in block:
         return {"error": str(block["error"])}
+    if block.get("live") is not None:
+        import compact_timing as ct
+        block["live"].update(_usual_fresh(conn, ka, store.session_family(conn, session), ct.load()))
     return {"payload": block}
+
+
+def _project_context(conn, ka, manager, now, m, seen, fixed):
+    """One project's context size, its own clearing point and what a fresh start of it costs (D-603, D-608).
+    Only what was measured in its own sessions: what compact_timing would take from the model instead (no
+    request since the last clear, no clear yet) is left out."""
+    import compact_timing as ct
+    family = store.session_family(conn, manager)
+    path = ka.transcript_path(family[-1], conn)
+    if not path:
+        raise RuntimeError("no transcript of the task-manager session")
+    scan = ct.scan_cached(path)
+    state = ct.context_state(scan, m, now, fixed, seen=seen)
+    out = _usual_fresh(conn, ka, family, m)
+    if ct.start_request(scan) is not None:
+        out.update(context=state["context"], threshold=state["threshold"], amber_tokens=state["amber_tokens"])
+        if out["context"] <= 0 or out["threshold"] <= 0:
+            raise ValueError(f"a context of {out['context']} tokens with a clearing point of {out['threshold']}")
+    if not state["fresh_estimated"]:
+        if not 0 < state["fresh_cost"] <= 100:
+            raise ValueError(f"a fresh start of {state['fresh_cost']}% of a session")
+        out["fresh_cost"] = round(state["fresh_cost"], 2)
+    return out
+
+
+def _contexts(conn, ka, now):
+    """_project_context of every project that has a task-manager chat; one that fails keeps its own error and
+    the others stay (D-235)."""
+    import compact_timing as ct
+    m, seen = ct.load(), ct.context_sizes(conn)
+    fixed = ka._compaction_settings()["compaction_threshold_tokens"]
+    projects = []
+    for t in store.task_managers(conn):
+        if not t["session"]:
+            continue
+        try:
+            entry = _project_context(conn, ka, t["session"], now, m, seen, fixed)
+        except Exception as e:    # noqa: BLE001 - shown on that project's page
+            entry = {"error": f"{type(e).__name__}: {e}"[:300]}
+        projects.append(dict(entry, project_id=t["project_id"]))
+    return {"payload": {"projects": projects}}
 
 
 def _split(limits):
@@ -313,7 +369,8 @@ def build(conn, now):
     section("runner", lambda: _runner(qv, conn, now))
     section("eta", lambda: _eta(qv, conn, u, now))
     section("fill", lambda: _fill(qv, now, next_run))
-    section("context", lambda: _context(qv, now))
+    section("context", lambda: _context(qv, conn, ka, now))
+    section("contexts", lambda: _contexts(conn, ka, now))
     section("review", lambda: _wrap(qv.next_review_block()))
     limits = section("limits", lambda: {"payload": {"limits": qv.limits_block()}})
     section("split", lambda: {"error": limits["error"]} if "error" in limits else _split(limits["payload"]["limits"]))

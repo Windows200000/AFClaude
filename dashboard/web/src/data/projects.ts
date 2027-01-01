@@ -12,7 +12,7 @@ import { LoadState } from "../views/loadState.ts";
 import { Projects, NEW_PATH } from "../views/projects.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
-import type { Message, Picture, Project, Role, Thread } from "../views/types.ts";
+import type { Message, Picture, Project, ProjectChat, Role, Thread } from "../views/types.ts";
 import { DocumentBody } from "./docs.ts";
 import { useLoaded, type Loaded } from "./load.ts";
 import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
@@ -70,6 +70,12 @@ export function filesLines(project: ProjectResponse): readonly string[] {
 /** What an opened document of the list shows. */
 export type ReportView = (report: string) => ComponentChildren;
 
+function chatOf(found: ProjectResponse["clearing"]): ProjectChat | null {
+  return found === null ? null : { state: found.state, context: found.context, threshold: found.threshold,
+    amber: found.amber, freshSession: found.fresh_session, freshAmber: found.fresh_amber,
+    freshRed: found.fresh_red, freshClears: found.fresh_clears };
+}
+
 export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportView): ProjectInfo {
   return {
     id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write,
@@ -84,6 +90,7 @@ export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportVie
     reports: (detail?.project.reports ?? []).map((report) => ({ ...report, blocks: [],
       ...(body === undefined ? {} : { body: () => body(report.id) }) })),
     suggestions: detail?.project.suggestions ?? [],
+    chat: chatOf(detail?.project.clearing ?? null),
   };
 }
 

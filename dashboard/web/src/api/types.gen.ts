@@ -128,6 +128,9 @@ export interface CacheOut {
   readonly fresh_session: number;
   readonly fresh_week: number;
   readonly fresh_estimated: boolean;
+  readonly fresh_amber: number | null;
+  readonly fresh_red: number | null;
+  readonly fresh_clears: number;
 }
 
 export interface ChangeOut {
@@ -150,6 +153,21 @@ export interface CheckOut {
   readonly status: "ok" | "warn" | "fail" | "skip";
 }
 
+/**
+ * The project's task-manager chat (D-603, D-608, D-618): what its own sessions measured, never another's.
+ * "unread": no current reading; "error": the reading of it failed.
+ */
+export interface ClearingOut {
+  readonly state: "ok" | "unread" | "error";
+  readonly context: number | null;
+  readonly threshold: number | null;
+  readonly amber: number | null;
+  readonly fresh_session: number | null;
+  readonly fresh_amber: number | null;
+  readonly fresh_red: number | null;
+  readonly fresh_clears: number;
+}
+
 export interface ComputerOut {
   readonly id: number;
   readonly name: string;
@@ -160,6 +178,7 @@ export interface ContextOut {
   readonly tokens: number;
   readonly estimated: boolean;
   readonly threshold: number;
+  readonly amber: number | null;
   readonly break_even: number;
 }
 
@@ -1128,6 +1147,7 @@ export interface ProjectResponse {
   readonly suggestions: readonly SuggestionOut[];
   readonly files_unread: "" | "folder" | "part";
   readonly files_more: number;
+  readonly clearing: ClearingOut | null;
 }
 
 /**
@@ -1610,6 +1630,7 @@ export interface dashboard__pages__home_status__OwnerOut {
   readonly forecast: ForecastOut | null;
   readonly expected_start: string | null;
   readonly context: ContextOut | null;
+  readonly no_chat: boolean;
   readonly cache: CacheOut | null;
   readonly host: HostOut | null;
   readonly split: SplitOut | null;

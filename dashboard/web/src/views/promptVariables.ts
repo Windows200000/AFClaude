@@ -89,7 +89,7 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
       "proposal_notice": { what: "What the agent proposes", sample: "add a task for the backup test" },
       "inbox_triage": { what: "The message that is being sorted", sample: "when will the search be ready?" },
     } },
-  threshold: { what: "The size of the chat, in tokens, above which it is cleared", sample: "150000" },
+  threshold: { what: "The size of the chat, in tokens, above which it is cleared", sample: "180000" },
   title: { what: "The project's title", sample: "Recipes", in: {
       "nightly_task": { what: "The title of the task for the night", sample: "Usage review" },
       "task_start": { what: "The title of the task", sample: "Add a search box" },

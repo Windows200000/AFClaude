@@ -16,12 +16,14 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import testenv  # noqa: E402  (hermetic: a temp DB, config and data dir; before the AFClaude imports)
 import actions  # noqa: E402
+import compact_timing as ct  # noqa: E402
 import keepalive as ka  # noqa: E402
 import runner  # noqa: E402
 import runner_jobs  # noqa: E402
 import status_snapshot  # noqa: E402
 import store  # noqa: E402
 from dashboard import snapshot_models  # noqa: E402
+from test_compact_timing import prompt, req, write  # noqa: E402
 
 UTC = timezone.utc
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
@@ -301,9 +303,64 @@ class Sections(Base):
         self.assertEqual(self.payload("context"), {"live": None})       # no task-manager yet
         self.patch(self.qv, "self_session", lambda: ("s", None))
         self.patch(self.qv, "context_block", lambda n: {"live": {"context": 5}})
-        self.assertEqual(self.payload("context"), {"live": {"context": 5}})
+        self.assertEqual(self.payload("context"), {"live": {
+            "context": 5, "fresh_clears": 0, "fresh_usual": None, "fresh_amber": None, "fresh_red": None}})
         self.patch(self.qv, "context_block", lambda n: {"error": "no transcript", "compactions": []})
         self.assertEqual(self.error("context"), "no transcript")
+
+    def test_a_chat_that_cannot_be_found_is_an_error_not_no_chat(self):
+        if store.get_project(self.conn, "AFClaude") is None:
+            store.add_project(self.conn, "AFClaude")
+        self.conn.execute("UPDATE projects SET manager_session='s' WHERE name=?", ("AFClaude",))
+        self.conn.commit()
+        self.patch(self.qv, "self_session", lambda: (None, "ValueError: broke"))
+        self.assertEqual(self.error("context"), "ValueError: broke")
+
+    def chats(self, **sessions):
+        """Projects with a task-manager chat; each session's transcript is {id: entries}."""
+        files = {}
+        ids = {}
+        for name, chain in sessions.items():
+            pid = store.add_project(self.conn, name)["id"]
+            ids[name] = pid
+            for sid, entries in chain:
+                files[sid] = os.path.join(self.tmp, sid + ".jsonl")
+                write(files[sid], entries)
+            self.conn.execute("UPDATE projects SET manager_session=? WHERE id=?", (chain[-1][0], pid))
+        self.conn.commit()
+        self.patch(store, "session_family", lambda conn, sid, *a: next(
+            ([s for s, _ in chain] for chain in sessions.values() if sid in [s for s, _ in chain]), [sid]))
+        self.patch(ka, "transcript_path", lambda sid, conn=None: files.get(sid))
+        self.patch(ct, "context_sizes", lambda conn=None: {})
+        self.patch(ct, "load", lambda conn=None: ct.BUILTIN)
+        self.patch(ka, "_compaction_settings", lambda: {"compaction_threshold_tokens": None})
+        return ids
+
+    def test_each_project_with_a_chat_has_its_own_values(self):
+        def cleared(written):
+            return [prompt(NOW, "<command-name>/clear</command-name>", kind=None),
+                    req(NOW + timedelta(seconds=5), 60_000, write=written)]
+        ids = self.chats(
+            long=[(f"l{n}", cleared(30_000)) for n in range(5)],
+            new=[("n0", [req(NOW, 40_000, write=40_000)])],
+            empty=[("e0", cleared(30_000)), ("e1", [prompt(NOW, "<command-name>/clear</command-name>", kind=None)])],
+            broken=[("b0", cleared(30_000))])
+        os.remove(os.path.join(self.tmp, "b0.jsonl"))
+        store.add_project(self.conn, "without")
+        self.conn.commit()
+        found = {p["project_id"]: p for p in self.payload("contexts")["projects"]}
+        self.assertEqual(sorted(found), sorted(ids.values()))       # no chat, no entry
+        long, new, empty, broken = (found[ids[n]] for n in ("long", "new", "empty", "broken"))
+        self.assertEqual((long["context"], long["fresh_clears"]), (60_400, 4))
+        self.assertEqual((long["threshold"] - long["amber_tokens"], long["fresh_cost"]), (25_000, long["fresh_usual"]))
+        # no clear yet: its own context and point, no cost and nothing usual
+        self.assertEqual((new["context"], new["fresh_clears"], new.get("fresh_cost"), new["fresh_amber"]),
+                         (40_400, 0, None, None))
+        self.assertGreater(new["threshold"], 40_000)
+        # cleared, nothing sent since: nothing of the model's or an older session's is shown as its own
+        self.assertEqual([empty.get(k) for k in ("context", "threshold", "fresh_cost")], [None, None, None])
+        self.assertEqual(sorted(broken), ["error", "project_id"])
+        snapshot_models.Contexts.model_validate({"projects": list(found.values())})
 
     def test_review_limits_and_split(self):
         self.assertIsNone(self.payload("review")["which"])

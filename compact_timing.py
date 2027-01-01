@@ -626,6 +626,34 @@ def fresh_start_cost(s: Scan, m: Mapping[str, Any]) -> tuple[float, bool]:
     return int(m["compaction"]["base_tokens"]) * k["write_1h"], True
 
 
+# "Cost after clear" (D-700) turns amber and red relative to the project's own usual cost, the median of its
+# earlier clears (the median ignores a single odd one); no percent of a session is fixed (it moves with the
+# start list and the weights). 1.25 leaves the ordinary scatter (a few percent) green, 1.5 is a step like the
+# one a much longer start list makes.
+FRESH_AMBER = 1.25
+FRESH_RED = 1.5
+USUAL_CLEARS = 10          # the usual cost: the median of at most this many earlier clears
+USUAL_MIN = 3              # fewer: no usual cost yet, no colour
+
+
+def usual_fresh(paths: Iterable[Optional[str]], m: Mapping[str, Any]) -> dict[str, Any]:
+    """fresh_clears / fresh_usual / fresh_amber / fresh_red (session-%; None below USUAL_MIN clears) from the
+    transcripts of a project's earlier sessions, newest first (None: a session without one, not counted; one
+    that was never cleared isn't either). An unreadable transcript raises (D-235)."""
+    costs: list[float] = []
+    for path in paths:
+        if len(costs) >= USUAL_CLEARS:
+            break
+        if path:
+            cost, estimated = fresh_start_cost(scan_cached(path), m)
+            if not estimated:
+                costs.append(cost)
+    usual = statistics.median(costs) if len(costs) >= USUAL_MIN else None
+    return {"fresh_clears": len(costs), "fresh_usual": None if usual is None else _r(usual),
+            "fresh_amber": None if usual is None else _r(usual * FRESH_AMBER),
+            "fresh_red": None if usual is None else _r(usual * FRESH_RED)}
+
+
 def context_state(s: Scan, m: Mapping[str, Any], now: datetime, threshold: Optional[int] = None, *,
                   seen: Mapping[str, Mapping[str, int]]) -> dict[str, Any]:
     """The context the next message re-sends and how long the cache holds it:
