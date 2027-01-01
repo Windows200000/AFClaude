@@ -334,7 +334,18 @@ class Boundary(unittest.TestCase):
         pages = glob.glob(os.path.join(HERE, "dashboard", "pages", "*.py"))
         for path in [os.path.join(HERE, "dashboard", "read_views.py"), *pages]:
             more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED
+            # the settings page reads the registry, whose one source of values and defaults is in actions.py
+            if path.endswith(os.path.join("pages", "settings.py")):
+                more -= {"actions"}
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
+
+    def test_the_settings_page_takes_only_the_read_from_actions(self):
+        with open(os.path.join(HERE, "dashboard", "pages", "settings.py")) as f:
+            tree = ast.parse(f.read())
+        used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                and isinstance(n.value, ast.Name) and n.value.id == "actions"}
+        self.assertEqual(used, {"settings"})
+        self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "actions"], [])
 
     def test_loading_read_views_loads_no_writer_or_model_module(self):
         code = "import sys, json; import dashboard.read_views; print(json.dumps(sorted(sys.modules)))"
