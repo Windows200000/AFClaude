@@ -733,6 +733,12 @@ def code_version(run: Callable[..., "subprocess.CompletedProcess[str]"] = subpro
               check=True).stdout.strip()
 
 
+def plain_path(path: str) -> str:
+    """PATH without the host kit's folder, whose `docker` (docker/host-kit/tool_shim.py) limits and notes down the containers a
+    session starts: the deploy's are AFClaude's own, with the limits of their compose files, and the memory guard must not end them."""
+    return os.pathsep.join(d for d in path.split(os.pathsep) if not os.path.isfile(os.path.join(d, "session_limit.sh")))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="THE AFClaude deploy command (D-257): drain the runner, wait for "
                                               "its container to go quiet, rebuild (the single container, or "
@@ -750,6 +756,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--cutover", action="store_true",
                     help="only for tools/cutover_5e.py: write the drain as runner:cutover, so it isn't use of the new install")
     args = ap.parse_args(argv)
+    os.environ["PATH"] = plain_path(os.environ.get("PATH", os.defpath))
 
     try:
         lay = layout()

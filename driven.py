@@ -52,7 +52,7 @@ def tmux_list() -> Optional[list[str]]:
     if host.in_container():
         return None
     r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True,
-                       timeout=30)
+                       timeout=30, env=host.default_tmux_env())
     if r.returncode != 0:
         if re.search(r"no server running|error connecting", r.stderr):
             return []

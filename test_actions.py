@@ -675,7 +675,7 @@ class SettingActions(Base):
                           "auth_oidc_scopes": "openid profile email groups", "auth_oidc_groups_claim": "groups",
                           "auth_oidc_group_map": [], "auth_oidc_backchannel_logout": True, "auth_sign_in_ways": "all",
                           "backup_time": "03:40", "backup_keep": 14, "backup_weekly_day": "sun",
-                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0,
+                          "runner_timeout_backup": 30.0, "runner_timeout_wal_check": 2.0, "runner_timeout_refusals_import": 2.0, "runner_timeout_memory_watch": 6.0,
                           "db_wal_retention_days": 7, "db_wal_max_mb": 128, "db_wal_archive_max_mb": 2048, "db_wal_min_free_mb": 1024, "db_wal_lag_alert_s": 120,
                           "db_wal_alert_after_checks": 3,
                           "auth_idle_timeout_min": 30, "auth_absolute_lifetime_h": 12,
@@ -685,6 +685,7 @@ class SettingActions(Base):
                           "auth_trusted_proxies": [],
                           "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
+                          "memory_session_mb": "auto", "memory_total_mb": "auto", "memory_floor_mb": "auto", "memory_procs": "auto",
                           "claude_transcript_retention_days": 90, "owner_session_continuation": True})
 
     def test_registry_metadata(self):
@@ -1167,6 +1168,8 @@ class LogRetention(Base):
 
 class EveryAction(Base):
     def test_every_registered_action_writes_one_audit_row(self):
+        def day(n):
+            return (datetime.now(UTC) + timedelta(days=n)).isoformat()
         self.stall(SID)
         src = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)     # a synthetic decision source
         self.addCleanup(os.remove, src.name)
@@ -1357,6 +1360,8 @@ class EveryAction(Base):
             ("auth.clear_factors", {"user_id": 3}),
             ("auth.record_failure", {"keys": ["8" * 64]}),
             ("auth.clear_failures", {"user_id": 3, "keys": ["8" * 64]}),
+            ("goal.set", {"at": day(1), "kind": "full_by", "weekly_reset": day(3), "week_pct": 50, "read_at": day(0)}),
+            ("goal.clear", {}),
         ]
         # a new action needs a line here; decision.seed is CLI-only (refused for the dashboard), its audit rows
         # are in test_decisions_seed; question.decide writes the entry's rows too and question.answer an inbox row
@@ -1367,7 +1372,12 @@ class EveryAction(Base):
                          set(actions.ACTIONS) - {"decision.seed", "question.decide", "question.answer",
                                                  "question.import", "decision.activate_own",
                                                  "decision.resolve", "decision.ask", "decision.covered",
+                                                 "goal.moved",        # excluded: needs the stored goal's time (test_week_goal)
                                                  "decision.judge",    # excluded: needs two entries (test_decisions_conflicts)
+                                                 # excluded: a proposal and the owner's click (test_decision_compaction)
+                                                 "decision.compact_add", "decision.compact_close",
+                                                 "decision.compact_approve", "decision.compact_reject",
+                                                 "decision.compact_undo",
                                                  "install.working_root",    # excluded: it refuses where install.legacy_root ran (test_setup_steps)
                                                  "masterkey.rotate",        # excluded: CLI only (test_key_rotate)
                                                  "install.path_map",        # excluded: needs a restore's staged bundle (test_restore_claude)

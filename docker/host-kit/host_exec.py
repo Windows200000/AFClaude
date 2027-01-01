@@ -25,7 +25,7 @@ KA_REPO use it, none given = `repo`; D-406):
   ka_resume.sh --session <uuid> --tmux <name> --message <text> [--cwd <dir under a root>] [--name <t>]
                [--model <m>] [--effort low|medium|high|xhigh|max] [--config-dir <a host.json config_dirs path>]
                [--opus-model <id>] [--sonnet-model <id>]   (what the aliases opus / sonnet mean in the session: its subagents)
-               [--new] [--no-remote-control] [--no-tools]
+               [--new] [--no-remote-control] [--no-tools] [--push-only]   (--push-only: only with --new)
   claude agents --json [--all]
   claude -p --no-session-persistence --permission-mode dontAsk /usage
   claude -p --model haiku <only the flags usage_sampler.py / notify.py use>   (prompt on stdin)
@@ -39,6 +39,7 @@ KA_REPO use it, none given = `repo`; D-406):
   tmux-clients <name>      tmux list-clients -F '#{client_activity}' (read-only: the owner typing in an
                            attached terminal holds a compaction, D-238)
   tmux-capture <name>      tmux capture-pane -e -p (read-only: a draft in the input box holds a compaction)
+  guard-ensure             the memory guard of this kit runs (guard_start.py ensure: starts or replaces it if not); 0 = it does
   tmux-refuse <name>       one Escape into the pane, only if it shows a permission prompt or the question about a new
                            tool server right now and nobody typed there lately (D-424); JSON {refused, why}
   tmux-rename <name> <new>
@@ -179,18 +180,21 @@ import time
 from typing import Any, Dict, List, NamedTuple, NoReturn, Optional, Set, Tuple
 
 # The kit version: bumped with every change of the whitelist (a new command, a new shape) or of the
-# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
+# host.json format (13: the optional `data_dirs`, `--edit-config`, ka_resume.sh's KA_DATA_DIRS/KA_REPO; 14: `claude-verify`, `--no-tools`, `--opus-model` / `--sonnet-model`, `--model` required, the model probe; 15: ka_resume.sh's refusing hooks, `tmux-refuse`; 16: the memory
+# protection: session_limit.sh, guard_start.py, memory_guard.py, memcap.py; `guard-ensure`, `--push-only`; 17: the config dir's settings.json may switch off
+# connectors, account skills and plugins, the page tools and single skills, and hold permissions.deny rules, D-703). host.py's HOST_KIT_VERSION is the same string (test_host_kit.py compares them) and
 # the container's host check calls `kit-version` against it.
-HOST_KIT_VERSION = "15"
+HOST_KIT_VERSION = "17"
 CONFIG_FORMAT = 2
 # every command head the whitelist knows (the elif chain in main(); test_host_kit.py compares the two)
-COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "host-config", "ka_resume.sh",
+COMMANDS = ("append-note", "claude", "claude-config", "claude-env", "claude-export", "claude-purge-dry-run", "claude-restore", "claude-verify", "clock", "df", "doc-files", "guard-ensure", "host-config", "ka_resume.sh",
             "kill-claude", "kit-version", "proc-snapshot", "rc-send", "sessions", "tmux-capture", "tmux-check",
             "subagent-meta", "tmux-clients", "tmux-has", "tmux-kill", "tmux-panes", "tmux-refuse", "tmux-rename", "transcript-read",
             "transcripts", "usage-cache")
 OUT_MAX = 2 * 1024 * 1024    # bytes of output this file produces itself (the commands it only runs write straight through)
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))   # <share>/afclaude/host-kit/current when run by sshd
-KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude")   # what `kit-version` hashes (the install copies exactly these;
+KIT_FILES = ("host_exec.py", "ka_resume.sh", "afclaude", "session_limit.sh", "guard_start.py", "memory_guard.py", "memcap.py",
+             "docker", "docker-compose", "systemd-run")   # what `kit-version` hashes (the install copies exactly these;
                                                          # `afclaude` is docker/host-kit/afclaude_host.py, the host wrapper, K5)
 # Run by sshd (a forced command with a client command) SSH_ORIGINAL_COMMAND is set: then no env override below
 # is read (sshd's AcceptEnv / PermitUserEnvironment must never be able to move host.json or the log) and the
@@ -254,6 +258,7 @@ META_MAX = 64 * 1024                                        # bytes of one subag
 META_PATH = re.compile(r"^[A-Za-z0-9_.@+=-]+/[A-Za-z0-9_.@+=-]+/subagents/agent-[A-Za-z0-9_-]+\.meta\.json\Z")
 UINT = re.compile(r"[0-9]{1,16}\Z")                         # a number argument (str.isdigit() takes Unicode digits)
 CHECK_SESSION = "afc-check"                                 # tmux-check's session; names.py never generates it (reserved there)
+GUARD_TIMEOUT = 100                                         # guard-ensure: above guard_start.BUDGET, below the container's 120 s
 CHECK_TIMEOUT = 60                                          # seconds the check commands may run (exit 124)
 MAX_ROOTS = 8
 EXPORT_SCOPES = ("config", "root", "json")                  # claude-export <scope> <id>
@@ -598,13 +603,14 @@ def whitelist_hash() -> str:
 
 def kit_file(name: str) -> str:
     """The path of a kit file: next to this file when installed (<share>/afclaude/host-kit/<version>/). Run from a
-    checkout (docker/host-kit/, the tests and the install's --print-version) ka_resume.sh is the repo's own and
-    `afclaude` is afclaude_host.py beside this file."""
+    checkout (docker/host-kit/, the tests and the install's --print-version) ka_resume.sh, memory_guard.py and
+    tools/memcap.py are the repo's own, `afclaude` is afclaude_host.py and the three shims are tool_shim.py beside this file."""
     path = os.path.join(KIT_DIR, name)
     if not os.path.exists(path) and os.path.basename(os.path.dirname(KIT_DIR)) == "docker":
-        if name == "afclaude":
-            return os.path.join(KIT_DIR, "afclaude_host.py")
-        return os.path.join(os.path.dirname(os.path.dirname(KIT_DIR)), name)
+        beside = {"afclaude": "afclaude_host.py", "docker": "tool_shim.py", "docker-compose": "tool_shim.py", "systemd-run": "tool_shim.py"}
+        if name in beside:
+            return os.path.join(KIT_DIR, beside[name])
+        return os.path.join(os.path.dirname(os.path.dirname(KIT_DIR)), *(("tools", name) if name == "memcap.py" else (name,)))
     return path
 
 
@@ -992,7 +998,7 @@ def check_ka_resume(args: List[str]) -> List[str]:
     out: List[str] = []
     while i < len(args):
         a = args[i]
-        if a in ("--new", "--no-remote-control", "--no-tools"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
+        if a in ("--new", "--no-remote-control", "--no-tools", "--push-only"):   # flags without a value (--no-remote-control: D-269; --no-tools: X6)
             out.append(a)
             i += 1
             continue
@@ -1002,6 +1008,8 @@ def check_ka_resume(args: List[str]) -> List[str]:
         if a != "--cwd":
             out += [a, args[i + 1]]
         i += 2
+    if "--push-only" in out and "--new" not in out:
+        deny("ka_resume --push-only without --new")
     if not UUID.match(seen.get("--session", "")) or not seen.get("--message"):
         deny("ka_resume needs --session <uuid> --message")
     if not TMUX.match(seen.get("--tmux", "")):
@@ -1450,14 +1458,28 @@ HOOK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(sh|py)\Z")
 ROOT_FILE = "CLAUDE.md"                                     # the only file written into a root
 ROOT_MARKER = "<!-- afclaude:claude_home -->"               # first line of every CLAUDE.md the apply writes: a file without it is not ours
 CLAUDE_JSON_KEYS = ("hasCompletedOnboarding", "theme", "mcpServers", "projects")   # the key-level merges of .claude.json
-SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit")   # the last one: only false (D-407)
-SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
+SETTINGS_KEYS = ("hooks", "permissions", "cleanupPeriodDays", "autoContinueAtUsageLimit",   # the last one: only false (D-407)
+                 "disableClaudeAiConnectors", "syncClaudeAiSkills", "syncClaudeAiPlugins", "enableArtifact", "skillOverrides")
+# kit 17 (D-703): what Claude Code loads and AFClaude's sessions never use. Only the value that takes something away is accepted,
+# and a deny rule is a bare tool name or Agent(name): neither can allow or run anything.
+SETTINGS_OFF = {"disableClaudeAiConnectors": True, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
+                "enableArtifact": False}
+SKILL_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}\Z")
+DENY_RULE = re.compile(r"^([A-Za-z][A-Za-z0-9_]{0,63}|Agent\([A-Za-z][A-Za-z0-9_-]{0,63}\))\Z")
+SETTINGS_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure")
 # a hook command is tied to its event: the host wrapper's `afclaude hook ...` only under SessionStart (session-rules) and
 # UserPromptSubmit (delegation-reminder), and a script of the config dir's own hooks/ (the owner's guard hooks, copied in by
 # the kit) only under PreToolUse with a matcher the owner's own settings give it, named by the session's CLAUDE_CONFIG_DIR:
 # nothing else runs from this settings.json. (A wrapper hook runs container code: under PreToolUse it could answer "allow".)
-EVENT_COMMANDS = {"SessionStart": re.compile(r"^afclaude hook session-rules (manager|afclaude)\Z"),
-                  "UserPromptSubmit": re.compile(r"^afclaude hook delegation-reminder\Z")}
+# The two memory hooks (kit 16) are the one exception to the wrapper shape: exactly this line, which does nothing outside an
+# AFClaude session and nothing with a kit that lacks session_limit.sh; the wrapper answers them itself, on the host.
+MEMORY_COMMAND = ('[ "${CLAUDE_GUARD_DISABLE-}" = 1 ] && k=$(command -v afclaude) && [ -f "$(dirname "$(readlink -f "$k")")'
+                  '/session_limit.sh" ] || exit 0; exec "$k" hook %s')
+_REPORT = re.compile("^%s\\Z" % re.escape(MEMORY_COMMAND % "memory-report"))
+EVENT_COMMANDS = {"SessionStart": re.compile(r"^(afclaude hook session-rules (manager|afclaude)|%s)\Z"
+                                             % re.escape(MEMORY_COMMAND % "session-limit")),
+                  "UserPromptSubmit": re.compile(r"^afclaude hook delegation-reminder\Z"),
+                  "PostToolUse": _REPORT, "PostToolUseFailure": _REPORT}
 MATCHER = re.compile(r"^[A-Za-z0-9|_.*()-]{1,100}\Z")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 OWNER_HOOKS_PARTS = (".claude", "hooks")
@@ -1560,7 +1582,7 @@ def _text(v: Any, what: str) -> str:
 
 
 def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]]]) -> None:
-    """settings.json: an object with only SETTINGS_KEYS; permissions only `allow` rules of ALLOW_RULE's shapes; hooks only
+    """settings.json: an object with only SETTINGS_KEYS; permissions only `allow` rules of ALLOW_RULE's shapes and `deny` rules of DENY_RULE's; the D-703 switches only off; hooks only
     SETTINGS_EVENTS, each event with its own commands (EVENT_COMMANDS; PreToolUse only a copied script of `hook_meta`, with
     its own interpreter and one of the matchers the owner's settings give it)."""
     try:
@@ -1577,8 +1599,17 @@ def check_settings(text: str, hook_meta: Dict[str, Tuple[str, Set[Optional[str]]
         deny("claude-config apply: autoContinueAtUsageLimit may only be false")
     perms = _json_obj(d.get("permissions", {}), "permissions")
     allow = perms.get("allow", [])
-    if set(perms) - {"allow"} or not isinstance(allow, list) or not all(isinstance(r, str) and ALLOW_RULE.match(r) for r in allow):
-        deny("claude-config apply: permissions may hold only allow rules of the AFClaude shapes")
+    denied = perms.get("deny", [])
+    if not isinstance(denied, list) or not all(isinstance(r, str) and DENY_RULE.match(r) for r in denied):
+        deny("claude-config apply: a permissions deny rule must be a tool name or Agent(name)")
+    for key, off in SETTINGS_OFF.items():
+        if d.get(key, off) is not off:
+            deny(f"claude-config apply: {key} may only be {json.dumps(off)}")
+    skills = _json_obj(d.get("skillOverrides", {}), "skillOverrides")
+    if not all(SKILL_NAME.match(k) and v == "off" for k, v in skills.items()):
+        deny("claude-config apply: skillOverrides may only turn a skill off")
+    if set(perms) - {"allow", "deny"} or not isinstance(allow, list) or not all(isinstance(r, str) and ALLOW_RULE.match(r) for r in allow):
+        deny("claude-config apply: permissions may hold only allow rules of the AFClaude shapes and deny rules")
     hooks = _json_obj(d.get("hooks", {}), "hooks")
     if not set(hooks) <= set(SETTINGS_EVENTS):
         deny(f"claude-config apply: hook event {sorted(set(hooks) - set(SETTINGS_EVENTS))[0]!r} is not allowed")
@@ -2466,6 +2497,8 @@ def main() -> int:
         return 0
     elif head == "tmux-refuse" and len(args) == 1 and TMUX.match(args[0]):
         return tmux_refuse(args[0])
+    elif head == "guard-ensure" and not args:
+        cmd = ["python3", "-I", "-B", kit_file("guard_start.py"), "ensure"]
     elif head == "tmux-check" and not args:
         return tmux_check()
     elif head == "kit-version" and not args:
@@ -2483,7 +2516,7 @@ def main() -> int:
         deny("not whitelisted")
     log(f"OK {shlex.join(cmd)[:300]}")
     run_cwd = root if head == "ka_resume.sh" else safe_cwd()     # (ka_resume.sh moves to its own --cwd)
-    limit = RC_HOST_TIMEOUT if head == "rc-send" else CHECK_TIMEOUT if (
+    limit = RC_HOST_TIMEOUT if head == "rc-send" else GUARD_TIMEOUT if head == "guard-ensure" else CHECK_TIMEOUT if (
         args in (["auth", "status"], ["doctor"]) or head == "claude-purge-dry-run") else None
     try:
         # no stdin of the client's own (sshd's pipe) for a command that was given none: `claude doctor` waits

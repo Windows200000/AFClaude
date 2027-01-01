@@ -600,6 +600,14 @@ class CompactAtRunEnd(Env):
         self.assertTrue(self.alerts)
         self.assertEqual(self.latest(), None)
 
+    def test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear(self):
+        self.run_state()
+        with mock.patch.object(store, "render_handoff", side_effect=ValueError("does not fit")):
+            d, rec = self.compact()
+        self.assertNotIn("/clear", [m for _, m in self.sent])   # the save prompt went out, the session is not cleared
+        self.assertEqual(rec["status"], "failed")
+        self.assertTrue(self.alerts)
+
     def test_a_run_still_going_holds_it(self):
         """A run-end or idle compaction waits for the run's end; a mid-run one (D-307) waits for an idle
         point (CompactMidRun)."""

@@ -262,6 +262,28 @@ def last_stretch_target() -> float:
     return float(setting("last_stretch_target_pct"))
 
 
+def week_goal() -> Any:
+    """The stored goal "the week full by a set date" (D-681: week_goal.Goal), None without one. Unlike a setting it has
+    no default to fall back to: a row or a database that can't be read raises (D-235: the owner's reserve would be
+    filled)."""
+    import actions
+    import week_goal as wg
+    conn = _read_conn()
+    if conn is None:
+        return None
+    try:
+        return wg.parse(actions.week_goal_row(conn))
+    finally:
+        conn.close()
+
+
+def week_aim(reset: datetime, now: datetime, ratio: Any) -> Any:
+    """What the week that resets at `reset` is paced toward (week_goal.Aim): the stored goal, else the reset and the
+    week target. ratio: weekly % per session %, or a function that reads it (only called for a reserve in sessions)."""
+    import week_goal as wg
+    return wg.resolve(week_goal(), reset, now, ratio, last_stretch_target())
+
+
 def usage_model() -> str:
     """Which weekly budget model keepalive.budget_eval() uses: "pacing" (pacing.py, default)
     or "linear" (the original rule, also pacing's error fallback)."""

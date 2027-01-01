@@ -39,7 +39,7 @@ def _worst_last_stretch_pace():
          "session": {"percent": 60.0, "resets_at": NOW + timedelta(hours=4, minutes=59)}}
     rows = [{"start": f"2026-10-{d:02d}", "rate_pct_per_h": 55.5} for d in range(1, 11)]
     with mock.patch.object(ka, "_fillup_ratio", return_value=0.123), mock.patch.object(ka, "_fillup_rows", return_value=rows):
-        return ka.last_stretch_pace_text(NOW, u)
+        return ka.last_stretch_pace_text(NOW, u) + ka.GOAL_PACE.format(at="00:00 CET")      # + before a week goal (D-681)
 
 
 WORST_LAST_STRETCH_PACE = _worst_last_stretch_pace()

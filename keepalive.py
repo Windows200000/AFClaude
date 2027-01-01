@@ -789,10 +789,11 @@ def fresh_usage(now, force=False, display=False):
 
 # ---------------------------------------------------------------- budget rule
 
-def project_weekly(pct, resets_at, now):
+def project_weekly(pct, resets_at, now, until=None):
+    """The weekly % at `until` (default the weekly reset) if the week goes on as it did since its start."""
     week_start = resets_at - WEEK
     elapsed = max(now - week_start, MIN_ELAPSED)
-    remaining = max(resets_at - now, timedelta(0))
+    remaining = max((until or resets_at) - now, timedelta(0))
     return pct + pct * (remaining / elapsed)
 
 
@@ -872,13 +873,30 @@ def linear_eval(usage, now, reason_suffix=""):
         reason += f"; budget for this run +{extra:.1f}%"
         text += _ratio_text(extra, _limit_ratio()) + BUDGET_ADVICE
     lm = in_last_mile(now, usage or {"weekly": {}})
+    reset = ((usage or {}).get("weekly") or {}).get("resets_at")
+    A = week_aim(reset, now) if reset else None
     return {"go": go, "reason": reason + reason_suffix, "headroom": extra, "text": text, "postpone": False,
-            "recheck_at": None, "last_mile": lm, "session_cap": 100.0 if lm else 85.0, "mode": "linear"}
+            "recheck_at": None, "last_mile": lm, "session_cap": 100.0 if lm else 85.0, "mode": "linear",
+            **({"top": A.top, "phase": A.phase, "goal": A.goal, "reserve_pct": A.reserve_pct} if A and A.active else {})}
+
+
+def week_aim(resets_at, now):
+    """What the week is paced toward at `now` (week_goal.Aim; D-681): the stored goal's time and top, else the weekly
+    reset and the week target. The callers of the last-stretch code below keep passing the weekly reset; what is
+    counted back from the end of the week resolves it here."""
+    return afclaude_config.week_aim(resets_at, now, _fillup_ratio)
+
+
+def week_top(u, now):
+    """The weekly % the week of the usage `u` is filled to: week_aim's top, without a reset time the week target."""
+    reset = ((u or {}).get("weekly") or {}).get("resets_at")
+    return week_aim(reset, now).top if reset else afclaude_config.last_stretch_target()
 
 
 def last_mile_hours(weekly_pct, resets_at=None, now=None):
     """Last-stretch length in hours: the last_mile_hours setting, by default "auto" =
-    min(ceil(session windows of quota left), 2) x session length (pacing.py)."""
+    min(ceil(session windows of quota left), 2) x session length (pacing.py); the quota is less a
+    stored week goal's reserve (week_aim at `now`, D-682)."""
     setting = afclaude_config.last_mile_setting()
     if setting != "auto":
         return setting
@@ -886,17 +904,19 @@ def last_mile_hours(weekly_pct, resets_at=None, now=None):
     if weekly_pct is None:
         return pacing.SESSION_H
     ratio, _ = pacing.ratio_info()
-    return pacing.last_mile_hours(weekly_pct, ratio, "auto")
+    quota = week_aim(resets_at, now).quota if resets_at and now else 100.0
+    return pacing.last_mile_hours(weekly_pct, ratio, "auto", quota)
 
 
 def last_mile_left(resets_at, now, weekly_pct=None):
-    """Time left until the weekly reset if `now` is inside the last-mile period, else None."""
+    """Time left until the weekly reset (a week goal before it: until the goal, week_aim) if `now` is
+    inside the last-mile period, else None."""
     if not resets_at:
         return None
     lm = timedelta(hours=last_mile_hours(weekly_pct, resets_at, now))
     if lm <= timedelta(0):
         return None
-    left = resets_at.astimezone(UTC) - now.astimezone(UTC)   # UTC: DST-safe
+    left = week_aim(resets_at, now).aim.astimezone(UTC) - now.astimezone(UTC)   # UTC: DST-safe
     return left if timedelta(0) < left <= lm else None
 
 
@@ -914,19 +934,21 @@ def linear_settings():
 
 def linear_budget_headroom(usage, now):
     """Linear rule: how much more weekly % can be used before the projection reaches the
-    projection_threshold setting (in the last mile: up to the week target, D-368). -> (extra | None, text)."""
+    projection_threshold setting (in the last mile: up to the week target, D-368; a stored week goal:
+    projected to the goal, less its reserve, D-681). -> (extra | None, text)."""
     w = (usage or {}).get("weekly") or {}
     if w.get("percent") is None or not w.get("resets_at"):
         return None, "budget unknown"
     pct, reset = float(w["percent"]), w["resets_at"]
+    A = week_aim(reset, now)
     if last_mile_left(reset, now, pct) is not None:
-        T = afclaude_config.last_stretch_target()
+        T = A.top
         extra, target = max(T - pct, 0.0), f"{T:g}% (last mile, the week target)"
     else:
         elapsed = max(now - (reset - WEEK), MIN_ELAPSED)
-        remaining = max(reset - now, timedelta(0))
-        thr, _ = linear_settings()
-        extra = max(thr * elapsed / (elapsed + remaining) - pct, 0.0)
+        remaining = max(A.aim - now, timedelta(0))
+        thr = linear_settings()[0] - A.reserve_pct
+        extra = max(min(thr * elapsed / (elapsed + remaining), A.limit) - pct, 0.0)
         target = f"a projected {thr:.0f}%"
     return extra, f"budget for this run: about +{extra:.1f} weekly % (now {pct:.0f}%) before reaching {target}"
 
@@ -939,17 +961,22 @@ def linear_budget_decision(usage, now):
     w = usage["weekly"]
     if w["percent"] >= 100 and w["resets_at"] > now:
         return False, f"HOLD: weekly limit exhausted until {berlin(w['resets_at'])}"
+    A = week_aim(w["resets_at"], now)
     left = last_mile_left(w["resets_at"], now, w["percent"])
     if left is not None:
-        T = afclaude_config.last_stretch_target()
+        T = A.top
         if w["percent"] >= T:       # D-368: the week is filled to its target
             return False, f"HOLD: last mile, week target reached ({w['percent']:.0f}% >= {T:g}%)"
         # last-mile rule (owner, 30.09.): the remaining quota would expire unused
-        return True, (f"CONTINUE: last mile, weekly reset in {int(left.total_seconds() // 3600)}h"
+        return True, (f"CONTINUE: last mile, {A.name} in {int(left.total_seconds() // 3600)}h"
                       f"{int(left.total_seconds() % 3600 // 60):02d}m ({w['percent']:.0f}% used): using the remaining quota")
-    proj = project_weekly(w["percent"], w["resets_at"], now)
-    base = f"week {w['percent']:.0f}% used, projected {proj:.0f}% at reset {berlin(w['resets_at'])}"
+    if A.active and w["percent"] >= A.top:      # filled up to the reserve (D-683): not past it by the cutoff below either
+        return False, f"HOLD: week target reached ({w['percent']:.0f}% >= {A.top:g}%, {A.reserve_pct:g}% kept free)"
+    proj = project_weekly(w["percent"], w["resets_at"], now, A.aim)
+    base = (f"week {w['percent']:.0f}% used, projected {proj:.0f}% at "
+            f"{'the goal' if A.phase == 'before' else 'reset'} {berlin(A.aim)}")
     thr, after = linear_settings()
+    thr -= A.reserve_pct
     if proj < thr:
         return True, f"CONTINUE: {base} < {thr:.0f}%"
     win = schedule.current_or_next(now)
@@ -1908,7 +1935,8 @@ _sleep = time.sleep   # tests replace it
 
 def last_mile_next_start(now, usage=None):
     """The next time after `now` at which the last stretch opens or a new last-stretch slot
-    starts (weekly reset - k x session length, last_mile_slot), or None. From the usage cache."""
+    starts (weekly reset - k x session length, last_mile_slot), or None. From the usage cache. Before a
+    week goal: counted back from the goal, then (none left) the ones of the reset once it has passed."""
     w = ((usage if usage is not None else usage_cache_checked()) or {}).get("weekly") or {}
     reset = w.get("resets_at")
     if not reset:
@@ -1917,9 +1945,13 @@ def last_mile_next_start(now, usage=None):
     if lm <= timedelta(0):
         return None
     sl = afclaude_config.SESSION_LENGTH
-    cands = [reset - lm] + [reset - k * sl for k in range(1, int(lm / sl) + 1) if k * sl < lm]
-    future = [c for c in cands if c > now]
-    return min(future) if future else None
+    A = week_aim(reset, now)
+    for end, floor in ((A.aim, None), (reset, A.aim)) if A.phase == "before" else ((reset, None),):
+        cands = [end - lm] + [end - k * sl for k in range(1, int(lm / sl) + 1) if k * sl < lm]
+        future = [c if floor is None else max(c, floor) for c in cands if c > now or floor is not None]
+        if future:
+            return min(future)
+    return None
 
 
 LAST_MILE_RECHECK = timedelta(minutes=15)
@@ -1966,17 +1998,18 @@ def last_mile_handled(key, handled):
 def last_mile_next_slot(now, st=None):
     """Read-only (the quickview's next run, D-204): inside the last stretch, None while the
     current slot's start is still due (not handled yet), else the next slot start, or False if
-    the final slot was handled (no more run before the weekly reset: nothing continues at a
-    limit reset in between). Outside the last stretch: None."""
+    the final slot was handled (no more run before the weekly reset, or a week goal before it: nothing
+    continues at a limit reset in between). Outside the last stretch: None."""
     w = (read_usage_cache() or {}).get("weekly") or {}
     left = last_mile_left(w.get("resets_at"), now, w.get("percent"))
     if left is None:
         return None
     slot = last_mile_slot(left)
     st = st if st is not None else load_state()
-    if not last_mile_handled(last_mile_key(w["resets_at"], slot), st.get("handled") or {}):
+    end = week_aim(w["resets_at"], now).aim
+    if not last_mile_handled(last_mile_key(end, slot), st.get("handled") or {}):
         return None
-    return _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH if slot > 1 else False
+    return _round_reset(end) - (slot - 1) * afclaude_config.SESSION_LENGTH if slot > 1 else False
 
 
 def last_mile_pass(sid, now, st, args):
@@ -1998,16 +2031,18 @@ def last_mile_pass(sid, now, st, args):
 def last_stretch_plan(sid, now, st):
     """The plan step of the last stretch: the slot whose start is due now (in the last stretch,
     not handled yet) -> {key, slot, resets_at}, or a top-up of a handled slot (refire_plan,
-    D-368), else None. Reads only (the usage cache)."""
+    D-368), else None. resets_at: what the slots are counted back from, the weekly reset or a week goal
+    before it (week_aim). Reads only (the usage cache)."""
     w = (usage_cache_checked() or {}).get("weekly") or {}
     left = last_mile_left(w.get("resets_at"), now, w.get("percent"))
     if left is None:
         return None
     slot = last_mile_slot(left)
-    key = last_mile_key(w["resets_at"], slot)
+    end = week_aim(w["resets_at"], now).aim
+    key = last_mile_key(end, slot)
     if last_mile_handled(key, st["handled"]):
         return refire_plan(now, st, key, slot, w)
-    return {"key": key, "slot": slot, "resets_at": w["resets_at"]}
+    return {"key": key, "slot": slot, "resets_at": end}
 
 
 # D-368 (owner: "go to 99%, but like really try to hit that and not stop early"): a slot whose run
@@ -2042,10 +2077,11 @@ def refire_when(now, st, key, slot, w):
     if t0 is None or at is None:
         return None
     earliest = max(now, at + LAST_STRETCH_REFIRE_GAP)
-    end = _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH
+    A = week_aim(w["resets_at"], now)
+    end = _round_reset(A.aim) - (slot - 1) * afclaude_config.SESSION_LENGTH
     if end - earliest <= LAST_STRETCH_REFIRE_TAIL:
         return None
-    if w.get("percent") is None or float(w["percent"]) >= afclaude_config.last_stretch_target() - 1:
+    if w.get("percent") is None or float(w["percent"]) >= A.top - 1:
         return None
     if any(t and t >= t0 for t in (usage_stale.ts(x) for x in (st.get("limit_hits") or {}).values())):
         return None
@@ -2072,7 +2108,8 @@ def refire_plan(now, st, key, slot, w):
         return None
     if compaction_busy_reason(path, now, subagents=False, sid=cur, st=st):    # a turn still running
         return None
-    return {"key": f"{key}-r{n}", "slot": slot, "resets_at": w["resets_at"], "refire": n, "session": sess}
+    return {"key": f"{key}-r{n}", "slot": slot, "resets_at": week_aim(w["resets_at"], now).aim, "refire": n,
+            "session": sess}
 
 
 def last_stretch_topup_at(now, st=None):
@@ -2086,7 +2123,7 @@ def last_stretch_topup_at(now, st=None):
     if left is None:
         return None
     slot = last_mile_slot(left)
-    key = last_mile_key(w["resets_at"], slot)
+    key = last_mile_key(week_aim(w["resets_at"], now).aim, slot)
     st = st if st is not None else load_state()
     if not last_mile_handled(key, st.get("handled") or {}):
         return None
@@ -2099,12 +2136,12 @@ def last_stretch_topup_at(now, st=None):
     return c[2]
 
 
-def refire_blocked(u):
+def refire_blocked(u, now):
     """The act step's check of a top-up (D-368) on the fresh usage: -> why it doesn't start, or None."""
     w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
     if w.get("percent") is None:
         return "weekly usage unknown"
-    t = afclaude_config.last_stretch_target()
+    t = week_top(u, now)
     if float(w["percent"]) >= t - 1:
         return f"week {float(w['percent']):.0f}% is at the target {t:g}% - 1"
     if s.get("percent") is not None and float(s["percent"]) >= 100:
@@ -2133,12 +2170,12 @@ def last_stretch_act(sid, now, st, args, p):
         decided(arm, "HOLD", f"{head}waits for the limit reset, {detail}", sid, head + "waits for the limit reset")
         return stall["reset"] + RESET_GRACE
     u = fresh_usage(now, force=True)
-    why = refire_blocked(u) if p.get("refire") else None
+    why = refire_blocked(u, now) if p.get("refire") else None
     if why:
         log(f"last-mile: top-up {key} not started: {why}")
         decided(arm, "HOLD", f"{head}top-up not started, {why}", sid, head + "top-up not started")
         return now + LAST_MILE_RECHECK
-    d = budget_eval(u, now)
+    d = budget_eval(u, now)     # "top": a week goal's (week_goal.Aim)
     log(f"last-mile: {d['reason']}")
     # one row per slot and decision: the slot is re-decided at each recheck until it has started
     dec = "GO" if d["go"] else "POSTPONE" if d.get("postpone") else "HOLD"
@@ -2151,6 +2188,7 @@ def last_stretch_act(sid, now, st, args, p):
                               "headroom": d.get("headroom"), "owner_check": True,
                               "refire": p.get("refire"),   # D-368: a top-up (its own cap, not the night's)
                               "pick": True,       # the project: pick_start (3b S4)
+                              **({"fields": {"last_stretch_target_pct": f"{d['top']:g}"}} if d.get("top") else {}),  # D-681
                               "start_at": _round_reset(w["resets_at"]) - slot * afclaude_config.SESSION_LENGTH,
                               "run_end": _round_reset(w["resets_at"]) - (slot - 1) * afclaude_config.SESSION_LENGTH},
                         d["reason"], st, args)
@@ -2392,6 +2430,15 @@ def session_window_end(t):
     return s + c.session if s is not None else None
 
 
+def _timing_end(end, now, u):
+    """The end of the session window `end` as a start's timing at `now` counts it: before a week goal in it, the
+    goal's target time (fillup.PACE_AIM_BEFORE before it), else a start planned late would run after the goal (D-681)."""
+    import fillup
+    reset = ((u or {}).get("weekly") or {}).get("resets_at")
+    A = week_aim(reset, now) if reset else None
+    return min(end, A.aim - fillup.PACE_AIM_BEFORE) if A is not None and A.phase == "before" else end
+
+
 def run_timing(sid, now, u, d):
     """D-274: when the session-window start whose gate passed (`d`, on the usage `u`) fires. ->
     fillup.run_start's plan for its session window (start = the window's end - remaining / rate x
@@ -2406,7 +2453,7 @@ def run_timing(sid, now, u, d):
     if factor <= 0 or d.get("last_mile") or end is None:
         return None
     sess = (u or {}).get("session") or {}
-    p = fillup.run_start(now=now, window_start=schedule.latest_session_start(now) or now, window_end=end,
+    p = fillup.run_start(now=now, window_start=schedule.latest_session_start(now) or now, window_end=_timing_end(end, now, u),
                          session_pct=sess.get("percent"), session_reset=sess.get("resets_at"),
                          rows=_fillup_rows(), factor=factor, ratio=_fillup_ratio(), headroom=d.get("headroom"))
     running = None if p["resets_inside"] else running_session(now)
@@ -2478,7 +2525,7 @@ def planned_next_start(sid, now, u, rows, ratio):
     if s is None or end is None or factor <= 0:
         return s
     sess = (u or {}).get("session") or {}
-    return fillup.run_start(now=s, window_start=s, window_end=end, session_pct=sess.get("percent"),
+    return fillup.run_start(now=s, window_start=s, window_end=_timing_end(end, s, u), session_pct=sess.get("percent"),
                             session_reset=sess.get("resets_at"), rows=rows, factor=factor, ratio=ratio,
                             headroom=None)["start"]
 
@@ -2524,7 +2571,7 @@ def run_pace_text(sid, stall, now, u):
     claude_reset = reset if reset and reset > now else now + afclaude_config.SESSION_LENGTH
     end = stall.get("run_end") or claude_reset
     if in_last_mile(now, u or {"weekly": {}}):     # D-389: the week pace, instead of filling the window
-        t = afclaude_config.last_stretch_target()
+        t = week_top(u, now)
         text = load_prompt("run_last_stretch").format(
             target=f"{t:g}", pace=last_stretch_pace_text(now, u),
             aim_min=f"{fillup.PACE_AIM_BEFORE.total_seconds() / 60:.0f}")
@@ -2549,17 +2596,23 @@ def _load_advice(load):
     return "more parallel workers than a normal run"
 
 
+# after the pace before a week goal (D-681): the standing text around it (prompts/run_last_stretch.md) names the reset
+GOAL_PACE = " The date set for a full week ({at}) counts here, not the weekly reset."
+
+
 def last_stretch_pace_text(now, u, detail=False):
     """D-389: the last stretch's pace in one sentence (fillup.last_stretch_pace): the weekly % still
-    to fill, by when (the reset - fillup.PACE_AIM_BEFORE), the resulting weekly %/h and what that
+    to fill, by when (the reset, or a week goal before it (week_aim), - fillup.PACE_AIM_BEFORE), the
+    resulting weekly %/h and what that
     means for the worker load, measured against a typical past run (the median session-%/h of the
     recent runs x the session-to-week ratio; a failure to read either raises, D-235). The continue
     message of a last-stretch start carries it, --decide with detail=True (how the typical run's
     rate is made up; the continue message leaves that out for the tmux line, TMUX_LINE_MAX)."""
     import fillup
     w, s = (u or {}).get("weekly") or {}, (u or {}).get("session") or {}
-    t = afclaude_config.last_stretch_target()
-    p = fillup.last_stretch_pace(now=now, weekly_pct=w.get("percent"), weekly_reset=w.get("resets_at"),
+    A = week_aim(w["resets_at"], now) if w.get("resets_at") else None
+    t, goal = A.top if A else afclaude_config.last_stretch_target(), bool(A) and A.phase == "before"
+    p = fillup.last_stretch_pace(now=now, weekly_pct=w.get("percent"), weekly_reset=A and A.aim,
                                  target=t, ratio=_fillup_ratio(), rows=_fillup_rows(),
                                  session_pct=s.get("percent"), session_reset=s.get("resets_at"))
     if p["state"] == "unknown":
@@ -2569,7 +2622,7 @@ def last_stretch_pace_text(now, u, detail=False):
                 f"no new work, stop cleanly.")
     if p["state"] == "late":
         return (f"Pace: behind, the target time {_hm(p['aim'])} has passed with +{p['fill']:.0f}% left "
-                f"before the reset at {_hm(p['reset'])}: full load until {t:g}% or a session limit.")
+                f"before the {'goal' if goal else 'reset'} at {_hm(p['reset'])}: full load until {t:g}% or a session limit.")
     mins = round(p["hours"] * 60)
     how = (f" ({p['run_weekly']:.1f} weekly %/h = {p['run_rate']:.0f} session %/h, {p['rate_src']}, x ratio "
            f"{p['ratio']:.3g})" if detail else "")
@@ -2577,7 +2630,8 @@ def last_stretch_pace_text(now, u, detail=False):
     short = (f" Session ({float(s['percent']):.0f}%, resets {_hm(s['resets_at'])}) too small: full load short of "
              f"its limit." if p["session_short"] else "")
     return (f"Pace: +{p['fill']:.0f}% ({p['weekly_pct']:.0f}% to {t:g}%) by {_hm(p['aim'])} "
-            f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}")
+            f"({mins // 60}h{mins % 60:02d}m) = {p['pace']:.1f} weekly %/h{load}: {_load_advice(p['load'])}.{short}"
+            + (GOAL_PACE.format(at=_hm(A.aim)) if goal else ""))
 
 
 # ---------------------------------------------------------------- window-start ping (D-277)
@@ -3718,6 +3772,8 @@ def fillup_decision(sid, now, usage=None):
     st = load_state()
     probe = (reset - timedelta(minutes=1)) if reset else now
     last_stretch = bool(reset) and last_mile_left(w.get("resets_at"), probe, w.get("percent")) is not None
+    A = week_aim(w["resets_at"], now) if w.get("resets_at") else None      # D-681: with a goal no fill-up passes its top
+    top = A.top if A else afclaude_config.last_stretch_target()
     active, recheck = (False, None)
     if s["fillup_enabled"] and reset and reset > now:
         active, recheck = _fillup_user(now, last_stretch, s)
@@ -3729,7 +3785,7 @@ def fillup_decision(sid, now, usage=None):
         # an open sprint is a going run, but its fill-up is not waited for: due, it is skipped (D-405)
         run_active=sprint_of(sid) is None and run_active(sid, now, st) is not None, limit_hit=bool(reset) and _limit_hit_in(sid, reset),
         in_night=bool(reset) and schedule.in_window(probe), in_last_stretch=last_stretch,
-        week_target=afclaude_config.last_stretch_target() if last_stretch else None,     # D-368
+        week_target=top if last_stretch else None, week_cap=top if A and A.active else None,     # D-368, D-683
         next_start=planned_next_start(sid, now, u, rows, ratio), user_active=active, user_recheck=recheck,
         budget_fallback=lambda: budget_eval(u, now).get("headroom")), "in_last_stretch": last_stretch}
 
@@ -6827,8 +6883,56 @@ def prompt_watch_tick(sid, now, args):
     return {"status": "ok", "note": note}
 
 
+def goal_past_reset_notice(goal_at, reset):
+    """The owner's notice when the weekly reset moved before the date set for a full week (D-681, D-345)."""
+    return ("The date for a full week no longer applies",
+            f"The weekly reset moved to {_day_hm(reset, goal_at)}, which is before the date you had set "
+            f"({_day_hm(goal_at, reset)}).\n"
+            "What it means: the date and the reserve are cleared, and the week is filled right before its reset, as usual.\n"
+            "What you can do: set a new date if you still want one in the new week.")
+
+
+def week_goal_tick(now, args):
+    """Once per watch tick: a stored week goal (D-681) whose week is over is cleared, one whose weekly reset moved gets
+    the new time, or is cleared with a notice when the goal now lies after the reset (week_goal.fate). Reads the
+    usage cache only while a goal is stored, and only a reading taken since it was set counts."""
+    import actions
+    import store
+    import week_goal
+    try:
+        g = afclaude_config.week_goal()
+        if g is None:
+            return {"note": ""}
+        u = usage_cache_checked() or {}
+        reset = (u.get("weekly") or {}).get("resets_at") if u.get("fetched_at") and u["fetched_at"] >= g.set_at else None
+        what = week_goal.fate(g, reset, now)
+        if what == "keep":
+            return {"note": ""}
+        set_at, who = g.set_at.isoformat(), {"actor": "runner:keepalive", "via": "runner"}
+        conn = store.connect()
+        try:
+            if what == "moved":
+                actions.perform(conn, "goal.moved", {"set_at": set_at, "weekly_reset": reset.isoformat()}, **who)
+                note = f"the weekly reset moved to {berlin(reset)}, the week goal stays"
+            else:
+                if what == "past_reset":
+                    title, text = goal_past_reset_notice(g.at, reset)
+                    actions.perform(conn, "notice.post_once", {"title": title, "text": text,
+                                                               "source": f"week-goal:{set_at}:past-reset"}, **who)
+                note = "the weekly reset moved before the goal" if what == "past_reset" else "its week is over"
+                actions.perform(conn, "goal.clear", {"set_at": set_at, "reason": note}, **who)
+                note = f"week goal cleared: {note}"
+        finally:
+            conn.close()
+    except Exception as e:   # noqa: BLE001 - an error (D-234/D-235); the tick goes on
+        fail_stop(f"week goal check failed: {type(e).__name__}", str(e)[:500])
+        return {"note": "the week goal check failed"}
+    log(note)
+    return {"note": note}
+
+
 TICKS = {"prompt_watch": prompt_watch_tick, "watch": watch_tick, "compaction_check": compaction_check_tick, "run_readings": run_readings_tick}
-TICK_ONCE = {"compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
+TICK_ONCE = {"watch": week_goal_tick, "compaction_check": long_running_tick}   # once per tick, after its task-managers' passes
 
 
 def _act_last_stretch(sid, now, args, key):
@@ -7143,10 +7247,14 @@ def main():
         w = (u or {}).get("weekly") or {}
         if w.get("resets_at"):
             setting = afclaude_config.last_mile_setting()
+            A = week_aim(w["resets_at"], now)
+            if A.active:        # D-681
+                print(f"week goal: {berlin(A.goal)} ({A.phase} it), filled to {A.top:g}%, reserve {A.reserve_pct:.1f}% until "
+                      f"the weekly reset {berlin(w['resets_at'])}")
             lm = timedelta(hours=last_mile_hours(w.get("percent"), w["resets_at"], now))
             how = ("auto: min(ceil(session windows of quota left), 2) x session length"
                    if setting == "auto" else "last_mile_hours")
-            print(f"last mile ({how}): {lm} before the weekly reset → opens {berlin(w['resets_at'] - lm)}"
+            print(f"last mile ({how}): {lm} before the {A.name} → opens {berlin(A.aim - lm)}"
                   if lm > timedelta(0) else "last mile: off")
             if in_last_mile(now, u or {"weekly": {}}):     # D-389: the pace the task-manager steers by
                 print(f"last stretch (D-389): {last_stretch_pace_text(now, u, detail=True)}")

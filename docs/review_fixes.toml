@@ -1382,3 +1382,1444 @@ tests = [
 ]
 commit = "e285080"
 decisions = ["D-622"]
+
+id = "RF-077"
+review = "security: phase 5b K1"
+date = "2026-11-08"
+wrong = "A containerised caller compared the project path with the code folder, not the host checkout."
+protects = "AFClaude's own project is found by the host checkout path."
+places = [
+  {file = "permissions.py", symbol = "afclaude_project_id"},
+]
+tests = [
+  "test_host.py::RepoPaths.test_the_install_wide_own_project_flag_follows_the_host_path",
+]
+commit = "80d63d7"
+decisions = []
+
+[[fix]]
+id = "RF-078"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "A lost key file could be replaced by a new key over a database that already had one."
+protects = "No new master key is made when the database has a key check."
+places = [
+  {file = "masterkey.py", symbol = "find_key"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_lost_key_file_with_a_check_makes_no_new_key",
+]
+commit = "f68d835"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-079"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "A master key file readable by others was accepted."
+protects = "A key file with any group or other access is refused."
+places = [
+  {file = "masterkey.py", symbol = "_read_file"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_key_file_accessible_to_others_is_refused",
+]
+commit = "f68d835"
+decisions = []
+
+[[fix]]
+id = "RF-080"
+review = "security: K3 master key"
+date = "2026-11-08"
+wrong = "Sealed blobs were decoded loosely and a purpose could end in a newline."
+protects = "Blob base64 is canonical and a purpose must match as a whole."
+places = [
+  {file = "masterkey.py", symbol = "_unb64"},
+  {file = "masterkey.py", symbol = "_purpose_key"},
+]
+tests = [
+  "test_masterkey.py::MasterKeyTest.test_blob_base64_is_strict_and_purpose_fullmatch",
+]
+commit = "5b31b94"
+decisions = []
+
+[[fix]]
+id = "RF-081"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "The server over HTTP could resolve a caller from its own environment."
+protects = "A tool call of the served MCP needs an authenticated machine."
+places = [
+  {file = "mcp_http.py", symbol = "require_remote"},
+  {file = "mcp_server.py", line = "if remote is None and mcp_http.REQUIRE_REMOTE:"},
+]
+tests = [
+  "test_mcp_http.py::Http.test_the_serve_process_refuses_a_tool_call_without_a_remote_machine",
+  "test_mcp_service.py::StartTest.test_serve_hands_the_gated_app_to_uvicorn",
+]
+commit = "78694492"
+decisions = ["D-343"]
+
+[[fix]]
+id = "RF-082"
+review = "security: MCP transport K5"
+date = "2026-11-14"
+wrong = "The machine token file was followed through links, could block on a FIFO and ignored its folder."
+protects = "A token is read only from a plain private file of this user in a folder others can't write."
+places = [
+  {file = "identity.py", symbol = "read_token"},
+]
+tests = [
+  "test_identity.py::Table.test_a_linked_file_or_a_writable_directory_is_not_used",
+  "test_identity.py::Table.test_a_directory_of_another_user_is_not_used",
+]
+commit = "2bd1a8b"
+decisions = []
+
+[[fix]]
+id = "RF-083"
+review = "security: phase 5a A4 proposals"
+date = "2026-11-08"
+wrong = "An agent could decide a proposal review, its own included."
+protects = "Agents are refused as reviewers of proposals."
+places = [
+  {file = "permissions.py", line = '"proposal.review": Perm('},
+  {file = "actions.py", symbol = "proposal_review"},
+]
+tests = [
+  "test_proposals.py::ReviewGuards.test_an_agent_cannot_review",
+]
+commit = "ad16eba"
+decisions = ["D-182"]
+
+[[fix]]
+id = "RF-084"
+review = "security: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "INSERT OR REPLACE replaced a protected backup row without firing the delete triggers."
+protects = "A backup row is never replaced."
+places = [
+  {file = "store.py", line = "CREATE TRIGGER IF NOT EXISTS backups_no_replace BEFORE INSERT ON backups"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_insert_or_replace_cannot_replace_a_row",
+]
+commit = "dff8585"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-085"
+review = "review: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "A killed backup run left full copies of the database that nothing removed."
+protects = "Leftover work files are removed by the next run, under the run's lock."
+places = [
+  {file = "backup.py", symbol = "clean_leftovers"},
+  {file = "backup.py", symbol = "run_scheduled"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_a_killed_run_leaves_work_files_the_next_run_removes_and_keeps_bundles",
+  "test_backup.py::Scheduled.test_two_runs_at_once_are_refused",
+]
+commit = "dff8585"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-086"
+review = "review: phase 5c B3 backups"
+date = "2026-11-20"
+wrong = "The job could delete a bundle it had just recorded."
+protects = "A recorded bundle is never removed by the failure path."
+places = [
+  {file = "backup.py", symbol = "run_scheduled"},
+  {file = "backup.py", symbol = "_is_recorded"},
+]
+tests = [
+  "test_backup.py::Scheduled.test_a_recorded_bundle_is_never_removed_by_the_failure_path",
+]
+commit = "4280fb1"
+decisions = ["D-287"]
+
+[[fix]]
+id = "RF-087"
+review = "security: phase 5c B6 restore"
+date = "2026-12-10"
+wrong = "A restore could produce an install without its key that cannot start, and say nothing."
+protects = "The key is checked against the database before the database is put in place."
+places = [
+  {file = "backup.py", symbol = "_check_restore_key"},
+]
+tests = [
+  "test_backup.py::MasterKey.test_a_format_1_bundle_of_a_database_with_a_check_needs_the_key_in_place",
+  "test_backup.py::MasterKey.test_a_key_in_the_environment_that_differs_refuses_the_restore_and_leaves_no_key",
+]
+commit = "9f04d75"
+decisions = ["D-379", "D-235"]
+
+[[fix]]
+id = "RF-088"
+review = "security: phase 5c B6 restore"
+date = "2026-12-10"
+wrong = "The key member of a bundle was read into memory without a size bound."
+protects = "An oversized key member is refused before it is read."
+places = [
+  {file = "backup.py", line = "if name == KEY_MEMBER and by_name[name].size > KEY_MAX:"},
+]
+tests = [
+  "test_backup.py::MasterKey.test_an_oversized_key_member_is_refused_before_it_is_read",
+]
+commit = "9f04d75"
+decisions = []
+
+[[fix]]
+id = "RF-089"
+review = "review: phase 5c B6 history"
+date = "2026-12-17"
+wrong = "A moment after a move with no new archive silently became the move's moment, days earlier."
+protects = "The gap after a move ends at the restore, never at now, and an unreadable active archive is refused."
+places = [
+  {file = "rollback.py", symbol = "pick"},
+]
+tests = [
+  "test_rollback.py::PickAcrossMove.test_the_gap_without_a_new_archive_ends_at_the_restore_never_at_now",
+  "test_rollback.py::PickAcrossMove.test_a_gap_moment_with_an_active_archive_that_cannot_be_read_is_refused",
+]
+commit = "eee985f"
+decisions = ["D-388", "D-235"]
+
+[[fix]]
+id = "RF-090"
+review = "review: phase 5c B6 history"
+date = "2026-12-17"
+wrong = "A saved retention of 0 or below would have removed every kept undo archive."
+protects = "An out of range or non-number retention removes nothing and fails the check."
+places = [
+  {file = "wal_archive.py", symbol = "prune_kept"},
+  {file = "wal_archive.py", symbol = "prune_due"},
+]
+tests = [
+  "test_wal_archive.py::PruneKept.test_an_out_of_range_retention_removes_nothing",
+  "test_wal_archive.py::PruneHourly.test_a_bool_or_a_value_that_is_not_an_int_is_a_failed_check_and_removes_nothing",
+]
+commit = "eee985f"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-091"
+review = "review: phase 5c B6 follow-ups"
+date = "2026-12-17"
+wrong = "The move's restore was found by comparing two servers' clocks."
+protects = "The restore is matched to the archive by the bundle's own creation time."
+places = [
+  {file = "rollback.py", symbol = "pick"},
+]
+tests = [
+  "test_rollback.py::PickAcrossMove.test_a_restore_of_an_older_bundle_does_not_bound_its_gap",
+  "test_rollback.py::PickAcrossMove.test_a_later_rollback_restore_does_not_unbound_the_moves_gap",
+]
+commit = "eee985f"
+decisions = ["D-388"]
+
+[[fix]]
+id = "RF-092"
+review = "security: phase 5c B6 follow-ups"
+date = "2026-12-17"
+wrong = "The helper that copies the last changes of a move could outlive a killed move."
+protects = "The child dies with its parent and exits when the parent is already gone."
+places = [
+  {file = "wal_archive.py", symbol = "_die_with_parent"},
+  {file = "wal_archive.py", symbol = "spawn_child"},
+]
+tests = [
+  "test_wal_archive.py::DiesWithParent.test_sigkill_of_the_parent_ends_the_child",
+  "test_wal_archive.py::DiesWithParent.test_a_parent_that_is_not_the_caller_makes_the_child_exit",
+]
+commit = "b72c010"
+decisions = []
+
+[[fix]]
+id = "RF-093"
+review = "security: phase 5c B7 data folder"
+date = "2026-12-22"
+wrong = "The choice of the data folder could be left half written."
+protects = "The environment file is replaced whole and keeps its mode."
+places = [
+  {file = "setup_cli.py", symbol = "save_choice"},
+]
+tests = [
+  "test_data_dir.py::Setup.test_the_env_file_is_replaced_whole_and_keeps_its_mode",
+]
+commit = "c4d2731"
+decisions = ["D-180"]
+
+[[fix]]
+id = "RF-094"
+review = "security: kit meta (subagent-meta)"
+date = "2026-12-23"
+wrong = "A deeply nested meta file ended the host kit in a traceback without a denial line."
+protects = "A recursion error in a meta read is a denial."
+places = [
+  {file = "docker/host-kit/host_exec.py", line = "except RecursionError:"},
+]
+tests = [
+  "test_host_kit.py::KitReads.test_subagent_meta_a_recursion_error_is_a_denial_not_a_traceback",
+]
+commit = "8a0ecca"
+decisions = []
+
+[[fix]]
+id = "RF-095"
+review = "review: kit meta (subagent-meta)"
+date = "2026-12-23"
+wrong = "An unreadable or malformed subagent meta file was skipped silently in mount mode."
+protects = "A bad meta file fails the usage report."
+places = [
+  {file = "usage_report.py", symbol = "load_meta"},
+]
+tests = [
+  "test_usage_report.py::LoadMetaMount.test_invalid_json_raises",
+  "test_usage_report.py::LoadMetaMount.test_non_object_raises",
+]
+commit = "7e99b52"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-096"
+review = "security: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "The task-manager could choose the working root and the setup's plan and time zone."
+protects = "Only the owner runs install.working_root and install.setup_setting."
+places = [
+  {file = "permissions.py", line = '"install.working_root"'},
+  {file = "permissions.py", line = '"install.setup_setting"'},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_only_the_owner_runs_the_setup_actions",
+]
+commit = "29844db"
+decisions = ["D-187"]
+
+[[fix]]
+id = "RF-097"
+review = "review: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "A damaged setup record could block every launch of an install that predates the setup."
+protects = "The legacy root launches without reading the setup record."
+places = [
+  {file = "actions.py", line = 'if values["working_root_origin"] == workroot.ORIGIN_LEGACY:'},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_a_damaged_record_does_not_block_a_legacy_install",
+]
+commit = "a21373d"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-098"
+review = "review: phase 5d X3 setup"
+date = "2026-12-22"
+wrong = "Running the setup on a legacy install wrote into its database before failing."
+protects = "The setup refuses a legacy install before any write."
+places = [
+  {file = "setup_steps.py", symbol = "begin"},
+]
+tests = [
+  "test_setup_steps.py::Gate.test_the_setup_refuses_a_legacy_install_before_any_write",
+]
+commit = "29844db"
+decisions = []
+
+[[fix]]
+id = "RF-099"
+review = "security: phase 5e E1 paths"
+date = "2026-12-22"
+wrong = "The export of the working root could read projects' backlogs at any depth and hidden folders."
+protects = "Only a project's own backlog one or two levels below the root, never in a hidden folder."
+places = [
+  {file = "docker/host-kit/host_exec.py", symbol = "project_local_depth"},
+]
+tests = [
+  "test_host_kit_claude_export.py::List.test_a_projects_local_files_are_listed_and_nothing_else_of_it",
+]
+commit = "4477657"
+decisions = ["D-338"]
+
+[[fix]]
+id = "RF-100"
+review = "review: phase 5e E1 paths"
+date = "2026-12-22"
+wrong = "A deploy could start with a quickview environment that names no or another data folder."
+protects = "The deploy refuses before draining anything."
+places = [
+  {file = "tools/deploy.py", symbol = "check_quickview_env"},
+]
+tests = [
+  "test_deploy.py::ThreeServicesTest.test_check_quickview_env_needs_the_same_data_folder_as_docker_env",
+]
+commit = "3be9772"
+decisions = ["D-180"]
+
+[[fix]]
+id = "RF-101"
+review = "review: last stretch top-up"
+date = "2026-12-23"
+wrong = "A top-up of the last stretch was typed into a run that had been cleared mid-run."
+protects = "A top-up looks for the run under the session's current id."
+places = [
+  {file = "keepalive.py", symbol = "refire_plan"},
+]
+tests = [
+  "test_last_stretch.py::Refire.test_no_top_up_into_a_run_cleared_mid_run",
+]
+commit = "b14d881"
+decisions = ["D-368", "D-328"]
+
+[[fix]]
+id = "RF-102"
+review = "review: last stretch top-up"
+date = "2026-12-23"
+wrong = "A top-up was typed into a session with a turn still running, such as a long tool call."
+protects = "No top-up while a turn is open."
+places = [
+  {file = "keepalive.py", symbol = "refire_plan"},
+]
+tests = [
+  "test_last_stretch.py::Refire.test_no_top_up_while_a_turn_runs",
+]
+commit = "b14d881"
+decisions = ["D-368", "D-204"]
+
+[[fix]]
+id = "RF-103"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "Cutting an oversized hand-off could loop forever between the save and the /clear."
+protects = "The cut loop cuts each part once and ends, raising when the hand-off cannot be made to fit."
+places = [
+  {file = "store.py", symbol = "render_handoff"},
+]
+tests = [
+  "test_pick.py::Prompts.test_the_cut_loop_always_ends",
+]
+commit = "0b5e6c8"
+decisions = ["D-328"]
+
+[[fix]]
+id = "RF-104"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "Notes filling the room exactly made the line after a /clear one byte too long, refused only after the session was cleared."
+protects = "The room for the notes counts the separator byte they bring."
+places = [
+  {file = "keepalive.py", symbol = "notes_room"},
+]
+tests = [
+  "test_pick.py::Prompts.test_after_a_clear_a_live_size_hand_off_fits_or_is_cut_with_a_pointer",
+]
+commit = "0b5e6c8"
+decisions = ["D-328"]
+
+[[fix]]
+id = "RF-105"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "The message with the hand-off could be too long for its tmux line, known only after the session was already cleared."
+protects = "The room is measured before anything is typed; a hand-off that cannot fit stops the flow with the session not cleared."
+places = [
+  {file = "keepalive.py", symbol = "compact_with_handoff"},
+  {file = "keepalive.py", symbol = "_compact_now"},
+]
+tests = [
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_too_long_for_the_line_is_cut_before_the_clear_and_points_at_the_full_one",
+  "test_compaction.py::CompactAtRunEnd.test_no_room_for_the_hand_off_stops_before_anything_is_typed",
+  "test_compaction.py::CompactAtRunEnd.test_a_hand_off_that_cannot_be_cut_to_fit_stops_before_the_clear",
+]
+commit = "90d0083"
+decisions = ["D-328", "D-235"]
+
+[[fix]]
+id = "RF-106"
+review = "review: tmux budget"
+date = "2026-12-22"
+wrong = "A failing rules command in another project's session ran the keep-alive's crash handler, with alert and pause."
+protects = "The rules command only reads: it prints the error, exits 1 and alerts or pauses nothing."
+places = [
+  {file = "keepalive.py", symbol = "print_project_rules"},
+]
+tests = [
+  "test_pick.py::Prompts.test_a_failing_rules_command_prints_the_error_and_exits_without_an_alert",
+]
+commit = "90d0083"
+decisions = ["D-225"]
+
+[[fix]]
+id = "RF-107"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "The wait of a finishing stage counted as work and skewed the session estimates."
+protects = "A done stage's window ends at its last finishing event."
+places = [
+  {file = "stage_eta.py", symbol = "done_stages"},
+]
+tests = [
+  "test_stage_eta.py::FinishingDoneStages.test_the_wait_after_finishing_is_not_work",
+]
+commit = "0501a1e"
+decisions = ["D-395"]
+
+[[fix]]
+id = "RF-108"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "A finishing stage's session was not seen as an AFClaude task session, so it could be continued after a session limit."
+protects = "Finishing stages count as the session's task."
+places = [
+  {file = "dispatcher.py", symbol = "task_of"},
+]
+tests = [
+  "test_dispatcher.py::FinishingTaskOf.test_task_of_sees_a_finishing_stage",
+]
+commit = "0501a1e"
+decisions = ["D-204", "D-394"]
+
+[[fix]]
+id = "RF-109"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "A finishing stage could not be blocked for a question to the owner."
+protects = "finishing -> blocked is allowed."
+places = [
+  {file = "store.py", symbol = "block_task"},
+]
+tests = [
+  "test_tasks.py::Lifecycle.test_finishing_can_be_blocked_for_the_owner",
+]
+commit = "0501a1e"
+decisions = ["D-394"]
+
+[[fix]]
+id = "RF-110"
+review = "review: stage finishing"
+date = "2026-12-22"
+wrong = "An agent taking up a finishing stage could hand it to any other session."
+protects = "Taking up a finishing stage keeps its assignment for agents."
+places = [
+  {file = "actions.py", symbol = "task_update"},
+]
+tests = [
+  "test_tasks.py::Lifecycle.test_an_agent_taking_up_a_finishing_stage_keeps_its_assignment",
+]
+commit = "0501a1e"
+decisions = ["D-394"]
+
+[[fix]]
+id = "RF-111"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A Ctrl-C or an unexpected exception during the cut-over left the drain set or the old container stopped, without alert."
+protects = "Any exception lifts the drain or rolls back and alerts; Ctrl-C is raised again."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.go"},
+  {file = "tools/cutover_5b.py", symbol = "Cutover.failed"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_an_exception_out_of_a_parser_still_rolls_back_and_alerts",
+  "test_cutover_5b.py::ApplyTest.test_a_ctrl_c_during_the_drain_lifts_it",
+  "test_cutover_5b.py::ApplyTest.test_a_ctrl_c_during_the_rollback_is_a_rollback_failed_alert_and_re_raised",
+]
+commit = "07f1497"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-112"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "The rollback image was tagged from the newest build, not from what the old container ran."
+protects = "The rollback tag points at the running container's image, moved when an older tag differs."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.check_images"},
+  {file = "tools/cutover_5b.py", symbol = "Cutover.tag_command"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_the_old_image_is_the_one_the_running_container_uses",
+  "test_cutover_5b.py::PreflightTest.test_an_existing_rollback_tag_on_another_image_is_retagged",
+  "test_cutover_5b.py::ApplyTest.test_a_rollback_tag_on_another_image_is_moved_to_the_running_one",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-113"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A rollback could start older code against a newer database schema or host kit."
+protects = "The cut-over refuses unless the old container runs the checkout's commit."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.check_code_version"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_the_old_code_version_must_be_heads",
+  "test_cutover_5b.py::PreflightTest.test_an_old_image_without_a_baked_version_refuses",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-114"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A session-window start could fall into the downtime of a cut-over and its rollback."
+protects = "The guard before a window start covers the worst case of the cut-over's time limits."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "GUARD"},
+]
+tests = [
+  "test_cutover_5b.py::PreflightTest.test_a_start_between_30_and_60_minutes_away_refuses",
+  "test_cutover_5b.py::ApplyTest.test_the_guard_covers_the_worst_case_of_the_limits",
+]
+commit = "07f1497"
+decisions = ["D-257"]
+
+[[fix]]
+id = "RF-115"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A hang or failure of the report-only host check rolled a good cut-over back."
+protects = "Only the blocking host check can roll back; the full one is reported."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.report_host_check"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_a_failed_non_blocking_check_is_reported_not_rolled_back",
+  "test_cutover_5b.py::ApplyTest.test_a_hanging_non_blocking_check_is_reported_loudly_not_rolled_back",
+]
+commit = "dc4bbcc"
+decisions = []
+
+[[fix]]
+id = "RF-116"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "A failed undrain was still printed as a lifted drain."
+protects = "An undrain that failed is said so, with the command to run by hand."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "Cutover.failed"},
+  {file = "tools/deploy.py", symbol = "undrain"},
+]
+tests = [
+  "test_cutover_5b.py::ApplyTest.test_an_undrain_that_fails_is_not_reported_as_lifted",
+]
+commit = "dc4bbcc"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-117"
+review = "review: phase 5b K7 cut-over"
+date = "2026-11-20"
+wrong = "The dry-run's read-only guard let through compose calls that change or write something."
+protects = "A dry-run runs only the listed reading commands."
+places = [
+  {file = "tools/cutover_5b.py", symbol = "is_read_only"},
+]
+tests = [
+  "test_cutover_5b.py::ReadOnlyTest.test_what_a_dry_run_may_run",
+  "test_cutover_5b.py::ReadOnlyTest.test_read_refuses_a_changing_command",
+]
+commit = "07f1497"
+decisions = []
+
+[[fix]]
+id = "RF-118"
+review = "usage review 2026-12-02"
+date = "2026-12-03"
+wrong = "A week without samples made an older cycle count as a week newer in the usage forecast."
+protects = "Closed weeks are weighed by their real age."
+places = [
+  {file = "pacing.py", symbol = "fit_profile"},
+]
+tests = [
+  "test_pacing.py::Predictor.test_recency_weighting",
+]
+commit = "1726541"
+decisions = ["D-141"]
+
+[[fix]]
+id = "RF-119"
+review = "usage review 2026-12-02"
+date = "2026-12-03"
+wrong = "A tiny half-life in the user model made all weights zero and the gate divide by zero."
+protects = "halflife_weeks has a lower bound."
+places = [
+  {file = "pacing.py", symbol = "PREDICTOR_RANGES"},
+]
+tests = [
+  "test_pacing.py::Predictor.test_predictor_params",
+]
+commit = "1726541"
+decisions = []
+
+[[fix]]
+id = "RF-120"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-10"
+wrong = "A pause that failed before the swap left the maintenance fence, stopping all writes."
+protects = "The fence ends whatever the pause did, as long as the swap has not begun."
+places = [
+  {file = "rollback.py", symbol = "_failed"},
+]
+tests = [
+  "test_rollback.py::WithArchive.test_a_pause_that_fails_before_the_swap_still_ends_the_fence",
+]
+commit = "1c51987"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-121"
+review = "review: phase 5c B5 rollback"
+date = "2026-12-10"
+wrong = "A rollback did not report noted messages handled after the moment, so they would be delivered again unnoticed."
+protects = "Noted inbox messages count as open again too."
+places = [
+  {file = "rollback.py", symbol = "REPENDING"},
+]
+tests = [
+  "test_rollback.py::RePending.test_noted_messages_handled_since_count_too_delivered_and_answered_ones_do_not",
+]
+commit = "1c51987"
+decisions = []
+
+[[fix]]
+id = "RF-122"
+review = "review: 5e start insert"
+date = "2026-12-22"
+wrong = "A one-time start line with a line break, control character or bracket could submit unmarked text or end its not-from-the-owner marker."
+protects = "The record is one line without control characters or square brackets, capped in bytes."
+places = [
+  {file = "actions.py", symbol = "start_insert_set"},
+]
+tests = [
+  "test_start_insert.py::Writer.test_bad_input_is_refused",
+]
+commit = "a8495a6"
+decisions = []
+
+[[fix]]
+id = "RF-123"
+review = "review: 5e start insert"
+date = "2026-12-22"
+wrong = "A start message too long for the tmux line with the inserted text was sent anyway."
+protects = "A start over the tmux limit is refused before anything is sent."
+places = [
+  {file = "keepalive.py", line = "raise ValueError(f\"the continue of {sid[:8]} is {len(msg.encode())} bytes"},
+]
+tests = [
+  "test_start_insert.py::InStarts.test_an_oversized_start_is_aborted_before_it_goes_out",
+]
+commit = "a8495a6"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-124"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A used-up usage limit after the sign-in was taken for an unknown failure and stopped the real cut-over after the fence."
+protects = "A usage-limit answer proves the login: the cut-over goes on, a rehearsal stops at once."
+places = [
+  {file = "claude_auth.py", symbol = "usage_limited"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.login_refused"},
+]
+tests = [
+  "test_claude_auth.py::Detect.test_a_usage_limit_is_told_apart_and_is_no_login_problem",
+  "test_cutover_5e.py::LoginTest.test_a_used_up_usage_limit_after_the_owners_sign_in_does_not_stop_the_cut_over",
+  "test_cutover_5e.py::RehearseTest.test_a_usage_limit_stops_the_rehearsal_at_once_and_gives_the_login_back",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-125"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A failed last clean-up of a rehearsal still counted as a clean run and told nobody."
+protects = "The clean-up is a phase of its own: a rehearsal has passed only once it is done, and status says so."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "REHEARSAL_PHASES"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.do_cleanup"},
+]
+tests = [
+  "test_cutover_5e.py::RehearseTest.test_a_rehearsal_whose_last_cleanup_fails_has_not_passed",
+  "test_cutover_5e.py::RehearseTest.test_status_says_a_passed_rehearsal_passed",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-126"
+review = "review of the login loan"
+date = "2026-12-23"
+wrong = "A throwaway login about to end, or one a Claude process had started to use since the preflight, was still moved."
+protects = "A login ending within 12 hours is refused, and the move looks again for a process that uses it."
+places = [
+  {file = "tools/throwaway_login.py", symbol = "ENDS_SOON"},
+  {file = "tools/throwaway_login.py", symbol = "Throwaway.lend"},
+  {file = "tools/throwaway_login.py", symbol = "Throwaway.problems"},
+]
+tests = [
+  "test_cutover_5e.py::RehearseTest.test_the_sources_a_rehearsal_refuses",
+  "test_throwaway_login.py::ThrowawayTest.test_a_folder_somebody_started_to_use_since_the_preflight_is_left_alone",
+]
+commit = "e054d59"
+decisions = []
+
+[[fix]]
+id = "RF-127"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A usage meter that lagged after a reset, still below the limit, failed the sprint."
+protects = "After the wait, a resume below 100% goes out all the same, logged."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_slow_meter_below_the_limit_ends_no_sprint",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-128"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A session the owner opened or closed during the usage reading was still typed into as planned before."
+protects = "The preflight is repeated right before typing; a changed plan holds the message."
+places = [
+  {file = "keepalive.py", symbol = "send_to_idle"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_dead_session_the_owner_opens_during_the_usage_reading",
+  "test_sprint_job.py::Job.test_a_dead_session_that_comes_back_during_the_usage_reading",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-129"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "A reset time that showed a minute later than the awaited one was not seen as passed."
+protects = "Any reset time that has passed names the old window."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_usage"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_reset_that_shows_a_minute_later_time_has_slipped_too",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-130"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The time one held message had waited counted for the next one."
+protects = "A wait that ended is forgotten."
+places = [
+  {file = "keepalive.py", symbol = "plan_sprint_act"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_a_wait_that_ended_does_not_count_for_the_next_one",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-131"
+review = "review: sprint S2 re-check"
+date = "2026-12-22"
+wrong = "The owner typing in the session raised an alert for a held sprint message."
+protects = "No alert while the owner types, and that time does not count."
+places = [
+  {file = "keepalive.py", symbol = "OWNER_TYPES"},
+  {file = "keepalive.py", symbol = "_sprint_waits"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_no_alert_while_the_owner_is_typing",
+]
+commit = "8a37f1d"
+decisions = []
+
+[[fix]]
+id = "RF-132"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A cached reading without the weekly % was learned: it hid the extra reset and restarted the count of failed checks."
+protects = "Such a reading is no reading."
+places = [
+  {file = "sprint.py", symbol = "observe"},
+  {file = "sprint.py", symbol = "_next_waiting"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_missing_right_after_the_extra_reset_hides_nothing",
+  "test_sprint_job.py::EndModes.test_a_weekly_meter_that_stays_missing_fails_the_sprint",
+]
+commit = "ef371af"
+decisions = ["D-404", "D-415"]
+
+[[fix]]
+id = "RF-133"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "An unanswered week-full message failed the sprint."
+protects = "While the sprint waits for the extra reset, an unanswered message is an alert only and the checks go on."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_unanswered"},
+  {file = "keepalive.py", symbol = "_act_sprint"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_week_full_message_that_is_never_answered_ends_no_sprint",
+]
+commit = "7666b01"
+decisions = ["D-415"]
+
+[[fix]]
+id = "RF-134"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A session window reset a few minutes early, or behind a reading without the session %, was not resumed."
+protects = "A window stays awaited in its last minutes, and a missing session % keeps the last known one."
+places = [
+  {file = "sprint.py", symbol = "early_reset"},
+  {file = "sprint.py", symbol = "observe"},
+]
+tests = [
+  "test_sprint_job.py::EndModes.test_a_session_reset_a_few_minutes_early_is_resumed",
+  "test_sprint_job.py::EndModes.test_a_session_meter_missing_over_an_early_reset_hides_nothing",
+]
+commit = "bf12fd5"
+decisions = ["D-402", "D-403"]
+
+[[fix]]
+id = "RF-135"
+review = "review: sprint S3"
+date = "2026-12-22"
+wrong = "A usage reading from before the act was taken as live when the refresh had failed."
+protects = "A reading older than the act is waited for while too young to renew, else it is a failure."
+places = [
+  {file = "keepalive.py", symbol = "_sprint_live"},
+]
+tests = [
+  "test_sprint_job.py::Job.test_an_old_cache_is_no_live_reading",
+  "test_sprint_job.py::Job.test_a_cache_too_young_to_be_renewed_is_waited_for",
+  "test_sprint_job.py::EndModes.test_a_check_takes_no_reading_from_before_it",
+]
+commit = "5c65860"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-136"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A directory check that could not run (bridge down, a denial of the file read) counted as a gone folder."
+protects = "Gone only on the kit's own answer; a denial of the file means the folder exists; anything else raises."
+places = [
+  {file = "txsource.py", symbol = "dir_exists"},
+  {file = "txsource.py", symbol = "GONE_DIR"},
+  {file = "keepalive.py", symbol = "check_host_dir"},
+]
+tests = [
+  "test_launch_cwd.py::HostDirInContainer.test_a_denial_of_the_file_means_the_directory_exists",
+  "test_launch_cwd.py::HostDirInContainer.test_an_unchecked_directory_is_an_error_but_not_gone",
+]
+commit = "3d9055d"
+decisions = ["D-235", "D-338"]
+
+[[fix]]
+id = "RF-137"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "An error in one stall's folder check ended the whole dispatcher pass, or recorded the stall as handled."
+protects = "Every error is alerted and the pass goes on; an unrun check is tried again."
+places = [
+  {file = "dispatcher.py", symbol = "Pass.continue_stalled"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_a_failed_check_never_ends_the_pass_and_is_tried_again",
+]
+commit = "3d9055d"
+decisions = ["D-234", "D-235"]
+
+[[fix]]
+id = "RF-138"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "The owner's stalled session was refused when they had moved its folder."
+protects = "For a stall row the transcript's last folder is tried before the gone one is raised."
+places = [
+  {file = "dispatcher.py", symbol = "session_cwd"},
+]
+tests = [
+  "test_launch_cwd.py::Dispatcher.test_an_owner_session_whose_folder_was_moved_goes_on_in_the_transcripts",
+]
+commit = "3d9055d"
+decisions = []
+
+[[fix]]
+id = "RF-139"
+review = "review: 5e launch cwd"
+date = "2026-12-22"
+wrong = "A compaction with a gone launch folder failed outside its error handling, with no record of it."
+protects = "The launch folder is taken inside the try, before the save prompt."
+places = [
+  {file = "keepalive.py", symbol = "_compact_now"},
+]
+tests = [
+  "test_launch_cwd.py::Starts.test_a_compaction_with_a_gone_cwd_is_recorded_failed_before_the_save_prompt",
+]
+commit = "3d9055d"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-140"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Commands of a driver started from a Claude session carried its variables, so its own writes counted as use and the rollback was refused."
+protects = "The driver and what it starts run without the session's variables."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "SESSION_ENV"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_the_tmux_start_hands_neither_the_server_nor_the_driver_the_session",
+]
+commit = "cc708ec"
+decisions = ["D-383"]
+
+[[fix]]
+id = "RF-141"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "What a paused runner writes on its own counted as use of the new install."
+protects = "A runner's own upkeep is not use; the same write by a session is."
+places = [
+  {file = "tools/cutover_5e.py", line = "\"inbox.triage_hold\", \"refusal.followed\"})"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_what_a_runner_writes_on_its_own_is_not_use_and_the_same_by_a_session_is",
+]
+commit = "c8251cd"
+decisions = []
+
+[[fix]]
+id = "RF-142"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Rollback and clean failed with a KeyError once the runner had imported a doc of a new checkout."
+protects = "The doc check reads the clones' commits from the run's state file."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.cloned_projects"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.changed_doc_folders"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_rollback_and_clean_after_the_runner_imported_the_docs_of_an_unchanged_clone",
+]
+commit = "394e757"
+decisions = []
+
+[[fix]]
+id = "RF-143"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A rehearsal's move file could be restored like a real one."
+protects = "It is marked, and only a restore told to accept a rehearsal takes it."
+places = [
+  {file = "backup.py", line = "if m.get(\"rehearsal\") and not accept_rehearsal:"},
+]
+tests = [
+  "test_move_claude.py::RehearsalFile.test_a_restore_refuses_the_rehearsals_file_without_the_flag",
+]
+commit = "1278b37"
+decisions = []
+
+[[fix]]
+id = "RF-144"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Clean deleted work in the new folders: a changed checkout, or files nothing of the move had made."
+protects = "Clean names them and deletes nothing."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.checkout_edits"},
+  {file = "tools/cutover_5e.py", symbol = "Cutover.only_restored"},
+]
+tests = [
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_keeps_a_checkout_that_holds_work",
+  "test_cutover_5e.py::StatusAndCleanTest.test_clean_names_what_nothing_of_the_move_made_at_the_top_of_the_new_root",
+]
+commit = "c8e9ebd"
+decisions = []
+
+[[fix]]
+id = "RF-145"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "Work arriving while the rollback asked its question was lost: the old copy was unfenced anyway."
+protects = "Use is checked again before the fence ends."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.refuse_if_used_meanwhile"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_use_that_arrives_while_the_rollback_asks_keeps_the_old_copy_closed",
+]
+commit = "186ec44"
+decisions = []
+
+[[fix]]
+id = "RF-146"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A cut-over's first start tried to drain a runner container that did not exist yet."
+protects = "No drain without a container; docker not answering is never read as none."
+places = [
+  {file = "tools/deploy.py", symbol = "container_exists"},
+]
+tests = [
+  "test_deploy.py::DrainViaContainerTest.test_a_cutovers_first_start_has_no_container_to_drain",
+  "test_deploy.py::DrainViaContainerTest.test_docker_not_answering_is_never_read_as_no_container",
+]
+commit = "30f3d2c"
+decisions = ["D-235"]
+
+[[fix]]
+id = "RF-147"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "The validation did not notice a merged .claude.json that had lost what the restore wrote."
+protects = "Validation item 3 asks for the written keys."
+places = [
+  {file = "validate_restore.py", symbol = "_merged_problem"},
+]
+tests = [
+  "test_validate_restore.py::PartA.test_a_state_file_that_lost_what_the_restore_wrote_fails_item_3",
+]
+commit = "6bee556"
+decisions = []
+
+[[fix]]
+id = "RF-148"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "A link pointed elsewhere after the owner's confirmation passed the check of the confirmed selection."
+protects = "Carried links and their targets are part of the selection's digest and superset rule."
+places = [
+  {file = "export.py", line = "\"owner_memory\": self.owner_memory, \"links\": self.linked()}"},
+]
+tests = [
+  "test_move_claude.py::SupersetRule.test_a_link_that_changed_after_the_confirmation_stops_before_the_fence",
+]
+commit = "6bd1f0f"
+decisions = ["D-420"]
+
+[[fix]]
+id = "RF-149"
+review = "review: 5e-e5"
+date = "2026-12-22"
+wrong = "After a rollback removed the new services the state file still said started and validated, so a continue-run skipped them."
+protects = "The rollback marks the new side down before it removes it."
+places = [
+  {file = "tools/cutover_5e.py", symbol = "Cutover.mark_new_side_down"},
+  {file = "tools/cutover_5e.py", symbol = "NEW_SIDE_PHASES"},
+]
+tests = [
+  "test_cutover_5e.py::UsedByTheDriverTest.test_services_removed_by_a_rollback_that_then_failed_are_started_by_continue_run",
+]
+commit = "c8e9ebd"
+decisions = []
+
+[[fix]]
+id = "RF-150"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing a notice hid a thread whose follow-up had failed."
+protects = "A failed message keeps the thread as a card, with its error and Retry."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_failed_follow_up_keeps_the_thread_as_a_card",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-151"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "Dismissing on a stale page hid a reply that had just arrived."
+protects = "A thread with more replies than the card showed stays."
+places = [
+  {file = "actions.py", symbol = "_dismiss_notice_thread"},
+  {file = "actions.py", symbol = "_unshown_replies"},
+]
+tests = [
+  "test_notices.py::Replies.test_a_reply_the_card_did_not_show_keeps_the_thread",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-152"
+review = "review: notice reply"
+date = "2026-12-22"
+wrong = "A follow-up on a notice did not quote the notice as the owner saw it when writing."
+protects = "The quote is the notice as shown, or the card's quote once dismissed."
+places = [
+  {file = "actions.py", symbol = "inbox_post"},
+]
+tests = [
+  "test_notices.py::Replies.test_the_quote_is_the_notice_as_it_stood_when_the_owner_wrote",
+]
+commit = "7bccbb3"
+decisions = ["D-409"]
+
+[[fix]]
+id = "RF-161"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "One process the guard may not read made every look fail: no cap, no floor, and the cause was never written."
+protects = "A process that can't be read, or a broken container note, never fails a look; events are written after a failed look too."
+places = [
+  {file = "tools/memcap.py", symbol = "read_bytes"},
+  {file = "memory_guard.py", symbol = "Guard._shared_memory"},
+  {file = "memory_guard.py", symbol = "Guard._containers"},
+  {file = "memory_guard.py", symbol = "Guard.run"},
+]
+tests = [
+  "test_memory_guard.py::Proofs.test_the_written_count_of_one_while_shared_memory_grows",
+  "test_memory_guard.py::Proofs.test_every_file_of_one",
+  "test_memory_guard.py::Proofs.test_a_note_that_is_none",
+  "test_memory_guard.py::Failures.test_a_failing_pass_is_told_and_stops_the_heartbeat",
+]
+commit = "8ee2013"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-162"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "From a session's Bash, AFClaude's programs asked the session's own tmux server and saw no AFClaude session."
+protects = "Every tmux call of AFClaude's own reaches the default server, whatever TMUX and TMUX_TMPDIR say."
+places = [
+  {file = "host.py", symbol = "default_tmux_env"},
+  {file = "host.py", symbol = "run_on_host"},
+  {file = "driven.py", symbol = "tmux_list"},
+  {file = "ka_resume.sh", line = "unset TMUX TMUX_PANE TMUX_TMPDIR"},
+  {file = "tools/cutover_5e.py", symbol = "SESSION_ENV"},
+]
+tests = [
+  "test_host.py::RunOnHost.test_host_mode_tmux_is_always_the_default_server",
+  "test_host.py::BridgeHardening.test_ka_resume_sh_asks_the_default_tmux_server_only",
+]
+commit = "cf021ee"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-163"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "`docker run` was refused inside another PID namespace, where the session's claude can't be seen."
+protects = "There the container gets its limit and a note without a session."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "note"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_a_session_that_cannot_be_seen_from_here",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-164"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "With many old container notes, parallel `docker run` calls failed on each other's clean-up."
+protects = "A note that is gone already is fine, and the unfinished note of another call is left alone."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "note"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_many_calls_at_once_take_the_same_old_notes_away",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-165"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Two kit folders in PATH made `docker` call itself for ever."
+protects = "The search for the real program skips every kit folder, of any version or install."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "find"},
+  {file = "docker/host-kit/afclaude_host.py", symbol = "main"},
+]
+tests = [
+  "test_tool_shim.py::Which.test_two_kits_on_the_path",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-166"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Pages of files and pages shared after a fork counted as used memory, so harmless programs could be ended."
+protects = "Files' pages don't count, and shared pages count once before something is ended for a cap."
+places = [
+  {file = "tools/memcap.py", symbol = "read_size"},
+  {file = "tools/memcap.py", symbol = "counted_twice"},
+  {file = "tools/memcap.py", symbol = "supervise"},
+  {file = "memory_guard.py", symbol = "Guard._count_shared_once"},
+  {file = "memory_guard.py", symbol = "Guard._container_memory"},
+  {file = "memory_guard.py", symbol = "Guard.act"},
+]
+tests = [
+  "test_memory_guard.py::Choice.test_pages_of_files_are_no_used_memory",
+  "test_memory_guard.py::Choice.test_shared_pages_count_once_before_a_cap_ends_something",
+  "test_memory_guard.py::Choice.test_at_the_floor_nobody_asks_first",
+  "test_memory_guard.py::Proofs.test_the_shared_pages_of_a_container",
+  "test_memcap.py::Sizes.test_a_mapped_file_is_no_used_memory",
+  "test_memcap.py::Sizes.test_what_forks_share_counts_once",
+  "test_memcap.py::Sizes.test_and_what_each_has_written_counts_for_each",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-167"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Tests whose owner process must have no limits failed in a session's limited shell."
+protects = "They are skipped there with the reason."
+places = [
+  {file = "test_memory_cases.py", line = "if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:"},
+  {file = "test_memory_guard.py", line = "if resource.getrlimit(resource.RLIMIT_DATA)[1] != resource.RLIM_INFINITY:"},
+]
+tests = []
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-168"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The owner's notice called an ended container a program and said that the work goes on."
+protects = "It names the container and says that it stays off until somebody starts it."
+places = [
+  {file = "memory_watch.py", symbol = "notice_for"},
+  {file = "memory_guard.py", symbol = "Guard._end_container"},
+]
+tests = [
+  "test_memory_watch.py::Events.test_a_container_is_named_as_one_and_said_to_stay_off",
+  "test_memory_guard.py::Proofs.test_a_container_a_session_made",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667", "D-345"]
+
+[[fix]]
+id = "RF-169"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "`docker update` and `docker-compose` as a program of its own went past the container limit."
+protects = "Both go through the kit's docker; an update changes only what it asks for."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "cap_update"},
+  {file = "docker/host-kit/tool_shim.py", symbol = "run_docker"},
+  {file = "host.py", symbol = "KIT_FILES"},
+]
+tests = [
+  "test_tool_shim.py::Containers.test_an_update_gives_no_more_than_a_create",
+  "test_tool_shim.py::Which.test_docker_compose_as_a_program",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-170"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "A big command or container that needed more than 10 s to go counted as one that can't be ended, and paused AFClaude."
+protects = "It is reported after 60 s; after 10 s its memory no longer counts as about to be free."
+places = [
+  {file = "memory_guard.py", symbol = "END_TOLD"},
+  {file = "memory_guard.py", symbol = "Guard.act"},
+  {file = "memory_guard.py", symbol = "Guard._broken"},
+]
+tests = [
+  "test_memory_guard.py::Failures.test_still_there_after_a_minute",
+  "test_memory_guard.py::Failures.test_after_ten_seconds_at_the_floor_the_next_one_is_ended",
+  "test_memory_guard.py::Proofs.test_a_container_docker_does_not_end",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-171"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "A killed helper of the kit's docker left its folder with the socket behind."
+protects = "The next call removes folders at whose socket nobody listens any more."
+places = [
+  {file = "docker/host-kit/tool_shim.py", symbol = "sweep"},
+]
+tests = [
+  "test_tool_shim.py::Requests.test_what_a_killed_helper_left_goes_with_the_next_call",
+]
+commit = "88b66e5"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-172"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "Commands that lost every mark counted to a made-up session, so one session could use its cap twice."
+protects = "They count to the only session, else to the biggest."
+places = [
+  {file = "memory_guard.py", symbol = "Guard._give_the_unknown_a_session"},
+]
+tests = [
+  "test_memory_guard.py::LeftTheTree.test_what_names_no_session_counts_to_the_only_one",
+  "test_memory_guard.py::LeftTheTree.test_what_names_no_session_counts_to_the_biggest_one",
+  "test_memory_cases.py::Cases.test_3_half_of_them_leave_and_the_cap_is_still_one",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667"]
+
+[[fix]]
+id = "RF-173"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The way back the kit install prints left the new kit's memory guard running."
+protects = "It names the guard's stop as well."
+places = [
+  {file = "docker/install_host_bridge.sh", line = "echo \"    python3 $VDIR/guard_start.py stop\""},
+]
+tests = [
+  "test_host_kit_data_dirs.py::Install.test_the_printed_way_back_restores_the_kit_and_its_host_json",
+]
+commit = "53c5efb"
+decisions = ["D-659"]
+
+[[fix]]
+id = "RF-174"
+review = "review: memory protection"
+date = "2027-01-01"
+wrong = "The alert that nothing is left to end did not say what uses the memory."
+protects = "It names the biggest program outside the sessions, by its name only."
+places = [
+  {file = "memory_guard.py", symbol = "Guard._biggest_other"},
+  {file = "owner_text.py", symbol = "matched"},
+]
+tests = [
+  "test_memory_guard.py::Choice.test_at_the_floor_small_commands_are_left_alone",
+  "test_memory_watch.py::Events.test_no_command_to_end_names_what_else_is_big",
+]
+commit = "8e91b56"
+decisions = ["D-659", "D-667", "D-345"]

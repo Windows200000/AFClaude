@@ -221,6 +221,25 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
     font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .st.s-spin::before { animation-duration: 3s; } }
+/* D-706: "Tidy up decisions" */
+.tidy-views { display: flex; gap: 8px; margin: 10px 0; }
+.tidy-views button[aria-pressed="true"] { border-color: #7e22ce; background: #3b0764; }
+.tidy { border-left: 3px solid #7e22ce; padding: 4px 0 8px 12px; margin: 14px 0; overflow-wrap: anywhere; }
+.tidy.stale { border-left-color: #f59e0b; }
+.tidy .what { font-weight: 600; }
+.tidy .warn { color: #f59e0b; font-size: 13px; }
+.tidy .lbl { color: #9ca3af; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-top: 8px; }
+.tidy .txt { background: #161616; border-radius: 8px; padding: 6px 10px; margin-top: 3px; white-space: pre-wrap; font-size: 14px; }
+.tidy .txt b { font-weight: 400; color: #9ca3af; font-size: 11px; margin-right: 6px; }
+.tidy del { background: rgba(239,68,68,.25); color: #fecaca; }
+.tidy ins { background: rgba(34,197,94,.25); color: #bbf7d0; text-decoration: none; }
+.tidy details { margin-top: 6px; }
+.tidy summary { cursor: pointer; font-size: 13px; color: #a855f7; }
+.tidy pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: #161616; border-radius: 8px; padding: 8px 10px; margin-top: 4px; }
+.tidy-acts { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.tidy-acts button { min-height: 40px; padding: 6px 20px; }
+.tidy-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tidy-kind { font-size: 15px; margin-top: 16px; }
 [data-tip] { position: relative; }
 [data-tip]::after { content: attr(data-tip); position: absolute; right: 0; bottom: calc(100% + 6px); width: max-content; max-width: 260px;
     background: #2a2a2a; color: #e8eaed; border: 1px solid rgba(168,85,247,.5); border-radius: 6px; padding: 4px 8px;
@@ -266,6 +285,19 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   <section id="s-input">
     <h2>Needs your input <span id="c-input" class="count zero">0</span></h2>
     <div id="input"></div>
+  </section>
+
+  <section id="s-tidy" hidden>
+    <h2>Tidy up decisions <span id="c-tidy" class="count zero">0</span></h2>
+    <p class="mut">Claude proposes; nothing changes until you approve it. An approval counts at once and can be undone.</p>
+    <div id="tidy-progress" class="mut"></div>
+    <div class="tidy-views">
+      <button type="button" id="tidy-one" aria-pressed="true">One at a time</button>
+      <button type="button" id="tidy-list" aria-pressed="false">List by kind</button>
+    </div>
+    <div id="tidy-error" class="err" role="alert" hidden></div>
+    <div id="tidy"></div>
+    <div id="tidy-done"></div>
   </section>
 
   <section id="s-msg">
@@ -634,7 +666,8 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
           (r.n != null ? " (" + r.n + " session windows)" : "") + "</div>",
         '<div class="mut">model error' + (m.status ? " (" + esc(m.status) + ")" : "") + ": " +
           (m.n ? "bias " + sgn(m.bias) + pmx(m.sd) + " weekly % (actual − predicted, n=" + m.n +
-            ", " + m.n_closed + " to the reset)" : esc(m.note || "no data yet")) + "</div>"];
+            ", " + m.n_closed + " to the reset, whole history)" : esc(m.note || "no data yet")) + "</div>"];
+      if (m.n && /^(stale|failed)$/.test(m.status)) lines.push('<div class="mut warn">' + esc(m.note) + "</div>");
       if (th.predicted_end_sd != null) lines.push('<div class="mut">predicted week end ± ' + th.predicted_end_sd + " weekly %</div>");
       var fw = th.forecast || {};
       if (fw.other_week != null) lines.push('<div class="mut">forecast per week: other use ' + fw.other_week +
@@ -853,13 +886,25 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       return;
     }
     var l = c.live || {}, m = c.model || {};
-    out.push(tile("Context now", (l.estimated ? "~" : "") + kTok(l.context),
-      '<div class="mut">threshold ' + kTok(l.threshold) + (l.above ? ' · <span class="warn">hand-off + /clear at the next idle point</span>' : " · no reset needed") + "</div>"));
+    // D-618/D-684: size and cost turn amber and red at the same moment, and the words say what the colour means
+    var levelCls = l.level === "red" ? "bad" : l.level === "amber" ? "warn" : "";
+    var coloured = function (v) { return levelCls ? '<span class="' + levelCls + '">' + v + "</span>" : v; };
+    var pct = function (x) { return x != null ? x.toFixed(1) + "%" : "?"; };
+    var sizeWords = l.level === "red" ? "red: at or over the clearing point (" + kTok(l.red_tokens) + ")"
+      : l.level === "amber" ? "amber: close to the clearing point (red from " + kTok(l.red_tokens) + ")"
+      : "amber from " + kTok(l.amber_tokens) + ", red from " + kTok(l.red_tokens) + " (the clearing point)";
+    var costWords = l.level === "red" ? "red: as dear as a re-read at the clearing point (" + pct(l.red_cost) + ") or dearer"
+      : l.level === "amber" ? "amber: close to the cost of a re-read at the clearing point (red from " + pct(l.red_cost) + ")"
+      : "amber from " + pct(l.amber_cost) + ", red from " + pct(l.red_cost) + " (a re-read at the clearing point)";
+    out.push(tile("Context now", coloured((l.estimated ? "~" : "") + kTok(l.context)),
+      '<div class="mut">threshold ' + kTok(l.threshold) + (l.above ? ' · <span class="bad">hand-off + /clear at the next idle point</span>' : " · no reset needed") + "</div>" +
+      '<div class="mut">' + sizeWords + "</div>"));
     out.push(tile("Prompt cache", l.warm ? '<span class="ok">warm</span>' : '<span class="warn">expired</span>',
       '<div class="mut">' + (l.warm ? "expires " + esc(l.cache_expires_at_berlin || "?") + " (in " + Math.round(l.minutes_left || 0) + " min)"
         : "expired " + esc(l.cache_expires_at_berlin || "?")) + "</div>"));
-    out.push(tile("Next message after expiry", (l.reread_cost != null ? l.reread_cost.toFixed(1) : "?") + "% session",
-      '<div class="mut">re-reads ' + kTok(l.context) + " ≈ " + (l.reread_weekly != null ? l.reread_weekly.toFixed(2) : "?") + "% weekly</div>"));
+    out.push(tile("Next message after expiry", coloured((l.reread_cost != null ? l.reread_cost.toFixed(1) : "?") + "% session"),
+      '<div class="mut">re-reads ' + kTok(l.context) + " ≈ " + (l.reread_weekly != null ? l.reread_weekly.toFixed(2) : "?") + "% weekly</div>" +
+      '<div class="mut">' + costWords + "</div>"));
     out.push(tile("Cost model", kTok(m.break_even) + " break-even",
       '<div class="mut">' + esc(m.source || "?") + "</div>" + (m.fit && m.fit.r2 != null ? '<div class="mut">R² ' + m.fit.r2 + ", n=" + m.fit.n + "</div>" : "")));
     $("ctx").innerHTML = out.join("");
@@ -1505,6 +1550,90 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   }
   $("past-box").addEventListener("toggle", function () { if ($("past-box").open) { paintPast(); loadPast(); } });
 
+  // D-706/D-707: "Tidy up decisions": one proposal at a time or all by kind; shown while proposals wait or one
+  // approved in the last week can still be undone
+  var tidy = null, tidyList = false, tidyAt = 0, tidyBusy = false;
+  function tidyApi(path, body) { return api(path, body, BASE + "api/decisions/tidy"); }
+  function tidyMarked(parts, tag) {
+    return parts.map(function (p) { return p[0] ? "<" + tag + ">" + esc(p[1]) + "</" + tag + ">" : esc(p[1]); }).join("");
+  }
+  function tidyCard(c, done) {
+    var h = '<div class="tidy' + (c.status === "stale" ? " stale" : "") + '" data-n="' + c.id + '"><div class="lbl">' + esc(c.heading) +
+      '</div><div class="what">' + esc(c.what) + '</div><div class="mut">' + esc(c.reason) + "</div>";
+    if (c.global_note) h += '<div class="warn">' + esc(c.global_note) + "</div>";
+    if (c.status === "stale") h += '<div class="warn">Out of date: ' + esc(c.stale_why) + ". It can only be rejected.</div>";
+    if (!done) {
+      h += c.fields.map(function (f) {
+        return '<div class="lbl">' + esc(f.label) + '</div><div class="txt"><b>Before</b>' + (tidyMarked(f.before, "del") || "(empty)") +
+          '</div><div class="txt"><b>After</b>' + (tidyMarked(f.after, "ins") || "(empty)") + "</div>";
+      }).join("");
+      h += c.entries.map(function (e) {
+        return "<details><summary>" + esc(e.id) + (e.overtakes ? " (says what holds now)" : "") + ": " + esc(e.title) +
+          "</summary><pre>" + esc(e.full) + "</pre></details>";
+      }).join("");
+    }
+    h += '<div class="tidy-acts">';
+    if (done) h += '<button type="button" data-tidy="undo">Undo</button>';
+    else h += (c.status === "open" ? '<button type="button" data-tidy="approve">Approve</button>' : "") +
+      '<button type="button" data-tidy="reject">Reject</button>';
+    return h + "</div></div>";
+  }
+  function paintTidy() {
+    var box = $("s-tidy");
+    if (!tidy || (!tidy.open.length && !tidy.approved.length)) { box.hidden = true; return; }
+    box.hidden = false;
+    var n = tidy.open.length;
+    $("c-tidy").textContent = n;
+    $("c-tidy").className = "count" + (n ? "" : " zero");
+    $("tidy-progress").textContent = tidy.done + " of " + tidy.total + " decided, " + n + " waiting, " +
+      tidy.saved + " characters saved so far.";
+    $("tidy-one").setAttribute("aria-pressed", String(!tidyList));
+    $("tidy-list").setAttribute("aria-pressed", String(tidyList));
+    var open = {};
+    [].forEach.call($("tidy").querySelectorAll("details[open]"), function (d) { open[d.querySelector("summary").textContent] = 1; });
+    var h = "";
+    if (!n) h = '<p class="mut">Nothing is waiting.</p>';
+    else if (tidyList) {
+      ["remove", "merge", "shorten", "categories"].forEach(function (kind) {
+        var of = tidy.open.filter(function (c) { return c.kind === kind; });
+        if (of.length) h += '<h3 class="tidy-kind">' + esc(of[0].heading) + " (" + of.length + ")</h3>" +
+          of.map(function (c) { return tidyCard(c); }).join("");
+      });
+    } else {
+      tidyAt = Math.max(0, Math.min(tidyAt, n - 1));
+      h = '<div class="tidy-nav"><button type="button" data-step="-1"' + (tidyAt ? "" : " disabled") + '>Previous</button><span class="mut">' +
+        (tidyAt + 1) + " of " + n + '</span><button type="button" data-step="1"' + (tidyAt < n - 1 ? "" : " disabled") + ">Next</button></div>" +
+        tidyCard(tidy.open[tidyAt]);
+    }
+    $("tidy").innerHTML = h;
+    [].forEach.call($("tidy").querySelectorAll("details"), function (d) { d.open = !!open[d.querySelector("summary").textContent]; });
+    var wasOpen = $("tidy-done").querySelector("details[open]");
+    $("tidy-done").innerHTML = tidy.approved.length ? "<details" + (wasOpen ? " open" : "") + "><summary>Approved last (" +
+      tidy.approved.length + "), with Undo</summary>" + tidy.approved.map(function (c) { return tidyCard(c, true); }).join("") + "</details>" : "";
+  }
+  function tidyFail(msg) { $("tidy-error").textContent = msg; $("tidy-error").hidden = !msg; }
+  function loadTidy() {
+    return tidyApi("").then(function (j) { tidy = j; tidyFail(""); paintTidy(); })
+      .catch(function (e) { $("s-tidy").hidden = false; tidyFail("Could not load the proposals: " + e.message); });
+  }
+  $("s-tidy").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button");
+    if (!b) return;
+    if (b.id === "tidy-one" || b.id === "tidy-list") { tidyList = b.id === "tidy-list"; paintTidy(); return; }
+    if (b.hasAttribute("data-step")) { tidyAt += Number(b.getAttribute("data-step")); paintTidy(); return; }
+    var verb = b.getAttribute("data-tidy");
+    if (!verb || tidyBusy) return;
+    tidyBusy = true;
+    b.disabled = true;
+    tidyApi("/" + b.closest(".tidy").getAttribute("data-n") + "/" + verb, {}).then(function (j) {
+      tidy = j.page;
+      tidyFail("");
+      paintTidy();
+    }).catch(function (e) {
+      return loadTidy().then(function () { tidyFail(e.message); });
+    }).then(function () { tidyBusy = false; });
+  });
+
   function load() {
     $("error").hidden = true;
     $("updated").textContent = "loading…";
@@ -1522,7 +1651,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
       $("error").hidden = false;
     });
   }
-  $("reload").addEventListener("click", function () { load(); pollMessages(false); });
+  $("reload").addEventListener("click", function () { load(); pollMessages(false); loadTidy(); });
 
   // D-428: a picture large, outside the repainted boxes (a poll leaves it open). Closed by a tap, Escape or the back
   // gesture (it is a history entry of its own); a swipe or the arrows walk the pictures of the same question
@@ -1581,6 +1710,7 @@ details.fu > summary { font-size: 12px; color: #9ca3af; text-align: right; curso
   });
   load();
   pollMessages(false);
+  loadTidy();
 })();
 </script>
 </body>
