@@ -375,8 +375,9 @@ TICK_HOST_CALLS: dict[str, tuple[tuple[str, str, int, int], ...]] = {
     "status_snapshot": (("host", "usage_cache", 30, 2),),
     # the first tmux question that hangs ends the look; the others answer at once
     "memory_watch": (("memory_watch", "guard_kit", 30, 1), ("driven", "tmux_alive", 30, 2), ("memory_watch", "bring_back", 120, 1),
-                     # the host part's renewal (host_renew.step): kit-version, one session question, kit-renew, kit-version
-                     ("host_renew", "step", 15, 1), ("host_renew", "_ask", 15, 2), ("driven", "tmux_alive", 30, 1)),
+                     # the host part's renewal (host_renew.step): kit-version, one session question, is it idle, kit-renew, kit-version
+                     ("host_renew", "step", 15, 1), ("host_renew", "_ask", 15, 2), ("driven", "tmux_alive", 30, 1),
+                     ("keepalive", "owner_typing", 30, 2)),
 }
 # S6, the keep-alive watcher's ticks. The watch: the usage cache read by the detection, the last-stretch
 # plan, its next slot start and the fill-up plan (+ one spare), and the fill-up's usage refresh ahead of

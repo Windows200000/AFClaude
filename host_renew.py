@@ -7,7 +7,8 @@ reason and the line to type, and only the button (action `host.renew`, `tasks.py
 
 State, in runner_state 'runner': `kit_renew` {version, fingerprint, at, by, outcome: asked|done|failed, reason, alerted} and
 `kit_renew_press` {at, actor, answer} (the owner's press; `answer` once the runner has taken it). A renewal replaces the memory
-guard: when it can't be told that no session runs, nothing is asked."""
+guard: when it can't be told that no session works, nothing is asked. An open session that is idle (`not_idle`) is no obstacle: its
+Claude and tmux go on untouched."""
 from __future__ import annotations
 
 import json
@@ -27,6 +28,7 @@ import actions  # noqa: E402
 import driven  # noqa: E402
 import failstop  # noqa: E402
 import host as _host  # noqa: E402
+import identity  # noqa: E402
 import runner_state  # noqa: E402
 import schedule  # noqa: E402
 import store  # noqa: E402
@@ -49,6 +51,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 
 KUBERNETES_TEXT = ("AFClaude can't manage memory in Kubernetes. Set `resources.limits.memory` for its containers there. "
                    "Claude sessions need a server of their own.")
+DEPLOY_TEXT = ". A session can't renew it during its own turn; the deploy does it: python3 tools/deploy.py"
 NO_CHECKOUT_TEXT = "AFClaude can't renew its part on the server here"
 
 
@@ -127,9 +130,9 @@ def describe(info: Optional[Mapping[str, Any]], rec: Optional[Mapping[str, Any]]
         return (f"{paused}Version {want} was taken back on the server, version {have} is running. To install it again: "
                 f"{command_line()}")
     if paused:
-        return paused + "It is installed when no session is running."
+        return paused + "It is installed when no session is working."
     return (f"An update is ready: version {want}, installed is {have}. AFClaude keeps running and installs it when no "
-            "session is running.")
+            "session is working.")
 
 
 def memory_state(conn: Any, info: Optional[Mapping[str, Any]], plat: str, now: Optional[datetime] = None) -> tuple[str, str]:
@@ -191,8 +194,38 @@ def db_busy(conn: Any, now: datetime) -> Optional[str]:
     return None
 
 
+def not_idle(sid: str, now: datetime) -> Optional[str]:
+    """Why the open session `sid` counts as working, None: idle. Idle: no run is going on and neither it nor a subagent wrote for
+    RUN_IDLE, no turn or subagent is at work, nothing it waits for is open (a timer counts too), and the owner isn't typing in it.
+    What can't be read counts as working. The guard's heartbeat tells no command's work (only memory and a count), so a
+    command that is neither the turn's nor a background task of the run is not seen here."""
+    import keepalive
+    ka: Any = keepalive                            # untyped legacy
+    try:
+        st = ka.load_state()
+        if ka.current_session(sid, st) != sid:
+            return "it was just cleared"
+        path = ka.transcript_path(sid)
+        if not path:
+            return "its transcript is missing"
+        if ka.run_active(sid, now, st) is not None:
+            return "a run is going on"
+        wrote = ka.newest_write([path, *ka.chain_subagent_files(path, ka.session_chain(sid, st))])
+        if wrote is None or now - wrote < ka.RUN_IDLE:
+            return f"it worked in the last {ka.RUN_IDLE.seconds // 60} minutes"
+        why = ka.compaction_busy_reason(path, now, sid=sid, st=st)
+        if why:
+            return str(why)
+        if ka.run_waits(sid, path, st, now) or ka.chat_waits(sid, path, st, now):
+            return "something it waits for is still open"
+        why = ka.owner_typing(sid, now)
+        return str(why) if why else None
+    except Exception as e:  # noqa: BLE001 - the reason is the answer: it counts as working, nothing is asked
+        return f"it can't be told whether it is idle ({type(e).__name__}: {e})"[:300]
+
+
 def busy(conn: Any, now: datetime) -> Optional[str]:
-    """db_busy, and whether a session of AFClaude runs or waits for an answer. Raises when that can't be told."""
+    """db_busy, and whether a session of AFClaude works or waits for something. Raises when tmux doesn't say what is open."""
     why = db_busy(conn, now)
     if why:
         return why
@@ -201,13 +234,17 @@ def busy(conn: Any, now: datetime) -> Optional[str]:
     for tm in store.manager_sessions(conn):
         if run_active(str(tm["session"]), now) is not None:
             return f"a run of the project {tm['name']} is going on"
+    idle = 0
     for row in store.driven_sessions(conn, include_ended=False):
         if row["tmux"] and driven.tmux_alive(str(row["tmux"])):
-            return f"a session is open on the server ({row['tmux']})"
+            why = not_idle(str(row["session_id"]), now)
+            if why:
+                return f"the session {row['tmux']} is not idle: {why}"
+            idle += 1
     import memory_watch
     beat = memory_watch.read_beat()                # the guard sees the processes: also a session no row names
-    if memory_watch.is_live(beat, now) and any(not s.get("ended") for s in beat.get("sessions") or []):
-        return "a session runs on the server"
+    if memory_watch.is_live(beat, now) and sum(not s.get("ended") for s in beat.get("sessions") or []) > idle:
+        return "a session runs on the server that AFClaude has no record of"
     return None
 
 
@@ -346,7 +383,8 @@ def step(conn: Any, now: Optional[datetime] = None) -> str:
         return _answer(conn, press, describe(info, rec, plat))
     why = busy(conn, now)
     if why:
-        _answer(conn, press, f"not now: {why}")
+        by_session = press is not None and str(press.get("actor")).startswith("task-manager:")
+        _answer(conn, press, f"not now: {why}" + (DEPLOY_TEXT if by_session else ""))
         return f"the host part's renewal waits: {why}"
     return _ask(conn, now, press)
 
@@ -423,7 +461,7 @@ def main(conn: Any, press: Any, sleep: Callable[[float], object] = time.sleep) -
     bridge = host.in_container() and os.environ.get("AFCLAUDE_SERVICE") not in ("mcp", "web")
     why = busy(conn, now) if bridge or not host.in_container() else db_busy(conn, now)
     if why:
-        print(f"not now: {why}", file=sys.stderr)
+        print(f"not now: {why}" + (DEPLOY_TEXT if os.environ.get(identity.SESSION_VAR) else ""), file=sys.stderr)
         return 1
     press()
     if bridge:

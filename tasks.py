@@ -2256,7 +2256,7 @@ def parser():
                                                "(exit 1 on a mismatch)")
     p = sub.add_parser("host", help="the part of AFClaude on the server (D-692): renew")
     hs = p.add_subparsers(dest="host_cmd", required=True)
-    hs.add_parser("renew", help="ask it to renew itself now (refused while a session runs or a window start is near)")
+    hs.add_parser("renew", help="ask it to renew itself now (refused while a session works or a window start is near)")
     p = sub.add_parser("run-now", help="run now, outside the window and the budget (phase 3b S5, D-153): "
                                       "work PROJECT | continue SESSION | review | list")
     rns = p.add_subparsers(dest="run_now_cmd", required=True)

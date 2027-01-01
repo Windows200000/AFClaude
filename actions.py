@@ -1558,7 +1558,7 @@ SETTINGS: dict[str, Setting] = {
     "runner_timeout_wal_check": _num(2, 0.5, 720, "Runner: minutes a WAL-archive check may take before it is "
                                      "killed and fails (D-234)", "automation"),
     # the kit's version, the sessions' tmux and one start of the guard (runner_jobs.TICK_HOST_CALLS)
-    "runner_timeout_memory_watch": _num(6, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
+    "runner_timeout_memory_watch": _num(8, 0.5, 720, "Runner: minutes the look at the memory guard may take before it is "
                                         "killed and fails (D-234)", "automation"),
     "runner_timeout_refusals_import": _num(2, 0.5, 720, "Runner: minutes the import of the refused permission prompts "
                                            "may take before it is killed and fails (D-234)", "automation"),

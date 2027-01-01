@@ -4,9 +4,11 @@ reads the end, who may press the button, and the words. The bridge, tmux and the
 host kit, bridge, database or a container."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -194,7 +196,13 @@ class Asks(Base):
         with mock.patch.object(memory_watch, "read_beat", lambda: beat):
             self.assertIsNone(hr.busy(self.conn, NOW))
             beat["sessions"] = [{"pid": 7, "ended": False}]
-            self.assertEqual(hr.busy(self.conn, NOW), "a session runs on the server")
+            self.assertIn("no record of", str(hr.busy(self.conn, NOW)))
+            testenv.tmux_row(TM, "afc-t")
+            self.alive = True
+            with mock.patch.object(hr, "not_idle", lambda sid, now: None):       # the open idle session is the one it sees
+                self.assertIsNone(hr.busy(self.conn, NOW))
+                beat["sessions"] = [{"pid": 7, "ended": False}, {"pid": 8, "ended": False}]
+                self.assertIn("no record of", str(hr.busy(self.conn, NOW)))
 
     def test_a_version_somebody_took_back_is_not_installed_again_by_itself(self) -> None:
         self.kit["renew"] = {"state": "done", "action": "undo", "from": V, "version": OLD}
@@ -228,6 +236,97 @@ class Asks(Base):
                 with self.assertRaises(store.InvalidTransition):
                     self.press()
         self.assertEqual(self.asks, 0)
+
+
+class Idle(Base):
+    """An open session: a real transcript, tmux and the run state are fakes."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        testenv.tmux_row(TM, "afc-t")
+        self.alive = True
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, TM + ".jsonl")
+        self.typing: Optional[str] = None
+        for p in (mock.patch.object(keepalive, "transcript_path", lambda sid, conn=None: self.path),
+                  mock.patch.object(keepalive, "owner_typing", lambda sid, now: self.typing)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.turn("end_turn")
+
+    def write(self, path: str, minutes: int, entries: List[Dict[str, Any]]) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.writelines(json.dumps(e) + "\n" for e in entries)
+        at = (NOW - timedelta(minutes=minutes)).timestamp()
+        os.utime(path, (at, at))
+
+    def turn(self, stop: str, minutes: int = 20, *more: Dict[str, Any]) -> None:
+        at = store.iso(NOW - timedelta(minutes=minutes))
+        self.write(self.path, minutes, [
+            {"type": "user", "timestamp": at, "message": {"role": "user", "content": "hello"}}, *more,
+            {"type": "assistant", "timestamp": at, "message": {"role": "assistant", "model": "m", "stop_reason": stop, "content": []}}])
+
+    def refused(self, words: str) -> None:
+        said = hr.step(self.conn, NOW)
+        self.assertIn("is not idle", said)
+        self.assertIn(words, said)
+        self.assertEqual(self.asks, 0)
+
+    def test_an_open_idle_session_is_no_obstacle(self) -> None:
+        hr.step(self.conn, NOW)
+        self.assertEqual((self.asks, self.alerts), (1, []))
+
+    def test_it_worked_a_moment_ago(self) -> None:
+        self.turn("end_turn", 14)
+        self.refused("last 15 minutes")
+
+    def test_a_turn_is_running(self) -> None:
+        self.turn("tool_use")
+        self.refused("a turn is running")
+
+    def test_a_subagent_wrote(self) -> None:
+        self.write(os.path.join(self.path[:-len(".jsonl")], "subagents", "agent-1.jsonl"), 10, [])
+        self.refused("last 15 minutes")
+
+    def test_a_run_is_going_on(self) -> None:
+        self.running = NOW
+        self.refused("a run is going on")
+
+    def test_a_background_command_is_open(self) -> None:
+        at = store.iso(NOW - timedelta(minutes=20))
+        self.turn("end_turn", 20, {"type": "user", "timestamp": at, "toolUseResult": {"backgroundTaskId": "b1"},
+                                   "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]}})
+        self.refused("still open")
+
+    def test_the_owner_types(self) -> None:
+        self.typing = "a draft in afc-t's input box (3 characters)"
+        self.refused("a draft")
+
+    def test_it_was_cleared(self) -> None:
+        with mock.patch.object(keepalive, "current_session", lambda sid, st=None: "another"):
+            self.refused("just cleared")
+
+    def test_what_cannot_be_read_counts_as_working(self) -> None:
+        for name in ("load_state", "run_active", "newest_write", "compaction_busy_reason", "run_waits", "chat_waits", "owner_typing"):
+            with self.subTest(name), mock.patch.object(keepalive, name, side_effect=RuntimeError("unreadable")):
+                self.refused("can't be told")
+        os.unlink(self.path)
+        self.refused("")
+
+    def test_the_task_manager_is_told_that_the_deploy_does_it(self) -> None:
+        self.turn("tool_use", 0)
+        testenv.managed_project("AFClaude-test", TM, path=host.repo_dir())
+        self.press(f"task-manager:{TM}")
+        hr.step(self.conn, NOW)
+        self.assertIn("tools/deploy.py", actions.runner_state_get(self.conn)["kit_renew_press"]["answer"])
+        self.press()
+        hr.step(self.conn, NOW)
+        self.assertNotIn("tools/deploy.py", actions.runner_state_get(self.conn)["kit_renew_press"]["answer"])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": TM}), mock.patch("builtins.print") as said:
+            self.assertEqual(hr.main(self.conn, self.press), 1)
+        self.assertIn("tools/deploy.py", said.call_args[0][0])
 
 
 class Failures(Base):
@@ -401,7 +500,7 @@ class Button(Base):
                 mock.patch.object(hr.driven, "tmux_alive", no_bridge):
             self.alive = True
             self.assertEqual(hr.main(self.conn, self.press, runner), 1)
-            self.assertIn("a session is open", said.call_args[0][0])
+            self.assertIn("is not idle", said.call_args[0][0])
             self.alive = False
             self.assertEqual(hr.main(self.conn, self.press, runner), 0)
             self.assertEqual(hr.main(self.conn, self.press_row, lambda seconds: None), 1)

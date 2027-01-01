@@ -94,7 +94,7 @@ On the Server page, in words (the look needs the owner's OK, question 1):
 | Part on the server | Button |
 | --- | --- |
 | Up to date (version 19). | none |
-| An update is ready: version 19, installed is 18. AFClaude keeps running and installs it when no session is running. | Install now |
+| An update is ready: version 19, installed is 18. AFClaude keeps running and installs it when no session is working. | Install now |
 | Being installed since 14:02. | none |
 | The update failed at 14:03: *reason*. Version 18 is still running. | Try again |
 | Too old for this AFClaude. New sessions are paused. | Install now |
@@ -174,11 +174,17 @@ command. Step 2 brings it in, so nobody has to type the installer line for that 
 
 **Step 4 as built (`host_renew.py`), where it differs or adds.**
 - The runner looks inside its `memory_watch` job (every minute; no new job or setting). A failure of the look alerts and never pauses.
-- Quiet: no drain, no session-acting run, open run-now request or open sprint, no window start 30 minutes ahead or behind, no planned step or scheduled job within 30 minutes, no run going on (`keepalive.run_active`) and no live tmux session of AFClaude, an idle one too. When one of these can't be asked, nothing is. Nor while the memory guard sees a
-  session no row names, nor in the first 15 minutes after a runner start (a deploy lifts its drain with it and then renews itself). The
+- Quiet: no drain, no session-acting run, open run-now request or open sprint, no window start 30 minutes ahead or behind, no planned step or scheduled job within 30 minutes, no run going on (`keepalive.run_active`) and no open session that works.
+- An open session is idle (`host_renew.not_idle`; the task-manager's session stays open between runs, so without this there was hardly a quiet
+  moment) when no run is going on, neither it nor a subagent wrote for 15 minutes, no turn or subagent is at work, nothing it waits for is open
+  (`run_waits`, `chat_waits`: a timer counts too) and the owner isn't typing in it. What can't be read counts as working. Its Claude and tmux go on
+  untouched; only the guard is replaced. Not seen: a command left running that is neither a turn's nor an open task of the run. The guard's
+  heartbeat tells memory and a count, no command's work; telling a timer from work would need a new kit.
+- Nor is it asked while the memory guard sees more sessions than the idle ones, nor in the first 15 minutes after a runner start (a deploy lifts its drain with it and then renews itself). The
   database's part is asked again in the transaction that claims the ask.
 - A kit before 19 can't be asked at all: the renewal from 18 needs the deploy command or the line.
-- AFClaude's own task-manager may press (D-712; section 3 said no session may). It is refused while a session is open, its own included.
+- AFClaude's own task-manager may press (D-712; section 3 said no session may). It is refused during its own
+  turn, and the refusal names the deploy, which does it.
 - Under Coolify and Kubernetes nothing is asked; Coolify is known by `COOLIFY_RESOURCE_UUID`, which `compose.services.yml` now passes in.
 - The alert's line is `docker/install_host_bridge.sh --renew VERSION FINGERPRINT`, run in the checkout. Only a way back that failed too pauses,
   each time and with the line that repairs it (`repair_line`; the kit's own is cut at 500 characters).

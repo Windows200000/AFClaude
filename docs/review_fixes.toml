@@ -2980,7 +2980,7 @@ id = "RF-191"
 review = "review: host part asks for its renewal"
 date = "2027-01-01"
 wrong = "Between the look for a quiet moment and the ask, a run or a deploy could begin; a deploy lifts its drain with the new runner and renews at the same time; a session no row names was not seen."
-protects = "The renewal is asked only at a quiet moment: looked at again in the claim, not in the 15 minutes after a runner start, not while the guard sees a session."
+protects = "The renewal is asked only at a quiet moment: looked at again in the claim, not in the 15 minutes after a runner start, not while the guard sees a session AFClaude has no record of."
 places = [
   {file = "actions.py", symbol = "host_renew_claim"},
   {file = "host_renew.py", symbol = "busy"},
