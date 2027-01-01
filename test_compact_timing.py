@@ -213,6 +213,49 @@ class Transcript(unittest.TestCase):
         st = ct.context_state(s, self.m, T0 + timedelta(minutes=1), seen=SEEN)
         self.assertEqual((st["context"], st["estimated"]), (45_400, False))
 
+    def fresh(self, entries):
+        write(self.path, entries)
+        st = ct.context_state(ct.scan(self.path), self.m, T0 + timedelta(hours=1), seen=SEEN)
+        return st["fresh_cost"], st["fresh_weekly"], st["fresh_estimated"]
+
+    def test_a_fresh_start_costs_the_first_request_after_the_last_clear(self):
+        """D-700: by hand, opus (reference): 30,000 written at 15.3e-6, 15,000 - 2 read at the read weight,
+        2 new at the input weight; the reply is left out."""
+        k = ct.per_token(self.m)
+        want = 30_000 * 15.3e-6 + 14_998 * k["read"] + 2 * k["input"]
+        clear = "<command-name>/clear</command-name>\n<command-message>clear</command-message>"
+        cost, wk, estimated = self.fresh([
+            prompt(T0, clear, kind=None),
+            req(T0 + timedelta(seconds=5), 45_000, write=30_000),
+            req(T0 + timedelta(minutes=5), 200_000, write=155_000),
+            {"type": "system", "subtype": "compact_boundary", "timestamp": (T0 + timedelta(minutes=6)).isoformat()},
+            req(T0 + timedelta(minutes=7), 90_000, write=80_000)])           # a compaction doesn't move it
+        self.assertFalse(estimated)
+        self.assertAlmostEqual(cost, want, places=9)
+        self.assertAlmostEqual(wk, want * 0.157, places=9)
+        # cleared again, nothing sent since: the last clear that has a request still counts
+        self.assertAlmostEqual(self.fresh([prompt(T0, clear, kind=None), req(T0 + timedelta(seconds=5), 45_000, write=30_000),
+                                           prompt(T0 + timedelta(minutes=9), clear, kind=None)])[0], want, places=9)
+
+    def test_a_fresh_start_without_a_clear_is_estimated_from_the_base(self):
+        cost, wk, estimated = self.fresh([req(T0, 200_000, write=1000)])
+        self.assertTrue(estimated)
+        self.assertAlmostEqual(cost, 45_000 * 15.3e-6, places=9)
+        self.assertAlmostEqual(wk, cost * 0.157, places=9)
+        self.assertEqual(self.fresh([])[::2], (cost, True))
+        # a compaction alone is no clear
+        self.assertTrue(self.fresh([{"type": "system", "subtype": "compact_boundary", "timestamp": T0.isoformat()},
+                                    req(T0 + timedelta(minutes=1), 60_000, write=50_000)])[2])
+
+    def test_a_fresh_start_is_priced_by_its_own_model(self):
+        clear = "<command-name>/clear</command-name>"
+        entries = [prompt(T0, clear, kind=None),
+                   req(T0 + timedelta(seconds=5), 45_000, write=45_000 - 2, model="claude-sonnet-5-5")]
+        k = ct.per_token(self.m, "claude-sonnet-5-5")
+        self.assertLess(k["write_1h"], ct.per_token(self.m)["write_1h"])
+        self.assertAlmostEqual(self.fresh(entries)[0], 44_998 * k["write_1h"] + 2 * k["input"], places=9)
+        self.assertAlmostEqual(self.fresh(entries[1:])[0], 45_000 * k["write_1h"], places=9)
+
     def test_context_state(self):
         write(self.path, [prompt(T0, "q"), req(T0 + timedelta(seconds=3), 250_000, write=2000)])
         st = ct.context_state(ct.scan(self.path), self.m, T0 + timedelta(minutes=20), seen=SEEN)
