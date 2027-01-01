@@ -74,6 +74,10 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   /** The parts that made their own double, and what undoes that. */
   let own: Element[] = [];
   let undo: (() => void)[] = [];
+  /** The copy's parts that lie in the page's flow (not fixed to the window): what placing may move. */
+  let flowing: HTMLElement[] = [];
+  /** A live element seen on the page, and its double: where the one is, the other has to be. */
+  let mark: readonly [Element, Element] | null = null;
   const unmake = (): void => {
     for (const each of undo) each();
     undo = [];
@@ -85,6 +89,8 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     doubles = new Map();
     mirrored = new WeakMap();
     standing = new WeakSet();
+    flowing = [];
+    mark = null;
     const parts: Element[] = [];
     for (const real of document.body.children) {
       if (real === sheet || real.localName === "script") continue;
@@ -104,6 +110,10 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
           parts.push(backdrop(from)); // ahead of the clone the dialog is in: under it, over the rest
         }
       });
+      const { position } = getComputedStyle(real);
+      if (position === "static") flowing.push(clone as HTMLElement);
+      // a fixed part styled by its id (a host may add one to the page) would lie in the copy's flow without it
+      else if (position === "fixed" && real.getAttribute("id") !== null) pin(real, clone as HTMLElement);
       parts.push(clone);
     }
     sheet.replaceChildren(...parts);
@@ -159,6 +169,40 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
     }
   };
 
+  /** Neither it nor anything around it is taken out of the page's flow or held at the window's edge. */
+  const inFlow = (element: Element): boolean => {
+    for (let at: Element | null = element; at !== null && at !== document.body; at = at.parentElement) {
+      const position = getComputedStyle(at).position;
+      if (position === "fixed" || position === "sticky" || position === "absolute") return false;
+    }
+    return true;
+  };
+
+  /** The first bare element of the live page that is in the window, and its double. */
+  const seen = (): readonly [Element, Element] | null => {
+    for (const [from, to] of doubles) {
+      if (from.children.length !== 0) continue;
+      const box = from.getBoundingClientRect();
+      if (box.height > 0 && box.top >= 0 && box.top < window.innerHeight && inFlow(from)) return [from, to];
+    }
+    return null;
+  };
+
+  /** What a phone's browser may lay out otherwise in the copy than on the page (on the owner's, everything stood
+   * 28 px lower, D-677) is measured, not guessed: the copy's flow is moved until what is seen lies on itself.
+   * Its bars are fixed or stick to the window and stay where they are. */
+  const place = (): void => {
+    if (mark !== null && mark[0].getBoundingClientRect().height === 0) mark = null;
+    mark ??= seen();
+    const first = flowing[0];
+    if (mark === null || first === undefined) return;
+    const off = mark[1].getBoundingClientRect().top - mark[0].getBoundingClientRect().top;
+    if (Math.abs(off) <= 0.5) return;
+    // read back, not remembered: a part whose style is taken over anew has lost its place
+    const top = `${(parseFloat(first.style.top) || 0) - off}px`;
+    for (const part of flowing) Object.assign(part.style, { position: "relative", top });
+  };
+
   const changed = (records: MutationRecord[]): void => {
     for (const record of records) {
       const target = record.target as Element;
@@ -207,6 +251,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
   document.addEventListener?.("scroll", onScroll, { capture: true, passive: true });
   document.addEventListener?.("input", onInput, true);
   move();
+  place();
 
   return {
     sheet,
@@ -220,6 +265,7 @@ export function layCopy(theme: Theme, scrolled: () => void): PageCopy {
         if (top) sheet.showPopover();
       }
       move();
+      place();
     },
     remove() {
       watch?.disconnect();
