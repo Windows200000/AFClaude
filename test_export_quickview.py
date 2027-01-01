@@ -615,7 +615,7 @@ class ScheduleSection(unittest.TestCase):
                          ("every 15 min", "usage sampler", "timeout", 2))
         self.assertIn("21.10. 12:15", s["next_due_berlin"])
         self.assertEqual(mine["prune_logs"]["schedule_utc"], "daily 03:17 UTC")
-        self.assertEqual(mine["stall_scan"]["schedule_utc"], "every 3 min (+90 s)")
+        self.assertEqual(mine["stall_scan"]["schedule_utc"], "every 3 min (+95 s)")
         self.assertEqual(mine["at"]["schedule_utc"], "each at-job's minute")      # S4
 
 
