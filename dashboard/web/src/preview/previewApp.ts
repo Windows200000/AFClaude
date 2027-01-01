@@ -27,7 +27,7 @@ import { mayCreate } from "../views/projectTypes.ts";
 import { PRIORITY_STATES, PriorityDemo, type PriorityState } from "./priorityDemo.ts";
 import { useProjectsPreview } from "./projectPreview.ts";
 import { EMPTY_ID, isProjectsState, PROJECT_STATES, projectSample } from "./projectSamples.ts";
-import { inboxCount, type HomeActions, type HomeData, type Role } from "../views/types.ts";
+import { type HomeActions, type HomeData, type Role } from "../views/types.ts";
 import { startGuide, startSetupGuide } from "../components/guide.ts";
 import { toggleTouchLog } from "./touchLog.ts";
 import { FileTest } from "./fileTest.ts";
@@ -181,7 +181,6 @@ export function shellState(data: HomeData): ShellState {
     role: data.role,
     paused: data.paused !== null,
     runner: data.runner,
-    inboxCount: ready ? inboxCount(data) : 0,
     canPause: ready && data.role === "owner",
     backupFailing: backup === undefined ? null : formatAge(backup.since, data.now),
   };
@@ -425,6 +424,9 @@ export function PreviewApp(props: PreviewAppProps) {
         : view === "host" && serverState === "failing" ? { ...shellState(data), backupFailing: "1d" }
         : shellState(data),
       onTogglePause: () => change({ kind: "togglePause" }),
+      postbox: { entries: data.load === "ok" ? data.post ?? [] : [], projects: seen.projects,
+        clock: { now: data.now, timeZone: data.timeZone }, link: linkTo,
+        onDismiss: (id: string) => change({ kind: "dismissPost", id }) },
       // keyed by the state shown, so half-typed text and opened lists don't carry over
       home: h(Home, { key: scenario, data: seen, actions }),
       decisions: h(DecisionsDemo, { key: decisions.round, demo: decisions, marked: marks, open: openDecisions,

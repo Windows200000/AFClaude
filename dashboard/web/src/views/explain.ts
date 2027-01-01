@@ -49,6 +49,9 @@ export function messageTip(messages: readonly Message[], index: number, clock: C
     return canWrite ? `${said} Write below to go on with this topic; something new belongs in the project's own box.`
       : `${said} Writing here is for those who run the project.`;
   }
+  if (message.from === "other") {
+    return `${message.by}'s reply, ${ago(message.at, clock.now)}. Everybody who may see this reads it too.`;
+  }
   const mine = `Your message, sent ${ago(message.at, clock.now)}.`;
   const reply = messages.slice(index + 1).find((other) => other.from === "assistant");
   if (reply !== undefined) {

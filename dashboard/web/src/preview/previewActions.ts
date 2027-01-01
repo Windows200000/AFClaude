@@ -9,6 +9,8 @@ export type PreviewAction =
       readonly files?: readonly SentFile[] }
   | { readonly kind: "decide"; readonly id: string; readonly accept: boolean }
   | { readonly kind: "dismissNotice"; readonly id: string }
+  /** A postbox entry swiped away. */
+  | { readonly kind: "dismissPost"; readonly id: string }
   | { readonly kind: "replyNotice"; readonly id: string; readonly text: string;
       readonly files?: readonly SentFile[] }
   | { readonly kind: "send"; readonly project: string; readonly text: string;
@@ -90,11 +92,16 @@ export function applyAction(data: HomeData, action: PreviewAction): HomeData {
       if (notice === undefined) return data;
       return {
         ...data,
-        notices: data.notices.filter((item) => item !== notice),
-        past: toPast(data, { id: notice.id, text: notice.title, outcome: "Put away",
-          more: { text: notice.text, replies: notice.replies } }, notice.project ?? ""),
+        // for this reader alone, and only until somebody replies anew (D-635, D-636)
+        notices: data.notices.map((item) => item !== notice ? item : { ...notice, dismissedAt: data.now }),
+        // one that had come back is in Past once
+        past: toPast({ ...data, past: data.past.filter((item) => item.id !== notice.id) },
+          { id: notice.id, text: notice.title, outcome: "Put away",
+            more: { text: notice.text, replies: notice.replies } }, notice.project ?? ""),
       };
     }
+    case "dismissPost":
+      return { ...data, post: (data.post ?? []).filter((entry) => entry.id !== action.id) };
     case "replyNotice":
       return {
         ...data,

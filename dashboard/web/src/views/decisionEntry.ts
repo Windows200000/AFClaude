@@ -27,7 +27,7 @@ const ago = (at: string, now: string): string => {
 
 /** One wording against another. "change": what goes is crossed out, the new filled beside it; "marked": only
  * the new wording, its changed pieces filled. */
-function Words(props: { readonly text: string; readonly next?: string;
+export function Words(props: { readonly text: string; readonly next?: string;
   readonly look?: "change" | "marked" }) {
   if (props.next === undefined) return h("p", { className: "dec-words" }, props.text);
   const look = props.look ?? "change";

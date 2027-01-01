@@ -579,7 +579,7 @@ test("every notice says which project it is about (D-452)", () => {
   assert.equal(notices.length, data.notices.length);
   const names = notices.map((notice) =>
     textOf(all(notice).find((element) => classes(element).includes("tag")) ?? notice).trim());
-  assert.deepEqual(names, ["All projects", "Recipe box", "Garden planner", "Trip planner"]);
+  assert.deepEqual(names, ["Garden planner", "All projects", "Recipe box", "Trip planner"]);
 });
 
 test("everything of a project carries its colour, what concerns all of them stays purple (D-457)", () => {
@@ -590,7 +590,7 @@ test("everything of a project carries its colour, what concerns all of them stay
   const marked = (name: string) => elements.filter((element) => classes(element).includes(name));
   const of = (element: Element) => element.attributes["data-project"];
   assert.deepEqual(marked("project").map(of), data.projects.map((project) => project.id));
-  assert.deepEqual(marked("notice").map(of), [undefined, "recipes", "garden", "trips"]);
+  assert.deepEqual(marked("notice").map(of), ["garden", undefined, "recipes", "trips"]);
   assert.deepEqual(marked("question").map(of), data.questions.map((question) => question.project));
   assert.deepEqual(marked("lineup-item").map(of), data.lineup.map((item) => item.project));
   assert.deepEqual(marked("past-item").map(of), data.past.map((item) => item.project));

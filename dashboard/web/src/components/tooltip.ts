@@ -579,7 +579,7 @@ export function Tooltip(props: TooltipProps) {
     const { by, at } = opened.current;
     // a finger's stands past its magnifier, wherever the thing itself is
     const held = by === "touch" && at !== null && typeof anchor.closest === "function";
-    const float = !held && (content || (anchor.closest?.("dialog, .queued-list, .attach-menu") ?? null) !== null);
+    const float = !held && (content || (anchor.closest?.("dialog, .queued-list, .attach-menu, .postbox-panel") ?? null) !== null);
     const bubble = bubbleOf(anchor);
     const move = (): void => {
       if (float && bubble !== null) placeFloat(anchor, bubble, opened.current.at);

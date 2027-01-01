@@ -25,7 +25,6 @@ export function topBarState(loaded: Loaded<TopBarResponse>, role: Role, now: str
     role,
     paused: bar.paused,
     runner: bar.runner,
-    inboxCount: bar.for_you,
     canPause: bar.can_pause,
     backupFailing: bar.backup_failing_since === null ? null : formatAge(bar.backup_failing_since, now),
     ...(bar.why === null ? {} : { why: WHY[bar.why] }),

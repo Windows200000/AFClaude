@@ -17,7 +17,7 @@ const ok = (value: TopBarResponse) => ({ load: "ok", value }) as const;
 
 test("the endpoint's values are the bar's", () => {
   assert.deepEqual(topBarState(ok(BAR), "owner", NOW), { ready: true, role: "owner", paused: false,
-    runner: "working", inboxCount: 3, canPause: true, backupFailing: null });
+    runner: "working", canPause: true, backupFailing: null });
 });
 
 test("a failing backup is told by its age, a problem by its words", () => {
@@ -31,7 +31,7 @@ test("loading shows no values, a failed read a problem and no values", () => {
   assert.deepEqual([topBarState({ load: "loading" }, "viewer", NOW).ready,
     topBarState({ load: "loading" }, "viewer", NOW).runner], [false, "idle"]);
   const failed = topBarState({ load: "failed", code: "unavailable" }, "viewer", NOW);
-  assert.deepEqual([failed.ready, failed.runner, failed.inboxCount, failed.why], [false, "problem", 0, UNREAD]);
+  assert.deepEqual([failed.ready, failed.runner, failed.why], [false, "problem", UNREAD]);
 });
 
 test("in the app the bar shows the server's values, and pausing says it isn't built yet", async () => {
@@ -44,7 +44,7 @@ test("in the app the bar shows the server's values, and pausing says it isn't bu
   await page.send({ username: "alex", password: PASSWORD });
   await page.until(() => page.text().includes("Enter your code"));
   await page.send({ code: TOTP });
-  await page.until(() => page.root.querySelectorAll("span").some((s) => s.textContent === "3"));
+  await page.until(() => page.root.querySelectorAll("button").some((b) => b.getAttribute("aria-label") === "Pause AFClaude"));
   const pill = page.root.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "Pause AFClaude")!;
   await page.press(pill);
   await page.until(() => page.text().includes("isn't built yet. Nothing was changed."));
