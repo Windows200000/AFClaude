@@ -737,6 +737,7 @@ MATRIX: dict[str, Perm] = {
     "decision.compact_duplicates": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     # the sentences the owner reads (D-722): only AFClaude's own task-manager rewrites them, never a worker
     "decision.compact_sentences": Perm(task_manager="self_project"),
+    "decision.compact_by": Perm(task_manager="self_project"),           # D-726: the same, what replaces a cut
     # D-715: the second reading of a contained proof is the project's task-manager's, never a worker's
     "decision.compact_confirm": Perm(scope="tidy_entry", task_manager="own_project"),
     "decision.compact_decline": Perm(scope="tidy_entry", task_manager="own_project"),

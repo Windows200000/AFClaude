@@ -1180,6 +1180,9 @@ def decision_compact(conn, args):
         for i in r["skipped"]:
             print(f"{i}: removed already, another entry contains it (D-713, D-715); its proposal was not needed")
         print(f"run {r['run']}: added proposal(s) {', '.join('#' + str(n) for n in r['added']) or 'none'}")
+        if r["approved"]:
+            print(f"approved without asking (none of the owner's words dropped, D-728): "
+                  f"{', '.join('#' + str(n) for n in r['approved'])}")
         proofs = [p["id"] for p in store.decision_proposals(conn, ("open",))
                   if p["id"] in r["added"] and decision_compaction.waiting_confirmation(p)]
         if proofs:
@@ -1190,13 +1193,21 @@ def decision_compact(conn, args):
         with open(args.file, encoding="utf-8") as fh:
             r = act(conn, "decision.compact_sentences", sentences=json.load(fh))
         return print(f"replaced the sentence of {len(r['changed'])} open proposal(s)")
+    if args.compact_cmd == "by":
+        with open(args.file, encoding="utf-8") as fh:
+            r = act(conn, "decision.compact_by", by=json.load(fh))
+        return print(f"named what replaces the cut words of {len(r['changed'])} open proposal(s)")
     if args.compact_cmd == "duplicates":
         if args.dry_run:
             found = decision_compaction.duplicates(conn)
             for gone, kept in found:
                 print(f"{gone['id']} would go: {kept['id']} says all of it")
             return print(f"{len(found)} contained entr(ies); nothing was changed (dry run)")
-        removed = act(conn, "decision.compact_duplicates")["removed"]
+        out = act(conn, "decision.compact_duplicates")
+        removed = out["removed"]
+        for n, why in out["held"].items():
+            print(f"#{n} stays with the owner: {why}")
+        print(f"{len(out['approved'])} proposal(s) that drop no words of the owner approved (D-728)")
         for x in removed:
             print(f"{x['id']} removed: {x['by']} says all of it (undo on the dashboard)")
         return print(f"{len(removed)} contained entr(ies) removed")
@@ -2353,8 +2364,10 @@ def parser():
     c.add_argument("file")
     c = cps.add_parser("sentences", help="replace the sentences of open proposals (D-722): the task-manager")
     c.add_argument("file", help='JSON {"proposal number": "sentence"}')
-    c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, without asking "
-                                          "(D-713, D-715)")
+    c = cps.add_parser("by", help="name what replaces the words open shortenings cut (D-726): the task-manager")
+    c.add_argument("file", help='JSON {"proposal number": ["D-nnn"]}')
+    c = cps.add_parser("duplicates", help="remove every entry the code proves another contains, and approve "
+                                          "what drops no words of the owner, without asking (D-713, D-715, D-728)")
     c.add_argument("--dry-run", action="store_true", help="only list them")
     c = cps.add_parser("contained", help="the contained proofs to confirm (D-715): the project's task-manager")
     g = c.add_mutually_exclusive_group()

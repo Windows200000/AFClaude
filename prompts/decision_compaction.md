@@ -1,7 +1,8 @@
 # Tidying up the decisions: your task
 
 You review the stored decisions and propose how to make them shorter and clearer. You change nothing: the owner
-reads every proposal on the dashboard and approves or rejects it one by one. A wrong proposal costs the owner time
+reads the proposals on the dashboard and approves or rejects them one by one (a shortening, merge or category
+change that drops none of their words is approved by the code at once, so check it all the more carefully). A wrong proposal costs the owner time
 and can lose a rule for good, so **when in doubt, don't propose**.
 
 ## How to work
@@ -44,6 +45,9 @@ and can lose a rule for good, so **when in doubt, don't propose**.
 - **shorten**: title (at most 80 characters, says where it is relevant, never the rule: "Hints: number of
   keyword explanations", not "Hints: at most 5 explanations"), words, interpretation, summary (`null` drops
   interpretation or summary when it adds nothing to the words). Fields left out of `after` stay as they are.
+  Where words go because something newer or other replaces or answers them, name the current entries that do in
+  `by` (a list): the owner sees them beside what is cut. An aside or an order that is over has none: leave `by` out,
+  never guess.
 - **categories**: few topics, reuse the ones in use (`decision topics`; D-284), never invent one for a single entry.
   A rule that says what the server does gets `backend` too, whatever else it is about (D-665). Search words:
   what someone would search for when the entry matters to them.
@@ -65,7 +69,8 @@ and can lose a rule for good, so **when in doubt, don't propose**.
   "contained": [{{"text": "...", "quote": "..."}}]}},
  {{"kind": "merge", "ids": ["D-030", "D-044"], "into": "D-044", "reason": "...",
   "after": {{"title": "...", "words": "...", "interpretation": "..."}}}},
- {{"kind": "shorten", "ids": ["D-051"], "reason": "...", "after": {{"words": "...", "summary": null}}}},
+ {{"kind": "shorten", "ids": ["D-051"], "reason": "...", "by": ["D-070"],
+  "after": {{"words": "...", "summary": null}}}},
  {{"kind": "categories", "ids": ["D-060"], "reason": "...",
   "after": {{"topics": ["ui", "backend"], "keywords": ["..."]}}}}
 ]
