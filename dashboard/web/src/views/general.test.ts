@@ -221,3 +221,20 @@ test("a setting without a default still says saved and offers undo", () => {
   const html = page(data("normal", { done: { at: "claude_plan", what: "Saved.", before: {} } }));
   assert.ok(html.includes("Undo"));
 });
+
+test("an on or off setting is its row's heading: pressed while on, and it sets the other", async () => {
+  const set: unknown[] = [];
+  const view = mount(element(data("default"), { ...ACTIONS, set: (key, to) => { set.push([key, to]); } }));
+  const search = view.root.querySelector("input")!;
+  search.value = "open the session on time";
+  search.dispatch("input");
+  await new Promise((done) => setTimeout(done, 0));
+  const buttons = () => view.root.all().find((node: FakeElement) => node.getAttribute("data-setting") === "window_ping")!
+    .querySelectorAll("button");
+  const row = buttons()[0]!;
+  const on = row.getAttribute("aria-pressed") === "true";
+  assert.ok(row.textContent.endsWith(on ? "On" : "Off"));
+  assert.equal(buttons().length, 1);
+  await view.press(row);
+  assert.deepEqual(set, [["window_ping", !on]]);
+});

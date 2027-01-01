@@ -5,6 +5,7 @@
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { SwitchHeading } from "../components/switchHeading.ts";
 import { join, plain, type Text } from "../glossary.ts";
 import { note } from "./explain.ts";
 import type { LinkProps } from "./projects.ts";
@@ -127,7 +128,7 @@ function TextBox(props: { readonly name: string; readonly value: string; readonl
 
 const RATE_PARTS = [["account_failures", "per account"], ["ip_failures", "per address"], ["window_min", "minutes"]] as const;
 
-/** The control for one value, by its type. */
+/** The control for one value, by its type; on or off has none, its row's heading is the button. */
 function Control(props: { readonly setting: Setting; readonly actions: GeneralActions }) {
   const { setting, actions } = props;
   const meta = textsOf(setting.key);
@@ -142,11 +143,6 @@ function Control(props: { readonly setting: Setting; readonly actions: GeneralAc
       onClick: () => set(choice) });
   }));
   switch (setting.type) {
-    case "bool":
-      return h(Press, { label: setting.value === true ? "On" : "Off", on: setting.value === true,
-        className: "chip flow gs-switch", name: meta.name,
-        tip: setting.value === true ? "Filled: it is on. Press to switch it off." : "It is off. Press to switch it on.",
-        onClick: () => set(setting.value !== true) });
     case "enum": return choices(setting.choices ?? []);
     case "number":
       return h(Stepper, { name: meta.name, value: Number(setting.value), min, max, step, unit: meta.unit,
@@ -247,10 +243,14 @@ function Row(props: Shared & { readonly setting: Setting }) {
   const changed = differs(setting) && !fixed(setting);
   const why = fixed(setting) ? [] : unadvised(setting.key, data.settings);
   const standard = hasDefault(setting) ? ` Default: ${shown(setting, setting.default)}.` : "";
+  const onoff = data.mayEdit && !fixed(setting) && setting.type === "bool";
   return h("li", { className: ["gs-row", changed ? "gs-row--changed" : "", why.length > 0 ? "gs-row--bad" : ""]
     .filter((name) => name !== "").join(" "), "data-setting": setting.key }, [
-    note("h3", join([meta.about, `Now: ${shown(setting)}.${standard}`]), { className: "gs-name" }, meta.name),
-    h(Current, { ...props }),
+    ...(onoff ? [h(SwitchHeading, { as: "h3", className: "gs-name", name: meta.name, on: setting.value === true,
+      tip: join([meta.about, standard.trim()]), onSet: (on) => actions.set(setting.key, on) })] : [
+      note("h3", join([meta.about, `Now: ${shown(setting)}.${standard}`]), { className: "gs-name" }, meta.name),
+      h(Current, { ...props }),
+    ]),
     ...why.map((reason) => note("p", "Why this value is not recommended. It is saved all the same.",
       { key: reason, className: "gs-warn", role: "status" }, `Not advised: ${reason}`)),
     // its room is there before a change: nothing moves when "Saved" and "Undo" arrive

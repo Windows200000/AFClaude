@@ -4,6 +4,8 @@
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
+import { SwitchHeading } from "../components/switchHeading.ts";
+import { Warning } from "../components/dialog.ts";
 import { say, kw } from "../glossary.ts";
 import type { Text } from "../glossary.ts";
 import { note } from "./explain.ts";
@@ -65,9 +67,8 @@ function Pick(props: { readonly label: string; readonly tip: Text; readonly valu
   ]);
 }
 
-const section = (title: string, tip: Text, children: unknown[]) => h("section", { className: "si-part" }, [
-  note("h2", tip, {}, title), ...children as never[],
-]);
+const section = (title: string, tip: Text, children: unknown[], head?: unknown) =>
+  h("section", { className: "si-part" }, [(head ?? note("h2", tip, {}, title)) as never, ...children as never[]]);
 
 export function SignInPage(props: { readonly data: SignInData; readonly actions: SignInActions }) {
   const { data, actions } = props;
@@ -76,6 +77,7 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
   const set = (part: Partial<Draft>): void => setDraft((now) => ({ ...now, ...part }));
   const row = (at: number, part: Partial<GroupRow>): void =>
     set({ groups: draft.groups.map((item, index) => index === at ? { ...item, ...part } : item) });
+  const [warning, setWarning] = useState(false);
   const held = ssoHeld(data, draft, data.blocked);
   const change = changes(data, draft);
   const unsaved = Object.keys(change).length > 0;
@@ -99,12 +101,6 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
           ["On the server: ", h("code", null, "afclaude admin sso-only off")]) : null,
     ]),
     section("Provider", "Your OpenID Connect provider, for example Authelia or Authentik.", [
-      choices("Provider", [
-        h(Choice, { key: "on", label: "On", on: draft.enabled, tip: "The sign-in page offers your provider.",
-          onClick: () => set({ enabled: true }) }),
-        h(Choice, { key: "off", label: "Off", on: !draft.enabled, tip: "Nobody signs in through it, and roles from its groups end.",
-          onClick: () => set({ enabled: false }) }),
-      ]),
       h(Field, { label: "Address", tip: "The provider's issuer address, starting with https://.", value: draft.issuer,
         max: 500, onInput: (issuer) => set({ issuer }) }),
       h(Field, { label: "Client id", tip: "The id the provider gave AFClaude.", value: draft.clientId, max: 200,
@@ -125,7 +121,8 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
           { className: `chip chip--${data.tested.ok ? "ok" : "error"}`, role: "status" },
           data.tested.ok ? "Answers" : data.tested.problem ?? "Refused"),
       ]),
-    ]),
+    ], h(SwitchHeading, { as: "h2", name: "Provider", on: draft.enabled, onSet: (enabled) => set({ enabled }),
+      tip: "So people can sign in through your own provider, such as Authelia or Authentik. Off: nobody does, and roles from its groups end." })),
     section("Who gets what", "Which of the provider's groups gets which role. Applied at each sign-in; a person in no listed group gets nothing.", [
       ...draft.groups.map((item, at) => h("div", { key: at, className: "si-group" }, [
         h(Field, { label: "Group", tip: "The group's name exactly as the provider sends it.", value: item.group, max: 200,
@@ -152,7 +149,23 @@ export function SignInPage(props: { readonly data: SignInData; readonly actions:
     h("div", { className: "si-row si-save" }, [
       h(Button, { text: unsaved ? "Save" : "Saved", quiet: !unsaved, spot: "signin-save",
         tip: "Saves what you changed. You are asked to confirm it is you.",
-        onClick: () => { if (unsaved && !nameless) actions.save(change); } }),
+        onClick: () => {
+          if (!unsaved || nameless) return;
+          // the press that makes "only the provider" real warns first, in red
+          if (change.sign_in_ways === "sso") setWarning(true);
+          else actions.save(change);
+        } }),
     ]),
+    !warning ? null : h(Warning, { title: "Only your provider from now on?",
+      keep: { label: "Keep every way", tip: "Closes this. Nothing is saved, and your choices stay as they are." },
+      go: [{ label: "Yes, provider only", tip: "Saves. You are asked to confirm it is you.",
+        onPress: () => actions.save(change) }],
+      onClose: () => setWarning(false), children: [
+        h("p", { key: "what" }, "Passwords and passkeys stop working, and everyone else is signed out."),
+        data.lost === 0 ? null : h("p", { key: "lost" },
+          `${data.lost} ${data.lost === 1 ? "account loses its" : "accounts lose their"} way in.`),
+        h("p", { key: "broken" }, ["If the provider breaks, nobody gets in until someone runs this on the server: ",
+          h("code", null, "afclaude admin sso-only off")]),
+      ] }),
   ]);
 }
