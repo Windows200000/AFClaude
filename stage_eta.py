@@ -405,8 +405,8 @@ def _way(g: Gate, t0: datetime, w0: float, reset: datetime, fc: Forecast, live: 
 
 def capacity_slots(g: Gate, now: datetime, until: datetime) -> list[Slot]:
     """AFClaude's predicted session windows from now until `until`, week by week (the current week
-    from the weekly % now, later weeks from 0%), plus the design chats' (D-266): their steady
-    weekly % as one "design" slot at the end of each day from now. With a measured week
+    from the weekly % now, later weeks from 0%), plus the design chats' (D-266): the gate's forecast
+    of them (_design) as one "design" slot at the end of each day from now. With a measured week
     (g.measured_week) this is the current week only, and from its reset on one "measured" slot per
     day (runs and design chats together). Sorted by time. [] if the weekly usage is unknown or stale."""
     if g.weekly_pct is None or g.resets_at is None or g.resets_at <= now:
@@ -419,11 +419,12 @@ def capacity_slots(g: Gate, now: datetime, until: datetime) -> list[Slot]:
         out += _week(g, t0, w0, reset, fc, live)
         t0, w0, reset, live = reset, 0.0, reset + WEEK, False
     full = _full_session_cost(g.ratio)
-    if g.design_week > EPS and full > 0:
-        day = g.design_week / 7.0 / full
+    if full > 0:
         at = now + DAY
         while at < gated:
-            out.append(Slot(at, day, "design"))
+            day = _design(g, at - DAY, at) / full       # the gate's rate for that day (D-693: it changes)
+            if day > EPS:
+                out.append(Slot(at, day, "design"))
             at += DAY
     if g.measured_week is not None and g.measured_week > EPS and full > 0:
         day = g.measured_week / 7.0 / full
@@ -516,7 +517,7 @@ def predict(stages: Sequence[Stage], g: Gate, now: datetime, default: Optional[f
         usage = 100.0 - g.measured_week if g.measured_week is not None else (user or 0.0)   # D-213's "user usage"
         a.update(this_week_sessions=_r(sum(s.sessions for s in slots if s.at < typ0)),
                  gate_sessions_per_week=_r(week), sessions_per_day=_r(week / 7, 3),
-                 user_forecast_week=_r(user, 1),
+                 user_forecast_week=_r(user, 1), design_forecast_week=_r(_design(g, typ0, typ0 + WEEK), 1),
                  formula_sessions_per_week=_r(max(100.0 - usage, 0.0) / full * share) if full > 0 else None)
         if g.measured_week is None:
             a.update(design_sessions_per_week=_r(design), night_sessions_per_week=_r(week - design))

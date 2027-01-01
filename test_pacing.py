@@ -1153,6 +1153,13 @@ class AbnormalPeriods(unittest.TestCase):
         self.assertIn("no weekly budget in a week that wasn't normal from its start", why)
         self.assertAlmostEqual(pm.forecast_user(r, now, R), 48 * 0.4, places=1)
 
+    def test_a_period_later_in_the_open_week(self):
+        """Still to come: the week's use so far counts for its budget as ever."""
+        now = R - pm.WEEK + timedelta(hours=24)
+        r, why = self.fit([0.4] * 5, now, [(R - timedelta(days=2), R - timedelta(days=1), "promo")])
+        self.assertIsNotNone(r.week_total)
+        self.assertNotIn("wasn't normal", why)
+
     def test_two_periods(self):
         now = R - pm.WEEK + timedelta(hours=2)
         two = [self.period(1, 1, "promo"), self.period(3, 3, "holiday")]

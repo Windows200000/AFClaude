@@ -109,6 +109,16 @@ class DesignChats(unittest.TestCase):
         fast = se.predict(stages(2.0, 2.0), gate(10.0, design_week=30.0), NOW)["stages"][-1]["eta_days"]
         self.assertLess(fast, slow)
 
+    def test_design_slots_follow_the_forecast_over_time(self):
+        """D-693: where the gate's design rate changes (an abnormal period ends), the capacity changes with it."""
+        end = NOW + timedelta(days=2)
+        dfc = lambda a, b: (30.0 * max((min(b, end) - a) / se.WEEK, 0.0) + 15.0 * max((b - max(a, end)) / se.WEEK, 0.0))
+        g = gate(10.0, design_week=30.0, design_forecast=dfc)
+        des = [s.sessions for s in se.capacity_slots(g, NOW, NOW + timedelta(days=4, hours=1)) if s.kind == "design"]
+        for got, want in zip(des, [30.0, 30.0, 15.0, 15.0]):
+            self.assertAlmostEqual(got, want / 7 / 15.0, places=6)
+        self.assertEqual(len(des), 4)
+
     def test_stage_cost_counts_design_chats(self):
         h = lambda x: NOW + timedelta(hours=x)   # noqa: E731
         done = [(h(0), h(10)), (h(20), h(30)), (h(40), h(50)), (h(60), h(60) + timedelta(minutes=20))]
