@@ -952,7 +952,8 @@ def decide_core(weekly_pct, resets_at, now, msu, P=None, session_pct=None, sessi
             d.update(threshold=thr, threshold_source=thr_src)
     lm_h = last_mile_hours(w, ratio, lm_setting, A.quota)
     lm_start = A.aim - timedelta(hours=lm_h)
-    d.update(last_mile_h=lm_h, last_mile_start=lm_start)
+    # shown by the Hours page beside the owner's own number; decides nothing
+    d.update(last_mile_h=lm_h, last_mile_start=lm_start, last_mile_auto_h=last_mile_hours(w, ratio, "auto", A.quota))
     s_live = session_pct is not None and session_resets_at is not None and session_resets_at > now
     active = (not activity_known) or (msu is not None and msu < P["idle_min"])   # idle from last + idle_min
     d["user_active"] = active
