@@ -1775,7 +1775,7 @@ export const ENDPOINTS = {
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   question_answer: { method: "POST", path: "/api/v1/questions/{question}/answer", access: "session", role: "editor", idempotent: true },
-  question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "owner", idempotent: true },
+  question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "editor", idempotent: true },
   project_message: { method: "POST", path: "/api/v1/projects/{project}/messages", access: "session", role: "editor", idempotent: true },
   message_reply: { method: "POST", path: "/api/v1/messages/{message}/replies", access: "session", role: "editor", idempotent: true },
   notice_reply: { method: "POST", path: "/api/v1/notices/{notice}/replies", access: "session", role: "editor", idempotent: true },

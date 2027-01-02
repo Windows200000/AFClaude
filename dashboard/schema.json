@@ -11224,7 +11224,7 @@
     "x-params": {
      "$ref": "#/components/schemas/QuestionPath"
     },
-    "x-role": "owner"
+    "x-role": "editor"
    }
   },
   "/api/v1/requests/{id}": {
