@@ -46,7 +46,7 @@ class ChangeOut(Model):
 class PostEntryOut(Model):
     id: int                                 # the audit row: a later change is a new entry
     who: str
-    what: Literal["decided", "changed", "answered"]
+    what: Literal["decided", "changed", "undone", "answered"]
     project: int | None                     # null: about no single project
     at: str
     title: str                              # the decision's title, or the question
@@ -85,7 +85,7 @@ class PutAwayResponse(Model):
 @dataclass(frozen=True)
 class Entry:
     id: int
-    what: Literal["decided", "changed", "answered"]
+    what: Literal["decided", "changed", "undone", "answered"]
     user: int
     project: int | None
     at: str
@@ -127,7 +127,7 @@ def entries(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int) -
     rows = conn.execute(
         "SELECT id, ts, actor, action, target_id, before, after FROM audit_log "
         "WHERE target_type IN ('decision', 'task') AND action IN ('decision.add', 'decision.edit', "
-        "'decision.confirm', 'question.answer', 'question.decide', 'task.answer') "
+        "'decision.confirm', 'decision.undo', 'question.answer', 'question.decide', 'task.answer') "
         "AND (actor LIKE 'user:%' OR after LIKE '%\"evidence\"%') ORDER BY id DESC").fetchall()
     decided: list[tuple[str, str, datetime]] = []           # (actor, decision id, when) of question.decide
     out: list[Entry] = []
@@ -172,9 +172,12 @@ def entries(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int) -
         # the decisions for all projects are everyone's to read (§3.6), as on the past items
         if not (anyone if project is None else read_views.sees(reader, project)):
             continue
-        out.append(Entry(int(row["id"]), "decided" if action == "decision.add" else "changed", user, project,
+        what: Literal["decided", "changed", "undone"] = (
+            "decided" if action == "decision.add" else "undone" if action == "decision.undo" else "changed")
+        out.append(Entry(int(row["id"]), what, user, project,
                          str(row["ts"]), str(d["title"]),
-                         change=change_of(_json(row["before"]), after) if action == "decision.edit" else None))
+                         change=change_of(_json(row["before"]), after)
+                         if action in ("decision.edit", "decision.undo") else None))
     return out
 
 

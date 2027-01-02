@@ -1684,6 +1684,9 @@ COLUMNS = {
                        # phase 4b Q3: the question an owner's text answers (a plain answer, or the edit
                        # text / note of a decision answer), so the delivery can name it
                        ("question_id", "INTEGER"),
+                       # phase 7 X3: what was written under a decision on the Decisions page: its id, or for the
+                       # box for a new one "new:<project id>" | "new:all". Every message of such a thread has it
+                       ("decision_id", "TEXT"),
                        # phase 4b Q3 W2: who wrote the text: typed (the owner), option (an option button: the
                        # task-manager's wording), edit (an edit of the task-manager's summary). owner_words
                        # counts only typed rows as the owner's words (D-285); a row without it is typed
@@ -6437,27 +6440,35 @@ def session_projects(conn: sqlite3.Connection, session_id: str) -> list[int]:
 
 def add_inbox(conn: sqlite3.Connection, text: object, session_id: object, created_by: str,
               question_id: int | None = None, noted: str | None = None, origin: str = "typed",
-              parent_id: int | None = None, notice_id: int | None = None, notice_quote: str | None = None) -> Row:
+              parent_id: int | None = None, notice_id: int | None = None, notice_quote: str | None = None,
+              decision_id: str | None = None) -> Row:
     """A new message. question_id: the question the text answers (the delivery names it). noted: the reason of a
     verdict "note" given at once, without a triage (a decision answer's note: the change is already
     applied); the message is then noted, not pending. origin: typed | option | edit (INBOX_ORIGINS); only a
     typed text is the owner's own words. parent_id: the thread's first message a follow-up belongs to (D-324).
     notice_id: the notice the first message of a thread replies to (D-409); notice_quote: that notice's title
-    and text as JSON, on every message of such a thread."""
+    and text as JSON, on every message of such a thread. decision_id: see the column."""
     _enum(origin, INBOX_ORIGINS, "origin")
     clean = inbox_text(text)
     sid = _session_id(session_id)
     with transaction(conn):
         ts = now_iso()
         cur = conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, question_id, origin, "
-                           "parent_id, notice_id, notice_quote) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (ts, created_by, sid, clean, question_id, origin, parent_id, notice_id, notice_quote))
+                           "parent_id, notice_id, notice_quote, decision_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (ts, created_by, sid, clean, question_id, origin, parent_id, notice_id, notice_quote,
+                            decision_id))
         if noted is not None:
             conn.execute("UPDATE inbox_messages SET status='noted', verdict='note', verdict_reason=?, triaged_at=? "
                          "WHERE id=?", (noted, ts, _rowid(cur)))
         m = get_inbox(conn, _rowid(cur))
     assert m is not None
     return m
+
+
+def decision_messages(conn: sqlite3.Connection, decision: str) -> list[Row]:
+    """The messages written under one decision, oldest first (X3)."""
+    return [dict(r) for r in conn.execute("SELECT * FROM inbox_messages WHERE decision_id = ? ORDER BY id",
+                                          (decision,))]
 
 
 def add_proposal_notice(conn: sqlite3.Connection, session_id: str, text: object, created_by: str) -> Row:
@@ -7528,7 +7539,7 @@ def update_decision_entry(conn: sqlite3.Connection, decision: object, fields: Ma
     cur = get_decision_entry(conn, decision)
     if cur is None:
         raise NotFound(f"no decision {decision}")
-    cols = [k for k in fields if k in DECISION_FIELDS or k == "slug"]
+    cols = [k for k in fields if k in DECISION_FIELDS or k in ("slug", "author")]
     sets = ", ".join(f"{k} = ?" for k in cols)
     extra = ", body_sha256 = ?" if "body" in cols else ""
     args: list[Any] = [fields[k] for k in cols]

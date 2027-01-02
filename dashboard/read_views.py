@@ -54,6 +54,12 @@ def is_owner(reader: Reader) -> bool:
     return reader.role_on(None) == "owner"
 
 
+def may_change_decision(reader: Reader, project_id: int | None) -> bool:
+    """May change, undo and say something under a decision of `project_id` (D-735): who may write there; one for
+    all projects (None) only an owner."""
+    return is_owner(reader) if project_id is None else can_write(reader, project_id)
+
+
 def not_found() -> ApiError:
     return ApiError(404, "not_found", "not found")
 
@@ -123,8 +129,11 @@ def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
     """The project whose readers may see a message, None: owners only. It goes by what its thread is about (a
     notice, a question); one about neither is AFClaude's own project's (§1: a message has no project)."""
     message = _one(conn, "SELECT id, parent_id, question_id FROM inbox_messages WHERE id=?", message_id)
-    root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
+    root = _one(conn, "SELECT notice_id, question_id, decision_id, session_id FROM inbox_messages WHERE id=?",
                 message["parent_id"] or message["id"])
+    if root["decision_id"] is not None:    # X3: the project of the task-manager it was sent to
+        sent_to = store.session_projects(conn, str(root["session_id"]))
+        return sent_to[0] if sent_to else store.new_project_id(str(root["session_id"]))
     if root["notice_id"] is not None:
         return notice_project(conn, root["notice_id"])
     question = message["question_id"] or root["question_id"]

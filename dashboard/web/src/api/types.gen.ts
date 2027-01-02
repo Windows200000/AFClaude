@@ -220,6 +220,11 @@ export interface DecisionItem {
   readonly hits: readonly Hit[];
 }
 
+export interface DecisionMessageRequest {
+  readonly project: number | null;
+  readonly text: string;
+}
+
 export interface DecisionParams {
   readonly id: string;
 }
@@ -257,6 +262,25 @@ export interface DecisionResponse {
   readonly changed: Stamp | null;
   readonly at: string | null;
   readonly lines: readonly Line[];
+  readonly version: number;
+  readonly talk: readonly MessageOut[];
+  readonly undo: string | null;
+}
+
+export interface DecisionSent {
+  readonly id: number;
+}
+
+export interface DecisionTalkRequest {
+  readonly text: string;
+}
+
+export interface DecisionUndoRequest {
+  readonly version: number;
+}
+
+export interface DecisionUndone {
+  readonly id: string;
 }
 
 export interface DecisionsParams {
@@ -1058,7 +1082,7 @@ export interface PlanOut {
 export interface PostEntryOut {
   readonly id: number;
   readonly who: string;
-  readonly what: "decided" | "changed" | "answered";
+  readonly what: "decided" | "changed" | "undone" | "answered";
   readonly project: number | null;
   readonly at: string;
   readonly title: string;
@@ -1700,6 +1724,9 @@ export const ENDPOINTS = {
   request: { method: "GET", path: "/api/v1/requests/{id}", access: "session", role: "viewer", idempotent: false },
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
+  decision_new: { method: "POST", path: "/api/v1/decisions/messages", access: "session", role: "viewer", idempotent: true },
+  decision_talk: { method: "POST", path: "/api/v1/decisions/{id}/messages", access: "session", role: "viewer", idempotent: true },
+  decision_undo: { method: "POST", path: "/api/v1/decisions/{id}/undo", access: "session", role: "viewer", idempotent: true },
   project_doc: { method: "GET", path: "/api/v1/projects/{project}/docs/{name}", access: "session", role: "viewer", idempotent: false },
   history: { method: "GET", path: "/api/v1/history", access: "session", role: "viewer", idempotent: false },
   home: { method: "GET", path: "/api/v1/home", access: "session", role: "viewer", idempotent: false },
@@ -1776,6 +1803,9 @@ export interface EndpointTypes {
   readonly request: { readonly params: RequestParams; readonly request: null; readonly response: RequestResponse };
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
+  readonly decision_new: { readonly params: null; readonly request: DecisionMessageRequest; readonly response: DecisionSent };
+  readonly decision_talk: { readonly params: DecisionParams; readonly request: DecisionTalkRequest; readonly response: DecisionSent };
+  readonly decision_undo: { readonly params: DecisionParams; readonly request: DecisionUndoRequest; readonly response: DecisionUndone };
   readonly project_doc: { readonly params: DocParams; readonly request: null; readonly response: DocResponse };
   readonly history: { readonly params: HistoryParams; readonly request: null; readonly response: HistoryResponse };
   readonly home: { readonly params: null; readonly request: null; readonly response: HomeResponse };

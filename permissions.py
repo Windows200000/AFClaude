@@ -329,6 +329,13 @@ def _r_inbox_post(conn: sqlite3.Connection, p: Params) -> Scope:
     global: the owner). A follow-up (`parent`, D-324) goes to its thread's session."""
     if p.get("notice") is not None:
         return _r_notice(conn, {"notice_id": p["notice"]})
+    if p.get("decision") is not None:     # X3: the decision's project; a new one's, where none means all
+        if p["decision"] == "new":
+            return (None,) if p.get("project") is None else (_project_ref(conn, p["project"]),)
+        d = store.get_decision_entry(conn, p["decision"])
+        if d is None:
+            raise Unresolved(f"no decision {p['decision']!r}")
+        return (d["project_id"],)
     if p.get("parent") is not None:
         return _r_inbox_message(conn, {"message_id": p["parent"]})
     if p.get("project") is not None:
@@ -805,6 +812,7 @@ MATRIX: dict[str, Perm] = {
     "decision.ask": _proj("decision"),
     "decision.covered": _proj("decision"),
     "decision.move": _proj("decision_move"),
+    "decision.undo": Perm(scope="decision", human="editor"),      # X3: a person's press, who may write there
     "decision.confirm": Perm(scope="decision", human="editor"),   # whoever may write there; for all projects: owners
     # D-706/D-707: agents add proposals (nothing changes by that); approve, reject and undo are the owner's
     "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),

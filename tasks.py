@@ -1165,6 +1165,9 @@ def decision_write(conn, args):
     elif dc == "edit":
         fields = {k: getattr(args, k) for k in ("title", "date", "status", "summary", "words", "source", "scope",
                                                 "interpretation", "slug") if getattr(args, k) is not None}
+        if args.ref is not None:      # a change asked for under the decision on the Decisions page
+            fields.update(ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"), keywords=args.keyword,
+                          judged=args.judge, none_touch=args.none_touch, shown=args.shown)
         r = act(conn, "decision.edit", decision=args.id, version=args.version, **fields)
     elif dc == "expire":
         r = act(conn, "decision.expire", decision=args.id, reason=args.reason, version=args.version, words=args.words,
@@ -2539,6 +2542,13 @@ def parser():
     for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
         q.add_argument(f"--{f}")
     q.add_argument("--version", type=int, help="the version you read (refuse if it changed)")
+    q.add_argument("--from", dest="ref", metavar="inbox:N", help="a change asked for under this decision on the "
+                   "Decisions page: --words quotes that message, the entry then holds their words (can be undone there)")
+    q.add_argument("--keyword", action="append", help="with --from: the keywords from now on (repeat)")
+    q.add_argument("--judge", action="append", metavar="ID=VERDICT", help="with --from: fits | refines, for each "
+                   "close decision the refused edit listed (repeat)")
+    q.add_argument("--none-touch", metavar="WHY", help="with --from: none of the listed ones touches this, and why")
+    q.add_argument("--shown", type=lambda s: s.split(","), metavar="ID,ID", help="the ids --none-touch covers")
     _removed_maybe_flags(q)
     q = dcs.add_parser("expire", parents=[js], help="an expired one-off leaves the list for the change history")
     q.add_argument("id")
