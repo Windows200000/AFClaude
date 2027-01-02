@@ -1,5 +1,6 @@
 // What is on screen explains itself (D-458, D-514): walks the rendered pages and fails on a control, number or
 // sign that sits in no explanation, and on an explanation that says nothing.
+import { Shell } from "../shell.ts";
 import { PROMPT_STATES, promptProjects, promptsSample } from "../preview/promptsDemo.ts";
 import { PromptsPage } from "./prompts.ts";
 import { SERVER_STATES, serverSample } from "../preview/serverDemo.ts";
@@ -40,7 +41,7 @@ import { GONE } from "./generalModel.ts";
 import { LENS_ROOM } from "../components/drop.ts";
 import { AREAS } from "../components/areas.ts";
 import { Account, AccountLoading, type AccountActions } from "./account.ts";
-import { NoAccess, SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
+import { SecondStep, Setup, TimeZonePopup, type SetupState } from "./auth.ts";
 import { messageTip, threadTip } from "./explain.ts";
 import { Queued } from "./messages.ts";
 import { NewProjectColor } from "./newProjectColor.ts";
@@ -195,6 +196,13 @@ test("every page of the preview explains what has to be", () => {
   }
 });
 
+test("the page of someone without a role explains itself", () => {
+  for (const path of ["/", "/settings"]) {
+    const env = { pathname: () => path, pushState: nothing, replaceState: nothing, onPopState: () => nothing };
+    check(`no role ${path}`, h(Shell, { env, noRole: true }));
+  }
+});
+
 test("the Prompts page explains everything: the list and each text, in each state", () => {
   const actions = { save: async () => true, reset: async () => true, undo: nothing, dismiss: nothing, reload: nothing };
   const projects = promptProjects(sample("typical").projects);
@@ -301,7 +309,6 @@ test("the other sign-in, setup, account and confirm screens explain everything t
     check("second step", h(SecondStep, { second_factors, remember_days: 30, error: { kind: "wrong" },
       onCode: nothing, onPasskey: nothing, onStartOver: nothing }));
   }
-  check("no access", h(NoAccess, { onSignOut: nothing }));
   check("time zone", h(TimeZonePopup, { browser: "UTC", current: "Europe/Berlin", movesRunHours: true,
     onSave: nothing, onKeep: nothing }));
   check("loading account", h(AccountLoading, { problem: null, busy: true, onRetry: nothing, onSignOut: nothing }));

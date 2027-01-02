@@ -35,7 +35,8 @@ export interface RememberedDevice {
 
 export interface AccountData {
   readonly name: string;
-  readonly role: Role;
+  /** Null: signed in without a role (D-622). */
+  readonly role: Role | null;
   readonly now: string;
   readonly timeZone: string;
   /** False: there is none to change. */
@@ -344,7 +345,8 @@ export function Account(props: { readonly data: AccountData; readonly actions: A
   return h("div", { className: "account" }, [
     h(PageHead, { title: "Account" }, [
       note("span", "Who is signed in here and what you may do; an owner sets your role.", { className: "account-who" },
-        [h("strong", null, data.name), h(Chip, { tone: "plain", children: ROLE_NAMES[data.role] })]),
+        [h("strong", null, data.name),
+          h(Chip, { tone: "plain", children: data.role === null ? "No access" : ROLE_NAMES[data.role] })]),
       h("span", { className: "spacer" }),
       h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so nobody else here can act as you.", busy, onClick: actions.signOut }),
     ]),

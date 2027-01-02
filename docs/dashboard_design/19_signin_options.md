@@ -25,7 +25,7 @@
 - Off again: the page (an owner) or the server command.
 
 ## A person without a role
-One place: `routes.check_access`. Every endpoint above `signed_in` already refuses; a test lists the `signed_in` endpoints (own account and sign-out only) and fails when one is added unlisted, and calls every other route as a role-less person. Writes on their own sign-in stay allowed (they create nothing in the project). The empty dashboard says: "An owner has to give you access." (today's `NoAccess`, kept).
+One place: `routes.check_access`. Every endpoint above `signed_in` already refuses; a test lists the `signed_in` endpoints (own account and sign-out only) and fails when one is added unlisted, and calls every other route as a role-less person. Writes on their own sign-in stay allowed (they create nothing in the project). They get the app's own frame with an empty Home that says "You're signed in. An owner has to give you access.", Home, Settings (the Account tile only) and no postbox, and the app asks for nothing else (`NO_ROLE_PAGES`, shell.ts).
 
 ## Where decisions pull apart (recommendation)
 - D-622 "only sso" vs D-293 passkey-only logins: SSO only also switches passkeys off. Recommended: yes; the page says how many accounts lose their way in before saving, and refuses when no owner keeps one.

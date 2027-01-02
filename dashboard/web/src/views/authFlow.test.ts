@@ -89,16 +89,14 @@ test("sign-in: an account without a second step, a server error and no access ye
     await page.until(() => page.alert() !== undefined);
     assert.ok(page.alert()?.textContent.includes(words), answer);
   }
-  let signedIn = 0;
-  const page = signIn("no_access", () => { signedIn += 1; });
+  const signedIn: unknown[] = [];
+  const page = mount(h(SignInDemo, { answer: "no_access", onSignedIn: (noRole) => { signedIn.push(noRole); } }));
   await page.send(CREDENTIALS);
   await page.until(() => page.text().includes("Enter your code"));
   await page.send({ code: "123456" });
-  await page.until(() => page.text().includes("No access yet"));
-  assert.equal(signedIn, 0);
-  await page.press(page.button("Sign out"));
-  await page.until(() => !page.text().includes("No access yet"));
-  assert.ok(page.field("username"));
+  // the preview's own pages show what that person gets (D-622)
+  await page.until(() => signedIn.length > 0);
+  assert.deepEqual(signedIn, [true]);
 });
 
 test("while something is being sent, another press or Enter sends nothing and the focus stays", async () => {

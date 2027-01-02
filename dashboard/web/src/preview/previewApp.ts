@@ -12,7 +12,7 @@ import { DEFAULT_PALETTE, projectsSeen, mayEditShared, rolesSeen, statusColors, 
 import { formatAge } from "../format.ts";
 import { showSmear, showSplat } from "../motion.ts";
 import { href, resolve, watchedEnv, type NavigationEnv, type ViewName } from "../router.ts";
-import { Shell, type ShellState } from "../shell.ts";
+import { PLACEHOLDER_STATE, Shell, type ShellState } from "../shell.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { note } from "../views/explain.ts";
 import { TimeZonePopup } from "../views/auth.ts";
@@ -258,6 +258,12 @@ export function PreviewApp(props: PreviewAppProps) {
   const [serverState, setServerState] = useState<ServerDemoState>("normal");
   const [priorityState, setPriorityState] = useState<PriorityState>("normal");
   const [askZone, setAskZone] = useState(false);
+  // signed in without a role (D-622): Home and the own account show what that person gets, until the next sign-in
+  const [roleless, setRoleless] = useState(false);
+  const noRole = roleless && (view === "inbox" || view === "settings" || view === "account");
+  useEffect(() => {
+    if (view === "login") setRoleless(false);
+  }, [view]);
   // "Play again": the screen starts over, with its paint
   const [round, setRound] = useState(0);
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
@@ -414,7 +420,9 @@ export function PreviewApp(props: PreviewAppProps) {
     fileTest ? h(FileTest, null) : h(Shell, {
       env,
       // what someone without the right sees: the page is not in their menu, and its address says nothing
-      state: (view === "window" && hoursState === "guest")
+      noRole,
+      state: noRole ? PLACEHOLDER_STATE
+        : (view === "window" && hoursState === "guest")
         ? { ...shellState(data), role: "viewer" }
         : view === "prompts" ? { ...shellState(data), role: promptsRole(promptState) }
         : view === "chats" ? { ...shellState(data), role: chatsRole(chatsState) }
@@ -446,14 +454,16 @@ export function PreviewApp(props: PreviewAppProps) {
       server: h(ServerDemo, { key: serverState, state: serverState, now: data.now, timeZone: data.timeZone,
         projects: seen.projects, path, link: linkTo, go: (to) => env.go(to) }),
       login: h(SignInDemo, { key: `${signInAnswer} ${round}`, answer: signInAnswer,
-        onSignedIn: () => {
-          setAskZone(true);
+        onSignedIn: (without) => {
+          setRoleless(without === true);
+          setAskZone(without !== true);
           env.go(href("inbox"));
         } }),
       setup: h(SetupDemo, { key: `${setupAnswer} ${round}`, answer: setupAnswer,
         next: { onProject: () => env.go(`${href("queue")}/${NEW_PATH}`), onSettings: () => env.go(href("settings")),
           onColors: () => env.go(href("colors")), onSkip: () => env.go(href("inbox")) } }),
-      account: h(AccountDemo, { key: `${accountAnswer} ${data.role}`, answer: accountAnswer, role: data.role,
+      account: h(AccountDemo, { key: `${accountAnswer} ${data.role} ${noRole}`, answer: accountAnswer,
+        role: noRole ? null : data.role,
         now: data.now, timeZone: data.timeZone, onTimeZone: setZone, onSignOut: () => env.go(href("login")) }),
       projects: h(Projects, {
         key: projects.state,
@@ -475,7 +485,7 @@ export function PreviewApp(props: PreviewAppProps) {
         link: (to) => linkTo(to === null ? href("queue") : `${href("queue")}/${to}`) }),
       settings: h(GeneralDemo, { key: generalState, state: generalState, mayEdit: viewAs === "owner",
           paused: data.paused !== null, hours: linkTo(href("window")) }),
-      board: boardData(seen, projects.data.projects.length),
+      board: noRole ? {} : boardData(seen, projects.data.projects.length),
       colors: h(ColoursPage, {
         projects: data.projects.map((project) => ({ ...project, highlighted: marks.has(project.id) })), colors, onColors: setColors, defaults, role: viewAs,
         onColor: (project, color) => change({ kind: "color", project, color }) }),

@@ -81,17 +81,17 @@ All are `POST`, as every write built so far, carry an `Idempotency-Key`, and ans
 | endpoint | action | role | notes |
 |---|---|---|---|
 | `questions/{id}/answer` {text \| option} | `question.answer` | E+ | `option` is the index; the same answer twice is no error |
-| `questions/{id}/decide` {accept, version} | `question.decide` | O | fresh sign-in for a yes; `version` of the entry shown, which the page's read has to carry |
+| `questions/{id}/decide` {accept, version} | `question.decide` | E+ of the decision's project; all projects: O (D-735) | fresh sign-in for a yes; `version` of the entry shown, which the page's read has to carry |
 | `projects/{project}/messages` {text, files} | `inbox.post` | E+ | |
 | `messages/{id}/replies` {text, files} or {text, option: true, seen} | `inbox.post` with `parent` | E+ | `seen`: the replies the card showed |
 | `messages/{id}/dismiss` {seen}, `messages/{id}/retry` | `inbox.dismiss`, `inbox.retry` | E+ | `seen` as above: with a newer reply nothing is put away |
 | `notices/{id}/replies` {text, files} | `inbox.post` with `notice` | E+; no project: O | |
 | `decisions/messages` {project \| null, text}, `decisions/{id}/messages` {text} | `inbox.post` with `decision` | E+ in a project, O for all projects | |
 | `decisions/{id}/undo` {version} | **new** `decision.undo` | as above | only the last change made through its chat |
-| `projects` {name, about, color} | `project.add` | O (question 2) | |
+| `projects` {name, about, color} | `project.add` | by the new setting: owners, or managers too (D-732) | default owners; a manager who creates one is its manager |
 | `projects/{project}/edit` {name \| about, version} | `project.edit` | M+ | |
 | `suggestions/{id}/review` {take} | `proposal.review` | E+ | a decision's: as `decide` |
-| `projects/{project}/tidy/{n}` {approve \| reject \| undo} | `decision.compact_*` | O (question 3) | |
+| `projects/{project}/tidy/{n}` {approve \| reject \| undo} | `decision.compact_*` | E+ of that project; all projects: O (D-735) | |
 | `decisions/runs` {kind: tidy \| typos, project \| null}, `decisions/offer` {project, start} | `request.add`, **new kinds**; **new** `decision.offer_answer` | E+ in a project, O for all projects | |
 | `decisions/{id}/typos/{at}` {take \| write \| dismiss \| undo, word?}, `decisions/{id}/global` {accept} | **new** `decision.typo`, `decision.global` | as changing the decision; global: O | |
 | `files` (the bytes), `GET files/{id}` | **new** `file.add` | E+ in some project | §3.4a |
@@ -158,6 +158,7 @@ Until now every message came from the owner, and the code says so. With people s
 
 ### 3.3a Projects (X4)
 - **Description** (D-301: "the manager should still get a description update"): a changed description leaves one note for the task-manager in the same transaction, replacing an unread older one. It travels like a noted message; a new name alone needs nothing, every start carries it.
+- **Who may create one** (D-732): a new setting on the Config page, "only owners" (default) or "managers too"; the server checks it, the button shows by it, and switching to managers says that a project whose chats run on the server gives its Claude access to the whole server.
 - **New project.** Three things are missing today. *Folder:* without a path the first start fails; the server puts it under the working root, from a safe form of the name, and the host side makes the folder at the first start (the web service can't). *Something to start with:* the start skips a project with neither a task-manager nor work, so a description also makes the first phase; one without a description stays empty, which D-484 wants ("just has past decisions but norhing to do"). *Colour:* chosen for everyone first (D-496); the second choice, for oneself, comes with X8.
 - **Suggestions** are the agents' proposals. The page offers them to managers, D-190 to editors too: by `can_write`. One about a decision goes by the rule for decisions.
 
@@ -178,7 +179,13 @@ D-451: "it should be possible to send files and images in the dashboard"; D-579:
 - **Never trust name or type.** The stored name is random; the sender's name is text only (no control or direction characters, cut to 200). The type comes from the first bytes, on the server.
 - **Never let a browser run one.** Shown in place: png, jpeg and webp through `pictures.prepare` (its review fixes stay, D-679), video, sound, and PDF drawn by the page itself. Everything else, HTML, SVG and scripts included, goes out as `application/octet-stream` with `Content-Disposition: attachment`, `nosniff` and a CSP of `sandbox`. The first lines of a text travel as JSON text.
 - **Who may fetch it:** whoever may read the message it belongs to, asked at every fetch (as `pages/pictures.py`); an upload not sent yet is its sender's only. 404 for everyone else. Ranges for video and sound.
-- **Where:** files in a folder of the data directory, a row in the new table `files` (additive); not in the database, which would grow every copy (D-435's reason). Unsent uploads go after a day, sent ones as pictures do: 30 days after the item is closed; the page then says "removed".
+- **Where:** files in a folder of the data directory, a row in the new table `files` (additive); not in the database, which would grow every copy. Unsent uploads go after a day.
+- **Size, backups, making room** (D-733, the owner: "Any size and in backups, when it gets tight offer compressing or removing bugger stuff. Also claude may decide on its own to delete stuff like screenshots where an issue has been fixed etc."):
+  - No size limit of its own: the upload streams to the disk and is refused only when it would leave less free than the disk floor, before the first byte where the browser says the size.
+  - The daily backup holds every file, each stored once beside the copies (by its hash), not again in every copy; a file leaves the backups when no kept copy names it any more. Restore and move bring them back.
+  - Space gets tight: the page (owners) lists the biggest files with what compressing would save, and offers to compress or remove; nothing happens without the press.
+  - The fixed 30 days of `picture_retention_days` end, for pictures as well: nothing goes by time. The task-manager may remove a file or picture of its project by itself once it has served its purpose (new action, audited); the message then says "removed".
+  - Split X6 if it is more than one worker's turn: first storage, upload and serving, then backups and making room.
 - **For Claude** a file is data, never an instruction, and the message says so, with name, type, size and the path on the host. A path outside what the session may read opens a permission prompt that freezes it: the step proves on a test session that it reads the file without one.
 - **From Claude:** `--file` for a reply, a question and a notice, in `tasks.py` and MCP: only regular files inside the project's folder, no links followed.
 - **Content policy:** `img-src 'self' data: blob:`, `media-src 'self' blob:`; nothing else is loosened.
@@ -245,7 +252,7 @@ What is easy to get wrong, and what the tests must show, beyond §3:
 - **X2.** A double press answers once. A click on a suggested answer is refused when a newer reply came (`seen`), and the line says so. Answering moves the question to Past and opens no keyboard (D-673). A viewer gets 403 on each endpoint, not just no field.
 - **X3.** The message text is quoted to the task-manager as what a person wrote about decision N, so "delete this" never acts on another one. An editor's request about an install-wide decision is refused. Undo after a second change: 409.
 - **X4.** `project.edit` also takes `path` and `manager_session`: the endpoint passes name and description only. A new name is carried into the sign-in provider's groups (built, keep it). Names that become the same folder; a name that isn't a folder name.
-- **X5.** D-707: "must expressly check and approve each change, and after its approval it is immediatepy put into effect". Items that drop none of the owner's words are approved by the code (D-728) and must not count as decided by the person. The actions stay owner-only until question 3 is answered. The read uses `decision_compaction.card`, with `replaced_by`.
+- **X5.** D-707: "must expressly check and approve each change, and after its approval it is immediatepy put into effect". Items that drop none of the owner's words are approved by the code (D-728) and must not count as decided by the person. The actions open to whoever may write in the project (D-735); a tidy-up over all projects stays the owners'. The read uses `decision_compaction.card`, with `replaced_by`.
 - **X6.** HTML and SVG named as pictures, a picture with a script behind it, a name with `../`, line breaks or direction marks, a body longer than announced, a dropped upload, a full disk (said, nothing half stored), another project's file by its number, a fetch after access was taken away. `routes._dispatch` and the limits in `pictures.py` are places review fixes protect (`docs/review_fixes.toml`).
 - **X7.** A path outside the project, a link, a device file. A removed file's message still shows. Look at it on the phone with Samsung Internet, sending a photo, a video, a sound and a PDF.
 - **X8.** Two owners changing colours at once: `version`. Own colours survive a new sign-in and another browser. Light/dark and the animation setting stay in the browser as they are: they are needed before anyone is signed in.
@@ -275,10 +282,10 @@ What is easy to get wrong, and what the tests must show, beyond §3:
 
 ## 6. Questions for the owner
 
-1. **Who may change the order of the work?** The list runs across all projects. The page shown in the preview lets a project's manager move everything and highlight projects. Recommendation: only owners move things between projects and highlight; a manager may change the order inside their own project (D-184: "only for that project"). Needed for the stage List, not for 7a.
-2. **Who may create a project?** The page also offers it to managers, the server allows owners only. Recommendation: owners only, until projects can run shut off from the server; until then a new project means access to the whole server.
+1. Answered (D-734): "U can change order only of projects that u can edit. And u cant change it to be before a project that you dont have control of AND that was before it, before ypu started changing it". Highlighting counts as moving to the front. Asked was: **Who may change the order of the work?** The list runs across all projects. The page shown in the preview lets a project's manager move everything and highlight projects. Recommendation: only owners move things between projects and highlight; a manager may change the order inside their own project (D-184: "only for that project"). Needed for the stage List, not for 7a.
+2. Answered (D-732): "Make it a setting, default owners". Asked was: **Who may create a project?** The page also offers it to managers, the server allows owners only. Recommendation: owners only, until projects can run shut off from the server; until then a new project means access to the whole server.
 3. **Who may change a decision somebody else made?** You said that changing your decisions needs your confirmation, and also that editors can make decisions in their project. Recommendation: everyone changes their own in a project they may write in; somebody else's only with an owner's yes, tidying up included. The page already works that way. (D-104 and D-322 against D-192, D-707 and D-708.)
-4. **Putting a conversation away: for oneself or for everyone?** For notices you said each user for themselves. Conversations with a project's Claude go away for everyone today. Recommendation: each for themselves, like notices.
-5. **Files you send: how big, and are they part of the safety copies?** Recommendation: up to 25 MB a file and 6 a message, not in the safety copies (they would grow every copy); after a restore the message is there and the file says "removed".
+4. Decided by the task-manager (D-731): for oneself. Was: **Putting a conversation away: for oneself or for everyone?** For notices you said each user for themselves. Conversations with a project's Claude go away for everyone today. Recommendation: each for themselves, like notices.
+5. Answered (D-733, see §3.4a). Asked was: **Files you send: how big, and are they part of the safety copies?** Recommendation: up to 25 MB a file and 6 a message, not in the safety copies (they would grow every copy); after a restore the message is there and the file says "removed".
 
-Until they are answered the steps build the recommendation for 2 and 3 (today's behaviour) and leave 4 as it is.
+3 is answered too (D-735).

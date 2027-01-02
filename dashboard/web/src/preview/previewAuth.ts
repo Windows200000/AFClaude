@@ -155,7 +155,9 @@ function signInClient(answer: Answer): Client {
   return clientOver(core);
 }
 
-export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn: () => void }) {
+export function SignInDemo(props: { readonly answer: Answer;
+  /** `noRole`: signed in, and nobody has given this person a role yet. */
+  readonly onSignedIn: (noRole?: boolean) => void }) {
   // left in the middle of the set-up demo: this one is a plain sign-in
   useState(() => signUp(false));
   const [session] = useState(() => new SignInSession(signInClient(props.answer),
@@ -164,9 +166,10 @@ export function SignInDemo(props: { readonly answer: Answer; readonly onSignedIn
       ...(props.answer === "provider_failed" ? { providerError: "oidc_provider" } : {}),
     }));
   const state = useSession(session);
-  const inside = state.step === "signed_in" && state.user.role !== null;
+  const inside = state.step === "signed_in";
+  const noRole = state.step === "signed_in" && state.user.role === null;
   useEffect(() => {
-    if (inside) props.onSignedIn();
+    if (inside) props.onSignedIn(noRole);
   }, [inside]);
   useEffect(() => {
     void session.askProvider();
@@ -223,7 +226,7 @@ export function SetupDemo(props: { readonly answer: Answer;
 
 const HOUR_MS = 3_600_000;
 
-export function sampleAccount(role: Role, now: string, timeZone: string): AccountData {
+export function sampleAccount(role: Role | null, now: string, timeZone: string): AccountData {
   const ago = (hours: number): string => new Date(new Date(now).getTime() - hours * HOUR_MS).toISOString();
   return {
     name: role === "owner" ? "alex" : "sam",
@@ -315,7 +318,7 @@ function sampleStepUp(answer: Answer): StepUp {
 const STEP_UP_WAYS = { methods: ["passkey", "factor", "oidc"],
   factors: ["password", "totp", "recovery_code", "passkey_synced"] };
 
-export function AccountDemo(props: { readonly answer: Answer; readonly role: Role; readonly now: string;
+export function AccountDemo(props: { readonly answer: Answer; readonly role: Role | null; readonly now: string;
   readonly timeZone: string; readonly onSignOut: () => void; readonly onTimeZone: (zone: string) => void }) {
   const [data, setData] = useState(() => ({ ...sampleAccount(props.role, props.now, props.timeZone),
     ...(props.answer === "no_passkeys" ? { canPasskey: false } : {}) } as AccountData));

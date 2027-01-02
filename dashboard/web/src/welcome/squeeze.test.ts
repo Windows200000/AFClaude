@@ -126,12 +126,12 @@ test("by passkey: one splash, on the way into the dashboard", async (t) => {
   assert.equal(flow.seen.splashes, 1);
 });
 
-test("a set-up that ends with no access yet: one splash, there", async (t) => {
+test("a set-up that ends without a role: one splash, there", async (t) => {
   const server = new FakeServer();
   server.user = { id: 2, role: null, name: "kim", time_zone_set: false, time_zone_moves_run_hours: false };
   const flow = app(t, server);
   await byPassword(flow);
-  await flow.shows("No access yet");
+  await flow.shows("An owner has to give you access.");
   assert.equal(flow.seen.splashes, 1);
 });
 

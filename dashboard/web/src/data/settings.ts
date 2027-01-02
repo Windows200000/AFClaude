@@ -4,11 +4,12 @@
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
-import type { AccountResponse, HistoryResponse, PasskeyView, ProjectsResponse, PromptsResponse,
+import type { AccountResponse, HistoryResponse, HoursResponse, PasskeyView, ProjectsResponse, PromptsResponse,
   ServerResponse, SettingsResponse } from "../api/types.gen.ts";
 import { accountTiles, type AccountData } from "../views/account.ts";
 import { GeneralSettings, type GeneralActions, type GeneralData } from "../views/general.ts";
 import { changedByYou, onPage, type Held, type Setting } from "../views/generalModel.ts";
+import { bars, clock, dayWord, everyDay, nextStart, type Week } from "../views/hoursModel.ts";
 import { LoadState } from "../views/loadState.ts";
 import { problems } from "../views/healthModel.ts";
 import { visiblePeople } from "../views/peopleModel.ts";
@@ -68,19 +69,22 @@ export interface BoardRead {
   readonly server: ServerResponse | null;
   /** Null: the reader has no Prompts tile. */
   readonly prompts: PromptsResponse | null;
+  /** Null: the reader has no Hours tile. */
+  readonly hours: HoursResponse | null;
 }
 
 const OF_SETTINGS: ReadonlySet<TileName> = new Set(["general", "signin"]);
 
 /** Reads what the reader's tiles show, and nothing for a tile they don't have. */
 export async function readBoard(api: Client["api"], tiles: readonly TileName[]): Promise<ApiResult<BoardRead>> {
-  const [projects, history, account, passkeys, settings, people, server, prompts] = await Promise.all([
+  const [projects, history, account, passkeys, settings, people, server, prompts, hours] = await Promise.all([
     api.projects(null), api.history(null, { limit: AUDIT_READ }), api.account_overview(null), api.account_passkeys(null),
     tiles.some((name) => OF_SETTINGS.has(name)) ? api.settings(null) : null,
     tiles.includes("people") ? readPeople(api) : null,
     tiles.includes("host") ? api.server(null) : null,
     // the texts come whole with the first page; the projects after it aren't drawn here
-    tiles.includes("prompts") ? api.prompts(null, {}) : null]);
+    tiles.includes("prompts") ? api.prompts(null, {}) : null,
+    tiles.includes("window") ? api.hours(null) : null]);
   if (!projects.ok) return projects;
   if (!history.ok) return history;
   if (!account.ok) return account;
@@ -89,10 +93,11 @@ export async function readBoard(api: Client["api"], tiles: readonly TileName[]):
   if (people !== null && !people.ok) return people;
   if (server !== null && !server.ok) return server;
   if (prompts !== null && !prompts.ok) return prompts;
+  if (hours !== null && !hours.ok) return hours;
   return { ok: true, value: { server: server === null ? null : server.value,
     people: people === null ? null : people.value, projects: projects.value, history: history.value, account: account.value,
     passkeys: passkeys.value.passkeys, settings: settings === null ? null : settings.value,
-    prompts: prompts === null ? null : prompts.value } };
+    prompts: prompts === null ? null : prompts.value, hours: hours === null ? null : hours.value } };
 }
 
 function auditTile(read: BoardRead, now: string, timeZone: string): NonNullable<BoardData["audit"]> {
@@ -104,6 +109,16 @@ function auditTile(read: BoardRead, now: string, timeZone: string): NonNullable<
   const more = found.length > 0 && found.length === read.history.items.length && read.history.next_before !== null;
   return { colors: found.map((item) => item.project === null ? null : colors.get(item.project.id) ?? null),
     state: `${found.length}${more ? "+" : ""} today` };
+}
+
+/** The week's bars and the next start, in the run hours' zone. Nothing where the Hours page says that it can't
+ * draw every session: the bars would leave some out. */
+function windowTile(read: HoursResponse, now: string): BoardData["window"] {
+  if (read.off_page.length > 0) return undefined;
+  const week = { ...everyDay(null), ...read.week } as Week;
+  const next = nextStart(week, now, read.zone);
+  const time = next === null ? "" : next.minute % 60 === 0 ? String(next.minute / 60).padStart(2, "0") : clock(next.minute);
+  return { days: bars(week), state: read.paused ? "Paused" : next === null ? "Off" : `${dayWord(next)} ${time}` };
 }
 
 /** A line per text, changed ones filled (for managers and editors: changed by an owner). The board draws only the
@@ -168,7 +183,9 @@ function hostTile(read: ServerResponse, timeZone: string): NonNullable<BoardData
 
 export function boardData(read: BoardRead, role: Role, now: string, timeZone: string): BoardData {
   const settings = read.settings === null ? null : read.settings.settings.map(settingOf);
+  const window = read.hours === null ? undefined : windowTile(read.hours, now);
   return {
+    ...(window === undefined ? {} : { window }),
     colors: read.projects.projects.map((project) => project.color),
     audit: auditTile(read, now, timeZone),
     account: accountTile(read, role, now, timeZone),
