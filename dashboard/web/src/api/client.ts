@@ -110,6 +110,8 @@ export class RequestCore {
   private async exchange<T>(method: string, path: string, body: JsonValue | null,
                             options: { readonly idempotent: boolean; readonly retryKey?: string }):
       Promise<ApiResult<T>> {
+    // one key per press: what is sent, not only where to, so another text to the same place is another press
+    let retry = options.retryKey ?? path;
     const headers: Record<string, string> = { accept: "application/json" };
     const init: RequestInit = { method, headers, credentials: "same-origin" };
     const isWrite = method !== "GET" && method !== "HEAD";
@@ -118,10 +120,12 @@ export class RequestCore {
       if (this.csrfToken !== null) {
         headers["x-csrf-token"] = this.csrfToken;
       }
+      const sent = JSON.stringify(body ?? {});
+      init.body = sent;
       if (options.idempotent) {
-        headers["idempotency-key"] = this.idempotencyKey(options.retryKey ?? path);
+        if (options.retryKey === undefined) retry = `${path}\n${sent}`;
+        headers["idempotency-key"] = this.idempotencyKey(retry);
       }
-      init.body = JSON.stringify(body ?? {});
     }
     let response: Response;
     try {
@@ -146,7 +150,7 @@ export class RequestCore {
     }
     if (isWrite && options.idempotent) {
       // the action went through: a later retry under this key would be a *new* action
-      this.retryKeys.delete(options.retryKey ?? path);
+      this.retryKeys.delete(retry);
     }
     if (isRecord(parsed) && typeof parsed["csrf_token"] === "string") {
       this.csrfToken = parsed["csrf_token"];

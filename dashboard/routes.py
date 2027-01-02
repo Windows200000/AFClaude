@@ -46,7 +46,7 @@ from starlette.responses import Response
 
 import actions
 import store
-from dashboard import account, login, machines, oidc_login, registration, setup, stepup, webauthn
+from dashboard import account, login, machines, oidc_login, registration, setup, stepup, webauthn, writes
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
                                  AppConfirmRequest, BytesReply, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
@@ -242,6 +242,7 @@ class AppContext:
     visible_projects: VisibleProjects
     sessions: SessionBackend = no_sessions
     logins: login.LoginGuard = field(default_factory=login.LoginGuard)
+    writes: writes.Limit = field(default_factory=writes.Limit)
     registrations: registration.Registrations = field(default_factory=registration.Registrations)
     apps: account.Pending[account.PendingApp] = field(default_factory=account.Pending[account.PendingApp])
     codes: account.Pending[account.PendingCodes] = field(default_factory=account.Pending[account.PendingCodes])

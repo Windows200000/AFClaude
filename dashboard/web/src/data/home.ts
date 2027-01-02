@@ -12,6 +12,7 @@ import type { Holding, HomeActions, HomeData, Meter, OwnerStatus, PastItem, Role
 import { REFRESH_MS, useLoaded, type Loaded } from "./load.ts";
 import { message, Notes, pictures, readAll, thread, unbuilt } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
+import { takeKept, write } from "./write.ts";
 
 export const NO_PAST = "The past items could not be read.";
 export const NOT_PUT_AWAY = "The notice could not be put away. Nothing was changed.";
@@ -180,7 +181,7 @@ function HomeScreen(props: { readonly ctx: ScreenContext }): VNode | null {
     { env: ctx.live, every: REFRESH_MS, onSignedOut: ctx.onSignedOut });
   const [past, reloadPast] = useLoaded(() => readPast(ctx.client.api),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });
-  const [said, setSaid] = useState<string | null>(null);
+  const [said, setSaid] = useState<string | null>(() => takeKept(ctx.user.id));
   // notices put away here, by id, with what their card showed: one with something newer is the server's news
   const [away, setAway] = useState<ReadonlyMap<number, string>>(new Map());
   const shown: Loaded<Current> = loaded.load !== "ok" ? loaded : { load: "ok", value: { ...loaded.value,
@@ -195,16 +196,16 @@ function HomeScreen(props: { readonly ctx: ScreenContext }): VNode | null {
     if (notice === undefined) return;
     const seen = noticeSeen(notice);
     setAway((old) => new Map([...old, [notice.id, seen]]));
-    void ctx.client.api.notice_put_away({ id: notice.id, seen_at: seen }).then((result) => {
-      if (result.ok) {
+    void write({ send: () => ctx.client.api.notice_put_away({ id: notice.id, seen_at: seen }),
+      otherwise: NOT_PUT_AWAY, onSignedOut: ctx.onSignedOut,
+      done: () => {
         reload();
         reloadPast();
-        return;
-      }
-      if (result.code === "unauthenticated") ctx.onSignedOut();
-      setAway((old) => new Map([...old].filter(([other]) => other !== notice.id)));
-      setSaid(NOT_PUT_AWAY);
-    });
+      },
+      failed: () => {
+        setAway((old) => new Map([...old].filter(([other]) => other !== notice.id)));
+        setSaid(NOT_PUT_AWAY);
+      } });
   };
   const lines = loaded.load !== "ok" ? []
     : [...loaded.value.unread.map((part) => UNREAD[part]), ...(past.load === "failed" ? [NO_PAST] : [])];

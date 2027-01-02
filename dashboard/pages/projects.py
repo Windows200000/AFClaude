@@ -59,6 +59,7 @@ class ProjectCard(Model):
     default_color: str                  # what it has while nobody chose one (§4.2)
     highlighted: bool
     can_write: bool
+    can_manage: bool                    # of this project, whatever the reader is elsewhere
     built_in: bool                      # AFClaude's own project
     about: str
     activity: Activity
@@ -216,7 +217,8 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
         for_you = sum(read_views.can_write(reader, q.project_id) for q in asked) + sum(t.can_write for t in talk)
         cards.append(ProjectCard(
             id=ref.id, name=ref.name, color=ref.color, default_color=read_views.PALETTE[ref.id % len(read_views.PALETTE)],
-            highlighted=ref.highlighted, can_write=ref.can_write, built_in=ref.id == own,
+            highlighted=ref.highlighted, can_write=ref.can_write, can_manage=ref.can_manage,
+            built_in=ref.id == own,
             about=str(rows[ref.id]["description"] or ""),
             activity=activity(paused=ref.id in paused, running=ref.id in running, asking=bool(asked or talk),
                               waiting=any(p.state not in ("done", "finishing") for p in phases)),

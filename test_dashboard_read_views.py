@@ -333,9 +333,11 @@ class Boundary(unittest.TestCase):
     def test_read_views_and_the_pages_import_only_what_reads(self):
         pages = glob.glob(os.path.join(HERE, "dashboard", "pages", "*.py"))
         for path in [os.path.join(HERE, "dashboard", "read_views.py"), *pages]:
-            # settings.py and server.py read settings, whose one source of values and defaults is actions.py; postbox.py is the
-            # one page that writes: a user's own put-away marks, through actions.py (D-635, D-634)
-            also = {"actions"} if os.path.basename(path) in ("settings.py", "server.py", "postbox.py") else set()
+            # settings.py and server.py read settings, whose one source of values and defaults is actions.py; a page
+            # writes through dashboard/writes.py alone: postbox.py the put-away marks (D-635, D-634), server.py one press
+            also = {"actions"} if os.path.basename(path) in ("settings.py", "server.py") else set()
+            if os.path.basename(path) in ("postbox.py", "server.py"):
+                also.add("dashboard.writes")
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below
@@ -348,8 +350,8 @@ class Boundary(unittest.TestCase):
                 tree = ast.parse(f.read())
             used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                     and isinstance(n.value, ast.Name) and n.value.id == "actions"}
-            # server.py also writes one thing: the owner's "Install now" (D-692, D-718), through actions.perform
-            self.assertEqual(used, {"settings"} | ({"perform"} if name == "server.py" else set()), name)
+            self.assertEqual(used, {"settings"}, name)
+            # server.py also writes one thing: the owner's "Install now" (D-692, D-718), through writes.perform
             self.assertEqual([n.args[1].value for n in ast.walk(tree) if isinstance(n, ast.Call)
                               and isinstance(n.func, ast.Attribute) and n.func.attr == "perform"],
                              ["host.renew"] if name == "server.py" else [], name)
