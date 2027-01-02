@@ -149,6 +149,7 @@ class PictureOut(Model):
     label: str
     width: int
     height: int
+    removed: str = ""       # says by whom, when and why; then there is no picture to fetch (D-733)
 
 
 class MessageOut(Model):
@@ -319,7 +320,7 @@ def build_lately(conn: sqlite3.Connection, reader: read_views.Reader, params: Pr
 
 
 def pictures_out(found: Sequence[read_views.PictureRef]) -> tuple[PictureOut, ...]:
-    return tuple(PictureOut(id=p.id, label=p.label, width=p.width, height=p.height) for p in found)
+    return tuple(PictureOut(id=p.id, label=p.label, width=p.width, height=p.height, removed=p.removed) for p in found)
 
 
 def message_out(m: read_views.Message) -> MessageOut:

@@ -59,7 +59,7 @@ CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code install.unfenced masterkey.rotate "
-      "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
+      "install.setup_step install.working_root install.path_map install.setup_setting goal.set file.compress"
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
@@ -67,7 +67,7 @@ CLASSES = [
     (["writers.set", "start_insert.set", "models.forget", "usage.correct", "host.renew"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched driven.link session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.redeliver inbox.defer inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
-      "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune file.prune refusal.import "
+      "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear file.prune refusal.import "
       "refusal.followed notice.post_once host.renew_claim start_insert.consume sprint.start sprint.update sprint.end goal.moved auth.mds_store "
       "auth.mds_retry docs.mirror").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
@@ -79,6 +79,7 @@ CLASSES = [
     (["decision.confirm", "decision.undo", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss",
       "file.add"],
      NO_AGENT_NO_TM),
+    (["file.remove"], exp("AAARRRRRARRPR")),                          # D-733: manager up and the project's task-manager
     (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager
     (["project.edit"], exp("AAARRRRRARRRA")),
@@ -177,6 +178,9 @@ class Base(unittest.TestCase):
         p["task.add"] = p["task.ask"] = {"project": "alpha"}
         p["decision.add"] = {"project": "alpha"}
         p["decision.move"] = {"ids": [self.dec], "project": "alpha"}
+        sent = store.add_file(self.conn, "f", "text/plain", 1, "0" * 64, self.actor["owner"])
+        store.attach_files(self.conn, [sent], self.msg, self.actor["owner"])
+        p["file.remove"] = {"files": [sent]}
         p["notice.post"] = {"project": self.A}
         p["notice.dismiss"] = {"notice_id": self.notice}
         p["request.add"] = {"kind": "work_on_now", "target": "alpha"}

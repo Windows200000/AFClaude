@@ -405,6 +405,7 @@ class PictureRef:
     label: str          # its caption ("A"), "" without one
     width: int
     height: int
+    removed: str = ""   # "Removed by X on DATE: why"; no bytes and no size then
 
 
 def pictures_of(conn: sqlite3.Connection, kind: Literal["task", "notice", "inbox"], owner_id: int,
@@ -413,10 +414,14 @@ def pictures_of(conn: sqlite3.Connection, kind: Literal["task", "notice", "inbox
     the message's own), in the order they were attached. Who may see them is the item's rule, checked by the
     caller, and again by the `picture` endpoint."""
     column = {"task": "task_id", "notice": "notice_id", "inbox": "inbox_id"}[kind]
-    rows = conn.execute(f"SELECT id, caption, substr(data, 1, ?) AS head FROM pictures WHERE {column}=? AND reply IS ? "
+    rows = conn.execute(f"SELECT id, caption, substr(data, 1, ?) AS head, removed_at, removed_by, removed_reason FROM pictures WHERE {column}=? AND reply IS ? "
                         "ORDER BY id", (PICTURE_HEAD, owner_id, reply)).fetchall()
     out: list[PictureRef] = []
     for row in rows:
+        if row["removed_at"] is not None:
+            line = store.removed_line(row["removed_by"], row["removed_at"], row["removed_reason"])
+            out.append(PictureRef(int(row["id"]), str(row["caption"] or ""), 0, 0, line))
+            continue
         size = pictures.dimensions(bytes(row["head"]))
         if size is None:
             full = store.get_picture(conn, int(row["id"]))

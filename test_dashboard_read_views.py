@@ -353,6 +353,8 @@ class Boundary(unittest.TestCase):
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below
+            if os.path.basename(path) == "storage.py":      # making room: the list from files.py; two presses, by writes
+                also |= {"files", "dashboard.writes"}
             if os.path.basename(path) == "files.py":    # the upload and a file's bytes; the row by writes.py
                 also |= {"files", "dashboard.writes"}
             if os.path.basename(path) == "decisions.py":

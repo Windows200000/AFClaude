@@ -401,7 +401,48 @@ def _r_refusal(conn: sqlite3.Connection, p: Params) -> Scope:
     return (row["project_id"],)
 
 
+def sent_projects(conn: sqlite3.Connection, table: str, row: Mapping[str, Any]) -> Scope:
+    """The projects of where a file or picture was sent (a row of `files` or `pictures`): what its thread is about
+    (a notice, a question), else its chat's; (None,) for none, and for an upload not sent yet."""
+    keys = row.keys()
+    if table == "pictures" and row["task_id"] is not None:
+        t = conn.execute("SELECT project_id FROM tasks WHERE id=?", (row["task_id"],)).fetchone()
+        return (None if t is None or t[0] is None else int(t[0]),)
+    if table == "pictures" and "notice_id" in keys and row["notice_id"] is not None:
+        return _r_notice(conn, {"notice_id": row["notice_id"]})
+    if row["inbox_id"] is None:
+        return SCOPE_GLOBAL
+    m = conn.execute("SELECT id, parent_id, question_id, session_id FROM inbox_messages WHERE id=?",
+                     (row["inbox_id"],)).fetchone()
+    if m is None:
+        return SCOPE_GLOBAL
+    root = conn.execute("SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
+                        (m["parent_id"] or m["id"],)).fetchone()
+    if root["notice_id"] is not None:
+        return _r_notice(conn, {"notice_id": root["notice_id"]})
+    question = m["question_id"] or root["question_id"]
+    if question is not None:
+        return sent_projects(conn, "pictures", {"task_id": question, "inbox_id": None})
+    return _session_projects(conn, m["session_id"])
+
+
+def _r_attachments(conn: sqlite3.Connection, p: Params) -> Scope:
+    """The projects of the named files and pictures; None (global) for one without a project."""
+    out: list[Optional[int]] = []
+    for table in ("files", "pictures"):
+        for number in p.get(table) or []:
+            row = (conn.execute(f"SELECT * FROM {table} WHERE id=?", (number,)).fetchone()
+                   if type(number) is int else None)
+            if row is None:
+                raise Unresolved(f"no {table[:-1]} {number!r}")
+            out += sent_projects(conn, table, row)
+    if not out:
+        raise Unresolved("no file or picture named")
+    return tuple(dict.fromkeys(out))
+
+
 SCOPES: dict[str, Resolver] = {
+    "attachments": _r_attachments,
     "global": lambda conn, p: SCOPE_GLOBAL,
     "some_project": lambda conn, p: tuple(int(r[0]) for r in conn.execute("SELECT id FROM projects")),
     "project": _r_project,
@@ -786,10 +827,12 @@ MATRIX: dict[str, Perm] = {
     "host.renew": Perm(task_manager="self_project", note="the host part's renewal: owners (D-718), our task-manager (D-712)"),
     "host.renew_claim": INTERNAL,
     "runner.prune": INTERNAL,
-    "picture.prune": INTERNAL,
     "file.prune": INTERNAL,
     # an upload is nobody's project yet (the message that takes it is checked): E+ in some project
     "file.add": Perm(scope="some_project", human="editor"),
+    "file.remove": Perm(scope="attachments", human="manager", task_manager="own_project", agent="propose",
+                        note="Claude may remove what has served its purpose (D-733)"),
+    "file.compress": Perm(note="making room: a person's press (D-733)"),
     # --- hand-offs (§3.7: an agent's own, direct)
     "handoff.write": Perm(scope="handoff", human="editor", task_manager="if", tm_if="own_session",
                           agent="direct_if", agent_if="own_session", agent_miss="refuse"),

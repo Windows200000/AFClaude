@@ -31,6 +31,7 @@ from unittest import mock
 
 import actions
 import backup
+import files
 import failstop
 import rollback
 import runner
@@ -79,6 +80,48 @@ class Base(unittest.TestCase):
             return sorted(r[0] for r in c.execute("SELECT title FROM tasks"))
         finally:
             c.close()
+
+
+class SentFiles(Base):
+    """D-733: the real rollback; only the archive's restore to the moment is stood in for (a copy taken then)."""
+    def send(self, data):
+        incoming = files.Incoming(files.folder(self.conn), 0, None)
+        incoming.write(data)
+        done = incoming.finish()
+        row = actions.perform(self.conn, "file.add", {"name": "n", "mime": done.mime, "size": done.size,
+                                                      "sha256": done.sha256, "staged": done.staged},
+                              actor="cli", via="cli")
+        incoming.discard()
+        return store.get_file(self.conn, row["id"])
+
+    def test_files_removed_since_come_back_or_are_marked_gone(self):
+        self.add("early")
+        stored, lost = self.send(b"kept " * 100), self.send(b"lost " * 100)
+        then = os.path.join(self.tmp, "then.db")
+        backup.snapshot(self.db, then)
+        store_dir = os.path.join(self.tmp, backup.BACKUP_SUBDIR, backup.STORE)
+        os.makedirs(store_dir)
+        shutil.copy(os.path.join(self.tmp, "files", files.blob_name(stored)), store_dir)
+        actions.perform(self.conn, "file.remove", {"files": [stored["id"], lost["id"]], "reason": "done"},
+                        actor="cli", via="cli")
+        files.sweep(self.conn)
+        self.conn.close()
+        at = datetime.now(UTC)
+        picked = rollback.Pick(os.path.join(self.tmp, "wal-archive"), at, at, at, False, False, None)
+        with mock.patch.object(rollback, "pick", return_value=picked), \
+                mock.patch.object(wal_archive, "restore_to", lambda _archive, to, _at: shutil.copy(then, to)):
+            res = rollback.rollback(at, self.db, wait=1)
+        self.assertEqual((res["files_brought_back"], res["files_gone"]),
+                         ([f"#{stored['id']} 'n'"], [f"#{lost['id']} 'n'"]))
+        with open(os.path.join(self.tmp, "files", files.blob_name(stored)), "rb") as f:
+            self.assertEqual(f.read(), b"kept " * 100)
+        conn = store.connect(self.db)
+        try:
+            self.assertIsNone(store.get_file(conn, stored["id"])["removed_at"])
+            self.assertEqual(store.get_file(conn, lost["id"])["removed_reason"], rollback.GONE_REASON)
+        finally:
+            conn.close()
+        self.assertNotIn("lost_files", backup.create(os.path.join(self.tmp, "after"), self.db))
 
 
 class Fence(Base):

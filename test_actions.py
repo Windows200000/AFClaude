@@ -669,7 +669,7 @@ class SettingActions(Base):
                           "runner_timeout_sprint": 90.0, "runner_timeout_pace": 90.0,
                           "runner_timeout_compaction": 65.0, "runner_timeout_inbox": 5.0,
                           "runner_timeout_inbox_verify": 0.5, "runner_timeout_phone_push": 12.0, "runner_timeout_request": 90.0, "runner_start_catchup": 30.0,
-                          "runner_runs_retention_days": 30.0, "picture_retention_days": 30.0, "restore_starts_paused": True,
+                          "runner_runs_retention_days": 30.0, "restore_starts_paused": True,
                           "auth_oidc_enabled": False, "auth_oidc_issuer": "", "auth_oidc_client_id": "",
                           "auth_oidc_client_secret": False, "auth_oidc_label": "Single sign-on",
                           "auth_oidc_scopes": "openid profile email groups", "auth_oidc_groups_claim": "groups",
@@ -1178,6 +1178,12 @@ class EveryAction(Base):
                 f.write(b"x")
             return "up-x"
 
+        def big_picture():      # file.compress: a picture stored with no compression
+            from test_storage import big_png
+            with store.transaction(self.conn):
+                return store.add_pictures(self.conn, [{"mime": "image/png", "data": big_png(), "sha256": "s",
+                                                       "caption": None}], "cli", notice_id=1)[0]["id"]
+
         def day(n):
             return (datetime.now(UTC) + timedelta(days=n)).isoformat()
         self.stall(SID)
@@ -1235,8 +1241,10 @@ class EveryAction(Base):
             ("handoff.consume", {"handoff_id": 1, "start_key": "window-start-2026-10-09"}),
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
-            ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
+            ("log.prune", {}), ("runner.prune", {}),
             ("file.add", {"name": "n", "mime": "text/plain", "size": 1, "sha256": "0" * 64, "staged": staged()}),
+            ("file.remove", {"files": [1], "reason": "done"}),
+            ("file.compress", {"pictures": [big_picture()]}),
             ("file.prune", {}),
             ("host.renew_claim", {"by": "cli"}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),

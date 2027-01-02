@@ -28,6 +28,8 @@ export interface Picture {
   readonly label: string;
   /** Null: removed, 30 days after its item was closed (D-435). */
   readonly src: string | null;
+  /** With `src` null: who removed it, when and why, where that is known (D-733). */
+  readonly removed?: string;
   /** What it shows, in words. */
   readonly alt: string;
   /** Its own size in pixels, so its room is held before it loads. */

@@ -104,7 +104,7 @@ async def file(call: Call) -> Reply:
 
     def read(conn: sqlite3.Connection) -> tuple[store.Row, str]:
         row = store.get_file(conn, number)
-        if row is None:
+        if row is None or row["removed_at"]:
             raise read_views.not_found()
         if row["inbox_id"] is None:
             if row["created_by"] != f"user:{user}":

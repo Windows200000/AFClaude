@@ -17,6 +17,10 @@ the manifest's files):
     oldest_restorable, newest, kept} of the WAL archive's members, B5; `kept`: [{name, files, bytes, oldest, newest}] of
     the kept lineages (`wal-archive.before|restored|moved-<utc>`, the history before a rollback, a restore or a move)
     whose newest moment is still inside db_wal_retention_days, B6; each a member group of its own name);
+  - files/<sha256>.<ext>: the files sent in the dashboard that the database names (D-733). A move or export bundle
+    holds them; a daily bundle only names them (`beside` in the manifest), each is stored once in files/ beside the
+    bundles and stays while any bundle there names it (clean_store). Such a bundle has format_version 4 (5 with a
+    Claude part), so that older code refuses it instead of restoring without the files.
   - GUIDE.md and claude/config/..., claude/root/...: only in an export bundle (kind "export", format version 3, phase 5d
     X4: export.py): the Claude data of the install (config dir and working root files) and the generated reinstate
     guide, each in the manifest's files with its sha256, size and mtime, described by the manifest's `claude` section
@@ -112,7 +116,15 @@ import failstop  # noqa: E402  (stdlib only at import: the alert + pause of a fa
 FORMAT = "afclaude-backup"
 FORMAT_VERSION = 2                              # what `create` writes (B6: master key, kept lineages, kind move)
 EXPORT_FORMAT_VERSION = 3                       # a bundle with a Claude part (5d X4 export; 5e E2 move --with-claude): format 2 + the `claude` manifest section and its members
-READ_VERSIONS = (1, 2, 3)                       # what verify and restore read
+# a bundle of a database with sent files (D-733): the format of the same bundle without them, plus two. Code from
+# before it refuses the bundle by its version number instead of restoring the database without its files.
+FILES_VERSIONS = {4: FORMAT_VERSION, 5: EXPORT_FORMAT_VERSION}
+READ_VERSIONS = (1, 2, 3, 4, 5)                 # what verify and restore read
+FILE_PREFIX = "files/"                          # manifest.files: the sent files
+STORE = "files"                                 # beside daily bundles: every sent file once, by its hash
+PART_PREFIX = ".part-"
+LABEL_NAME_MAX = 60     # of a sent file's name, in a message that lists files (the banner's text has a limit)
+USER_FILE_RE = re.compile(r"^files/[0-9a-f]{64}\.[a-z0-9]{1,5}$")
 KINDS = ("backup", "move", "export")
 MANIFEST = "manifest.json"
 DB_MEMBER = "db/afclaude.db"
@@ -392,6 +404,114 @@ def _master_key_text(db_dir: str, check: str | None) -> tuple[str, bytes] | None
     return masterkey.key_id(key), (masterkey._b64(key) + "\n").encode("ascii")
 
 
+# ---------------------------------------------------------------- the sent files (D-733)
+
+def _files() -> Any:
+    import files            # (files imports actions, which imports store)
+    return files
+
+
+def _user_files(copy: str) -> dict[str, dict[str, Any]]:
+    """The files the database `copy` names (not the ones of a later moment): blob name -> {size, sha256, label}."""
+    # read-only: closing it never checkpoints a live database (the WAL archive's, RF-053)
+    conn = sqlite3.connect(pathlib.Path(copy).as_uri() + "?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        files = _files()
+        return {files.blob_name(r): {"size": int(r["bytes"]), "sha256": str(r["sha256"]),
+                                     "label": f"#{r['id']} {str(r['name'])[:LABEL_NAME_MAX]!r}"} for r in files.live_rows(conn)}
+    finally:
+        conn.close()
+
+
+def _copy_checked(src: str, dst: str, sha256: str) -> bool:
+    """Copy src to the new file dst (private), through to the disk. False, and no dst: src is missing or does not
+    hash to sha256."""
+    h = hashlib.sha256()
+    try:
+        with open(src, "rb") as a, _open_private(dst) as b:
+            for block in iter(lambda: a.read(CHUNK), b""):
+                h.update(block)
+                b.write(block)
+            b.flush()
+            os.fsync(b.fileno())
+    except FileNotFoundError:
+        return False
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(dst)
+        raise
+    if h.hexdigest() != sha256:
+        os.remove(dst)
+        return False
+    return True
+
+
+def _is_file_of(path: str, size: int) -> bool:
+    return os.path.isfile(path) and os.path.getsize(path) == size
+
+
+def _store_files(source: str, store_dir: str, wanted: dict[str, dict[str, Any]]) -> set[str]:
+    """Put every wanted file into the store beside the bundles, once: one that is there is never written again.
+    A half copy never gets its name. -> the wanted files that can't be had (missing or damaged)."""
+    missing = set()
+    for blob, want in wanted.items():
+        target = os.path.join(store_dir, blob)
+        if _is_file_of(target, want["size"]):
+            continue
+        part = os.path.join(store_dir, PART_PREFIX + blob)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(part)
+        if _copy_checked(os.path.join(source, blob), part, want["sha256"]):
+            os.chmod(part, 0o400)
+            os.replace(part, target)        # also over a damaged copy of the wrong size
+        else:
+            missing.add(blob)
+    return missing
+
+
+def _lost(labels: list[str]) -> str:
+    return (f"sent file(s) missing or damaged, so there is no backup of them: {', '.join(labels[:20])}. Put the bytes "
+            "back, or remove the file (`tasks.py file remove --file ID --reason ...`) and back up again")
+
+
+def _bundle_manifest(path: str) -> dict[str, Any]:
+    """The manifest of a plain bundle: its first member, without reading the rest."""
+    try:
+        with tarfile.open(path, mode="r|gz") as tar:
+            first = tar.next()
+            mf = tar.extractfile(first) if first is not None and first.name == MANIFEST else None
+            if mf is None:
+                raise BackupError(f"{path} does not start with a manifest")
+            manifest: dict[str, Any] = json.loads(mf.read(MANIFEST_MAX).decode())
+            if not isinstance(manifest.get("files"), dict):
+                raise BackupError(f"{path}: its manifest names no files")
+            return manifest
+    except (tarfile.TarError, EOFError, OSError, ValueError) as e:
+        raise BackupError(f"the bundle {path} can't be read ({e})") from e
+
+
+def clean_store(directory: str) -> list[str]:
+    """Remove from `directory`/files what no bundle in `directory` names any more (recorded or not), and half copies.
+    A bundle that can't be read stops it before anything is removed. Nothing while a backup runs (its lock)."""
+    store_dir = os.path.join(directory, STORE)
+    if not os.path.isdir(store_dir):
+        return []
+    files = _files()
+    with files.lock(store_dir, shared=False) as alone:
+        if not alone:
+            return []
+        named: set[str] = set()
+        for n in os.listdir(directory):
+            if n.startswith("afclaude-") and n.endswith(SUFFIX):
+                named.update(m[len(FILE_PREFIX):] for m in _bundle_manifest(os.path.join(directory, n))["files"]
+                             if m.startswith(FILE_PREFIX))
+        gone = sorted(n for n in os.listdir(store_dir) if n not in named)
+        for n in gone:
+            os.remove(os.path.join(store_dir, n))
+        return gone
+
+
 def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind: str = "backup",
            claude: Any = None, password: bytes | None = None, running: bool = False, rehearsal: bool = False) -> dict[str, Any]:
     """Write a bundle of the database `db` (default store.current_db()) into out_dir. -> {path, sha256,
@@ -441,11 +561,15 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
     os.makedirs(out_dir, exist_ok=True)
     iid_first = _meta_of(db, "install_id") if kind == "move" else None
     work = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=out_dir)
+    held = contextlib.ExitStack()           # the locks under which the sent files are copied
     if iid_first is not None:
         mark_staging(work, iid_first, "move")        # a killed move's plain copies are found by this marker (move._sweep_leftovers)
     partial: str | None = None
     try:
         copy = os.path.join(work, DB_NAME)
+        live = os.path.join(os.path.dirname(db), _files().SUBDIR)
+        if os.path.isdir(live):         # from before the snapshot: nothing it names is removed while this runs
+            held.enter_context(_files().lock(live, shared=True))
         snapshot(db, copy)
         conn = sqlite3.connect(copy)
         try:
@@ -472,6 +596,25 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
             master_key = {"key_id": key[0], "member": KEY_MEMBER, **files[KEY_MEMBER]}
         if claude is not None:
             files.update(claude.files)
+        sent = _user_files(copy)
+        sent_paths: list[tuple[str, str]] = []      # members of a move or export bundle
+        missing: set[str] = set()                   # a daily bundle's: sent files there are no bytes for
+        if sent and kind == "backup":
+            store_dir = os.path.join(out_dir, STORE)
+            os.makedirs(store_dir, mode=0o700, exist_ok=True)
+            held.enter_context(_files().lock(store_dir, shared=True))
+            # the database is backed up whatever became of a file: the manifest names those the bundle lacks
+            missing = _store_files(live, store_dir, sent)
+        elif sent:
+            lost = [w["label"] for blob, w in sent.items()
+                    if not os.path.isfile(os.path.join(live, blob)) or _sha256(os.path.join(live, blob)) != w["sha256"]]
+            if lost:
+                raise BackupError(_lost(lost))
+            sent_paths = [(FILE_PREFIX + blob, os.path.join(live, blob)) for blob in sorted(sent)]
+        for blob, want in sorted(sent.items()):
+            files[FILE_PREFIX + blob] = {"sha256": want["sha256"], "size": want["size"],
+                                         **({"beside": True} if kind == "backup" else {}),
+                                         **({"missing": True} if blob in missing else {})}
         archive_files: list[tuple[str, str]] = []
         wal: dict[str, Any] | None = None
         if with_archive:
@@ -525,6 +668,8 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 with _open_private(guide_path) as gf:
                     gf.write(export.guide(manifest).encode())
                 files[GUIDE_MEMBER] = {"sha256": _sha256(guide_path), "size": os.path.getsize(guide_path)}
+        if sent:
+            manifest["format_version"] += 2     # FILES_VERSIONS
         ts = created.replace("-", "").replace(":", "").replace(".", "")     # 20261022T031200123Z (ms)
         final = os.path.join(out_dir, f"afclaude-{kind}{'-rehearsal' if rehearsal else ''}-{iid[:8]}-{ts}{SUFFIX}{ENC_SUFFIX if password is not None else ''}")
         if os.path.exists(final):
@@ -542,7 +687,7 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
                 if key is not None:
                     with open(key_path, "rb") as src:
                         tar.addfile(_tarinfo(KEY_MEMBER, os.path.getsize(key_path), os.path.getmtime(key_path)), src)
-                for name, path in archive_files:
+                for name, path in [*sent_paths, *archive_files]:
                     with open(path, "rb") as src:
                         tar.addfile(_tarinfo(name, os.path.getsize(path), os.path.getmtime(path)), src)
                 if claude is not None:
@@ -556,8 +701,10 @@ def create(out_dir: str, db: str | None = None, with_archive: bool = False, kind
         digest, size = _sha256(partial), os.path.getsize(partial)    # the same bytes: the rename is the last step that can fail
         os.rename(partial, final)
         partial = None
-        return {"path": final, "sha256": digest, "size": size, "manifest": manifest, "encrypted": password is not None}
+        return {"path": final, "sha256": digest, "size": size, "manifest": manifest, "encrypted": password is not None,
+                **({"lost_files": [sent[b]["label"] for b in sorted(missing)]} if missing else {})}
     finally:
+        held.close()
         shutil.rmtree(work, ignore_errors=True)
         if partial is not None and os.path.exists(partial):
             os.remove(partial)
@@ -604,8 +751,9 @@ def _claude_member(name: str) -> bool:
 
 
 def _check_manifest(m: Any) -> dict[str, Any]:
-    keys = set(MANIFEST_KEYS) | ({"claude"} if isinstance(m, dict) and m.get("format_version") == EXPORT_FORMAT_VERSION
-                                 else set())
+    said: Any = m.get("format_version") if isinstance(m, dict) else None
+    plain: Any = FILES_VERSIONS.get(said, said) if _is_int(said) else None
+    keys = set(MANIFEST_KEYS) | ({"claude"} if plain == EXPORT_FORMAT_VERSION else set())
     if isinstance(m, dict) and "rehearsal" in m:
         keys.add("rehearsal")           # only a rehearsal's move file has it
     if not isinstance(m, dict) or set(m) != keys:
@@ -613,7 +761,7 @@ def _check_manifest(m: Any) -> dict[str, Any]:
     if m["format"] != FORMAT or not _is_int(m["format_version"]) or m["format_version"] not in READ_VERSIONS:
         raise BackupError(f"not an {FORMAT} bundle of format {' or '.join(map(str, READ_VERSIONS))} "
                           f"(format {m['format']!r}, version {m['format_version']!r})")
-    version = m["format_version"]
+    version: int = plain         # the rest is the same
     for k in ("install_id", "created_at", "kind"):
         if not isinstance(m[k], str) or not m[k]:
             raise BackupError(f"manifest.{k} must be a non-empty string")
@@ -638,7 +786,21 @@ def _check_manifest(m: Any) -> dict[str, Any]:
     if (mk is None) == (KEY_MEMBER in files):
         raise BackupError(f"manifest.master_key and the {KEY_MEMBER} member must be both present or both absent")
     members: dict[str, list[int]] = {}           # lineage -> sizes of its files
+    sent = [n for n in files if isinstance(n, str) and n.startswith(FILE_PREFIX)]
+    if bool(sent) != (m["format_version"] in FILES_VERSIONS):
+        raise BackupError(f"manifest.files names {len(sent)} sent file(s), which format {m['format_version']} "
+                          f"{'has none of' if sent else 'must have'}")
+    for n in sent:
+        keys = {"sha256", "size"} | ({"beside"} if m["kind"] == "backup" else set())
+        f = files[n]
+        if m["kind"] == "backup" and isinstance(f, dict) and f.get("missing") is True:
+            keys.add("missing")         # the file was missing or damaged when the bundle was made
+        if (not USER_FILE_RE.match(n) or not isinstance(f, dict) or set(f) != keys or not _is_int(f["size"])
+                or not isinstance(f["sha256"], str) or n[len(FILE_PREFIX):].split(".")[0] != f["sha256"]):
+            raise BackupError(f"manifest.files[{n!r}] must be a sent file: {{{', '.join(sorted(keys))}}}, named by its hash")
     for n in files:
+        if n in sent:
+            continue
         plain = n in (DB_MEMBER, KEY_MEMBER) or (n == GUIDE_MEMBER and m["kind"] == "export")
         is_claude = isinstance(n, str) and version == EXPORT_FORMAT_VERSION and _claude_member(n)
         if not plain and not is_claude and not (isinstance(n, str) and ARCHIVE_NAME_RE.match(n) and ".." not in n.split("/")):
@@ -753,7 +915,9 @@ def _open_tar(bundle: str, password: bytes | None) -> Iterator[tarfile.TarFile]:
 
 def _read(bundle: str, into: str, archives_into: str | None = None, key_into: str | None = None,
           space_in: str | None = None, claude_into: str | None = None, allow_claude: bool = True,
-          password: bytes | None = None, on_manifest: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+          password: bytes | None = None, on_manifest: Callable[[dict[str, Any]], None] | None = None,
+          user_into: str | None = None, deep: bool = True, lost: list[str] | None = None,
+          noted: list[str] | None = None) -> dict[str, Any]:
     """Check the bundle and extract its database to into/afclaude.db: exactly the members its manifest lists
     (regular files, fixed names: no path from the archive is ever used), a valid manifest, every member's size and
     sha256, the database's integrity, and its meta and row counts equal to the manifest. The WAL archive's members
@@ -766,7 +930,12 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     False (restore without a `claude_into`, until the whitelisted restore of the Claude part exists, X5) refuses a bundle with
     a Claude part before anything is written: a restore that would silently drop the Claude data is not a restore (D-235,
     D-161). `password`: the key of a bundle_crypt envelope (_open_tar). `on_manifest`: called with the checked manifest before
-    anything is written (the restore's preflight of the Claude part, phase 5d X5; its error stops the read). -> the manifest."""
+    anything is written (the restore's preflight of the Claude part, phase 5d X5; its error stops the read).
+    The sent files (D-733; members, or for a daily bundle in files/ beside it) are checked against their hashes
+    (`deep` False: a daily bundle's are only looked for, by size) and written to user_into when that is given. A
+    missing or damaged one is an error that names it; with `lost` given it is listed there instead. One the manifest
+    itself names as missing (a daily bundle made without it; the store may have it since) is an error only where the
+    files are wanted (user_into) and `lost` is not given, else it is listed in `noted` or `lost`. -> the manifest."""
     if not os.path.isfile(bundle):
         raise BackupError(f"no bundle at {bundle}")
     dst = os.path.join(into, DB_NAME)
@@ -795,7 +964,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                                   "folder; `--claude-into DIR` only stages it); `verify` checks it")
             if on_manifest is not None:
                 on_manifest(manifest)
-            if sorted(names) != sorted([MANIFEST, *manifest["files"]]):
+            beside = {n: f for n, f in manifest["files"].items() if f.get("beside")}
+            if sorted(names) != sorted([MANIFEST, *(n for n in manifest["files"] if n not in beside)]):
                 raise BackupError(f"the bundle must hold exactly the files its manifest lists (and {MANIFEST}); it holds "
                                   f"{', '.join(repr(n) for n in names[:10])}")
             if space_in is not None:
@@ -804,7 +974,11 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 if free < need:
                     raise DiskSpaceError(f"restoring {bundle} needs about {need // CHUNK} MB (every member, and a second "
                                          f"copy of the database) and {space_in} has {free // CHUNK} MB free")
+            if user_into is not None and any(n.startswith(FILE_PREFIX) for n in manifest["files"]):
+                os.makedirs(user_into, mode=0o755, exist_ok=True)
             for name, want in manifest["files"].items():
+                if name in beside:
+                    continue
                 if name == KEY_MEMBER and by_name[name].size > KEY_MAX:
                     raise BackupError(f"the master key member is {by_name[name].size} bytes: not a key (over {KEY_MAX})")
                 member = tar.extractfile(by_name[name])
@@ -812,7 +986,9 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                     raise BackupError(f"the member {name} can't be read")
                 src: IO[bytes] = member
                 target: str | None = dst if name == DB_MEMBER else None
-                if name.startswith("claude/") and claude_into is not None:
+                if name.startswith(FILE_PREFIX):
+                    target = None if user_into is None else os.path.join(user_into, name[len(FILE_PREFIX):])
+                elif name.startswith("claude/") and claude_into is not None:
                     target = os.path.join(claude_into, *name.split("/")[1:])
                     os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
                     for part in range(0, len(name.split("/")) - 1):          # makedirs' mode is for the last directory only
@@ -838,6 +1014,8 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
                 finally:
                     if out is not None:
                         out.close()
+                if target is not None and name.startswith(FILE_PREFIX):
+                    os.chmod(target, 0o644)         # a session on the host may run as another user
                 if target is not None and name != DB_MEMBER and "mtime" in want:
                     os.utime(target, (want["mtime"], want["mtime"]))
                 if (h.hexdigest(), size) != (want["sha256"], want["size"]):
@@ -865,6 +1043,36 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
         db_check = _meta(conn, "master_key_check")
     finally:
         conn.close()
+    sent = _user_files(dst)
+    listed = {n[len(FILE_PREFIX):] for n in manifest["files"] if n.startswith(FILE_PREFIX)}
+    if set(sent) != listed:
+        raise BackupError("the manifest's sent files are not the ones the database names: damaged or forged")
+    bad: list[str] = []
+    absent: list[str] = []      # the ones the bundle was made without and the store still doesn't have
+    for blob, want in sorted(sent.items()):
+        entry = manifest["files"][FILE_PREFIX + blob]
+        if not entry.get("beside"):
+            continue
+        source = os.path.join(os.path.dirname(os.path.abspath(bundle)), STORE, blob)
+        if user_into is not None:
+            ok = _copy_checked(source, os.path.join(user_into, blob), want["sha256"])
+            if ok:
+                os.chmod(os.path.join(user_into, blob), 0o644)
+        else:
+            ok = (_is_file_of(source, want["size"])
+                  and (not (deep or entry.get("missing")) or _sha256(source) == want["sha256"]))
+        if not ok:
+            (absent if entry.get("missing") else bad).append(want["label"])
+    if bad and lost is None:
+        raise BackupError(f"sent file(s) missing or damaged in {os.path.join(os.path.dirname(bundle), STORE)} (a daily "
+                          f"bundle's files are kept there, beside it): {', '.join(bad[:20])}")
+    if absent and lost is None and user_into is not None:
+        raise BackupError("the bundle was made without these sent file(s), which were missing or damaged then: "
+                          f"{', '.join(absent[:20])}. The rest restores with --without-lost-files")
+    if lost is not None:
+        lost.extend(bad + absent)
+    if noted is not None:
+        noted.extend(absent)
     if counts != manifest["row_counts"]:
         diff = sorted(t for t in set(counts) | set(manifest["row_counts"])
                       if counts.get(t) != manifest["row_counts"].get(t))
@@ -879,12 +1087,15 @@ def _read(bundle: str, into: str, archives_into: str | None = None, key_into: st
     return manifest
 
 
-def verify(bundle: str, password: bytes | None = None) -> dict[str, Any]:
+def verify(bundle: str, password: bytes | None = None, deep: bool = False) -> dict[str, Any]:
     """Every check a restore makes, into a temporary directory that is removed. `password`: of a password-protected
-    bundle (bundle_crypt). -> the manifest."""
+    bundle (bundle_crypt). `deep` (the `verify` command): a daily bundle's sent files, beside it, are read and hashed
+    too; else they are only looked for, by size. -> the manifest, with `lost_files` when it was made without some."""
     work = tempfile.mkdtemp(prefix="afclaude-verify-")
     try:
-        return _read(os.path.abspath(bundle), work, password=password)
+        noted: list[str] = []
+        manifest = _read(os.path.abspath(bundle), work, password=password, deep=deep, noted=noted)
+        return {**manifest, "lost_files": noted} if noted else manifest
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -894,7 +1105,7 @@ SIGN_INS_NOTE = ("dashboard sign-ins are as old as this backup: passwords change
 
 def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli",
             at: Optional[datetime] = None, password: bytes | None = None, claude_into: str | None = None,
-            claude: Any = None, accept_rehearsal: bool = False) -> dict[str, Any]:
+            claude: Any = None, accept_rehearsal: bool = False, without_lost_files: bool = False) -> dict[str, Any]:
     """Restore the bundle as into/afclaude.db (design §11.3): refuses when into already holds a
     database or runs a service (the runner's and the web service's lock files are taken for the span, rollback.hold_locks:
     a service started meanwhile finds its lock taken); checks everything (_read, free space included); refuses a schema
@@ -919,7 +1130,9 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     lists the new root and its config dir), the part is staged in the work area, the database's paths are mapped
     (install.path_map: working_root, driven_sessions, projects, ...) and the mapped members are written through the host kit;
     only then the database is put in place, so a failure leaves the data folder as it was and nothing on the host. The result
-    gets `claude`: the restore record."""
+    gets `claude`: the restore record.
+    The sent files go to into/files, each checked against its hash. A missing or damaged one is an error that names
+    it; without_lost_files restores the rest and names them in the result's `lost_files`."""
     import rollback          # (rollback imports this module)
     bundle, into = os.path.abspath(bundle), os.path.abspath(into)
     actor = actor or identity.cli_actor()
@@ -936,6 +1149,10 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
     if taken:
         raise BackupError(f"{into} already holds a database ({os.path.basename(taken[0])}): a restore never "
                           "overwrites one; choose an empty data directory")
+    files_target = os.path.join(into, _files().SUBDIR)
+    if os.path.lexists(files_target) and (not os.path.isdir(files_target) or os.listdir(files_target)):
+        raise BackupError(f"{files_target} holds files: a restore never writes over them; choose an empty data directory")
+    lost: list[str] = []
     bundle_sha = _sha256(bundle) if os.path.isfile(bundle) else ""
     lock_files = [os.path.join(into, rel) for rel in (rollback.RUNNER_LOCK, rollback.WEB_LOCK)]
     made = [p for p in (os.path.dirname(lock_files[0]), *lock_files) if not os.path.lexists(p)]     # removed again at the end: the span's locks leave no files
@@ -965,7 +1182,9 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             if claude_into is not None:
                 raise BackupError("--claude-into (staging only) and --working-root (the restore) are two different things: give one")
             claude_into = os.path.join(work, "claude-stage")
-        manifest = _read(bundle, work, archives_into=archives, key_into=key_work, space_in=into,
+        sent_work = os.path.join(work, _files().SUBDIR)
+        manifest = _read(bundle, work, user_into=sent_work, lost=lost if without_lost_files else None,
+                         archives_into=archives, key_into=key_work, space_in=into,
                          allow_claude=claude_into is not None, claude_into=claude_into, password=password,
                          on_manifest=on_manifest)
         if manifest["master_key"] is not None and os.path.lexists(key_target):
@@ -1006,6 +1225,11 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             if iid != manifest["install_id"]:
                 raise BackupError(f"the archive's database has install_id {iid}, not the bundle's {manifest['install_id']}")
         store.migrate(db)
+        if at is not None:      # an earlier moment can name other files than the bundle's own database
+            lost = [w["label"] for blob, w in sorted(_user_files(db).items())
+                    if not os.path.isfile(os.path.join(sent_work, blob))]
+            if lost and not without_lost_files:
+                raise BackupError(f"the bundle does not hold the file(s) of that moment: {', '.join(lost[:20])}")
         source = {"install_id": manifest["install_id"], "install_epoch": manifest["install_epoch"],
                   "created_at": moment, "app_version": manifest["app_version"],
                   "schema_version": manifest["schema_version"], "bundle_sha256": bundle_sha,
@@ -1048,6 +1272,8 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
             if key_made and not linked:
                 os.remove(key_target)
         os.remove(db)
+        if os.path.isdir(sent_work):
+            os.rename(sent_work, files_target)      # over an empty directory at most
         placed = {n: os.path.join(into, f) for n, f in lineages.items()}
         for n, path in placed.items():
             os.rename(os.path.join(archives, n), path)
@@ -1056,7 +1282,7 @@ def restore(bundle: str, into: str, actor: Optional[str] = None, via: str = "cli
                 "paused": res["paused"], "reason": res["reason"], "at": moment, "archive": placed.get(ARCHIVE_DIR),
                 "kept": sorted(p for n, p in placed.items() if n != ARCHIVE_DIR),
                 "master_key": manifest["master_key"]["key_id"] if manifest["master_key"] is not None else None,
-                "claude": claude_record, **({"sign_ins": SIGN_INS_NOTE} if sign_ins else {})}
+                "claude": claude_record, **({"lost_files": lost} if lost else {}), **({"sign_ins": SIGN_INS_NOTE} if sign_ins else {})}
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
@@ -1130,10 +1356,16 @@ def tier_for(conn: sqlite3.Connection, now: datetime) -> str:
 
 def _check_space(directory: str, db: str) -> None:
     size = os.path.getsize(db) + (os.path.getsize(db + "-wal") if os.path.exists(db + "-wal") else 0)
-    free, need = shutil.disk_usage(directory).free, size * FREE_FACTOR
+    new = 0         # the sent files that aren't in the store yet
+    live = os.path.join(os.path.dirname(db), _files().SUBDIR)
+    if os.path.isdir(live):
+        for blob, want in _user_files(db).items():
+            if not _is_file_of(os.path.join(directory, STORE, blob), want["size"]):
+                new += want["size"]
+    free, need = shutil.disk_usage(directory).free, size * FREE_FACTOR + new
     if free < need:
         raise DiskSpaceError(f"not enough free space in {directory} for a backup: {free} bytes free, "
-                          f"{need} needed ({FREE_FACTOR} x the database)")
+                          f"{need} needed ({FREE_FACTOR} x the database" + (f" and {new} bytes of new files)" if new else ")"))
 
 
 def _recorded_files(conn: sqlite3.Connection) -> set[str]:
@@ -1178,6 +1410,8 @@ def run_scheduled(manual: bool = False, now: Optional[datetime] = None) -> dict[
     unless `manual` (tier "manual", recorded as the caller), prune to backup_keep (backup.prune as
     runner:backup_prune). Any failure raises and keeps every older bundle: an unrecorded bundle this run made is
     removed (a recorded one never), the prune never runs.
+    A sent file that is missing or damaged does not stop the bundle: it is made, recorded and pruned as the others
+    (prune keeps the last complete one), and then the run fails, naming the files.
     -> {file, tier, size, sha256, deleted: [file, ...], cleaned: [name, ...], unrecorded: [file, ...]}."""
     now = now or store._utcnow()
     out_dir = backup_dir()
@@ -1227,6 +1461,9 @@ def _run_locked(out_dir: str, db: str, manual: bool, now: datetime) -> dict[str,
     deleted: list[str] = []
     if not manual:
         deleted = prune(actor=actions.BACKUP_PRUNE_ACTOR, via="runner")["deleted"]
+    if made.get("lost_files"):
+        raise BackupError(f"the database is backed up ({os.path.basename(path)}), but not every file: "
+                          f"{_lost(made['lost_files'])}")
     return {"file": os.path.basename(path), "tier": tier, "size": made["size"], "sha256": made["sha256"],
             "deleted": deleted, "cleaned": cleaned, "unrecorded": unrecorded(out_dir)}
 
@@ -1263,6 +1500,7 @@ def prune(keep: Optional[int] = None, actor: Optional[str] = None, via: str = "c
             pass
         except OSError as e:
             left.append(f"{name} ({e})")
+    clean_store(backup_dir())          # the sent files no kept bundle names any more
     if left:
         raise BackupError("the rows of these backups were deleted (committed) but their files could not be "
                           f"removed, delete them by hand: {'; '.join(left)}")
@@ -1434,6 +1672,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "printed when it does not)")
     r.add_argument("--accept-rehearsal", action="store_true",
                    help="restore a rehearsal's move file (the cut-over driver's rehearsal only; refused without this)")
+    r.add_argument("--without-lost-files", action="store_true",
+                   help="restore although a sent file is missing or damaged; the result names them (lost_files)")
     r.add_argument("--at", default=None, metavar="MOMENT",
                    help="the moment inside the bundle's WAL archive, ISO 8601 with a time zone (default: the bundle's own time)")
     s = sub.add_parser("stamp", help="give a database that predates the install marker its install_id")
@@ -1455,12 +1695,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 raise BackupError("--no-credentials, --password-file, --accept-selection and --confirmed-selection belong to "
                                   "--with-claude")
             out = create(a.out, a.db, a.with_wal_archive)
+            if out.get("lost_files"):
+                raise BackupError(f"the bundle {out['path']} holds the database, but not every file: "
+                                  f"{_lost(out['lost_files'])}")
         elif a.cmd == "verify":
             pw = bundle_password(a.bundle, a.password_file)
             if os.path.dirname(os.path.abspath(a.bundle)) == backup_dir():     # a bundle of ours: a bad one counts
-                out = _reported("verify", lambda: verify(a.bundle, pw), actor=identity.cli_actor(), via="cli")
+                out = _reported("verify", lambda: verify(a.bundle, pw, deep=True), actor=identity.cli_actor(), via="cli")
             else:
-                out = verify(a.bundle, pw)
+                out = verify(a.bundle, pw, deep=True)
         elif a.cmd == "restore":
             import rollback
             claude = None
@@ -1469,7 +1712,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 claude = restore_claude.ClaudeRestore(a.working_root)
             out = restore(a.bundle, a.into, at=rollback.parse_at(a.at) if a.at else None,
                           password=bundle_password(a.bundle, a.password_file), claude_into=a.claude_into, claude=claude,
-                          accept_rehearsal=a.accept_rehearsal)
+                          accept_rehearsal=a.accept_rehearsal, without_lost_files=a.without_lost_files)
         elif a.cmd == "run":
             out = _reported("manual" if a.manual else "scheduled", lambda: run_scheduled(manual=a.manual),
                             actor=identity.cli_actor(), via="cli", clears=True)

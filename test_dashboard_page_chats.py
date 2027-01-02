@@ -28,7 +28,7 @@ class Chats(Api):
                  *values.values())
 
     def stall(self, sid, **more):
-        values = {"cwd": "/home/made-up/notes", "stalled": 1, "stalled_since": "2027-01-01T02:00:00Z",
+        values = {"cwd": "/srv/made-up/notes", "stalled": 1, "stalled_since": "2027-01-01T02:00:00Z",
                   "stall_uuid": f"u-{sid}", "stall_reset_at": "2027-01-01T05:00:00Z", **more}
         store.upsert_session(self.conn, sid, **values)
         self.conn.commit()

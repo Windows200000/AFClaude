@@ -517,6 +517,7 @@ BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup
                "machines_register", "auth_oidc_begin", "auth_oidc_settings_save", "auth_oidc_test",      # test_dashboard_oidc
                "decision_new",      # per role: test_decision_chat
                "file_upload",       # its body is a file: test_files
+               "storage_compress", "storage_remove",       # per role: test_storage
                "project_add", "project_edit", "suggestion_review", "project_create_by",   # test_dashboard_page_project_writes
                "colors_share", "preference")      # test_dashboard_page_colors
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)

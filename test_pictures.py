@@ -175,19 +175,6 @@ class Stored(ti.DB):
     def count(self):
         return self.conn.execute("SELECT COUNT(*) FROM pictures").fetchone()[0]
 
-    def age(self):
-        """Run the prune as if every date in the DB lay a year back."""
-        old = "2000-01-01T00:00:00Z"
-        with store.transaction(self.conn):
-            self.conn.execute("UPDATE tasks SET done_at=? WHERE done_at IS NOT NULL", (old,))
-            self.conn.execute("UPDATE tasks SET answered_at=? WHERE answered_at IS NOT NULL", (old,))
-            self.conn.execute("UPDATE tasks SET updated_at=?", (old,))
-            self.conn.execute("UPDATE notices SET dismissed_at=? WHERE dismissed_at IS NOT NULL", (old,))
-            self.conn.execute("UPDATE inbox_messages SET created_at=?", (old,))
-            self.conn.execute("UPDATE inbox_messages SET answered_at=? WHERE answered_at IS NOT NULL", (old,))
-            self.conn.execute("UPDATE inbox_messages SET dismissed_at=? WHERE dismissed_at IS NOT NULL", (old,))
-        return actions.perform(self.conn, "picture.prune", {}, actor="runner:retention", via="runner")["removed"]
-
     def test_attached_shown_and_not_in_the_audit_log(self):
         q, n, m = self.ask(), self.notice(), self.post("Show me")
         self.act("inbox.reply", message_id=m["id"], answer="One.", pictures=[item(caption="first")])
@@ -214,50 +201,10 @@ class Stored(ti.DB):
         self.act("inbox.reply", message_id=mid, answer="Noted.")
         shown = inbox.view(self.conn)["threads"][0]["question"]              # D-304: the thread after the answer
         self.assertEqual([p["caption"] for p in shown["pictures"]], ["A"])
-        self.assertEqual(self.age(), 0)
         actions.perform(self.conn, "inbox.dismiss", {"message_id": mid}, actor="owner", via="dashboard")
         found = [p["caption"] for x in inbox.past(self.conn)["items"] for part in x.get("parts", [x])
                  for p in part.get("pictures", [])]
         self.assertEqual(found, ["A"])
-        self.assertEqual(self.age(), 1)
-
-    def test_prune_only_what_is_closed_long_enough(self):
-        q, n = self.ask(), self.notice()
-        self.assertEqual((self.age(), self.count()), (0, 2))             # open and shown: kept, however old
-        self.act("question.close", task_id=q["id"], reason="no longer needed")
-        self.act("notice.dismiss", notice_id=n["id"])
-        removed = actions.perform(self.conn, "picture.prune", {}, actor="runner:retention", via="runner")["removed"]
-        self.assertEqual((removed, self.count()), (0, 2))                # just closed
-        self.assertEqual((self.age(), self.count()), (2, 0))
-
-    def test_prune_keeps_a_thread_that_came_back(self):
-        m = self.post("Show me")
-        self.act("inbox.reply", message_id=m["id"], answer="Here.", pictures=[item()])
-        self.act("inbox.dismiss", message_id=m["id"])
-        more = actions.perform(self.conn, "inbox.post", {"text": "And now?", "parent": m["id"]}, actor="owner",
-                               via="dashboard")
-
-        def back():        # all of it years old; the follow-up and its replies came after the dismissal
-            with store.transaction(self.conn):
-                self.conn.execute("UPDATE inbox_messages SET created_at='2000-01-01T00:00:00Z', answered_at="
-                                  "CASE WHEN answered_at IS NULL THEN NULL ELSE '2000-01-01T00:00:00Z' END")
-                self.conn.execute("UPDATE inbox_messages SET dismissed_at='1999-01-01T00:00:00Z' WHERE id=?",
-                                  (m["id"],))
-            return actions.perform(self.conn, "picture.prune", {}, actor="runner:retention", via="runner")["removed"]
-
-        self.assertEqual(back(), 0)                                      # waiting for its reply
-        self.assertEqual([t["id"] for t in inbox.view(self.conn)["threads"]], [m["id"]])
-        self.act("inbox.reply", message_id=more["id"], answer="Yes.")
-        self.assertEqual(back(), 0)                                      # replied, not dismissed again
-        self.act("inbox.dismiss", message_id=m["id"])
-        self.assertEqual(self.age(), 1)
-
-    def test_prune_waits_for_the_thread(self):
-        m = self.post("Show me")
-        self.act("inbox.reply", message_id=m["id"], answer="Here.", pictures=[item()])
-        self.assertEqual(self.age(), 0)                                  # the thread card is still shown
-        self.act("inbox.dismiss", message_id=m["id"])
-        self.assertEqual(self.age(), 1)
 
 
 class Roles(tp.Proposals):

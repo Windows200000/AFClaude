@@ -276,7 +276,7 @@ export const CATEGORIES: readonly Category[] = [
       "db_wal_archive_max_mb", "db_wal_min_free_mb", "db_wal_max_mb", "db_wal_lag_alert_s",
       "db_wal_alert_after_checks"] },
   { id: "disk", name: "Disk and records", about: "So the disk doesn't fill: how long records stay and when you are warned.",
-    keys: ["log_retention_days", "log_retention_overrides", "picture_retention_days", "runner_runs_retention_days",
+    keys: ["log_retention_days", "log_retention_overrides", "runner_runs_retention_days",
       "host_disk_warn_gb", "host_disk_fail_gb"] },
   { id: "sso", name: "Sign-in service", about: "Signing in through your own sign-in service. It is set up on the server.",
     keys: ["auth_oidc_enabled", "auth_oidc_label", "auth_oidc_issuer", "auth_oidc_client_id",

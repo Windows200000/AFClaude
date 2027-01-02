@@ -219,7 +219,7 @@ class Matrix(Fixture):
             "topbar": [(None, "topbar")],
             "home": [(None, "home")], "home_questions": [(None, "home/questions")],
             "home_notices": [(None, "home/notices")], "past": [(None, "past?limit=200")],
-            "postbox": [(None, "postbox")], "tidy": [(None, "tidy")],
+            "postbox": [(None, "postbox")], "tidy": [(None, "tidy")], "storage": [(None, "storage")],
             "picture": [(k, f"pictures/{of[k]['picture']}") for k, _ in either],
             "decisions": [(None, "decisions"), (None, "decisions?q=q"), ("a", f"decisions?project={self.a}"),
                           ("b", f"decisions?project={self.b}")],
@@ -252,6 +252,7 @@ class Matrix(Fixture):
         self.assertEqual(reads, set(self.paths()))
         self.assertEqual({e.name for e in table.ENDPOINTS if e.method != "GET"},
                          {"postbox_put_away", "notice_put_away", "server_renew", "tidy_decide",
+                          "storage_compress", "storage_remove",      # their roles: test_storage
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
                           "message_dismiss", "message_retry",

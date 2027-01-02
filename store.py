@@ -547,7 +547,7 @@ CREATE INDEX IF NOT EXISTS notices_open ON notices(dismissed_at, id);
 -- Pictures on a question, a notice or one reply of the task-manager (D-428, pictures.py): the bytes live only here
 -- (never in audit or proposal rows), so backups and moves carry them (D-161). Exactly one owner: task_id (a
 -- question), notice_id, or inbox_id + reply (its place in the message's answer_parts). Removed once the owner item
--- has been closed for picture_retention_days (picture.prune). Additive, no schema_version bump.
+-- is closed stay (nothing goes by time, D-733); file.remove empties one. Additive, no schema_version bump.
 CREATE TABLE IF NOT EXISTS pictures (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id    INTEGER,
@@ -1652,6 +1652,9 @@ VERSION_COL = ("version", "INTEGER NOT NULL DEFAULT 0")
 COLUMNS = {
     # phase 6b P2: the random WebAuthn user handle (PASSKEY_SCHEMA); init() fills the rows that lack one
     "users": [("webauthn_handle", "BLOB")],
+    # D-733: a removed file or picture keeps its row, which says by whom, when and why
+    "files": [("removed_at", "TEXT"), ("removed_by", "TEXT"), ("removed_reason", "TEXT")],
+    "pictures": [("removed_at", "TEXT"), ("removed_by", "TEXT"), ("removed_reason", "TEXT")],
     "projects": [("manager_session", "TEXT"), VERSION_COL,
                  ("manager_model", "TEXT"), ("manager_effort", "TEXT"),   # D-260: manager_launch.py
                  # D-457: the project's own colour as "#rrggbb"; NULL until one is chosen (the page then shows a
@@ -6037,7 +6040,8 @@ def clear_backup_problem(conn: sqlite3.Connection, source: str) -> bool:
 
 def prune_backups(conn: sqlite3.Connection, keep: int) -> list[Row]:
     """Delete the backup rows past retention: every row that is neither among the newest `keep` rows (any
-    tier) nor protected (backups_protected). The delete runs through backups_prune_gate, opened and closed in
+    tier) nor protected (backups_protected). Where the newest bundle lacks a sent file (its manifest says missing),
+    the newest complete one stays too, so failed runs never push it out. The delete runs through backups_prune_gate, opened and closed in
     THIS transaction only (no other connection sees it open); the triggers refuse a protected row even then.
     -> the deleted rows (oldest first). The files are the caller's (backup.prune, after this commits)."""
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
@@ -6046,6 +6050,13 @@ def prune_backups(conn: sqlite3.Connection, keep: int) -> list[Row]:
         rows = [dict(r) for r in conn.execute(
             "SELECT * FROM backups WHERE id NOT IN (SELECT id FROM backups_protected) AND id NOT IN "
             "(SELECT id FROM backups ORDER BY id DESC LIMIT ?) ORDER BY id", (keep,))]
+        newest_first = conn.execute("SELECT id, manifest FROM backups ORDER BY id DESC")
+        for n, (backup_id, manifest) in enumerate(newest_first):
+            if not any(f.get("missing") for f in json.loads(manifest).get("files", {}).values()):
+                if n:
+                    rows = [r for r in rows if r["id"] != backup_id]
+                break
+        newest_first.close()
         conn.execute("UPDATE backups_prune_gate SET allowed=1 WHERE id=1")
         try:
             for r in rows:
@@ -6634,7 +6645,7 @@ _THREAD_ANSWERED = ("(r.status='answered' OR EXISTS (SELECT 1 FROM inbox_message
                     "AND a.answered_at IS NOT NULL))")
 
 
-# the root r has a thread card (inbox_threads; picture.prune keeps the pictures of one)
+# the root r has a thread card (inbox_threads)
 _THREAD_SHOWN = (f"(({_THREAD_ANSWERED} AND (r.dismissed_at IS NULL "
                  "OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
                  "(c.created_at > r.dismissed_at OR c.answered_at > r.dismissed_at)))) "
@@ -6711,7 +6722,8 @@ def files_of(conn: sqlite3.Connection, inbox_id: int) -> list[Row]:
 def attach_files(conn: sqlite3.Connection, ids: Sequence[int], inbox_id: int, actor: str) -> None:
     """Give uploads to the message they are sent with: only the sender's own, and each only once."""
     for file_id in ids:
-        changed = conn.execute("UPDATE files SET inbox_id=? WHERE id=? AND created_by=? AND inbox_id IS NULL",
+        changed = conn.execute("UPDATE files SET inbox_id=? WHERE id=? AND created_by=? AND inbox_id IS NULL "
+                               "AND removed_at IS NULL",
                                (inbox_id, file_id, actor)).rowcount
         if changed != 1:
             raise ValueError("One of the files isn't there any more or was already sent. Add it again.")
@@ -6741,46 +6753,39 @@ def add_pictures(conn: sqlite3.Connection, items: Sequence[Mapping[str, Any]], a
 
 
 def picture_index(conn: sqlite3.Connection) -> dict[tuple[str, int, int | None], list[dict[str, Any]]]:
-    """Every picture's id and caption (no bytes), by owner: ("task"|"notice"|"inbox", its id, the reply's index or
+    """Every picture's id and caption (no bytes; a removed one says so in its caption), by owner: ("task"|"notice"|"inbox", its id, the reply's index or
     None), in the order they were attached."""
     out: dict[tuple[str, int, int | None], list[dict[str, Any]]] = {}
-    for r in conn.execute("SELECT id, task_id, notice_id, inbox_id, reply, caption FROM pictures ORDER BY id"):
+    for r in conn.execute("SELECT id, task_id, notice_id, inbox_id, reply, caption, removed_at, removed_by, "
+                          "removed_reason FROM pictures ORDER BY id"):
         kind = "task" if r["task_id"] is not None else "notice" if r["notice_id"] is not None else "inbox"
-        out.setdefault((kind, r[f"{kind}_id"], r["reply"]), []).append({"id": r["id"], "caption": r["caption"]})
+        out.setdefault((kind, r[f"{kind}_id"], r["reply"]), []).append(
+            {"id": r["id"], "caption": r["caption"]} if r["removed_at"] is None else
+            {"id": r["id"], "caption": removed_line(r["removed_by"], r["removed_at"], r["removed_reason"]),
+             "removed": True})
     return out
 
 
+def removed_line(actor: str, at: str, reason: str) -> str:
+    """What stands where a removed picture was."""
+    import files
+    return f"Removed by {files.who(actor)} on {at[:10]}: {reason}"
+
+
 def get_picture(conn: sqlite3.Connection, picture_id: int) -> tuple[str, bytes] | None:
-    r = conn.execute("SELECT mime, data FROM pictures WHERE id=?", (picture_id,)).fetchone()
+    r = conn.execute("SELECT mime, data FROM pictures WHERE id=? AND removed_at IS NULL", (picture_id,)).fetchone()
     return (r["mime"], bytes(r["data"])) if r else None
 
 
-def expired_pictures(conn: sqlite3.Connection, cutoff: str) -> list[int]:
-    """The pictures whose owner has been closed since before `cutoff` (now_iso format): a notice dismissed, a
-    thread dismissed and quiet since, a question done or cancelled; kept while a thread about it is still shown
-    (D-304, D-409). A picture whose owner row is gone counts as expired."""
-    # a thread (root r) still shown (a dismissed one can have come back), or active since the cutoff
-    live = (f"({_THREAD_SHOWN} OR r.dismissed_at >= :cut OR r.created_at >= :cut "
-            "OR r.answered_at >= :cut OR EXISTS (SELECT 1 FROM inbox_messages c WHERE c.parent_id=r.id AND "
-            "(c.created_at >= :cut OR c.answered_at >= :cut)))")
-    notice = ("EXISTS (SELECT 1 FROM notices n WHERE n.id={} AND "
-              "(n.dismissed_at IS NULL OR n.dismissed_at >= :cut))")
-    rows = conn.execute(
-        "SELECT p.id FROM pictures p WHERE "
-        "(p.task_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=p.task_id AND "
-        "(t.status NOT IN ('done', 'cancelled') OR COALESCE(t.done_at, t.answered_at, t.updated_at) >= :cut)) "
-        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.question_id=p.task_id AND {live})) "
-        f"OR (p.notice_id IS NOT NULL AND NOT {notice.format('p.notice_id')} "
-        f"AND NOT EXISTS (SELECT 1 FROM inbox_messages r WHERE r.notice_id=p.notice_id AND {live})) "
-        "OR (p.inbox_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_messages m JOIN inbox_messages r "
-        "ON r.id=COALESCE(m.parent_id, m.id) WHERE m.id=p.inbox_id AND CASE WHEN r.notice_id IS NULL "
-        f"THEN {live} ELSE {notice.format('r.notice_id')} OR {live} END)) "
-        "ORDER BY p.id", {"cut": cutoff}).fetchall()
-    return [r["id"] for r in rows]
-
-
-def delete_pictures(conn: sqlite3.Connection, ids: Sequence[int]) -> int:
-    return sum(conn.execute("DELETE FROM pictures WHERE id=?", (i,)).rowcount for i in ids)
+def mark_removed(conn: sqlite3.Connection, table: str, ids: Sequence[int], actor: str, reason: str) -> None:
+    """The row stays and says who removed it and why; a picture's bytes go with it, a file's with files.sweep."""
+    assert table in ("files", "pictures")
+    for number in ids:
+        extra = ", data=x''" if table == "pictures" else ""
+        changed = conn.execute(f"UPDATE {table} SET removed_at=?, removed_by=?, removed_reason=?{extra} "
+                               "WHERE id=? AND removed_at IS NULL", (now_iso(), actor, reason, number)).rowcount
+        if changed != 1:
+            raise ValueError(f"{table[:-1]} #{number} isn't there any more")
 
 
 def inbox_notice_root(conn: sqlite3.Connection, notice_id: int) -> Row | None:
@@ -8587,8 +8592,6 @@ def _main(argv: list[str] | None = None) -> int:
                 return 0
             out = actions.perform(conn, "log.prune", {"batch_size": args.batch_size},
                                   actor="runner:retention", via="runner")
-            out["pictures"] = actions.perform(conn, "picture.prune", {}, actor="runner:retention",
-                                              via="runner")["removed"]      # D-428
             out["files"] = actions.perform(conn, "file.prune", {}, actor="runner:retention",
                                            via="runner")["removed"]
             importlib.import_module("files").sweep(conn)      # unsent uploads' bytes, dead uploads' leftovers

@@ -184,6 +184,16 @@ export interface ColorsResponse {
   readonly mine: Mine;
 }
 
+export interface CompressRequest {
+  readonly files?: readonly number[];
+  readonly pictures?: readonly number[];
+}
+
+export interface CompressResponse {
+  readonly saved: number;
+  readonly note: string;
+}
+
 export interface ComputerOut {
   readonly id: number;
   readonly name: string;
@@ -1153,6 +1163,7 @@ export interface PictureOut {
   readonly label: string;
   readonly width: number;
   readonly height: number;
+  readonly removed: string;
 }
 
 export interface PictureParams {
@@ -1393,11 +1404,11 @@ export interface RegistrationCredential {
   readonly authenticatorAttachment?: string | null;
 }
 
-/**
- * The session to end or the remembered device to forget, by the account page's id.
- */
-export interface RemoveRequest {
-  readonly id: number;
+export interface RemoveResponse {
+  readonly files: readonly number[];
+  readonly pictures: readonly number[];
+  readonly kept: readonly number[];
+  readonly note: string;
 }
 
 export interface RemovedResponse {
@@ -1693,6 +1704,33 @@ export interface StoppedOut {
   readonly now: boolean;
 }
 
+/**
+ * GET /api/v1/storage: the disk of the data folder and the biggest files and pictures, biggest first.
+ */
+export interface StorageResponse {
+  readonly free: number;
+  readonly floor: number;
+  readonly tight: boolean;
+  readonly items: readonly StoredItem[];
+}
+
+export interface StoredItem {
+  readonly kind: "file" | "picture";
+  readonly id: number;
+  readonly name: string;
+  readonly mime: string;
+  readonly bytes: number;
+  readonly at: string;
+  readonly by: string;
+  readonly project_id: number | null;
+  readonly project: string;
+  readonly sent_in: "message" | "question" | "notice" | "unsent";
+  readonly sent_id: number | null;
+  readonly saves: number | null;
+  readonly ids: readonly number[];
+  readonly times: number;
+}
+
 export interface SubtaskOut {
   readonly id: string;
   readonly title: string;
@@ -1931,6 +1969,13 @@ export interface Written {
   readonly key: string;
 }
 
+/**
+ * The session to end or the remembered device to forget, by the account page's id.
+ */
+export interface dashboard__api_types__RemoveRequest {
+  readonly id: number;
+}
+
 export interface dashboard__pages__chats__OwnerOut {
   readonly stopped: readonly StoppedOut[];
   readonly more_stopped: number;
@@ -1962,6 +2007,12 @@ export interface dashboard__pages__projects__DoneOut {
   readonly id: number;
   readonly at: string;
   readonly text: string;
+}
+
+export interface dashboard__pages__storage__RemoveRequest {
+  readonly files?: readonly number[];
+  readonly pictures?: readonly number[];
+  readonly reason: string;
 }
 
 export const FILES = {
@@ -2052,6 +2103,9 @@ export const ENDPOINTS = {
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   project_create_by: { method: "POST", path: "/api/v1/settings/project_create_by", access: "session", role: "owner", idempotent: true },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
+  storage: { method: "GET", path: "/api/v1/storage", access: "session", role: "owner", idempotent: false },
+  storage_compress: { method: "POST", path: "/api/v1/storage/compress", access: "session", role: "owner", idempotent: false },
+  storage_remove: { method: "POST", path: "/api/v1/storage/remove", access: "session", role: "manager", idempotent: true },
   question_answer: { method: "POST", path: "/api/v1/questions/{question}/answer", access: "session", role: "editor", idempotent: true },
   question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "editor", idempotent: true },
   project_message: { method: "POST", path: "/api/v1/projects/{project}/messages", access: "session", role: "editor", idempotent: true },
@@ -2087,10 +2141,10 @@ export interface EndpointTypes {
   readonly auth_passkey_factor_finish: { readonly params: null; readonly request: PasskeySignInRequest; readonly response: LoginResponse };
   readonly auth_passkey_register_begin: { readonly params: null; readonly request: null; readonly response: CreationOptions };
   readonly auth_passkey_register_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: PasskeyRegisteredResponse };
-  readonly auth_passkey_confirm: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysChangedResponse };
+  readonly auth_passkey_confirm: { readonly params: null; readonly request: dashboard__api_types__RemoveRequest; readonly response: PasskeysChangedResponse };
   readonly account_passkeys: { readonly params: null; readonly request: null; readonly response: PasskeysResponse };
   readonly account_passkey_rename: { readonly params: null; readonly request: PasskeyRenameRequest; readonly response: PasskeysResponse };
-  readonly account_passkey_remove: { readonly params: null; readonly request: RemoveRequest; readonly response: PasskeysChangedResponse };
+  readonly account_passkey_remove: { readonly params: null; readonly request: dashboard__api_types__RemoveRequest; readonly response: PasskeysChangedResponse };
   readonly setup_passkey_begin: { readonly params: null; readonly request: SetupPasskeyBeginRequest; readonly response: SetupPasskeyBeginResponse };
   readonly setup_passkey_finish: { readonly params: null; readonly request: PasskeyRegisterFinishRequest; readonly response: SetupPasskeyResponse };
   readonly setup_passkey_confirm: { readonly params: null; readonly request: SetupConfirmRequest; readonly response: SetupConfirmResponse };
@@ -2108,9 +2162,9 @@ export interface EndpointTypes {
   readonly account_app_confirm: { readonly params: null; readonly request: AppConfirmRequest; readonly response: RotatedResponse };
   readonly account_recovery_codes_begin: { readonly params: null; readonly request: null; readonly response: RecoveryCodesBeginResponse };
   readonly account_recovery_codes_confirm: { readonly params: null; readonly request: RecoveryCodesConfirmRequest; readonly response: RotatedResponse };
-  readonly account_session_end: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
+  readonly account_session_end: { readonly params: null; readonly request: dashboard__api_types__RemoveRequest; readonly response: RemovedResponse };
   readonly account_sessions_end_others: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
-  readonly account_device_forget: { readonly params: null; readonly request: RemoveRequest; readonly response: RemovedResponse };
+  readonly account_device_forget: { readonly params: null; readonly request: dashboard__api_types__RemoveRequest; readonly response: RemovedResponse };
   readonly account_devices_forget_all: { readonly params: null; readonly request: null; readonly response: RemovedResponse };
   readonly chats: { readonly params: null; readonly request: null; readonly response: ChatsResponse };
   readonly chats_finished: { readonly params: PageParams; readonly request: null; readonly response: FinishedResponse };
@@ -2147,6 +2201,9 @@ export interface EndpointTypes {
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly project_create_by: { readonly params: null; readonly request: CreateByRequest; readonly response: Written };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
+  readonly storage: { readonly params: null; readonly request: null; readonly response: StorageResponse };
+  readonly storage_compress: { readonly params: null; readonly request: CompressRequest; readonly response: CompressResponse };
+  readonly storage_remove: { readonly params: null; readonly request: dashboard__pages__storage__RemoveRequest; readonly response: RemoveResponse };
   readonly question_answer: { readonly params: QuestionPath; readonly request: AnswerRequest; readonly response: TalkResponse };
   readonly question_decide: { readonly params: QuestionPath; readonly request: DecideRequest; readonly response: TalkResponse };
   readonly project_message: { readonly params: ProjectPath; readonly request: MessageRequest; readonly response: TalkResponse };

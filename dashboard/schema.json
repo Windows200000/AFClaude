@@ -756,6 +756,50 @@
     "title": "ColorsResponse",
     "type": "object"
    },
+   "CompressRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "files": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 100,
+      "title": "Files",
+      "type": "array"
+     },
+     "pictures": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 100,
+      "title": "Pictures",
+      "type": "array"
+     }
+    },
+    "title": "CompressRequest",
+    "type": "object"
+   },
+   "CompressResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "note": {
+      "title": "Note",
+      "type": "string"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "saved",
+     "note"
+    ],
+    "title": "CompressResponse",
+    "type": "object"
+   },
    "ComputerOut": {
     "additionalProperties": false,
     "properties": {
@@ -5569,6 +5613,11 @@
       "title": "Label",
       "type": "string"
      },
+     "removed": {
+      "default": "",
+      "title": "Removed",
+      "type": "string"
+     },
      "width": {
       "title": "Width",
       "type": "integer"
@@ -5578,7 +5627,8 @@
      "id",
      "label",
      "width",
-     "height"
+     "height",
+     "removed"
     ],
     "title": "PictureOut",
     "type": "object"
@@ -6713,21 +6763,42 @@
     "title": "RegistrationCredential",
     "type": "object"
    },
-   "RemoveRequest": {
+   "RemoveResponse": {
     "additionalProperties": false,
-    "description": "The session to end or the remembered device to forget, by the account page's id.",
     "properties": {
-     "id": {
-      "maximum": 9007199254740992,
-      "minimum": 1,
-      "title": "Id",
-      "type": "integer"
+     "files": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Files",
+      "type": "array"
+     },
+     "kept": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Kept",
+      "type": "array"
+     },
+     "note": {
+      "title": "Note",
+      "type": "string"
+     },
+     "pictures": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Pictures",
+      "type": "array"
      }
     },
     "required": [
-     "id"
+     "files",
+     "pictures",
+     "kept",
+     "note"
     ],
-    "title": "RemoveRequest",
+    "title": "RemoveResponse",
     "type": "object"
    },
    "RemovedResponse": {
@@ -8075,6 +8146,152 @@
     "title": "StoppedOut",
     "type": "object"
    },
+   "StorageResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/storage: the disk of the data folder and the biggest files and pictures, biggest first.",
+    "properties": {
+     "floor": {
+      "title": "Floor",
+      "type": "integer"
+     },
+     "free": {
+      "title": "Free",
+      "type": "integer"
+     },
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/StoredItem"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "tight": {
+      "title": "Tight",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "free",
+     "floor",
+     "tight",
+     "items"
+    ],
+    "title": "StorageResponse",
+    "type": "object"
+   },
+   "StoredItem": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "title": "At",
+      "type": "string"
+     },
+     "by": {
+      "title": "By",
+      "type": "string"
+     },
+     "bytes": {
+      "title": "Bytes",
+      "type": "integer"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "ids": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Ids",
+      "type": "array"
+     },
+     "kind": {
+      "enum": [
+       "file",
+       "picture"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "mime": {
+      "title": "Mime",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "project": {
+      "title": "Project",
+      "type": "string"
+     },
+     "project_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Id"
+     },
+     "saves": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Saves"
+     },
+     "sent_id": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sent Id"
+     },
+     "sent_in": {
+      "enum": [
+       "message",
+       "question",
+       "notice",
+       "unsent"
+      ],
+      "title": "Sent In",
+      "type": "string"
+     },
+     "times": {
+      "title": "Times",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "kind",
+     "id",
+     "name",
+     "mime",
+     "bytes",
+     "at",
+     "by",
+     "project_id",
+     "project",
+     "sent_in",
+     "sent_id",
+     "saves",
+     "ids",
+     "times"
+    ],
+    "title": "StoredItem",
+    "type": "object"
+   },
    "SubtaskOut": {
     "additionalProperties": false,
     "properties": {
@@ -9389,6 +9606,23 @@
     "title": "Written",
     "type": "object"
    },
+   "dashboard__api_types__RemoveRequest": {
+    "additionalProperties": false,
+    "description": "The session to end or the remembered device to forget, by the account page's id.",
+    "properties": {
+     "id": {
+      "maximum": 9007199254740992,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
+   },
    "dashboard__pages__chats__OwnerOut": {
     "additionalProperties": false,
     "properties": {
@@ -9580,6 +9814,40 @@
     ],
     "title": "DoneOut",
     "type": "object"
+   },
+   "dashboard__pages__storage__RemoveRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "files": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 100,
+      "title": "Files",
+      "type": "array"
+     },
+     "pictures": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 100,
+      "title": "Pictures",
+      "type": "array"
+     },
+     "reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+     }
+    },
+    "required": [
+     "reason"
+    ],
+    "title": "RemoveRequest",
+    "type": "object"
    }
   }
  },
@@ -9696,7 +9964,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/RemoveRequest"
+        "$ref": "#/components/schemas/dashboard__api_types__RemoveRequest"
        }
       }
      },
@@ -9796,7 +10064,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/RemoveRequest"
+        "$ref": "#/components/schemas/dashboard__api_types__RemoveRequest"
        }
       }
      },
@@ -10046,7 +10314,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/RemoveRequest"
+        "$ref": "#/components/schemas/dashboard__api_types__RemoveRequest"
        }
       }
      },
@@ -10440,7 +10708,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/RemoveRequest"
+        "$ref": "#/components/schemas/dashboard__api_types__RemoveRequest"
        }
       }
      },
@@ -13777,6 +14045,127 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/storage": {
+   "get": {
+    "operationId": "storage",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/StorageResponse"
+        }
+       }
+      },
+      "description": "What takes the space: the biggest files and pictures (D-733)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "What takes the space: the biggest files and pictures (D-733).",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
+  "/api/v1/storage/compress": {
+   "post": {
+    "operationId": "storage_compress",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CompressRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CompressResponse"
+        }
+       }
+      },
+      "description": "Compress named files and pictures (D-733)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Compress named files and pictures (D-733).",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
+  "/api/v1/storage/remove": {
+   "post": {
+    "operationId": "storage_remove",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/dashboard__pages__storage__RemoveRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RemoveResponse"
+        }
+       }
+      },
+      "description": "Remove named files and pictures; their messages say so (D-733)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Remove named files and pictures; their messages say so (D-733).",
+    "x-access": "session",
+    "x-role": "manager"
    }
   },
   "/api/v1/suggestions/{suggestion}/review": {

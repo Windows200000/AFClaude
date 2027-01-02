@@ -46,7 +46,7 @@ const page = (open: string, data: ReturnType<typeof projectsData>) => render(h(P
 
 test("another's message is named, with what came with it", () => {
   const sent = { ...TALK.messages[0]!, by: "The owner", held_until: "2027-01-01T11:00:00Z",
-    pictures: [{ id: 4, label: "A", width: 2, height: 3 }] };
+    pictures: [{ id: 4, label: "A", width: 2, height: 3, removed: "" }] };
   const got = thread({ ...TALK, messages: [sent] }).messages[0]!;
   assert.deepEqual([got.from, got.by, got.heldUntil, got.pictures?.[0]?.src, got.pictures?.[0]?.alt],
     ["other", "The owner", "2027-01-01T11:00:00Z", "/api/v1/pictures/4", "Picture A"]);

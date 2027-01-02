@@ -325,7 +325,7 @@ class Refusals(Base):
 
     def test_manifest(self):
         for mutate, msg in ((lambda m: m.update(format="zip"), "not an afclaude-backup"),
-                            (lambda m: m.update(format_version=4), "format 1 or 2 or 3"),
+                            (lambda m: m.update(format_version=9), "format 1 or 2 or 3"),
                             (lambda m: m.pop("kind"), "exactly the keys"),
                             (lambda m: m.update(extra=1), "exactly the keys"),
                             (lambda m: m.update(kind="other"), "not supported"),
