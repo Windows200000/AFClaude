@@ -201,7 +201,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              params=QuestionPath, role="editor", project=_question_project, idempotent=True),
     Endpoint("question_decide", "POST", "/api/v1/questions/{question}/decide", "session", DecideRequest,
              TalkResponse, decide, "Yes or no to a changed decision (D-322); the yes needs a fresh sign-in.",
-             params=QuestionPath, role="owner", idempotent=True),
+             params=QuestionPath, role="editor", project=_question_project, idempotent=True),
     Endpoint("project_message", "POST", "/api/v1/projects/{project}/messages", "session", MessageRequest,
              TalkResponse, post_message, "Write to a project's task-manager (D-444).",
              params=ProjectPath, role="editor", project="project", idempotent=True),

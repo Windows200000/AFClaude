@@ -109,9 +109,19 @@ def _one(conn: sqlite3.Connection, sql: str, key: object) -> sqlite3.Row:
 
 
 def question_project(conn: sqlite3.Connection, question_id: int) -> int | None:
-    """None (owners only) also for a question about a decision: a proposal to confirm is the owner's (§4.1)."""
     q = _one(conn, "SELECT project_id, decision_id FROM tasks WHERE id=?", question_id)
-    return None if q["decision_id"] is not None else q["project_id"]
+    return asked_of(conn, q)
+
+
+def asked_of(conn: sqlite3.Connection, task: Mapping[str, Any] | sqlite3.Row) -> int | None:
+    """The project whose people a question is put to. A proposal (a change to a decision) belongs to that
+    decision's project (D-735); None (owners only) for one of all projects."""
+    if task["decision_id"] is None:
+        project: int | None = task["project_id"]
+    else:
+        entry = store.get_decision_entry(conn, task["decision_id"])
+        project = None if entry is None else entry["project_id"]
+    return project
 
 
 def notice_project(conn: sqlite3.Connection, notice_id: int) -> int | None:
@@ -151,7 +161,7 @@ def open_questions(conn: sqlite3.Connection, reader: Reader) -> list[Question]:
     for row in store.list_tasks(conn, status="blocked"):
         if row["blocked_by"] and not row["forwarded_at"]:
             continue
-        project = None if row["decision_id"] is not None else row["project_id"]
+        project = asked_of(conn, row)
         if sees(reader, project):
             out.append(Question(row, project))
     return sorted(out, key=lambda q: int(q.row["id"]))

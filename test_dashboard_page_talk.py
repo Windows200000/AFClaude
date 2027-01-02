@@ -172,9 +172,9 @@ class Talk(Data):
                          [(False, "Which?"), (True, "Green"), (False, "Green it is.")])
         self.assertEqual(shown["seen"], 1)
 
-    def proposal(self):
+    def proposal(self, project="none"):
         def add(**params):
-            return actions.perform(self.conn, "decision.add", {"project": "none", "topics": ["lists"], **params},
+            return actions.perform(self.conn, "decision.add", {"project": project, "topics": ["lists"], **params},
                                    actor="cli", via="cli")
 
         words = "keep the titles short, always"
@@ -182,13 +182,34 @@ class Talk(Data):
         new = add(title="Reworded", author="task-manager", summary="A rewording.", supersedes=[old])
         return new["id"], store.open_decision_question(self.conn, new["id"])["id"]
 
+    def test_a_changed_decision_of_a_project_is_for_who_writes_there(self):
+        name = store.get_project(self.conn, self.b)["name"]
+        _, question = self.proposal(name)
+        path, body = f"questions/{question}/decide", {"accept": False, "version": 1}
+        shown = self.read(WRITER, "home/questions")["items"]
+        self.assertEqual([(q["project"], q["proposal"]) for q in shown], [(self.b, True)])
+        self.refused(self.press("editor a", path, body), 404)
+        body["version"] = shown[0]["version"]
+        self.sent(WRITER, path, body)                       # manager there, viewer elsewhere (D-735)
+
+    def test_a_manager_may_say_yes_in_their_project(self):
+        did, question = self.proposal(store.get_project(self.conn, self.b)["name"])
+        version = store.get_decision_entry(self.conn, did)["version"]
+        self.sent(WRITER, f"questions/{question}/decide", {"accept": True, "version": version})
+        self.assertEqual(store.get_decision_entry(self.conn, did)["state"], "active")
+
+    def test_a_changed_decision_of_all_projects_is_the_owners(self):
+        _, question = self.proposal()
+        self.assertEqual(self.read(WRITER, "home/questions")["items"], [])
+        self.refused(self.press(WRITER, f"questions/{question}/decide", {"accept": False, "version": 1}), 404)
+
     def test_a_proposal_takes_an_owner_the_version_shown_and_a_fresh_sign_in_for_yes(self):
         did, question = self.proposal()
         shown = self.read("owner", "home/questions")["items"][0]
         version = shown["version"]
         self.assertEqual((shown["proposal"], version), (True, store.get_decision_entry(self.conn, did)["version"]))
         path = f"questions/{question}/decide"
-        self.refused(self.press("editor a", path, {"accept": True, "version": version}), 403)
+        self.refused(self.press("editor a", path, {"accept": True, "version": version}), 404)
         self.refused(self.press("owner", path, {"accept": True, "version": version - 1}), 409, "changed")
         self.row("UPDATE auth_sessions SET authenticated_at=?",
                  store.iso_ms(self.now - timedelta(days=30)))

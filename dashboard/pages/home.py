@@ -212,7 +212,7 @@ def question_out(conn: sqlite3.Connection, question: read_views.Question) -> Que
     proposal = row["decision_id"] is not None
     entry = store.get_decision_entry(conn, row["decision_id"]) if proposal else None
     return QuestionOut(
-        id=int(row["id"]), project=row["project_id"], proposal=proposal,
+        id=int(row["id"]), project=question.project_id, proposal=proposal,
         text=str(row["blocked_question"] or row["title"] or ""),
         options=() if proposal else tuple(option_out(i, o) for i, o in enumerate(row["options"] or [])),
         pictures=pictures_out(read_views.pictures_of(conn, "task", int(row["id"]))),
@@ -345,7 +345,7 @@ def past_questions(conn: sqlite3.Connection, reader: read_views.Reader) -> list[
 
     out: list[Past] = []
     for q in store.past_questions(conn, 1_000_000):
-        project = None if q["decision_id"] is not None else q["project_id"]
+        project = read_views.asked_of(conn, q)
         if read_views.sees(reader, project):
             out.append(item(q, project))
     return out
