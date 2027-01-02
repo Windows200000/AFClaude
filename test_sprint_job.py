@@ -198,7 +198,7 @@ class World(unittest.TestCase):
     """The fake session and its host; run(until) is the runner: the watch tick each minute, then the act when due."""
 
     def setUp(self):
-        testenv.fresh_db(self)
+        testenv.steady_db(self)
         self.addCleanup(testenv.unpause)
         testenv.clear_watch()
         self.addCleanup(testenv.clear_watch)

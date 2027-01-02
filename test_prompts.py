@@ -256,7 +256,7 @@ class RenderTest(unittest.TestCase):
 
 class ProjectVarsTest(unittest.TestCase):
     def setUp(self):
-        self.db = testenv.fresh_db(self)
+        self.db = testenv.steady_db(self)
         self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         self.p = store.add_project(self.conn, "Other", path="/srv/other")
@@ -411,7 +411,7 @@ class SameTextTest(unittest.TestCase):
     same bytes as the old ones did, and every path really goes through the registry."""
 
     def setUp(self):
-        self.db = testenv.fresh_db(self)
+        self.db = testenv.steady_db(self)
         conn = store.connect(self.db)
         try:
             h = actions.perform(conn, "handoff.write", {"session_id": SID, "body": {
@@ -578,7 +578,7 @@ class SecondProjectTest(unittest.TestCase):
     AFClaude's text is pinned byte for byte in SameTextTest."""
 
     def setUp(self):
-        self.db = testenv.fresh_db(self)
+        self.db = testenv.steady_db(self)
         self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         self.repo = os.path.join(os.path.dirname(HERE), "someone-else")
@@ -663,7 +663,7 @@ class SecondProjectTest(unittest.TestCase):
         self.assertEqual(full.count("\n"), 13)
 
     def test_the_checkout_project_without_its_seed_is_an_error(self):
-        conn = store.connect(testenv.fresh_db(self))
+        conn = store.connect(testenv.steady_db(self))
         self.addCleanup(conn.close)
         store.add_project(conn, "AFClaude", path=prompts.HERE)
         with self.assertRaisesRegex(prompts.NotMigrated, "run `python3 prompts.py migrate`"):
@@ -732,7 +732,7 @@ class OverrideSenderTest(SameTextTest):
 
 class OverrideTest(unittest.TestCase):
     def setUp(self):
-        self.db = testenv.fresh_db(self)
+        self.db = testenv.steady_db(self)
         self.conn = store.connect(self.db)
         self.addCleanup(self.conn.close)
         seed_checkout(self.conn)
