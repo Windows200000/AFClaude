@@ -4,6 +4,7 @@ made up."""
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -21,6 +22,24 @@ if not SKIP:
 
 @unittest.skipIf(bool(SKIP), SKIP)
 class ProjectWrites(talk.Talk):
+    def setUp(self):
+        super().setUp()
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        store.put_setting(self.conn, "working_root", self.root, "cli")
+        self.conn.commit()
+
+    def edit(self, who, number, name=None, about=None, version=None):
+        """The body a page sends: `version` of what it shows (by default what is there now)."""
+        if version is None:
+            p = self.project(number)
+            version = store.text_version(p["name"], p["description"]) if p else "0" * 16
+        return self.press(who, f"projects/{number}/edit", {"name": name, "about": about, "version": version})
+
+    def edited(self, who, number, **what):
+        response = self.edit(who, number, **what)
+        self.assertEqual(response.status_code, 200, response.text)
+
     def make(self, who="owner", name="Garden shed", about="Keep it dry.", color=None):
         return self.sent(who, "projects", {"name": name, "about": about, "color": color})
 
@@ -75,9 +94,31 @@ class ProjectWrites(talk.Talk):
                          [("manager", "manual", self.users[talk.WRITER])])
         self.assertIn(number, [c["id"] for c in self.read(talk.WRITER, "projects")["projects"]])
         self.refused(self.press("editor a", "projects", {"name": "y", "about": "", "color": None}), 403)
-        # the colour for everyone stays the owners' (D-473)
-        self.refused(self.press(talk.WRITER, "projects", {"name": "y", "about": "", "color": "#000000"}), 403,
-                     "Only owners choose")
+
+    def test_a_manager_chooses_the_new_projects_colour_for_everyone_and_no_other(self):
+        """D-496; D-473: the other projects' colours stay as they are."""
+        self.allow_managers()
+        others = {r["id"]: r["color"] for r in store.list_projects(self.conn)}
+        number = self.make(talk.WRITER, color="#000000")
+        self.assertEqual(self.project(number)["color"], "#000000")
+        self.assertEqual({r["id"]: r["color"] for r in store.list_projects(self.conn) if r["id"] != number}, others)
+        self.refused(self.press("editor a", "projects", {"name": "y", "about": "", "color": "#000000"}), 403)
+
+    def test_without_a_working_folder_none_is_made_here(self):
+        """Its first start would fail every time."""
+        before = len(store.list_projects(self.conn))
+        self.conn.execute("DELETE FROM settings WHERE key='working_root'")
+        self.conn.commit()
+        body = {"name": "Garden shed", "about": "Keep it dry.", "color": None}
+        self.refused(self.press("owner", "projects", body), 409, "No working folder")
+        self.assertEqual(len(store.list_projects(self.conn)), before)
+        # by hand as before, and a start that meets it all the same writes nothing and says why (D-235)
+        made = actions.perform(self.conn, "project.add", {"name": "By hand"}, actor="cli", via="cli")
+        self.conn.execute("UPDATE projects SET folder='by-hand' WHERE id=?", (made["id"],))
+        self.conn.commit()
+        with self.assertRaisesRegex(ValueError, "no working root"):
+            keepalive._project_folder(self.conn, self.project(made["id"]), True, "runner:keepalive")
+        self.assertIsNone(self.project(made["id"])["path"])
 
     def test_a_managers_new_project_names_no_folder_and_agents_make_none(self):
         self.allow_managers()
@@ -100,29 +141,46 @@ class ProjectWrites(talk.Talk):
     def test_a_broken_database_writes_nothing(self):
         with mock.patch.object(actions, "perform", side_effect=sqlite3.OperationalError("database is locked")):
             self.refused(self.press("owner", "projects", {"name": "x", "about": "", "color": None}), 503)
-            self.refused(self.press("owner", f"projects/{self.a}/edit", {"name": "y", "about": None}), 503)
+            self.refused(self.edit("owner", self.a, name="y"), 503)
 
     # ---- name and description ------------------------------------------------------------------
 
     def test_a_manager_renames_and_describes_and_others_are_refused(self):
-        body = {"name": "Beta two", "about": None}
-        self.sent(talk.WRITER, f"projects/{self.b}/edit", body)
+        self.edited(talk.WRITER, self.b, name="Beta two")
         self.assertEqual(self.project(self.b)["name"], "Beta two")
-        self.refused(self.press(talk.WRITER, f"projects/{self.a}/edit", body), 403)     # viewer on a
-        self.refused(self.press("editor a", f"projects/{self.a}/edit", body), 403)
-        self.refused(self.press("editor a", f"projects/{self.b}/edit", body), 403)
-        self.refused(self.press("owner", "projects/999999/edit", body), 404)
-        self.assertIn(self.press("nobody", f"projects/{self.a}/edit", body).status_code, (401, 403))
-        self.refused(self.press("owner", f"projects/{self.own}/edit", body), 403, "AFClaude's own")
-        self.refused(self.press("owner", f"projects/{self.a}/edit", {"name": None, "about": None}), 422)
-        self.refused(self.press("owner", f"projects/{self.a}/edit", body), 422, "exists")
+        self.refused(self.edit(talk.WRITER, self.a, name="Beta two"), 403)     # viewer on a
+        self.refused(self.edit("editor a", self.a, name="Beta two"), 403)
+        self.refused(self.edit("editor a", self.b, name="Beta two"), 403)
+        self.refused(self.edit("owner", 999999, name="Beta two"), 404)
+        self.assertIn(self.edit("nobody", self.a, name="Beta two").status_code, (401, 403))
+        self.refused(self.edit("owner", self.own, name="Beta two"), 403, "AFClaude's own")
+        self.refused(self.edit("owner", self.a), 422)
+        self.refused(self.edit("owner", self.a, name="Beta two"), 422, "exists")
+        self.refused(self.press("owner", f"projects/{self.a}/edit", {"name": "x", "about": None}), 422)
+
+    def test_a_change_made_meanwhile_saves_nothing(self):
+        def shown():
+            return next(c for c in self.read("owner", "projects")["projects"] if c["id"] == self.a)["version"]
+        seen = shown()
+        self.edited("owner", self.a, about="Someone else's.", version=seen)
+        self.refused(self.edit("owner", self.a, about="Mine.", version=seen), 409, "meanwhile, so nothing was saved")
+        self.refused(self.edit("owner", self.a, name="Mine", version=seen), 409)
+        self.assertEqual(self.project(self.a)["description"], "Someone else's.")
+        # its rank or chat changing is no change of what the page showed
+        seen = shown()
+        actions.perform(self.conn, "project.move", {"project": self.a, "rank": 3}, actor="cli", via="cli")
+        actions.perform(self.conn, "project.edit",
+                        {"project": self.a, "manager_session": "00000000-0000-4000-8000-0000000000bb"},
+                        actor="cli", via="cli")
+        self.edited("owner", self.a, name="Renamed", version=seen)
+        self.assertEqual(self.project(self.a)["name"], "Renamed")
 
     def test_a_changed_description_leaves_one_unread_note_and_a_new_name_none(self):
-        self.sent("owner", f"projects/{self.a}/edit", {"name": "Alpha two", "about": None})
+        self.edited("owner", self.a, name="Alpha two")
         self.assertEqual(self.notes(self.a), [])
-        self.sent("owner", f"projects/{self.a}/edit", {"name": None, "about": "First."})
-        self.sent("owner", f"projects/{self.a}/edit", {"name": None, "about": "Second."})
-        self.sent("owner", f"projects/{self.a}/edit", {"name": None, "about": "Second."})
+        self.edited("owner", self.a, about="First.")
+        self.edited("owner", self.a, about="Second.")
+        self.edited("owner", self.a, about="Second.")
         notes = self.notes(self.a)
         self.assertEqual(len(notes), 1)
         self.assertTrue(notes[0]["text"].endswith("It now reads: Second."))
@@ -131,17 +189,37 @@ class ProjectWrites(talk.Talk):
         self.assertEqual(ids, [notes[0]["id"]])
         self.assertEqual(self.threads("owner"), [])                # not a conversation of anyone's
 
-    def test_the_command_line_edits_as_before_and_leaves_no_note(self):
-        actions.perform(self.conn, "project.edit", {"project": self.a, "description": "By hand."}, actor="cli",
-                        via="cli")
+    def test_every_edit_leaves_the_note_but_the_task_managers_own(self):
+        """D-301: CLI and MCP too; the project's task-manager knows what it wrote."""
+        session = self.project(self.a)["manager_session"]
+
+        def describe(text, actor, via):
+            actions.perform(self.conn, "project.edit", {"project": self.a, "description": text}, actor=actor, via=via)
+        describe("Its own.", f"task-manager:{session}", "cli")
+        describe("Its own, by MCP.", f"task-manager:{session}", "mcp")
         self.assertEqual(self.notes(self.a), [])
+        describe("By hand.", "cli", "cli")
+        describe("By MCP.", "cli", "mcp")
+        notes = self.notes(self.a)
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0]["text"].endswith("It now reads: By MCP."))
+        # a note from before a /clear is rewritten, not joined by a second one
+        after = "00000000-0000-4000-8000-0000000000cc"
+        with mock.patch.object(store, "cleared_links", return_value={session: after}):
+            actions.perform(self.conn, "project.edit", {"project": self.a, "manager_session": after}, actor="cli",
+                            via="cli")
+            describe("Later.", "cli", "cli")
+        self.assertEqual([m["text"][-6:] for m in self.notes(self.a)], ["Later."])
+        self.assertEqual(store.list_inbox(self.conn, "noted", session), [])
+
+    def test_by_hand_a_project_is_made_as_before(self):
         made = actions.perform(self.conn, "project.add", {"name": "Hand made", "description": "x"}, actor="cli",
                                via="cli")
         self.assertEqual((made["folder"], made["color"], self.stages(made["id"])), (None, None, []))
 
     def test_before_the_first_start_the_description_is_not_noted_as_well(self):
         number = self.make()
-        self.sent("owner", f"projects/{number}/edit", {"name": None, "about": "Changed."})
+        self.edited("owner", number, about="Changed.")
         self.assertEqual(self.notes(number), [])
 
     # ---- suggestions ---------------------------------------------------------------------------
@@ -195,15 +273,11 @@ class ProjectWrites(talk.Talk):
         self.assertNotIn(bare, self.candidates())            # no folder to start in: as before
 
     def test_the_folder_is_made_at_the_first_start_and_never_an_existing_one(self):
-        root = tempfile.mkdtemp()
+        root = self.root
         os.mkdir(os.path.join(root, "garden-shed"))
         os.symlink("/", os.path.join(root, "garden-shed-2"))
         numbers = [self.make(name=name) for name in ("Garden shed", "Garden: shed!", "../..")]
-        real = actions.get_setting
-        with mock.patch.object(actions, "get_setting",
-                               lambda conn, key: root if key == "working_root" else real(conn, key)):
-            paths = [keepalive._project_folder(self.conn, self.project(n), True, "runner:keepalive")
-                     for n in numbers]
+        paths = [keepalive._project_folder(self.conn, self.project(n), True, "runner:keepalive") for n in numbers]
         self.assertEqual(paths, [os.path.join(root, n) for n in ("garden-shed-3", "garden-shed-4", "project")])
         self.assertEqual([self.project(n)["path"] for n in numbers], paths)
         self.assertTrue(all(os.path.isdir(p) and not os.path.islink(p) for p in paths))

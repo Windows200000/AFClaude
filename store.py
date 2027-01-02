@@ -3193,6 +3193,12 @@ def folder_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:40].rstrip("-") or "project"
 
 
+def text_version(name: object, description: object) -> str:
+    """The version of a project's name and description as a page showed them: a change of anything else about
+    the project (its rank, its chat) leaves it as it was (projects.version counts those too)."""
+    return hashlib.sha256(json.dumps([name, description or ""]).encode()).hexdigest()[:16]
+
+
 def add_project(conn: sqlite3.Connection, name: object, description: object = None, path: object = None,
                 rank: object = None, color: object = None, folder: str | None = None) -> Row:
     """New project at the bottom of the list (or at `rank`, pushing the others down)."""
@@ -6501,19 +6507,21 @@ def put_description_note(conn: sqlite3.Connection, session_id: str, description:
                          created_by: str) -> None:
     """D-301: tell the task-manager session once that its project's description changed; a note it has not read
     yet is rewritten, so that only the latest stands."""
-    head = f"The description of the project {name} was changed on the dashboard. "
+    head = f"The description of the project {name} was changed. "
     text = head + (f"It now reads: {description}" if description else "It is empty now.")
     if len(text) > INBOX_TEXT_MAX:
         text = head + "Read it in full with `tasks.py project show`."
     clean, ts = inbox_text(text), now_iso()
     with transaction(conn):
-        cur = conn.execute("UPDATE inbox_messages SET text=?, created_by=?, created_at=?, version=version+1 "
-                           "WHERE session_id=? AND origin=? AND status='noted'",
-                           (clean, created_by, ts, _session_id(session_id), DESCRIPTION_ORIGIN))
+        sid = _session_id(session_id)
+        family = session_family(conn, sid)       # a note from before a /clear is the same task-manager's (D-328)
+        cur = conn.execute("UPDATE inbox_messages SET text=?, session_id=?, created_by=?, created_at=?, "
+                           f"version=version+1 WHERE session_id IN ({','.join('?' * len(family))}) AND origin=? "
+                           "AND status='noted'", (clean, sid, created_by, ts, *family, DESCRIPTION_ORIGIN))
         if not cur.rowcount:
             conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, origin, status, "
                          "verdict, verdict_reason, triaged_at) VALUES (?, ?, ?, ?, ?, 'noted', 'note', ?, ?)",
-                         (ts, created_by, _session_id(session_id), clean, DESCRIPTION_ORIGIN,
+                         (ts, created_by, sid, clean, DESCRIPTION_ORIGIN,
                           "a changed description: a note, no triage (D-301)", ts))
 
 

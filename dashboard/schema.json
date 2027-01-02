@@ -1746,7 +1746,7 @@
    },
    "EditProjectRequest": {
     "additionalProperties": false,
-    "description": "The name, the description, or both; null: as it is.",
+    "description": "The name, the description, or both; null: as it is. `version`: ProjectCard.version as shown.",
     "properties": {
      "about": {
       "anyOf": [
@@ -1772,11 +1772,18 @@
        }
       ],
       "title": "Name"
+     },
+     "version": {
+      "maxLength": 16,
+      "minLength": 16,
+      "title": "Version",
+      "type": "string"
      }
     },
     "required": [
      "name",
-     "about"
+     "about",
+     "version"
     ],
     "title": "EditProjectRequest",
     "type": "object"
@@ -5783,6 +5790,10 @@
       },
       "title": "Phases",
       "type": "array"
+     },
+     "version": {
+      "title": "Version",
+      "type": "string"
      }
     },
     "required": [
@@ -5795,6 +5806,7 @@
      "can_manage",
      "built_in",
      "about",
+     "version",
      "activity",
      "paused",
      "for_you",

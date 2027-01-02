@@ -476,7 +476,7 @@ export function PreviewApp(props: PreviewAppProps) {
           env.go(`${href("queue")}/${id}`);
           // the shared colour it starts with: the furthest from the others (D-496)
           projects.recolor(id, suggest(projects.data.projects, colors.checks, statusColors(colors.shared)));
-          if (mayCreate(projects.data) && (mayEditShared(projects.data.role) || colors.onlyMe)) setAsked(id);
+          if (mayCreate(projects.data)) setAsked(id);
         },
         actions: projects.actions,
       }),
@@ -505,6 +505,7 @@ export function PreviewApp(props: PreviewAppProps) {
       colors,
       role: made === undefined ? viewAs : projects.data.role,
       mineOnly: asked === null,
+      maker: asked !== null,
       onShared: (color) => made === undefined ? change({ kind: "color", project: askedProject.id, color })
         : projects.recolor(askedProject.id, color),
       onChecks: (checks, own) => setColors((current) => ({

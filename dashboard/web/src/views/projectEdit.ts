@@ -19,7 +19,10 @@ export interface EditableProps {
   readonly required?: boolean;
   readonly placeholder?: string;
   /** A promise: the box stays open until the server has it, with why not below (D-235). */
-  readonly onSave: (value: string) => void | Promise<string | null>;
+  /** What the value shown is, for a server that refuses a change of something changed meanwhile. */
+  readonly version?: string | undefined;
+  /** `version`: the one of when the box opened, as that is what the writer saw. */
+  readonly onSave: (value: string, version?: string) => void | Promise<string | null>;
 }
 
 export function Editable(props: EditableProps) {
@@ -27,6 +30,7 @@ export function Editable(props: EditableProps) {
   const form = useRef<HTMLFormElement | null>(null);
   const [failed, setFailed] = useState("");
   const sending = useRef(false);
+  const seen = useRef({ value: props.value, version: props.version });
   const editing = draft !== null;
   useLayoutEffect(() => {
     if (editing) form.current?.querySelector<HTMLElement>("input, textarea")?.focus();
@@ -38,7 +42,8 @@ export function Editable(props: EditableProps) {
   const save = (): void => {
     if (sending.current) return;
     const next = (draft ?? "").trim();
-    const result = next !== props.value && (next !== "" || props.required !== true) ? props.onSave(next) : undefined;
+    const result = next !== seen.current.value && (next !== "" || props.required !== true)
+      ? props.onSave(next, seen.current.version) : undefined;
     if (result === undefined) {
       close();
       return;
@@ -70,7 +75,14 @@ export function Editable(props: EditableProps) {
     control: true,
     children: h("button", { type: "button", className: "link-button", "aria-expanded": editing ? "true" : "false",
       "aria-label": `${props.button} the ${props.what}`,
-      onClick: () => (editing ? close() : setDraft(props.value)) }, props.button),
+      onClick: () => {
+        if (editing) {
+          close();
+          return;
+        }
+        seen.current = { value: props.value, version: props.version };
+        setDraft(props.value);
+      } }, props.button),
   });
   return h("form", {
     ref: form,

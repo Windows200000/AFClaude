@@ -363,11 +363,12 @@ export interface DoubtOut {
 }
 
 /**
- * The name, the description, or both; null: as it is.
+ * The name, the description, or both; null: as it is. `version`: ProjectCard.version as shown.
  */
 export interface EditProjectRequest {
   readonly name: string | null;
   readonly about: string | null;
+  readonly version: string;
 }
 
 export interface ErrorBody {
@@ -1192,6 +1193,7 @@ export interface ProjectCard {
   readonly can_manage: boolean;
   readonly built_in: boolean;
   readonly about: string;
+  readonly version: string;
   readonly activity: "working" | "you" | "turn" | "idle";
   readonly paused: boolean;
   readonly for_you: number;

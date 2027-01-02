@@ -588,8 +588,9 @@ def may_create_project(conn: sqlite3.Connection, grants: Sequence[roles.GrantRow
 
 
 def _p_project_creator(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
-    """A manager's New project: only what the dashboard's form sends (no path, no rank, no colour for everyone)."""
-    return (p.get("setup") is True and set(p) <= {"name", "description", "setup"}
+    """A manager's New project: only what the dashboard's form sends (no path, no rank). The colour is the new
+    project's own, which whoever makes it chooses for everyone (D-496); no other project's (D-473)."""
+    return (p.get("setup") is True and set(p) <= {"name", "description", "setup", "color"}
             and may_create_project(conn, who.grants))
 
 

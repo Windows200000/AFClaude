@@ -85,7 +85,7 @@ function chatOf(found: ProjectResponse["clearing"]): ProjectChat | null {
 
 export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportView): ProjectInfo {
   return {
-    id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write, canManage: card.can_manage,
+    id: String(card.id), version: card.version, name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write, canManage: card.can_manage,
     current: card.activity === "working", about: card.about, activity: card.activity, paused: card.paused,
     forYou: card.for_you, builtIn: card.built_in, background: null, decisions: card.decisions,
     phases: card.phases.map((phase) => ({ id: phase.id, name: phase.name, state: phase.state, etaMs: phase.eta_ms,
@@ -163,7 +163,7 @@ export const NOT_CREATED = "The project couldn't be created. Nothing was changed
 
 /** One press, as a promise of how it ended (views/projectTypes.ts Pressed). */
 function pressed(ctx: ScreenContext, send: () => Promise<ApiResult<unknown>>, otherwise: string, typed: string,
-    done: () => void): Pressed {
+    done: () => void, changed?: () => void): Pressed {
   return new Promise((resolve) => {
     void write({ send, otherwise, onSignedOut: ctx.onSignedOut, confirm: ctx.confirm,
       ...(typed === "" ? {} : { typed: { user: ctx.user.id, text: typed } }),
@@ -172,7 +172,10 @@ function pressed(ctx: ScreenContext, send: () => Promise<ApiResult<unknown>>, ot
         resolve(null);
       },
       // what was typed is still in its box: the line says only why
-      failed: (line) => resolve(line === null ? "" : line.split(" What you wrote: ")[0]!) });
+      failed: (line, code) => {
+        if (code === "conflict") changed?.();
+        resolve(line === null ? "" : line.split(" What you wrote: ")[0]!);
+      } });
   });
 }
 
@@ -181,12 +184,13 @@ export function projectActions(ctx: ScreenContext, reload: () => void, made: (id
     color: (project: NewProject) => Promise<string | null>):
     Pick<ProjectsActions, "rename" | "describe" | "decideSuggestion" | "create"> {
   const api = ctx.client.api;
-  const edit = (id: string, name: string | null, about: string | null): Pressed =>
-    pressed(ctx, () => api.project_edit({ name, about }, { project: Number(id) }), NOT_SAVED, name ?? about ?? "",
-      reload);
+  // refused as changed meanwhile: read again, so that closing the box shows how it reads now
+  const edit = (id: string, name: string | null, about: string | null, version: string): Pressed =>
+    pressed(ctx, () => api.project_edit({ name, about, version }, { project: Number(id) }), NOT_SAVED,
+      name ?? about ?? "", reload, reload);
   return {
-    rename: (id, name) => edit(id, name, null),
-    describe: (id, about) => edit(id, null, about),
+    rename: (id, name, version) => edit(id, name, null, version ?? ""),
+    describe: (id, about, version) => edit(id, null, about, version ?? ""),
     decideSuggestion: (_project, id, take) =>
       pressed(ctx, () => api.suggestion_review({ take }, { suggestion: Number(id) }), NOT_SAVED, "", reload),
     create: async (project) => {
@@ -202,15 +206,15 @@ export function projectActions(ctx: ScreenContext, reload: () => void, made: (id
 }
 
 /** The popup for a new project's colour for everyone (D-496), before it is made: closing it keeps the colour
- * suggested, which is the one furthest from the others. */
-function Asking(props: { readonly list: ProjectsResponse; readonly name: string;
+ * suggested, which is the one furthest from the others. Whoever makes the project gets it, owner or not. */
+function Asking(props: { readonly list: ProjectsResponse; readonly name: string; readonly role: Role;
   readonly done: (color: string) => void }) {
   const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
   const projects = coloursProjects(props.list);
   const [suggested] = useState(() => suggest(projects, colors.checks, statusColors(colors.shared)));
   const chosen = useRef(suggested);
   return h(NewProjectColor, { project: { id: "new", name: props.name, color: suggested, current: false,
-    threads: [], canWrite: true }, projects, colors, role: "owner",
+    threads: [], canWrite: true }, projects, colors, role: props.role, maker: true,
     onShared: (color) => {
       chosen.current = color;
     },
@@ -231,7 +235,7 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
     threads: props.detail.threads.filter((item) => !away.hidden(`t${item.id}`, threadSeen(item))) };
   const shown = detail === null || open === null ? null : { id: Number(open), detail };
   const [asking, setAsking] = useState<{ readonly name: string; readonly done: (color: string) => void } | null>(null);
-  const colorFor = (project: NewProject): Promise<string | null> => ctx.role !== "owner" ? Promise.resolve(null)
+  const colorFor = (project: NewProject): Promise<string | null> => !list.can_create ? Promise.resolve(null)
     : new Promise((resolve) => setAsking({ name: project.name, done: (color) => {
       setAsking(null);
       resolve(color);
@@ -253,7 +257,7 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
       page: (name, at) => page(ctx, name, at),
       onCreated: () => undefined,
       actions: { ...unbuiltActions(setSaid), ...presses, send, followUp, dismissThread, retry } }),
-    asking === null ? null : h(Asking, { key: "asking", list, ...asking }),
+    asking === null ? null : h(Asking, { key: "asking", list, role: ctx.role, ...asking }),
   ]) }));
 }
 

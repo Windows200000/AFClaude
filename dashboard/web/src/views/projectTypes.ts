@@ -74,6 +74,8 @@ export interface Background {
 }
 
 export interface ProjectInfo extends Project {
+  /** Of the name and description, sent back with a change of one; none in the preview. */
+  readonly version?: string;
   /** What it is for: the project's description (D-301). */
   readonly about: string;
   readonly activity: Activity;
@@ -138,8 +140,9 @@ export interface ProjectsActions {
   followUp(projectId: string, threadId: string, text: string, files?: readonly File[], option?: boolean): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
-  rename(projectId: string, name: string): void | Pressed;
-  describe(projectId: string, about: string): void | Pressed;
+  /** `version`: ProjectInfo.version as it was when the box opened. */
+  rename(projectId: string, name: string, version?: string): void | Pressed;
+  describe(projectId: string, about: string, version?: string): void | Pressed;
   setPaused(projectId: string, paused: boolean): void;
   setPlace(projectId: string, place: Place): void;
   runNow(projectId: string): void;

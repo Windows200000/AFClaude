@@ -374,14 +374,16 @@ function Settings(props: PageProps & { readonly page: ProjectsProps["page"] }) {
       fixed ? null : h(Editable, {
         key: "name", as: "p", className: "pj-title", value: project.name, what: "name",
         tip: "The project's name, shown everywhere and told to Claude. Press Rename to change it.",
-        button: "Rename", required: true, onSave: (name) => actions.rename(project.id, name),
+        button: "Rename", required: true, version: project.version,
+        onSave: (name, version) => actions.rename(project.id, name, version),
       }),
       project.builtIn ? h("p", { key: "built" }, "AFClaude's own project: its name and purpose stay.") : null,
       fixed ? note("p", "What the project is for.", { className: "pj-description" }, project.about)
         : h(Editable, {
           key: "about", as: "p", className: "pj-description", value: project.about, what: "description",
           multiline: true, tip: "The goal AFClaude works towards. A change is told to Claude once.",
-          button: "Edit", placeholder: "What is it for?", onSave: (about) => actions.describe(project.id, about),
+          button: "Edit", placeholder: "What is it for?", version: project.version,
+          onSave: (about, version) => actions.describe(project.id, about, version),
         }),
       places ? h(Where, { key: "where", project, data, actions }) : null,
       flow === null ? null : h(WhenItRuns, { key: "when", value: flow.schedule,

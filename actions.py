@@ -948,6 +948,8 @@ def _project(conn: sqlite3.Connection, project: Any) -> store.Row:
 
 
 FIRST_STAGE = "Plan the work towards the project's goal"
+NO_ROOT = ("No working folder is set on this server, so the new project would have nowhere to be; an owner has to "
+           "set it first. Nothing was created.")
 
 
 @action("project.add", "project")
@@ -955,11 +957,14 @@ def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any 
                 rank: Any = None, color: Any = None, setup: Any = False) -> Result:
     """`color`: its colour for everyone (D-496). `setup` (the dashboard's New project, X4): it gets a folder name
     for its first start, and a description also makes its first stage, so that it has something to start for
-    (without one it stays empty, D-484). Whoever makes it without being an owner becomes its manager (D-732)."""
+    (without one it stays empty, D-484), and is refused while no working root is set, as its first start could
+    never make the folder. Whoever makes it without being an owner becomes its manager (D-732)."""
     if color is not None and not (isinstance(color, str) and re.fullmatch("#[0-9A-Fa-f]{6}", color)):
         raise ValueError(f"color must be #rrggbb, got {color!r}")
     if not isinstance(setup, bool):
         raise ValueError(f"setup must be true or false, got {setup!r}")
+    if setup and path is None and not get_setting(conn, "working_root"):
+        raise Conflict(NO_ROOT)
     folder = store.folder_name(name) if setup and path is None and isinstance(name, str) else None
     p = store.add_project(conn, name, description, path, rank, color, folder)
     if setup and p["description"]:
@@ -1028,19 +1033,25 @@ def _group_map_entries_of(conn: sqlite3.Connection, project_id: int) -> tuple[li
 
 
 @action("project.edit", "project", extra=store.PROJECT_EDITABLE)
-def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any = None, **fields: Any) -> Result:
+def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any = None, shown: Any = None,
+                 **fields: Any) -> Result:
     """name / description / path / manager_session (its task-manager session; a session-window start
     creates it at the project's first start, D-281, so setting it here means forcing a different one).
     Several projects may have one since phase 3b S4: the start picks the project (store.pick_project).
     A new name is carried into the sign-in provider's group map, which names projects: a map with a name that is
-    gone fails its check, and nobody could sign in through the provider or open its settings."""
+    gone fails its check, and nobody could sign in through the provider or open its settings.
+    `shown` (the dashboard): store.text_version of the name and description the writer saw."""
     before = _project(conn, project)
     _check_version(before, version, f"project {before['name']!r}")
+    if shown is not None and shown != store.text_version(before["name"], before["description"]):
+        raise Conflict(f"project {before['name']!r}: its name or description changed since it was read; "
+                       "reload and retry")
     group_map, mine = _group_map_entries_of(conn, before["id"])
     after = store.update_project(conn, before["id"], **fields)
-    # D-301: a description changed on the dashboard is told to the task-manager once; without one yet, its first
-    # start says the current description
-    if ctx.via == "dashboard" and after["description"] != before["description"] and after["manager_session"]:
+    # D-301: a changed description is told to the task-manager once, unless it changed it itself; without one yet,
+    # its first start says the current description
+    if (after["description"] != before["description"] and after["manager_session"]
+            and ctx.actor_session not in store.session_family(conn, after["manager_session"])):
         store.put_description_note(conn, after["manager_session"], after["description"], after["name"], ctx.actor)
     audit = after
     if mine and after["name"] != before["name"]:

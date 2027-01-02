@@ -10,7 +10,7 @@ import { colors, coloursProjects, filesLines, openedIn, ownChange, projectInfo, 
 
 const LIST: ProjectsResponse = { can_create: true, unread: ["eta"], projects: [{
   id: 3, name: "Garden planner", color: "#19838f", default_color: "#19838f", highlighted: false, can_write: false, can_manage: false,
-  built_in: false, about: "Plan the beds.", activity: "you", paused: false, for_you: 2, decisions: 4,
+  built_in: false, version: "0000000000000000", about: "Plan the beds.", activity: "you", paused: false, for_you: 2, decisions: 4,
   phases: [{ id: "p3-1", name: "Dashboard 1", state: "doing", eta_ms: null,
     subtasks: [{ id: "7", title: "Sow", state: "done" }, { id: "8", title: "Water", state: "pending" }] }],
 }] };
@@ -95,10 +95,10 @@ test("a project's presses: what is sent, and why one failed", async () => {
   let reloads = 0;
   const made: number[] = [];
   const presses = projectActions(ctx, () => reloads++, (id) => made.push(id), async () => "#123456");
-  assert.equal(await presses.rename("3", "Shed"), null);
+  assert.equal(await presses.rename("3", "Shed", "v1"), null);
   assert.equal(await presses.decideSuggestion("3", "4", false), null);
   assert.equal(await presses.create({ name: "Shed", about: "", background: false }), null);
-  assert.deepEqual(sent, [[{ name: "Shed", about: null }, { project: 3 }], [{ take: false }, { suggestion: 4 }],
+  assert.deepEqual(sent, [[{ name: "Shed", about: null, version: "v1" }, { project: 3 }], [{ take: false }, { suggestion: 4 }],
     [{ name: "Shed", about: "", color: "#123456" }]]);
   assert.deepEqual([reloads, made], [2, [9]]);
   answer = { ok: false, code: "validation", message: "A project with that name already exists.", status: 422,
@@ -106,4 +106,9 @@ test("a project's presses: what is sent, and why one failed", async () => {
   const line = await presses.describe("3", "Dry.");
   assert.ok(typeof line === "string" && line !== "" && !line.includes("Dry."));
   assert.deepEqual([reloads, made], [2, [9]]);
+  // changed meanwhile: the server's words, and the page is read again
+  answer = { ok: false, code: "conflict", message: "Changed meanwhile, so nothing was saved.", status: 409,
+    details: null };
+  assert.equal(await presses.describe("3", "Dry.", "v1"), "Changed meanwhile, so nothing was saved.");
+  assert.deepEqual([reloads, made], [3, [9]]);
 });

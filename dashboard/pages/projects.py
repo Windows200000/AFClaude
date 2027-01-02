@@ -28,7 +28,8 @@ Unread = Literal["running", "eta", "holds"]          # a part of the status snap
 THREADS_BYTES = 200 * 1024                  # a page of conversations stays below routes.RESPONSE_MAX
 THREADS_LIMIT_DEFAULT = 20
 NOT_CREATED = "Only owners can create projects here. Nothing was created."
-OWNER_COLOR = "Only owners choose a project's colour for everyone. Nothing was created."
+CHANGED = ("The name or description was changed meanwhile, so nothing was saved. Close the box to see how it reads "
+           "now.")
 BUILT_IN = "This is AFClaude's own project: its name and purpose stay. Nothing was changed."
 NOTHING_NAMED = "There is nothing to change. Nothing was changed."
 SUGGESTION_GONE = "This suggestion is no longer there. Nothing was done."
@@ -73,6 +74,7 @@ class ProjectCard(Model):
     can_manage: bool                    # of this project, whatever the reader is elsewhere
     built_in: bool                      # AFClaude's own project
     about: str
+    version: str                        # of the name and description shown here (store.text_version)
     activity: Activity
     paused: bool                        # the project's own pause
     for_you: int                        # questions and conversations waiting for the reader
@@ -240,6 +242,7 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
             highlighted=ref.highlighted, can_write=ref.can_write, can_manage=ref.can_manage,
             built_in=ref.id == own,
             about=str(rows[ref.id]["description"] or ""),
+            version=store.text_version(ref.name, rows[ref.id]["description"]),
             activity=activity(paused=ref.id in paused, running=ref.id in running, asking=bool(asked or talk),
                               waiting=any(p.state not in ("done", "finishing") for p in phases)),
             paused=ref.id in paused, for_you=for_you,
@@ -389,13 +392,14 @@ async def project_threads(call: Call) -> Reply:
 class NewProjectRequest(Model):
     name: str = Field(min_length=1, max_length=writes.LENGTHS["name"])
     about: str = Field(max_length=writes.LENGTHS["description"])
-    color: str | None = Field(max_length=7, pattern="^#[0-9A-Fa-f]{6}$")      # for everyone, owners only (D-473, D-496)
+    color: str | None = Field(max_length=7, pattern="^#[0-9A-Fa-f]{6}$")      # the new one's, for everyone (D-496)
 
 
 class EditProjectRequest(Model):
-    """The name, the description, or both; null: as it is."""
+    """The name, the description, or both; null: as it is. `version`: ProjectCard.version as shown."""
     name: str | None = Field(min_length=1, max_length=writes.LENGTHS["name"])
     about: str | None = Field(max_length=writes.LENGTHS["description"])
+    version: str = Field(min_length=16, max_length=16)
 
 
 class SuggestionPath(Params):
@@ -414,8 +418,6 @@ async def create_project(call: Call) -> Reply:
     body = call.json_body(NewProjectRequest)
     params: dict[str, object] = {"name": body.name, "description": body.about, "setup": True}
     if body.color is not None:
-        if not read_views.is_owner(await call.visible_projects()):
-            raise ApiError(403, "forbidden", OWNER_COLOR)
         params["color"] = body.color
     try:
         made = await writes.perform(call, "project.add", params, wake=True)
@@ -432,7 +434,8 @@ async def edit_project(call: Call) -> Reply:
     fields = {k: v for k, v in (("name", body.name), ("description", body.about)) if v is not None}
     if not fields:
         raise ApiError(422, "validation", NOTHING_NAMED)
-    await writes.perform(call, "project.edit", {"project": number, **fields}, wake=True)
+    await writes.perform(call, "project.edit", {"project": number, "shown": body.version, **fields}, wake=True,
+                         says={409: CHANGED})
     return Reply(ProjectWritten(id=number))
 
 
