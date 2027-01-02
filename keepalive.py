@@ -4031,9 +4031,6 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
     actor = actor or identity.runner_actor("keepalive")
     import actions
     import store
-    if not project.get("path"):
-        raise ValueError(f"project {project['name']!r} has no path: its task-manager session can't be created")
-    path = project["path"]
     sid = str(uuid.uuid4())
     conn = store.connect()
     try:
@@ -4044,6 +4041,8 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
         if row.get("manager_session"):
             raise ValueError(f"project {project['name']!r} has a task-manager session already: "
                              "not created twice")
+        path = project.get("path") or row.get("path") or _project_folder(conn, row, arm, actor)
+        project = dict(project, path=path)
         tmux = _free_tmux(conn, sid, "task-manager", project["name"], None, arm, actor)
         desc = row.get("description") or ""
         # D-230: what was written to the project before it had a task-manager goes with its first message
@@ -4096,6 +4095,35 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
                   f"messages {note_ids} went to the new task-manager of {project['name']!r}; "
                   "they would go out once more", sid)
     return out
+
+
+def _project_folder(conn, row, make, actor):
+    """The folder of a project made on the dashboard, at its first start (X4): `row`'s folder name under the
+    working root, made and stored as its path. Never a folder that is there already (mkdir refuses it, a link
+    too): then <name>-2 and so on. make False (a dry run): the name only."""
+    import actions
+    import store
+    name = row.get("folder")
+    if not name:
+        raise ValueError(f"project {row['name']!r} has no path: its task-manager session can't be created")
+    root = actions.get_setting(conn, "working_root")
+    if not root:
+        raise ValueError(f"project {row['name']!r} needs a folder, but no working root is set")
+    if store.folder_name(name) != name:         # never a path part of its own making
+        raise ValueError(f"project {row['name']!r} has a bad folder name: {name!r}")
+    for i in range(1, 100):
+        path = os.path.join(root, name if i == 1 else f"{name}-{i}")
+        if conn.execute("SELECT 1 FROM projects WHERE path=?", (path,)).fetchone() or os.path.lexists(path):
+            continue
+        if not make:
+            return path
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            continue
+        actions.perform(conn, "project.edit", {"project": row["id"], "path": path}, actor=actor, via="runner")
+        return path
+    raise ValueError(f"no free folder for project {row['name']!r} under the working root")
 
 
 def _take_back(project, sid, actor, why):

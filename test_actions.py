@@ -686,7 +686,8 @@ class SettingActions(Base):
                           "claude_plan": "unset",
                           "working_root": None, "working_root_origin": None, "claude_config_mode": "separate",
                           "memory_session_mb": "auto", "memory_total_mb": "auto", "memory_floor_mb": "auto", "memory_procs": "auto",
-                          "claude_transcript_retention_days": 90, "owner_session_continuation": True})
+                          "claude_transcript_retention_days": 90, "owner_session_continuation": True,
+                          "project_create_by": "owners"})
 
     def test_registry_metadata(self):
         """Every setting has a section, a type, a one-line explanation (D-075) and a default that

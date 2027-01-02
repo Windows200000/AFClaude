@@ -6,9 +6,9 @@ import type { ProjectsResponse, ThreadOut } from "../api/types.gen.ts";
 import { DEFAULT_PALETTE } from "../palette.ts";
 import { Projects } from "../views/projects.ts";
 import { colors, coloursProjects, filesLines, openedIn, ownChange, projectInfo, projectsData, readAll, screen,
-  thread, type Detail } from "./projects.ts";
+  thread, projectActions, type Detail } from "./projects.ts";
 
-const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
+const LIST: ProjectsResponse = { can_create: true, unread: ["eta"], projects: [{
   id: 3, name: "Garden planner", color: "#19838f", default_color: "#19838f", highlighted: false, can_write: false, can_manage: false,
   built_in: false, about: "Plan the beds.", activity: "you", paused: false, for_you: 2, decisions: 4,
   phases: [{ id: "p3-1", name: "Dashboard 1", state: "doing", eta_ms: null,
@@ -80,4 +80,30 @@ test("every page of a list is read, and a refusal is the answer", async () => {
 test("only what is the reader's own is taken on", () => {
   assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, onlyMe: true }), true);
   assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, shared: {} }), false);
+});
+
+test("a project's presses: what is sent, and why one failed", async () => {
+  const sent: unknown[] = [];
+  let answer: unknown = { ok: true, value: { id: 9 } };
+  const record = async (...args: unknown[]) => {
+    sent.push(args);
+    return answer;
+  };
+  const ctx = { user: { id: 1, name: "a" }, onSignedOut: () => undefined,
+    client: { api: { project_add: record, project_edit: record, suggestion_review: record } } } as unknown as
+    Parameters<typeof projectActions>[0];
+  let reloads = 0;
+  const made: number[] = [];
+  const presses = projectActions(ctx, () => reloads++, (id) => made.push(id), async () => "#123456");
+  assert.equal(await presses.rename("3", "Shed"), null);
+  assert.equal(await presses.decideSuggestion("3", "4", false), null);
+  assert.equal(await presses.create({ name: "Shed", about: "", background: false }), null);
+  assert.deepEqual(sent, [[{ name: "Shed", about: null }, { project: 3 }], [{ take: false }, { suggestion: 4 }],
+    [{ name: "Shed", about: "", color: "#123456" }]]);
+  assert.deepEqual([reloads, made], [2, [9]]);
+  answer = { ok: false, code: "validation", message: "A project with that name already exists.", status: 422,
+    details: null };
+  const line = await presses.describe("3", "Dry.");
+  assert.ok(typeof line === "string" && line !== "" && !line.includes("Dry."));
+  assert.deepEqual([reloads, made], [2, [9]]);
 });

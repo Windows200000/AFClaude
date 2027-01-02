@@ -197,6 +197,10 @@ export interface CopyOut {
   readonly bytes: number;
 }
 
+export interface CreateByRequest {
+  readonly value: "owners" | "managers";
+}
+
 export interface CreationOptions {
   readonly rp: PasskeyRp;
   readonly user: PasskeyUser;
@@ -356,6 +360,14 @@ export interface DocResponse {
 export interface DoubtOut {
   readonly kind: "checks_never" | "checks_old" | "checks_skipped" | "backup_none" | "backup_old" | "continuous_unchecked" | "history_unread" | "history_unknown" | "disk_unknown";
   readonly since: string | null;
+}
+
+/**
+ * The name, the description, or both; null: as it is.
+ */
+export interface EditProjectRequest {
+  readonly name: string | null;
+  readonly about: string | null;
 }
 
 export interface ErrorBody {
@@ -725,6 +737,12 @@ export interface MessageRequest {
 export interface MeterOut {
   readonly percent: number;
   readonly resets_at: string | null;
+}
+
+export interface NewProjectRequest {
+  readonly name: string;
+  readonly about: string;
+  readonly color: string | null;
 }
 
 /**
@@ -1155,6 +1173,7 @@ export interface PostboxResponse {
 export interface PriorityResponse {
   readonly projects: readonly ProjectOut[];
   readonly pieces: readonly PieceOut[];
+  readonly can_create: boolean;
 }
 
 export interface ProblemOut {
@@ -1213,11 +1232,16 @@ export interface ProjectResponse {
   readonly clearing: ClearingOut | null;
 }
 
+export interface ProjectWritten {
+  readonly id: number;
+}
+
 /**
  * GET /api/v1/projects.
  */
 export interface ProjectsResponse {
   readonly projects: readonly ProjectCard[];
+  readonly can_create: boolean;
   readonly unread: readonly ("running" | "eta" | "holds")[];
 }
 
@@ -1597,6 +1621,14 @@ export interface SuggestionOut {
   readonly text: string;
 }
 
+export interface SuggestionPath {
+  readonly suggestion: number;
+}
+
+export interface SuggestionRequest {
+  readonly take: boolean;
+}
+
 export interface TalkResponse {
   readonly id: number;
 }
@@ -1805,6 +1837,10 @@ export interface WeekOut {
   readonly sun: DayOut | null;
 }
 
+export interface Written {
+  readonly key: string;
+}
+
 export interface dashboard__pages__chats__OwnerOut {
   readonly stopped: readonly StoppedOut[];
   readonly more_stopped: number;
@@ -1909,6 +1945,9 @@ export const ENDPOINTS = {
   postbox_put_away: { method: "POST", path: "/api/v1/postbox/put-away", access: "session", role: "viewer", idempotent: false },
   notice_put_away: { method: "POST", path: "/api/v1/home/notices/put-away", access: "session", role: "viewer", idempotent: false },
   priority: { method: "GET", path: "/api/v1/priority", access: "session", role: "viewer", idempotent: false },
+  project_add: { method: "POST", path: "/api/v1/projects", access: "session", role: "manager", idempotent: true },
+  project_edit: { method: "POST", path: "/api/v1/projects/{project}/edit", access: "session", role: "manager", idempotent: true },
+  suggestion_review: { method: "POST", path: "/api/v1/suggestions/{suggestion}/review", access: "session", role: "editor", idempotent: true },
   projects: { method: "GET", path: "/api/v1/projects", access: "session", role: "viewer", idempotent: false },
   project: { method: "GET", path: "/api/v1/projects/{project}", access: "session", role: "viewer", idempotent: false },
   project_lately: { method: "GET", path: "/api/v1/projects/{project}/lately", access: "session", role: "viewer", idempotent: false },
@@ -1916,6 +1955,7 @@ export const ENDPOINTS = {
   prompts: { method: "GET", path: "/api/v1/prompts", access: "session", role: "editor", idempotent: false },
   server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
+  project_create_by: { method: "POST", path: "/api/v1/settings/project_create_by", access: "session", role: "owner", idempotent: true },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
   question_answer: { method: "POST", path: "/api/v1/questions/{question}/answer", access: "session", role: "editor", idempotent: true },
   question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "editor", idempotent: true },
@@ -1997,6 +2037,9 @@ export interface EndpointTypes {
   readonly postbox_put_away: { readonly params: null; readonly request: PostboxPutAwayRequest; readonly response: PutAwayResponse };
   readonly notice_put_away: { readonly params: null; readonly request: NoticePutAwayRequest; readonly response: PutAwayResponse };
   readonly priority: { readonly params: null; readonly request: null; readonly response: PriorityResponse };
+  readonly project_add: { readonly params: null; readonly request: NewProjectRequest; readonly response: ProjectWritten };
+  readonly project_edit: { readonly params: ProjectParams; readonly request: EditProjectRequest; readonly response: ProjectWritten };
+  readonly suggestion_review: { readonly params: SuggestionPath; readonly request: SuggestionRequest; readonly response: ProjectWritten };
   readonly projects: { readonly params: null; readonly request: null; readonly response: ProjectsResponse };
   readonly project: { readonly params: ProjectParams; readonly request: null; readonly response: ProjectResponse };
   readonly project_lately: { readonly params: ProjectPageParams; readonly request: null; readonly response: LatelyResponse };
@@ -2004,6 +2047,7 @@ export interface EndpointTypes {
   readonly prompts: { readonly params: PromptsParams; readonly request: null; readonly response: PromptsResponse };
   readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
+  readonly project_create_by: { readonly params: null; readonly request: CreateByRequest; readonly response: Written };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
   readonly question_answer: { readonly params: QuestionPath; readonly request: AnswerRequest; readonly response: TalkResponse };
   readonly question_decide: { readonly params: QuestionPath; readonly request: DecideRequest; readonly response: TalkResponse };

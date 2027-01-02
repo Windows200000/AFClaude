@@ -9,7 +9,7 @@ import { priorityData, screen } from "./priority.ts";
 const READ: PriorityResponse = {
   projects: [{ id: 3, name: "Garden planner", color: "#19838f", highlighted: false },
     { id: 4, name: "Recipes", color: "#9c585f", highlighted: false }],
-  pieces: [
+  can_create: true, pieces: [
     { id: "3/p3-1/7", project: 3, phase_id: "p3-1", phase_name: "Dashboard 1", task: "Sow" },
     { id: "4/9", project: 4, phase_id: "9", phase_name: "Collect", task: null },
     { id: "3/all", project: 3, phase_id: null, phase_name: null, task: null }],
@@ -30,5 +30,5 @@ test("the view draws it, and an empty list too", () => {
     link: () => ({ href: "#", onClick: () => undefined }), actions: { reorder: () => false as const, mark: () => false as const } }));
   assert.match(draw(READ), /Garden planner/);
   assert.match(draw(READ), /Recipes/);
-  assert.match(draw({ projects: [], pieces: [] }), /Nothing in the list yet\./);
+  assert.match(draw({ projects: [], can_create: true, pieces: [] }), /Nothing in the list yet\./);
 });

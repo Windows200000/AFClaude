@@ -80,6 +80,7 @@ export const REGISTRY: readonly Described[] = [
   {"key": "runner_timeout_phone_push", "section": "automation", "type": "number", "important": false, "default": 12, "min": 8, "max": 720},
   {"key": "runner_timeout_inbox_verify", "section": "automation", "type": "number", "important": false, "default": 0.5, "min": 0.1, "max": 720},
   {"key": "runner_start_catchup", "section": "automation", "type": "number", "important": false, "default": 30, "min": 0, "max": 30},
+  {"key": "project_create_by", "section": "auth", "type": "enum", "important": false, "default": "owners", "choices": ["owners", "managers"]},
   {"key": "picture_retention_days", "section": "storage", "type": "number", "important": false, "default": 30, "min": 1, "max": 3650},
   {"key": "runner_runs_retention_days", "section": "storage", "type": "number", "important": false, "default": 30, "min": 1, "max": 3650},
   {"key": "restore_starts_paused", "section": "storage", "type": "bool", "important": false, "default": true},

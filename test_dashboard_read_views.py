@@ -342,6 +342,10 @@ class Boundary(unittest.TestCase):
                 also |= {"decision_compaction", "decisions", "dashboard.writes"}
             if os.path.basename(path) in ("postbox.py", "server.py", "talk.py"):
                 also.add("dashboard.writes")
+            if os.path.basename(path) == "projects.py":     # X4: the three presses, by writes; a refusal's type
+                also |= {"actions", "dashboard.writes"}
+            if os.path.basename(path) == "settings.py":     # the one setting written so far (D-732)
+                also.add("dashboard.writes")
             if os.path.basename(path) == "talk.py":
                 also.add("dashboard.stepup")        # the fresh sign-in for a yes to a changed decision
             if os.path.basename(path) == "server.py":
@@ -362,10 +366,11 @@ class Boundary(unittest.TestCase):
             used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                     and isinstance(n.value, ast.Name) and n.value.id == "actions"}
             self.assertEqual(used, {"settings"}, name)
-            # server.py also writes one thing: the owner's "Install now" (D-692, D-718), through writes.perform
+            # each also writes one thing through writes.perform: server.py the owner's "Install now" (D-692, D-718),
+            # settings.py who may create a project (D-732)
             self.assertEqual([n.args[1].value for n in ast.walk(tree) if isinstance(n, ast.Call)
                               and isinstance(n.func, ast.Attribute) and n.func.attr == "perform"],
-                             ["host.renew"] if name == "server.py" else [], name)
+                             ["host.renew"] if name == "server.py" else ["setting.set"], name)
             self.assertEqual([n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "actions"], [])
 
     def test_the_server_page_takes_only_the_host_name_from_identity(self):

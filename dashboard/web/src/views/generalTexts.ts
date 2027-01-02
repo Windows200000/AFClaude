@@ -230,6 +230,8 @@ export const SETTING_TEXTS: Readonly<Record<string, Meta>> = {
     about: "Its own: AFClaude's chats keep their rules apart from yours. Yours: they use your settings and permissions. It applies when a chat next starts." },
   claude_transcript_retention_days: { name: "Keep AFClaude's chat records", unit: "days", step: 10, whole: true,
     about: "How long the records of AFClaude's chats are kept, so a project chat can always be taken up again. Higher takes more disk." },
+  project_create_by: { name: "Who may create a project", labels: { owners: "Only owners", managers: "Managers too" },
+    about: "Only owners: nobody else makes a project. Managers too: whoever manages a project may make one and is its manager. A project whose chats run on the server gives its Claude access to the whole server." },
   owner_session_continuation: { name: "Continue your own chats with your folder",
     about: "On: your own chats stopped at a limit that you let go on keep your own Claude folder, even when AFClaude uses its own." },
 };

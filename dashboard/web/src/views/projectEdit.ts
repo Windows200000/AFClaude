@@ -18,27 +18,45 @@ export interface EditableProps {
   /** An empty box keeps the old words. */
   readonly required?: boolean;
   readonly placeholder?: string;
-  readonly onSave: (value: string) => void;
+  /** A promise: the box stays open until the server has it, with why not below (D-235). */
+  readonly onSave: (value: string) => void | Promise<string | null>;
 }
 
 export function Editable(props: EditableProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const form = useRef<HTMLFormElement | null>(null);
+  const [failed, setFailed] = useState("");
+  const sending = useRef(false);
   const editing = draft !== null;
   useLayoutEffect(() => {
     if (editing) form.current?.querySelector<HTMLElement>("input, textarea")?.focus();
   }, [editing]);
-  const save = (): void => {
-    const next = (draft ?? "").trim();
-    if (next !== props.value && (next !== "" || props.required !== true)) props.onSave(next);
+  const close = (): void => {
     setDraft(null);
+    setFailed("");
+  };
+  const save = (): void => {
+    if (sending.current) return;
+    const next = (draft ?? "").trim();
+    const result = next !== props.value && (next !== "" || props.required !== true) ? props.onSave(next) : undefined;
+    if (result === undefined) {
+      close();
+      return;
+    }
+    sending.current = true;
+    setFailed("");
+    void result.then((line) => {
+      sending.current = false;
+      if (line === null) close();
+      else setFailed(line);
+    });
   };
   const attributes = {
     value: draft ?? "",
     "aria-label": `The project's ${props.what}`,
     onInput: (event: Event) => setDraft((event.target as HTMLInputElement | HTMLTextAreaElement).value),
     onKeyDown: (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDraft(null);
+      if (event.key === "Escape") close();
       else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         save();
@@ -52,7 +70,7 @@ export function Editable(props: EditableProps) {
     control: true,
     children: h("button", { type: "button", className: "link-button", "aria-expanded": editing ? "true" : "false",
       "aria-label": `${props.button} the ${props.what}`,
-      onClick: () => setDraft(editing ? null : props.value) }, props.button),
+      onClick: () => (editing ? close() : setDraft(props.value)) }, props.button),
   });
   return h("form", {
     ref: form,
@@ -70,5 +88,6 @@ export function Editable(props: EditableProps) {
     opener,
     !editing ? null : h(Tooltip, { text: "Keeps the change.", control: true,
       children: h("button", { type: "submit", className: "link-button" }, "Save") }),
+    failed === "" ? null : h("p", { key: "failed", className: "unbuilt", role: "status" }, failed),
   ]);
 }

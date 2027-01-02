@@ -947,11 +947,27 @@ def _project(conn: sqlite3.Connection, project: Any) -> store.Row:
     return store._project_row(conn, project)
 
 
+FIRST_STAGE = "Plan the work towards the project's goal"
+
+
 @action("project.add", "project")
 def project_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, description: Any = None, path: Any = None,
-                rank: Any = None) -> Result:
-    p = store.add_project(conn, name, description, path, rank)
+                rank: Any = None, color: Any = None, setup: Any = False) -> Result:
+    """`color`: its colour for everyone (D-496). `setup` (the dashboard's New project, X4): it gets a folder name
+    for its first start, and a description also makes its first stage, so that it has something to start for
+    (without one it stays empty, D-484). Whoever makes it without being an owner becomes its manager (D-732)."""
+    if color is not None and not (isinstance(color, str) and re.fullmatch("#[0-9A-Fa-f]{6}", color)):
+        raise ValueError(f"color must be #rrggbb, got {color!r}")
+    if not isinstance(setup, bool):
+        raise ValueError(f"setup must be true or false, got {setup!r}")
+    folder = store.folder_name(name) if setup and path is None and isinstance(name, str) else None
+    p = store.add_project(conn, name, description, path, rank, color, folder)
+    if setup and p["description"]:
+        store.add_task(conn, FIRST_STAGE, project=p["name"])
     given = _fill_all_grants(conn, ctx, p["id"])
+    who = permissions.who_is(conn, ctx.actor, ctx.actor_session)
+    if who.kind == "user" and who.user_id is not None and not roles.is_owner(who.grants):
+        store.add_grant(conn, who.user_id, "project", p["id"], "manager", roles.MANUAL, ctx.actor)
     return Result(p, p["id"], None, {**p, "group_grants_added": given} if given else p)
 
 
@@ -1022,6 +1038,10 @@ def project_edit(conn: sqlite3.Connection, ctx: Ctx, project: Any, version: Any 
     _check_version(before, version, f"project {before['name']!r}")
     group_map, mine = _group_map_entries_of(conn, before["id"])
     after = store.update_project(conn, before["id"], **fields)
+    # D-301: a description changed on the dashboard is told to the task-manager once; without one yet, its first
+    # start says the current description
+    if ctx.via == "dashboard" and after["description"] != before["description"] and after["manager_session"]:
+        store.put_description_note(conn, after["manager_session"], after["description"], after["name"], ctx.actor)
     audit = after
     if mine and after["name"] != before["name"]:
         for i in mine:
@@ -1795,6 +1815,11 @@ SETTINGS: dict[str, Setting] = {
     "runner_start_catchup": _num(30, 0, 30, "Runner: a session-window start the runner missed (down at that "
                                  "time) still runs when it is back within this many minutes; a later one is "
                                  "an error that pauses automation (missed start, D-257)", "automation"),
+    # D-732: who may make a project on the dashboard (permissions.may_create_project)
+    "project_create_by": Setting("owners", _choice(("owners", "managers")), "Who may create a project: only owners, "
+                                 "or managers too (a manager who creates one is its manager). A project whose chats "
+                                 "run on the server gives its Claude access to the whole server",
+                                 section="auth", kind="enum", choices=("owners", "managers")),
     "picture_retention_days": _num(30, 1, 3650, "How many days the pictures of a question, notice or message "
                                    "thread stay after it was closed or dismissed (D-428)", section="storage"),
     "runner_runs_retention_days": _num(30, 1, 3650, "Runner: days of run records (runner_runs) kept before the "

@@ -122,6 +122,7 @@ SETTING_NAMES: Final[Mapping[str, str]] = {
     "claude_config_mode": "Claude folder",
     "claude_transcript_retention_days": "Keep AFClaude's chat records",
     "owner_session_continuation": "Continue your own chats with your folder",
+    "project_create_by": "Who may create a project",
 }
 
 

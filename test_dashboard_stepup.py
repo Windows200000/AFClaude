@@ -46,6 +46,9 @@ NO_STEP_UP = {
     "message_dismiss": "a mark for oneself only (D-731)", "message_retry": "sends the same message again",
     "postbox_put_away": "a mark for oneself only, changes nothing for anyone else (D-634, D-635)",
     "tidy_decide": "undone with one press (docs/phase7_plan.md §0)",
+    "project_add": "who may is the owner's setting, changing it asks (D-732)",
+    "project_edit": "a name and a description, changed back with one press",
+    "suggestion_review": "work the reader may do themselves",
     "decision_new": "a message", "decision_talk": "a message",
     "decision_undo": "takes back a change made by a message, not one of design §9.5's",
 }

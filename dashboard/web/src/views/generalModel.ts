@@ -152,6 +152,8 @@ export const UNADVISED: readonly Unadvised[] = [
     why: "Important changes then go through long after you last proved it is you." },
   { key: "auth_login_rate", test: (value) => Number((value as Record<string, number> | null)?.["account_failures"]) > 10,
     why: "So many tries make a password easier to guess." },
+  { key: "project_create_by", test: (value) => value === "managers",
+    why: "A project whose chats run on the server gives its Claude access to the whole server." },
   { key: "claude_config_mode", test: (value) => value === "shared",
     why: "AFClaude's chats then use your own Claude folder, with your settings and permissions." },
 ];
@@ -268,7 +270,7 @@ export const CATEGORIES: readonly Category[] = [
   { id: "auth", name: "Signing in", about: "Keeps others out: how long you stay signed in and when you are asked again.",
     keys: ["auth_remember_device_days", "auth_idle_timeout_min", "auth_absolute_lifetime_h",
       "auth_reauth_window_min", "auth_max_sessions_per_user", "auth_login_rate", "auth_mds_max_age_days",
-      "auth_trusted_proxies"] },
+      "auth_trusted_proxies", "project_create_by"] },
   { id: "copies", name: "Safety copies", about: "So your data survives: what is copied, when, and how long it stays.",
     keys: ["backup_time", "backup_keep", "backup_weekly_day", "restore_starts_paused", "db_wal_retention_days",
       "db_wal_archive_max_mb", "db_wal_min_free_mb", "db_wal_max_mb", "db_wal_lag_alert_s",

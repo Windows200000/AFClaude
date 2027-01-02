@@ -84,7 +84,7 @@ class Priority(Api):
 
     def test_nothing_at_all(self):
         with mock.patch.object(store, "list_projects", return_value=[]):
-            self.assertEqual(self.api("owner", "priority").json(), {"projects": [], "pieces": []})
+            self.assertEqual(self.api("owner", "priority").json(), {"projects": [], "pieces": [], "can_create": True})
 
     def test_a_failed_read_is_unavailable(self):
         with mock.patch.object(read_views, "order", side_effect=sqlite3.OperationalError("disk I/O error")):

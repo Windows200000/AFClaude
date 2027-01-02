@@ -249,19 +249,25 @@ function Reports(props: PageProps) {
 
 function Suggestions(props: PageProps) {
   const { project, data, actions } = props;
-  const manage = mayManage(data, project);
+  const [failed, setFailed] = useState<{ readonly id: string; readonly line: string } | null>(null);
   const answer = (id: string, label: string, take: boolean, tip: string) => h(Tooltip, {
     text: tip,
     control: true,
     children: h("button", { type: "button", className: take ? "button" : "button button--quiet",
-      onClick: () => actions.decideSuggestion(project.id, id, take) }, label),
+      onClick: () => {
+        setFailed(null);
+        const result = actions.decideSuggestion(project.id, id, take);
+        if (result !== undefined) void result.then((line) => setFailed(line === null || line === "" ? null : { id, line }));
+      } }, label),
   });
   return h("ul", { className: "pp-suggestions" }, project.suggestions.map((item) => h("li", { key: item.id, "data-part": "" }, [
     h("span", null, item.text),
-    manage ? h("span", { className: "pp-answers" }, [
+    // editors answer too (D-190)
+    project.canWrite ? h("span", { className: "pp-answers" }, [
       answer(item.id, "Take it", true, "It joins the project's work."),
       answer(item.id, "Drop it", false, "Nothing is done with it."),
     ]) : null,
+    failed?.id === item.id ? h("p", { className: "unbuilt", role: "status" }, failed.line) : null,
   ])));
 }
 

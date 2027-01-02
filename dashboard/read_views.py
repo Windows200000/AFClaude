@@ -242,7 +242,7 @@ def threads(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None
     out: list[Thread] = []
     for rows in sorted(found, key=lambda r: int(r[0]["id"])):
         root = rows[0]
-        if root["id"] in under_notice or root["origin"] == store.PROPOSAL_ORIGIN:
+        if root["id"] in under_notice or root["origin"] in (store.PROPOSAL_ORIGIN, store.DESCRIPTION_ORIGIN):
             continue
         mark = away.get(int(root["id"]))
         if mark is not None and user_id is not None and not newer_than(conn, reader, user_id, rows, mark["seen_at"]):

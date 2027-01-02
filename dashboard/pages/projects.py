@@ -1,5 +1,6 @@
-"""Projects, a project's page and the colours (docs/phase6c_plan.md §4.2, §4.4, §5 S7), over read_views. Reading
-only: every writing button stays for phases 7a and 7b. A project without a grant is in no list and no count and
+"""Projects, a project's page and the colours (docs/phase6c_plan.md §4.2, §4.4, §5 S7), over read_views, and what
+7a writes there (docs/phase7_plan.md §3.3a): a new project, its name and description, yes or no to a suggestion.
+Every other writing button stays for the later steps. A project without a grant is in no list and no count and
 answers 404; documents are listed by title (opening one: pages/docs.py).
 
 `projects` is the list (blocks and the colours); `projects/{project}` adds goals, documents and suggestions;
@@ -13,10 +14,12 @@ from typing import Literal, cast
 
 from pydantic import Field
 
+import actions
 import permissions
 import store
-from dashboard import login, read_views, snapshot_models as sm
+from dashboard import login, read_views, snapshot_models as sm, writes
 from dashboard.api_types import Model, PageParams, Params
+from dashboard.errors import ApiError
 from dashboard.pages.docs import doc_title, file_time, file_title, hidden
 from dashboard.routes import Call, Endpoint, Reply, page
 
@@ -24,6 +27,14 @@ Activity = Literal["working", "you", "turn", "idle"]
 Unread = Literal["running", "eta", "holds"]          # a part of the status snapshot that can't be used now (D-235)
 THREADS_BYTES = 200 * 1024                  # a page of conversations stays below routes.RESPONSE_MAX
 THREADS_LIMIT_DEFAULT = 20
+NOT_CREATED = "Only owners can create projects here. Nothing was created."
+OWNER_COLOR = "Only owners choose a project's colour for everyone. Nothing was created."
+BUILT_IN = "This is AFClaude's own project: its name and purpose stay. Nothing was changed."
+NOTHING_NAMED = "There is nothing to change. Nothing was changed."
+SUGGESTION_GONE = "This suggestion is no longer there. Nothing was done."
+SUGGESTION_DONE = "This suggestion was already answered, or what it is about changed. Nothing was done."
+SUGGESTION_REFUSED = "This suggestion can't be taken as it is. Nothing was done: its task-manager has to rework it."
+DROPPED = "Dropped on the dashboard."
 
 
 class ProjectParams(Params):
@@ -72,6 +83,7 @@ class ProjectCard(Model):
 class ProjectsResponse(Model):
     """GET /api/v1/projects."""
     projects: tuple[ProjectCard, ...]
+    can_create: bool                    # the New project button (D-732)
     unread: tuple[Unread, ...]
 
 
@@ -200,6 +212,12 @@ def _decision_counts(conn: sqlite3.Connection, owner: bool) -> dict[int, int]:
     return {int(r[0]): int(r[1]) for r in conn.execute(sql + " GROUP BY project_id")}
 
 
+def can_create(conn: sqlite3.Connection, user_id: int | None) -> bool:
+    if user_id is None:
+        return False
+    return permissions.may_create_project(conn, permissions.who_is(conn, f"user:{user_id}").grants)
+
+
 def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime,
                user_id: int | None = None) -> ProjectsResponse:
     refs = read_views.projects(conn, reader)
@@ -234,7 +252,7 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetim
         unread.append("running")
     if eta.source.state != "ok":
         unread.append("eta")
-    return ProjectsResponse(projects=tuple(cards), unread=tuple(unread))
+    return ProjectsResponse(projects=tuple(cards), can_create=can_create(conn, user_id), unread=tuple(unread))
 
 
 # ---- a project's page ---------------------------------------------------------------------------
@@ -272,9 +290,9 @@ def build_project(conn: sqlite3.Connection, reader: read_views.Reader, project_i
     reports.sort(key=lambda r: r.at, reverse=True)
     unread, more = store.files_state(conn, project_id)
     owner = read_views.is_owner(reader)
-    # a proposal about a decision is the owner's to see (§3.6)
+    # a proposal about a decision goes by the rule for decisions: whoever may write in the project (D-735)
     proposals = [p for p in store.list_proposals(conn, project_id, status="proposed")
-                 if owner or not str(p["action"]).startswith("decision.")]
+                 if read_views.can_write(reader, project_id) or not str(p["action"]).startswith("decision.")]
     return ProjectResponse(
         goals=tuple(GoalOut(id=str(i), text=text, state=states.get(marker, "open"))
                     for i, (marker, text) in enumerate(parsed)),
@@ -366,7 +384,88 @@ async def project_threads(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, lambda conn: build_threads(conn, reader, params, now, user)))
 
 
+# ---- the presses (X4) ------------------------------------------------------------------------------
+
+class NewProjectRequest(Model):
+    name: str = Field(min_length=1, max_length=writes.LENGTHS["name"])
+    about: str = Field(max_length=writes.LENGTHS["description"])
+    color: str | None = Field(max_length=7, pattern="^#[0-9A-Fa-f]{6}$")      # for everyone, owners only (D-473, D-496)
+
+
+class EditProjectRequest(Model):
+    """The name, the description, or both; null: as it is."""
+    name: str | None = Field(min_length=1, max_length=writes.LENGTHS["name"])
+    about: str | None = Field(max_length=writes.LENGTHS["description"])
+
+
+class SuggestionPath(Params):
+    suggestion: int = Field(ge=1, le=2**63 - 1)
+
+
+class SuggestionRequest(Model):
+    take: bool
+
+
+class ProjectWritten(Model):
+    id: int
+
+
+async def create_project(call: Call) -> Reply:
+    body = call.json_body(NewProjectRequest)
+    params: dict[str, object] = {"name": body.name, "description": body.about, "setup": True}
+    if body.color is not None:
+        if not read_views.is_owner(await call.visible_projects()):
+            raise ApiError(403, "forbidden", OWNER_COLOR)
+        params["color"] = body.color
+    try:
+        made = await writes.perform(call, "project.add", params, wake=True)
+    except actions.Forbidden as e:      # the setting, read at the press (permissions.may_create_project)
+        raise ApiError(403, "forbidden", NOT_CREATED) from e
+    return Reply(ProjectWritten(id=made["id"]))
+
+
+async def edit_project(call: Call) -> Reply:
+    body = call.json_body(EditProjectRequest)
+    number = call.typed_params(ProjectParams).project
+    if number == await login._db(call.ctx.db_path, permissions.afclaude_project_id):
+        raise ApiError(403, "forbidden", BUILT_IN)
+    fields = {k: v for k, v in (("name", body.name), ("description", body.about)) if v is not None}
+    if not fields:
+        raise ApiError(422, "validation", NOTHING_NAMED)
+    await writes.perform(call, "project.edit", {"project": number, **fields}, wake=True)
+    return Reply(ProjectWritten(id=number))
+
+
+async def _suggestion_project(call: Call) -> int | None:
+    number = call.typed_params(SuggestionPath).suggestion
+    row = await login._db(call.ctx.db_path, lambda conn: store.get_proposal(conn, number))
+    if row is None:
+        raise read_views.not_found()
+    return None if row["project_id"] is None else int(row["project_id"])
+
+
+async def review_suggestion(call: Call) -> Reply:
+    body, number = call.json_body(SuggestionRequest), call.typed_params(SuggestionPath).suggestion
+    params: dict[str, object] = ({"proposal_id": number, "decision": "approve"} if body.take
+                                 else {"proposal_id": number, "decision": "reject", "note": DROPPED})
+    try:
+        await writes.perform(call, "proposal.review", params, wake=True, says={
+            404: SUGGESTION_GONE, 409: SUGGESTION_DONE, 422: SUGGESTION_REFUSED})
+    except actions.Forbidden as e:      # the write it proposes is more than the reader may do
+        raise ApiError(403, "forbidden", "Your role doesn't allow what this suggests. Nothing was done.") from e
+    return Reply(ProjectWritten(id=number))
+
+
 ENDPOINTS: tuple[Endpoint, ...] = (
+    Endpoint("project_add", "POST", "/api/v1/projects", "session", NewProjectRequest, ProjectWritten, create_project,
+             "A new project (D-732: owners, or managers too by the setting). 403: not yours to create.",
+             role="manager", no_project_data=True, idempotent=True),
+    Endpoint("project_edit", "POST", "/api/v1/projects/{project}/edit", "session", EditProjectRequest,
+             ProjectWritten, edit_project, "Rename a project or change its description (D-301, D-334).",
+             params=ProjectParams, role="manager", project="project", idempotent=True),
+    Endpoint("suggestion_review", "POST", "/api/v1/suggestions/{suggestion}/review", "session", SuggestionRequest,
+             ProjectWritten, review_suggestion, "Take or drop what an agent proposes (D-182, D-190).",
+             params=SuggestionPath, role="editor", project=_suggestion_project, idempotent=True),
     Endpoint("projects", "GET", "/api/v1/projects", "session", None, ProjectsResponse, projects,
              "The reader's projects: what each block and page head shows, and their colours.", role="viewer"),
     Endpoint("project", "GET", "/api/v1/projects/{project}", "session", None, ProjectResponse, project,

@@ -20,7 +20,7 @@ export function priorityData(read: PriorityResponse, role: Role): PriorityData {
     lately: [], goals: [], reports: [], suggestions: [] }));
   const order = read.pieces.map((piece) => ({ id: piece.id, project: String(piece.project),
     phase: piece.phase_id === null ? null : { id: piece.phase_id, name: piece.phase_name ?? "" }, task: piece.task }));
-  return { role, projects, order, confirmed: order, marked: new Set<string>() };
+  return { role, canCreate: read.can_create, projects, order, confirmed: order, marked: new Set<string>() };
 }
 
 function PriorityScreen(props: { readonly ctx: ScreenContext }): VNode | null {
