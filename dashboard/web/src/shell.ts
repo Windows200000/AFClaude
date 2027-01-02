@@ -90,6 +90,13 @@ const VIEW_TIPS: Readonly<Record<KnownView, Text>> = {
   setup: "So AFClaude can start: the first steps after installing.",
 };
 
+/** A page's hint for this reader: managers and editors can't change the texts of Prompts, only what their own
+ * projects fill into them (D-197). */
+export const viewTip = (name: KnownView, role: Role | null): Text => name === "prompts"
+  && (role === "manager" || role === "editor")
+  ? "Lets you shape how Claude works: the texts AFClaude sends when it starts, with your projects' values."
+  : VIEW_TIPS[name];
+
 /** The main menu, and the phone's tab bar. */
 const MAIN_PAGES = ["inbox", "queue", "priority", "chats", "decisions", "settings"] as const;
 
@@ -246,7 +253,7 @@ function Nav(props: { readonly nav: LinkContext }) {
   const pages = MAIN_PAGES.filter((name) => mayOpen(nav.role, name));
   return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
-    text: VIEW_TIPS[name],
+    text: viewTip(name, nav.role),
     control: true,
     className: "nav-item",
     children: h("a", {
@@ -265,7 +272,7 @@ function SettingsNav(props: { readonly nav: LinkContext }) {
   const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
   return h("nav", { className: "subnav", "aria-label": "Settings pages", "data-one": "true" }, pages.map((name) => h(Tooltip, {
     key: name,
-    text: VIEW_TIPS[name],
+    text: viewTip(name, nav.role),
     control: true,
     children: h("a", { className: "subnav-link flow", "aria-current": nav.view === name ? "page" : undefined,
       ...nav.link(name) }, VIEW_LABELS[name]),
@@ -323,7 +330,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
   }
   if (view === "settings") {
     const tiles = TILES.filter((name) => mayOpen(nav.role, name)).map((name) => ({ name, label: VIEW_LABELS[name],
-      tip: VIEW_TIPS[name], link: nav.link(name) }));
+      tip: viewTip(name, nav.role), link: nav.link(name) }));
     return h("main", { className: "view", "data-view": view },
       views.boardPage?.(tiles) ?? h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
   }
