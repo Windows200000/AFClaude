@@ -1,6 +1,4 @@
 // What isn't built yet in this version of the preview, shown in the preview's own line. Only things that are
 // missing: what is built but not looked at on a phone doesn't belong here (D-563). Edited with every published
 // version; empty = no list.
-export const NOT_DONE: readonly string[] = [
-  "Someone without a role sees an empty dashboard",
-];
+export const NOT_DONE: readonly string[] = [];

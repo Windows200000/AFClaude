@@ -1,5 +1,5 @@
-// The real app: the sign-in screens until `me` names a signed-in person with a role, then the shell
-// (docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
+// The real app: the sign-in screens until `me` names a signed-in person, then the shell, empty for someone
+// without a role (D-622; docs/phase6a_plan.md §3.4). The setup link's page needs no sign-in (§3.5) and leads to it.
 import { Fragment, h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountPage, type ConfirmStepUp, type ProviderLink } from "./accountPage.ts";
@@ -12,13 +12,14 @@ import type { ScreenContext } from "./data/screen.ts";
 import { href, resolve, STEP_UP_DONE_PATH, watchedEnv, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
-import { PLACEHOLDER_STATE, Shell } from "./shell.ts";
+import { PLACEHOLDER_STATE, Shell, type ShellState } from "./shell.ts";
 import { Account, AccountLoading } from "./views/account.ts";
-import { Checking, NoAccess, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
+import { Checking, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
 import { WhatsNext } from "./views/whatsNext.ts";
 import type { Failure } from "./views/forms.ts";
 import { StepUpDialog, StepUpDone } from "./views/stepUp.ts";
 import type { Role } from "./views/types.ts";
+import { signUp } from "./welcome/squeeze.ts";
 
 export function useSession(session: SignInSession): SessionState {
   const [state, setState] = useState(session.state);
@@ -35,7 +36,6 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
   readonly leave?: ((url: string) => void) | undefined }) {
   const { session, state, leave } = props;
   const load = (): void => void session.load();
-  const signOut = (): void => void session.signOut();
   switch (state.step) {
     case "checking":
       return h(Checking, { error: state.error, busy: state.busy, onRetry: load });
@@ -52,15 +52,17 @@ export function SessionScreen(props: { readonly session: SignInSession; readonly
         onCode: (kind, code, remember) => void session.sendCode(kind, code, remember),
         ...(state.passkey && session.passkeys
           ? { onPasskey: (remember: boolean) => void session.passkeyFactor(remember) } : {}) });
+    // signed in is the app's own screen
     case "signed_in":
-      return h(NoAccess, { error: state.problem, busy: state.busy, onSignOut: signOut });
+      return null;
   }
 }
 
 export interface AccountScreenProps {
   readonly client: Client;
   readonly user: { readonly id: number; readonly name: string };
-  readonly role: Role;
+  /** Null: signed in without a role. */
+  readonly role: Role | null;
   readonly timeZone: string;
   /** The sign-out or the time zone failed. */
   readonly problem: Failure | null;
@@ -181,7 +183,7 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 }
 
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
-  readonly role: Role; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
+  readonly role: Role | null; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }>; readonly screens: Screens;
   readonly live: LiveEnv; readonly link: ProviderLink }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
@@ -200,7 +202,8 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   useEffect(() => {
     if (props.env.pathname() === href("login")) props.env.replaceState(href("inbox"));
   }, []);
-  const ctx: ScreenContext = {
+  // no role (D-622): no page's adapter runs, so nothing is asked that the server would refuse
+  const ctx: ScreenContext | null = props.role === null ? null : {
     client: props.client, user, role: props.role, timeZone: time_zone, live: props.live, path,
     link: (to) => ({
       href: env.href === undefined ? to : env.href(to),
@@ -215,12 +218,15 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
     onSignedOut: () => void props.session.load(),
     confirm,
   };
-  // the same hook on every render: which one is fixed with the screens
-  const useShell = props.screens.shell ?? (() => ({ ...PLACEHOLDER_STATE, role: props.role }));
-  const shell = useShell(ctx);
-  const post = (props.screens.postbox ?? (() => undefined))(ctx);
+  // the same hooks on every render: which ones is fixed with the screens and with having a role (App's key)
+  const empty = (): ShellState => ({ ...PLACEHOLDER_STATE, role: props.role });
+  const shell = ctx === null ? empty() : (props.screens.shell ?? empty)(ctx);
+  const post = ctx === null ? undefined : (props.screens.postbox ?? (() => undefined))(ctx);
+  // a set-up that ends here is over: the sign-in's splash, not the cards' paint (D-669)
+  if (ctx === null) signUp(false);
   return h(Fragment, null, [
-    h(Shell, { env, state: shell, ...shellViews(props.screens, ctx), ...(post === undefined ? {} : { postbox: post }),
+    h(Shell, { env, state: shell, noRole: ctx === null, ...(ctx === null ? {} : shellViews(props.screens, ctx)),
+      ...(post === undefined ? {} : { postbox: post }),
       account: h(AccountScreen, { client: props.client, user, role: props.role, timeZone: time_zone,
         credentials: props.credentials,
         problem: problem ?? zoneError ?? null, busy, onSignOut: () => void props.session.signOut(),
@@ -228,7 +234,8 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
         onLeave: (unanswered) => void (unanswered ? props.session.loadAfterUnansweredChange()
           : props.session.load()) }) }),
     h(StepUpLayer, { stepUp, name: user.name }),
-    user.time_zone_set || dismissed ? null : h(TimeZonePopup, { browser, current: time_zone,
+    // asked once there is something that has times
+    user.time_zone_set || dismissed || ctx === null ? null : h(TimeZonePopup, { browser, current: time_zone,
       movesRunHours: user.time_zone_moves_run_hours, busy, onSave: save,
       onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
       ...(zoneError === undefined ? {} : { error: zoneError }) }),
@@ -313,8 +320,9 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
       setSetup(false);
     } });
   }
-  if (state.step === "signed_in" && state.user.role !== null) {
-    if (fresh) {
+  if (state.step === "signed_in") {
+    // without a role there is nothing to go on to
+    if (fresh && state.user.role !== null) {
       const go = (view: "inbox" | "settings" | "colors") => (): void => {
         props.env.replaceState(href(view));
         setFresh(false);
@@ -323,7 +331,8 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
         onSettings: go("settings"), onColors: go("colors"), onSkip: go("inbox") }));
     }
     // another person in this browser starts with a fresh app: nothing of the one before stays
-    return h(SignedIn, { link, key: state.user.id, env: props.env, client: props.client, credentials, stepUpEnv, session,
+    // and a role given or taken starts it anew
+    return h(SignedIn, { link, key: `${state.user.id} ${state.user.role === null}`, env: props.env, client: props.client, credentials, stepUpEnv, session,
       role: state.user.role, state, screens: props.screens ?? SCREENS, live: props.live ?? browserLive });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,

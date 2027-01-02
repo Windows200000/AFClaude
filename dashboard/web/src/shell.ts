@@ -130,6 +130,17 @@ export function mayOpen(role: Role | null, name: ViewName): boolean {
   return roles === undefined || (role !== null && roles.includes(role));
 }
 
+/** What someone signed in without a role has of the app (D-622): an empty Home, and the way to their own account,
+ * which the server gives every signed-in person (routes.py: the "signed_in" endpoints). */
+const NO_ROLE_PAGES: readonly ViewName[] = ["inbox", "settings", "account"];
+export const NO_ROLE = "You're signed in. An owner has to give you access.";
+const NO_ROLE_TIP = "So you know why this is empty: your account works, but it has no role yet, so it shows no project "
+  + "and can't create anything. Once an owner has given you access, load this page again.";
+
+/** The menu's and the page's rule: what the role allows, and without one only the pages above. */
+const offered = (nav: { readonly role: Role | null; readonly noRole: boolean }, name: ViewName): boolean =>
+  mayOpen(nav.role, name) && (!nav.noRole || NO_ROLE_PAGES.includes(name));
+
 /** The stopped part of Chats is the owner's alone (D-299); everyone has the running chats of their projects. */
 export const mayStopped = (role: Role | null): boolean => role === "owner";
 
@@ -192,6 +203,8 @@ function empty(text: Text, words: string) {
 
 interface LinkContext {
   readonly role: Role | null;
+  /** Signed in, and no role (D-622): not the same as a role that isn't read yet. */
+  readonly noRole: boolean;
   readonly view: ViewName;
   readonly link: (name: KnownView) => { href: string; onClick: (event: MouseEvent) => void };
 }
@@ -214,7 +227,7 @@ function TopBar(props: { readonly state: ShellState; readonly nav: LinkContext;
     }),
     state.ready || state.runner === "problem" ? h(Automation, { state, onTogglePause: toggle }) : null,
     h("span", { className: "spacer" }),
-    h(Postbox, { postbox: props.postbox }),
+    nav.noRole ? null : h(Postbox, { postbox: props.postbox }),
     h(VerboseToggle, {}),
   ]);
   return h(Fragment, null, [bar, unbuilt ? around("So you don't take the press for done: AFClaude goes on as before.",
@@ -250,7 +263,7 @@ function ThemeSwitch() {
 function Nav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
   const inSettings = SETTINGS_PAGES.some((name) => name === nav.view);
-  const pages = MAIN_PAGES.filter((name) => mayOpen(nav.role, name));
+  const pages = MAIN_PAGES.filter((name) => offered(nav, name));
   return h("nav", { className: "nav", "aria-label": "Pages" }, [...pages.map((name) => h(Tooltip, {
     key: name,
     text: viewTip(name, nav.role),
@@ -269,7 +282,7 @@ function Nav(props: { readonly nav: LinkContext }) {
  * "‹ Settings" beside the heading instead). */
 function SettingsNav(props: { readonly nav: LinkContext }) {
   const { nav } = props;
-  const pages = SETTINGS_PAGES.filter((name) => mayOpen(nav.role, name));
+  const pages = SETTINGS_PAGES.filter((name) => offered(nav, name));
   return h("nav", { className: "subnav", "aria-label": "Settings pages", "data-one": "true" }, pages.map((name) => h(Tooltip, {
     key: name,
     text: viewTip(name, nav.role),
@@ -308,14 +321,18 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
   const { nav, views } = props;
   const { view } = nav;
   // a page the reader may not open reads like one that doesn't exist; no role yet: neither is said
-  const allowed = mayOpen(nav.role, view);
+  const allowed = offered(nav, view);
   if (view === "not_found" || !allowed) {
-    const unknown = !allowed && nav.role === null;
+    const unknown = !allowed && nav.role === null && !nav.noRole;
     return h("main", { className: "view", "data-view": unknown ? undefined : "not_found" },
       unknown ? empty("", "Not loaded yet.")
         : empty("", "No such page."));
   }
   const placeholder = () => empty(NOT_READY, "This page isn't ready yet.");
+  if (view === "inbox" && nav.noRole) {
+    return h("main", { className: "view", "data-view": view }, [
+      h(PageHead, { title: VIEW_LABELS.inbox, fallback: true }), empty(NO_ROLE_TIP, NO_ROLE)]);
+  }
   if (view === "inbox") {
     return views.home === undefined ? h("main", { className: "view", "data-view": view }, [
       h(PageHead, { title: VIEW_LABELS.inbox, fallback: true }), placeholder()])
@@ -329,7 +346,7 @@ function ViewOutlet(props: { readonly nav: LinkContext; readonly views: Views })
     return h("main", { className: "view view--projects", "data-view": view }, views.projects);
   }
   if (view === "settings") {
-    const tiles = TILES.filter((name) => mayOpen(nav.role, name)).map((name) => ({ name, label: VIEW_LABELS[name],
+    const tiles = TILES.filter((name) => offered(nav, name)).map((name) => ({ name, label: VIEW_LABELS[name],
       tip: viewTip(name, nav.role), link: nav.link(name) }));
     return h("main", { className: "view", "data-view": view },
       views.boardPage?.(tiles) ?? h(SettingsBoard, { pages: tiles, data: views.board ?? {} }));
@@ -384,6 +401,8 @@ export interface ShellProps {
   readonly onTogglePause?: () => void;
   /** What the postbox holds; without it, it says it isn't built yet. */
   readonly postbox?: PostboxProps;
+  /** Signed in without a role (D-622): an empty Home, the own account, and no postbox. */
+  readonly noRole?: boolean;
 }
 
 export function Shell(props: ShellProps) {
@@ -393,6 +412,7 @@ export function Shell(props: ShellProps) {
   const state = props.state ?? PLACEHOLDER_STATE;
   const nav: LinkContext = {
     role: state.role,
+    noRole: props.noRole === true,
     view,
     link: (name) => {
       const route = ROUTES.find((entry) => entry.name === name);
