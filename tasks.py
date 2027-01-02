@@ -229,6 +229,8 @@ import week_goal  # noqa: E402  (pure: the week full by a set date, D-681)
 import delivery  # noqa: E402  (phase 5a A5: run summaries into the task-manager's context)
 import worker_hold  # noqa: E402  (D-340: hold workers across the hand-off + /clear)
 import worker_carry  # noqa: E402  (D-340: continue a finished worker after a /clear)
+import inbox  # noqa: E402  (who wrote a message)
+import owner_words  # noqa: E402  (another person's words as data)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -1685,10 +1687,13 @@ def run(conn, args):
 INBOX_OPEN = ("pending", "delivered", "noted", "error")
 
 
-def print_inbox_message(m, full=False):
+def print_inbox_message(m, full=False, writer=None):
     verdict = f"{m['verdict']}: {m['verdict_reason']}" if m["verdict"] else "not triaged yet"
     print(f"#{m['id']}  {m['status']}  {berlin(m['created_at'])}  ({verdict})")
-    text = m["text"] if full else cut(" ".join(m["text"].split()), 200)
+    if writer is not None and not writer.owner:
+        print(f"   from {writer.full}")
+    raw = m["text"] if writer is None or writer.owner else owner_words.clean_text(m["text"])
+    text = raw if full else cut(" ".join(raw.split()), 200)
     print("   " + text.replace("\n", "\n   "))
     if m["hold"]:
         print(f"   waiting since {berlin(m['hold_since'])}: {m['hold']}")
@@ -1719,11 +1724,11 @@ def run_inbox_messages(conn, args):
         if not rows:
             return print("no open messages from the owner" if not args.all else "no messages")
         for m in rows:
-            print_inbox_message(m)
+            print_inbox_message(m, writer=inbox.writer_of(conn, m))
         return None
     if ic == "show":
         m = store.inbox_row(conn, args.id)
-        return dump(m) if args.json else print_inbox_message(m, full=True)
+        return dump(m) if args.json else print_inbox_message(m, full=True, writer=inbox.writer_of(conn, m))
     if ic == "reply":
         m = act(conn, "inbox.reply", message_id=args.id, answer=args.answer, needs_input=args.needs_input,
                 options=args.option,

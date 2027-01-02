@@ -307,6 +307,16 @@ def replaced_ids(text: Optional[str]) -> list[str]:
     return supersedes_ids(text) if ID_LIST_RE.match(text or "") else []
 
 
+def of_another(type: Optional[str]) -> bool:
+    """An entry's type names an editor or a manager (D-192), whose words it holds."""
+    return bool(type) and str(type).startswith(('editor "', 'manager "', 'person "'))
+
+
+def words_label(type: Optional[str]) -> str:
+    """Whose words an entry holds: the owner's, or those of the editor or manager its type names (D-192)."""
+    return f"Words of the {type}" if of_another(type) else "Owner's words"
+
+
 def render_body(did: str, title: str, *, type: Optional[str], date: Optional[str], status: Optional[str],
                 summary: Optional[str], words: Optional[str], source: Optional[str], scope: Optional[str],
                 interpretation: Optional[str], supersedes: Optional[str] = None) -> str:
@@ -315,7 +325,7 @@ def render_body(did: str, title: str, *, type: Optional[str], date: Optional[str
     it like an imported one. Topics and links are kept apart from the text."""
     lines = [f"### {did} {title}"]
     for name, value in (("Type", type), ("Date", date), ("Summary", summary),
-                        ("Owner's words", f'"{words}"' if words else None), ("Source", source),
+                        (words_label(type), f'"{words}"' if words else None), ("Source", source),
                         ("Scope", scope), ("Status", status), ("Supersedes", supersedes),
                         ("Interpretation (task-manager, not binding)", interpretation)):
         if value:
@@ -343,7 +353,8 @@ def _entry_lines(d: dict[str, Any]) -> list[str]:
     if d.get("summary"):
         out.append(d["summary"])
     if d.get("words"):
-        out.append(f"The owner's words: \"{d['words']}\"")
+        label = words_label(d.get("type"))
+        out.append(f"{'The owner' + chr(39) + 's words' if label.startswith('Owner') else label}: \"{d['words']}\"")
     if d.get("source"):
         out.append(f"Source: {d['source']}")
     return out
@@ -439,7 +450,8 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
 
 def _whose(d: dict[str, Any]) -> list[str]:
     out = [f"\"{d['title']}\""]
-    out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
+    said = f"Words of the {d['type']}" if of_another(d.get("type")) else "Your words"    # D-192
+    out.append(f"{said}: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
                else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
                                                                            else "."))
     out.append(f"({d['id']})")

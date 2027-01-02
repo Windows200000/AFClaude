@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+import decisions as entries
+import owner_words
 import store
 from dashboard import login, read_views
 from dashboard.api_types import Model, Params
@@ -172,12 +174,12 @@ def extras(row: Row) -> list[Also]:
         if not line.strip() or line.startswith("### ") or (quoted and line.startswith(" ") and _bare(line) in said):
             continue
         found = _LINE.match(line)
-        quoted = bool(found) and line.startswith("- **Owner's words")
+        quoted = bool(found) and line.startswith(("- **Owner's words", "- **Words of the "))
         if found:
             parts = _JOINED.split(found.group(2))
             pairs = [(found.group(1).rstrip(":"), parts[0]), *zip(parts[1::2], parts[2::2])]
             out += [Also(label=_label(label), words=text) for label, text in pairs
-                    if label not in _DERIVED and text.strip() and not any(text.strip() in value for value in held)]
+                    if label not in _DERIVED and not label.startswith("Words of the ") and text.strip() and not any(text.strip() in value for value in held)]
             continue
         if _HEADER.match(line) or any(line.strip() in value for value in held):
             continue
@@ -276,8 +278,12 @@ class People:
             return "you" if self.user_id in self.owners else self.owner
         return "AFClaude"
 
-    def author(self, author: str) -> tuple[str, bool]:
-        """(name, is the reader's own). Several owners: an entry of "owner" doesn't say which."""
+    def author(self, author: str, type: str | None = None) -> tuple[str, bool]:
+        """(name, is the reader's own). Several owners: an entry of "owner" doesn't say which. An editor's or
+        manager's entry names them (its type, D-192)."""
+        if entries.of_another(type):
+            name = str(type).split('"')[1]
+            return name, name == owner_words.clean_name(self.users.get(self.user_id, ""))
         if author != "owner":
             return "AFClaude", False
         return self.owner, list(self.owners) == [self.user_id]
@@ -387,7 +393,7 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int
     if typed:
         matched = []
         for r in ordered:
-            author, you = who.author(r["author"])
+            author, you = who.author(r["author"], r["type"])
             project = "all projects" if r["project_id"] is None else names.get(r["project_id"], "")
             found = find(fields(r, project, author, you), typed)
             if found is not None:
@@ -403,7 +409,7 @@ def build_list(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int
     items: list[DecisionItem] = []
     size = 0
     for r in ordered[:min(params.limit, HITS_MAX) if typed else params.limit]:
-        author, you = who.author(r["author"])
+        author, you = who.author(r["author"], r["type"])
         item = DecisionItem(
             id=r["id"], title=r["title"], project=r["project_id"], at=instant(r["date"]), by=author, you=you,
             topics=r["topics"], keywords=r["effective_keywords"], proposed=r["state"] == "proposed",
@@ -484,7 +490,7 @@ def build_entry(conn: sqlite3.Connection, reader: read_views.Reader, user_id: in
     if entry is None:
         raise ApiError(404, "not_found", "not found")
     who = people(conn, user_id)
-    author, you = who.author(entry["author"])
+    author, you = who.author(entry["author"], entry["type"])
     words = _words_of(entry)
     before, changed = _changes(conn, did, str(entry["summary"] or words), who)
     confirmed = None

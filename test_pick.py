@@ -534,7 +534,8 @@ class Prompts(unittest.TestCase):
                 "compact_after_chat_run": sm("compact_after_chat_run", resume="H" * 6000, threshold="150000",
                                              started="00:00", reason="x" * 300, pace=self.PACE, hooked=False,
                                              repo=self.OTHER),
-                "inbox_now": sm("inbox_now", at="x", id="1", notes="n", text="t" * 1000, hooked=False, repo=self.OTHER)}
+                "inbox_now": sm("inbox_now", at="x", id="1", notes="n", text="t" * 1000, writer="The owner",
+                                reader="the owner", hooked=False, repo=self.OTHER)}
 
     def test_every_message_type_keeps_a_margin_with_a_long_install_path(self):
         for repo_dir in ("/srv/afclaude", self.LONG_REPO):

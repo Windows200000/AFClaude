@@ -118,10 +118,14 @@ class Actions(DB):
         m = actions.perform(self.conn, "inbox.post", {"text": "to two", "project": "inbox-two"}, actor="owner",
                             via="dashboard")
         self.assertEqual(m["session_id"], sid2)
-        for params in ({"project": "inbox-none"}, {"project": "nope"}, {"project": "inbox-two", "session_id": sid2}):
-            with self.assertRaises(ValueError, msg=str(params)):      # no guess: no session yet, unknown, both
+        for params in ({"project": "nope"}, {"project": "inbox-two", "session_id": sid2}):
+            with self.assertRaises(ValueError, msg=str(params)):      # no guess: unknown, both
                 actions.perform(self.conn, "inbox.post", {"text": "x", **params}, actor="owner", via="dashboard")
         self.assertEqual([r["text"] for r in store.list_inbox(self.conn)], ["to two"])
+        # D-230: no session yet: it waits for the first start, without a triage
+        n = actions.perform(self.conn, "inbox.post", {"text": "x", "project": "inbox-none"}, actor="owner",
+                            via="dashboard")
+        self.assertEqual(n["status"], "noted")
 
     def test_post_validation(self):
         for bad in ("", "   \n", None, 7, "x" * (store.INBOX_TEXT_MAX + 1), "a\0b"):

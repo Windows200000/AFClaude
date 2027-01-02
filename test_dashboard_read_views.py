@@ -341,6 +341,8 @@ class Boundary(unittest.TestCase):
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below
+            if os.path.basename(path) == "decisions.py":
+                also |= {"decisions", "owner_words"}      # whose words an entry holds (D-192): neither writes
             more = {n for n in imported(path) if not n.startswith("dashboard.pages.")} - ALLOWED - also
             self.assertEqual(more, set(), os.path.relpath(path, HERE))
 

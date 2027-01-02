@@ -182,9 +182,11 @@ PROMPTS: dict[str, Prompt] = {
     "compaction_handoff_review": Prompt(("date", "report"), used_by="one-off compaction vs. hand-off review "
                                         "(D-305); nightly task brief"),
     "inbox_triage": Prompt(("text",), used_by="inbox_worker Haiku triage"),
-    "inbox_now": Prompt(("at", "id", "notes", "text"), used_by="inbox_worker: a 'now' message"),
-    "inbox_notes": Prompt(("notes",), used_by="inbox notes inserted in the next message"),
-    "inbox_held": Prompt(("held",), used_by="held inbox messages inserted in a start"),
+    "inbox_now": Prompt(("at", "id", "notes", "reader", "text", "writer"), optional=("reader", "writer"),
+                        used_by="inbox_worker: a 'now' message"),
+    "inbox_notes": Prompt(("notes", "writers"), optional=("writers",), used_by="inbox notes inserted in the next message"),
+    "inbox_held": Prompt(("held", "reader", "writers"), optional=("reader", "writers"),
+                         used_by="held inbox messages inserted in a start"),
     "proposal_notice": Prompt(("at", "id", "notes", "text"),
                               used_by="inbox_worker: an agent's proposal notice to a running task-manager (5a A5)"),
     "proposal_held": Prompt(("notices",), used_by="waiting proposal notices inserted in a start (5a A5, D-194)"),
@@ -368,6 +370,8 @@ VARIABLES: dict[str, Var] = {
     "questions_location": Var("Where the project's open questions for you are",
         "the project's open questions in AFClaude",
         example="QUESTIONS.md"),
+    "reader": Var("Who reads the answer on the dashboard, as it stands in the middle of a sentence", "the owner",
+        only_in={"inbox_held": Var("Who reads the answers: the owner, or whoever wrote each message", "the owner")}),
     "reason": Var("Why AFClaude started or went on", "there is room left in this session"),
     "refused": Var("Commands that were refused because they would have asked for permission",
         "#3 writing outside the folder (2x)"),
@@ -418,6 +422,9 @@ VARIABLES: dict[str, Var] = {
         example="- Change the live files only in a separate copy."),
     "description": Var("The task's description", "A box on the start page that searches the recipes."),
     "qa": Var("Questions about the task you already answered, with your answers", "Q: which language? A: English."),
+    "writer": Var("Who wrote the message; anyone but you is named, with what their word covers", "The owner"),
+    "writers": Var("Whose messages follow: yours, or a note that each other one says whose it is",
+        "The owner's messages"),
 }
 
 # System variables with their own help and examples (D-615): what they are, without and with a date set for a full week

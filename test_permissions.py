@@ -58,7 +58,7 @@ NO_AGENT_NO_TM = exp("A A A A R R A R R R R R R".replace(" ", ""))       # edito
 CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
-      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced masterkey.rotate "
+      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code install.unfenced masterkey.rotate "
       "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
       " decision.compact_approve decision.compact_reject decision.compact_undo"     # D-707: the owner's click
       ).split(), OWNER_GLOBAL),
@@ -67,7 +67,7 @@ CLASSES = [
     (["install.validation", "goal.clear"], OWNER_RUNNER),              # 5d X6, D-681: the owner and a runner
     (["writers.set", "start_insert.set", "models.forget", "usage.correct", "host.renew"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched driven.link session.cleared handoff.consume inbox.triage inbox.triage_hold "
-      "inbox.hold inbox.redeliver inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
+      "inbox.hold inbox.redeliver inbox.defer inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
       "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune refusal.import "
       "refusal.followed notice.post_once host.renew_claim start_insert.consume sprint.start sprint.update sprint.end goal.moved auth.mds_store "
       "auth.mds_retry docs.mirror").split(), INTERNAL),
@@ -77,7 +77,7 @@ CLASSES = [
       "decision.link decision.resolve decision.judge decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
-    (["question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
+    (["decision.confirm", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
      NO_AGENT_NO_TM),
     (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager
