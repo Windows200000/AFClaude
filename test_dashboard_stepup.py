@@ -45,6 +45,7 @@ NO_STEP_UP = {
     "project_message": "a message", "message_reply": "a message", "notice_reply": "a message",
     "message_dismiss": "a mark for oneself only (D-731)", "message_retry": "sends the same message again",
     "postbox_put_away": "a mark for oneself only, changes nothing for anyone else (D-634, D-635)",
+    "file_upload": "only a file for a message of one's own",
     "tidy_decide": "undone with one press (docs/phase7_plan.md §0)",
     "decision_new": "a message", "decision_talk": "a message",
     "decision_undo": "takes back a change made by a message, not one of design §9.5's",

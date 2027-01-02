@@ -274,7 +274,9 @@ class RouteTable(Base):
     def test_every_session_endpoint_refuses_without_a_session(self):
         for ep in ENDPOINTS:
             if ep.access == "session":
-                r = self.c.request(ep.method, ep.path) if ep.method == "GET" else self.write(ep.path, method=ep.method)
+                ctype = {"Content-Type": "application/octet-stream"} if ep.upload else {}
+                r = (self.c.request(ep.method, ep.path) if ep.method == "GET"
+                     else self.write(ep.path, method=ep.method, headers=ctype))
                 self.assertError(r, 401, "unauthenticated")
 
     def test_a_public_endpoint_outside_the_allowed_list_refuses_to_start(self):

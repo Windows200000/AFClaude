@@ -515,7 +515,8 @@ BODY_WRITES = ("auth_login", "auth_factor", "setup_check", "setup_begin", "setup
                "auth_passkey_login_begin", "auth_passkey_login_finish", "auth_passkey_factor_begin",
                "auth_passkey_factor_finish", "setup_passkey_begin", "setup_passkey_finish", "setup_passkey_confirm",
                "machines_register", "auth_oidc_begin", "auth_oidc_settings_save", "auth_oidc_test",      # test_dashboard_oidc
-               "decision_new")      # per role: test_decision_chat
+               "decision_new",      # per role: test_decision_chat
+               "file_upload")       # its body is a file: test_files
 # the person's own sign-in: the made-up principals have no rows, so only who is refused (the rest: test_dashboard_account)
 OWN_SIGN_IN = ("account_overview", "auth_stepup_factor", "auth_stepup_passkey_begin",
                "auth_stepup_passkey_finish", "auth_stepup_oidc_begin", "account_password", "account_app_begin",

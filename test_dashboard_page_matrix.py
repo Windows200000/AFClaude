@@ -5,7 +5,9 @@ test_dashboard_page_*; who gets which field by name is there too.
 
 Markers: QALPHA / QBETA (a project's own texts), QOWN (AFClaude's own project and its chat), QALL (readable by
 anyone with a grant, as the decisions for all projects), QOWNER (owners alone)."""
+import hashlib
 import json
+import os
 import re
 import struct
 import unittest
@@ -20,6 +22,7 @@ if not SKIP:
 
     import claude_auth
     import decision_compaction
+    import files
     import store
     from dashboard import routes, sessions
     from dashboard.app import create_app
@@ -118,6 +121,16 @@ class Fixture(Data):
                                    title=f"{mark}_notice", text=f"{mark}_notice_text")
             self.add("notices", created_at=AFTER, created_by="cli", project_id=project, title=f"{mark}_old",
                      text=f"{mark}_old_text", dismissed_at=AFTER)
+            content = f"{mark}_filebytes".encode()
+            m["file"] = self.add("files", created_at=now, created_by="cli", name=f"{mark}_file", mime="text/plain",
+                                 bytes=len(content), sha256=hashlib.sha256(content).hexdigest(),
+                                 inbox_id=self.message(answered=AFTER, question_id=m["question"], text=f"{mark}_sent",
+                                                       answer=f"{mark}_sent_back"))
+            directory = files.folder(self.conn)
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, files.blob_name({"mime": "text/plain",
+                                                              "sha256": hashlib.sha256(content).hexdigest()})), "wb") as f:
+                f.write(content)
             m["picture"] = self.add("pictures", task_id=m["question"], mime="image/png", bytes=20, sha256=mark,
                                     caption=f"{mark}_caption", data=PNG + f"{mark}_pixels".encode(), created_at=now,
                                     created_by="cli")
@@ -217,6 +230,7 @@ class Matrix(Fixture):
                (("project", ""), ("project_lately", "/lately"), ("project_threads", "/threads"))},
             "project_doc": [(k, f"projects/{self.ids[k]}/docs/{kind}{of[k][of_kind]}")
                             for k, _ in either for kind, of_kind in (("d", "doc"), ("f", "file"))],
+            "file": [(k, f"files/{of[k]['file']}") for k, _ in either],
             "priority": [(None, "priority")],
             "chats": [(None, "chats")], "chats_finished": [(None, "chats/finished")],
             "request": [(k, f"requests/{of[k]['request']}") for k, _ in either],
@@ -241,6 +255,8 @@ class Matrix(Fixture):
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
                           "message_dismiss", "message_retry",
+                          # its roles: test_files
+                          "file_upload",
                           # per role: test_decision_chat
                           "decision_new", "decision_talk", "decision_undo"})
 

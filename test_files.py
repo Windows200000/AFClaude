@@ -246,7 +246,7 @@ class Web(Data):
                                   ((mine,), self.b, "editor b")):
             r = self.send(who, ids, project)
             self.assertEqual(r.status_code, 422, (ids, r.text))
-        self.assertEqual(self.send(ids=range(1, files.PER_MESSAGE + 2)).status_code, 422)
+        self.assertEqual(self.send(ids=range(1, store.FILES_PER_MESSAGE + 2)).status_code, 422)
         self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM inbox_messages").fetchone()[0], before)
         self.assertIsNone(store.get_file(self.conn, mine)["inbox_id"])
 

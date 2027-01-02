@@ -9,7 +9,6 @@ from typing import TypeVar
 
 from pydantic import Field
 
-import files
 import roles
 import store
 from dashboard import login, read_views, stepup, writes
@@ -55,14 +54,14 @@ class DecideRequest(Model):
 
 class MessageRequest(Model):
     text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
-    files: list[int] = Field(default=[], max_length=files.PER_MESSAGE)      # ids of the sender's uploads
+    files: list[int] = Field(default=[], max_length=store.FILES_PER_MESSAGE)      # ids of the sender's uploads
 
 
 class ReplyRequest(Model):
     text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
     option: bool = False            # a click on a suggested answer, not typed words (D-440)
     seen: int | None = Field(default=None, ge=0, le=2**31)      # with `option`: the replies the card showed
-    files: list[int] = Field(default=[], max_length=files.PER_MESSAGE)      # ids of the sender's uploads
+    files: list[int] = Field(default=[], max_length=store.FILES_PER_MESSAGE)      # ids of the sender's uploads
 
 
 class DismissRequest(Model):

@@ -28,7 +28,6 @@ import store
 
 SUBDIR, TMP = "files", "tmp"
 NAME_MAX = 200
-PER_MESSAGE = 10                # files with one message; more are refused with that sentence
 UNSENT_S = 24 * 3600            # an upload no message took, and a dead upload's leftover, go after this
 SHOWN_MAX = 32 * 1024 * 1024    # a picture above this is kept as it is, to download: cleaning reads it whole
 HEAD = 4096                     # what the type is read from
@@ -259,7 +258,7 @@ def host_folder(conn: sqlite3.Connection) -> str:
     which the kit's host.json names (HostKitError when it can't be asked, D-235)."""
     if not host.in_container():
         return folder(conn)
-    data = host.host_config().get("data")  # type: ignore[no-untyped-call]
+    data = host.host_config().get("data")  # type: ignore[no-untyped-call]  # host.py is not annotated
     if not isinstance(data, str) or not os.path.isabs(data):
         raise host.HostKitError("host.json names no data folder")
     return os.path.join(data, SUBDIR)

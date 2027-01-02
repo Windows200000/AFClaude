@@ -67,7 +67,7 @@ CLASSES = [
     (["writers.set", "start_insert.set", "models.forget", "usage.correct", "host.renew"], exp("AARRRRRRRRARR")),      # owner and AFClaude's task-manager; no runner
     (("request.start request.finish driven.set driven.launched driven.link session.cleared handoff.consume inbox.triage inbox.triage_hold "
       "inbox.hold inbox.redeliver inbox.defer inbox.deliver inbox.include inbox.fail typed.record log.prune runner.prune run.open run.close run.deliver health.tell "
-      "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune refusal.import "
+      "proposal.alert request.wake masterkey.check backup.record backup.prune backup.problem_set backup.problem_clear picture.prune file.prune refusal.import "
       "refusal.followed notice.post_once host.renew_claim start_insert.consume sprint.start sprint.update sprint.end goal.moved auth.mds_store "
       "auth.mds_retry docs.mirror").split(), INTERNAL),
     (("task.add task.ask task.edit task.priority task.move task.cancel task.reopen task.block task.finish "
@@ -76,7 +76,8 @@ CLASSES = [
       "decision.link decision.resolve decision.judge decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
-    (["decision.confirm", "decision.undo", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
+    (["decision.confirm", "decision.undo", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss",
+      "file.add"],
      NO_AGENT_NO_TM),
     (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager

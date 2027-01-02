@@ -6603,6 +6603,8 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
 
 # ---- files (D-451) ----
 
+FILES_PER_MESSAGE = 10          # files with one message; more are refused
+
 def add_file(conn: sqlite3.Connection, name: str, mime: str, size: int, sha256: str, actor: str) -> int:
     cur = conn.execute("INSERT INTO files(created_at, created_by, name, mime, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)",
                        (now_iso(), actor, name, mime, size, sha256))

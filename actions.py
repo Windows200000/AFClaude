@@ -4108,13 +4108,12 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
 
 
 def _file_ids(files: Any) -> list[int]:
-    import files as files_mod   # late: files imports actions
     if files is None:
         return []
     if not isinstance(files, list) or not all(type(i) is int for i in files) or len(set(files)) != len(files):
         raise ValueError("files must be a list of upload ids, each once")
-    if len(files) > files_mod.PER_MESSAGE:
-        raise ValueError(f"At most {files_mod.PER_MESSAGE} files go with one message.")
+    if len(files) > store.FILES_PER_MESSAGE:
+        raise ValueError(f"At most {store.FILES_PER_MESSAGE} files go with one message.")
     return files
 
 
@@ -4140,7 +4139,7 @@ def file_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     """Daily, with log.prune: the uploads no message took within a day (files.sweep then removes their bytes)."""
     import files as files_mod
     ids = store.prune_files(conn, _iso(store._utcnow() - timedelta(seconds=files_mod.UNSENT_S)))
-    return Result({"removed": len(ids), "ids": ids}, "files", None, {"ids": ids}, changed=bool(ids))
+    return Result({"removed": len(ids), "ids": ids}, "files", None, {"ids": ids}, changed=True)
 
 
 def _about_project(conn: sqlite3.Connection, about: str) -> int | None:

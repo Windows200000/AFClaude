@@ -1168,6 +1168,15 @@ class LogRetention(Base):
 
 class EveryAction(Base):
     def test_every_registered_action_writes_one_audit_row(self):
+        def staged():       # file.add: an upload waiting in the tmp folder
+            import files
+            directory = files.folder(self.conn)
+            self.addCleanup(shutil.rmtree, directory, True)
+            os.makedirs(os.path.join(directory, files.TMP), exist_ok=True)
+            with open(os.path.join(directory, files.TMP, "up-x"), "wb") as f:
+                f.write(b"x")
+            return "up-x"
+
         def day(n):
             return (datetime.now(UTC) + timedelta(days=n)).isoformat()
         self.stall(SID)
@@ -1226,6 +1235,8 @@ class EveryAction(Base):
             ("start_insert.set", {"session_id": SID, "text": "AFClaude moved.", "source": "cutover-5e"}),   # 5e
             ("start_insert.consume", {"session_ids": [SID], "by": "window-start-2026-10-09"}),
             ("log.prune", {}), ("picture.prune", {}), ("runner.prune", {}),
+            ("file.add", {"name": "n", "mime": "text/plain", "size": 1, "sha256": "0" * 64, "staged": staged()}),
+            ("file.prune", {}),
             ("host.renew_claim", {"by": "cli"}),
             ("user_model.set", {"doc": {"schema": "afclaude.user_model/1", "weeks_of_data": 1}}),
             ("cost_model.set", {"doc": __import__("compact_timing").BUILTIN}),
