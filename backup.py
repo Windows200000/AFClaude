@@ -122,7 +122,6 @@ FILES_VERSIONS = {4: FORMAT_VERSION, 5: EXPORT_FORMAT_VERSION}
 READ_VERSIONS = (1, 2, 3, 4, 5)                 # what verify and restore read
 FILE_PREFIX = "files/"                          # manifest.files: the sent files
 STORE = "files"                                 # beside daily bundles: every sent file once, by its hash
-STORE_LOCK = ".lock"
 PART_PREFIX = ".part-"
 USER_FILE_RE = re.compile(r"^files/[0-9a-f]{64}\.[a-z0-9]{1,5}$")
 KINDS = ("backup", "move", "export")
@@ -506,7 +505,7 @@ def clean_store(directory: str) -> list[str]:
             if n.startswith("afclaude-") and n.endswith(SUFFIX):
                 named.update(m[len(FILE_PREFIX):] for m in _bundle_manifest(os.path.join(directory, n))["files"]
                              if m.startswith(FILE_PREFIX))
-        gone = sorted(n for n in os.listdir(store_dir) if n != STORE_LOCK and n not in named)
+        gone = sorted(n for n in os.listdir(store_dir) if n not in named)
         for n in gone:
             os.remove(os.path.join(store_dir, n))
         return gone

@@ -32,7 +32,7 @@ const OWNER: NonNullable<HomeResponse["owner"]> = {
   host: { ran_at: AT, total: 18, issues: [{ level: "warn", name: "disk", detail: "Little room left", fix: null }] },
   split: { afclaude_points: 23, own_points: 38 }, review: { at: "2027-02-01T09:00:00Z", label: "Monthly usage review" } };
 const QUESTION: QuestionOut = { id: 7, project: 3, proposal: false, text: "Which colour?", blocking: true, at: AT,
-  version: null, options: [{ key: "A", text: "Red" }], pictures: [{ id: 2, label: "A", width: 4, height: 5 }] };
+  version: null, options: [{ key: "A", text: "Red" }], pictures: [{ id: 2, label: "A", width: 4, height: 5, removed: "" }] };
 const NOTICE: NoticeOut = { id: 9, project: 3, title: "The bed is dug", text: "All done.", at: AT, pictures: [],
   thread: 4, seen: 0, replies: [SENT] };
 const PAST: PastOut = { id: "n1", project: 3, text: "The folder was full", outcome: "Put away", at: AT, more: "Made room.",

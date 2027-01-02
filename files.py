@@ -35,7 +35,7 @@ import pictures
 import store
 
 SUBDIR, TMP = "files", "tmp"
-LOCK = ".lock"                   # shared while a backup copies; no bytes are removed meanwhile (lock())
+LOCK = ".lock"                   # files.lock beside the folder: held shared while a backup copies (lock())
 BIGGEST = 30                    # how many the making-room list shows
 NAME_MAX = 200
 UNSENT_S = 24 * 3600            # an upload no message took, and a dead upload's leftover, go after this
@@ -76,7 +76,7 @@ def blob_name(row: Mapping[str, Any]) -> str:
 def lock(directory: str, shared: bool) -> Iterator[bool]:
     """The folder's lock file: a backup holds it shared for as long as it copies, whoever removes bytes takes it
     alone. Never waits when not shared: -> False, nothing may be removed now (the daily sweep comes again)."""
-    with open(os.path.join(directory, LOCK), "a") as f:
+    with open(directory + LOCK, "a") as f:
         try:
             fcntl.flock(f, fcntl.LOCK_SH if shared else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -274,7 +274,7 @@ def _sweep(conn: sqlite3.Connection, directory: str, alone: bool, now: float | N
     removed, leftovers = 0, 0
     old = (time.time() if now is None else now) - UNSENT_S
     with store.transaction(conn):
-        named = {blob_name(r) for r in live_rows(conn)} | {LOCK}
+        named = {blob_name(r) for r in live_rows(conn)}
         for entry in os.scandir(directory) if alone else ():
             if entry.is_file(follow_symlinks=False) and entry.name not in named:
                 os.remove(entry.path)

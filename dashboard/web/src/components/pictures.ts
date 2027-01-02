@@ -266,8 +266,9 @@ export function useViewer(pictures: readonly Picture[], onBroken?: (src: string)
   const there = pictures.filter((picture) => picture.src !== null);
   const thumb = (picture: Picture) => {
     if (picture.src === null) {
-      return note("span", "Pictures are kept for a while after their question or message is closed, then removed.",
-        { key: picture.label || picture.src!, className: "picture picture--removed" }, `${pictureName(picture)} was ${REMOVED}.`);
+      return note("span", picture.removed ?? "Pictures are kept for a while after their question or message is closed, then removed.",
+        { key: picture.label || picture.src!, className: "picture picture--removed" },
+        `${pictureName(picture)} was ${picture.removed === undefined ? REMOVED : "removed"}.`);
     }
     return h(Tooltip, {
       key: picture.label || picture.src!,

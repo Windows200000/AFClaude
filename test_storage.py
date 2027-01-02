@@ -153,7 +153,7 @@ class Web(test_files.Web):
         self.assertEqual(store.get_file(self.conn, row["id"]), row)
         self.assertTrue(os.path.isfile(self.blob(row)))
         files.sweep(self.conn)      # the new bytes, if they got their name, are no row's
-        self.assertEqual(sorted(os.listdir(self.dir)), sorted([".lock", "tmp", files.blob_name(row)]))
+        self.assertEqual(sorted(os.listdir(self.dir)), sorted(["tmp", files.blob_name(row)]))
 
     def test_an_agent_proposes_and_a_claude_manager_removes_with_a_reason(self):
         row = self.attached(big_png())
@@ -282,7 +282,7 @@ class Backups(BackupBase):
         with mock.patch.object(backup, "_open_private", full):
             with self.assertRaises(OSError):
                 self.make()
-        self.assertEqual((os.listdir(self.store), self.bundles()), ([".lock"], []))
+        self.assertEqual((os.listdir(self.store), self.bundles()), ([], []))
 
     def test_a_file_leaves_the_backups_when_no_kept_bundle_names_it(self):
         row = self.add(b"abc" * 100)

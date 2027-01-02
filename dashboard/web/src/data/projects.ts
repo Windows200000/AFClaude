@@ -45,7 +45,8 @@ export interface Detail {
 }
 
 export function pictures(found: readonly PictureOut[]): readonly Picture[] {
-  return found.map((picture) => ({ label: picture.label, src: pictureSrc(picture.id),
+  return found.map((picture) => ({ label: picture.label,
+    ...(picture.removed === "" ? { src: pictureSrc(picture.id) } : { src: null, removed: picture.removed }),
     alt: picture.label === "" ? "Picture" : `Picture ${picture.label}`,
     width: picture.width, height: picture.height }));
 }
