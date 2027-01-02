@@ -338,7 +338,9 @@ def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Me
                            failed=waits and m["status"] == "error",
                            noted=waits and m["status"] in ("noted", "included"),
                            sorting=waits and m["status"] == "pending" and m["verdict"] is None,
-                           held_until=held, by=None if m["id"] in extra.own else extra.others.get(int(m["id"]), extra.by), pictures=pictures_of(conn, "inbox", m["id"])))
+                           held_until=held,
+                           by=None if m["id"] in extra.own else extra.others.get(int(m["id"]), extra.by),
+                           pictures=pictures_of(conn, "inbox", m["id"])))
         out += [Message(False, r["text"], str(r["at"]), pictures=pictures_of(conn, "inbox", m["id"], i))
                 for i, r in enumerate(store.inbox_replies(m))]
     out.sort(key=lambda msg: msg.at)

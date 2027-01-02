@@ -148,8 +148,8 @@ test("in the app: yes and undo are sent and the page reads again; a refusal is s
       },
       tidy_decide: (body: unknown, params: unknown) => {
         sent.push([body, params]);
-        return Promise.resolve(sent.length === 1 ? ok({ id: 4 }) : { ok: false, status: 409, code: "conflict",
-          message: "D-001 has changed since this was proposed", serverMessage: true });
+        return Promise.resolve(sent.length === 1 ? ok({ id: 4 }) : { ok: false, code: "conflict",
+          message: "D-001 has changed since this was proposed", details: null });
       },
     });
   await page.until(() => page.text().includes("3 of 4 decided"));
