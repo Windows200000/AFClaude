@@ -450,7 +450,8 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
 
 def _whose(d: dict[str, Any]) -> list[str]:
     out = [f"\"{d['title']}\""]
-    out.append(f"Your words: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
+    said = f"Words of the {d['type']}" if of_another(d.get("type")) else "Your words"    # D-192
+    out.append(f"{said}: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
                else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
                                                                            else "."))
     out.append(f"({d['id']})")

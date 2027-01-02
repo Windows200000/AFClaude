@@ -444,7 +444,8 @@ class SameTextTest(unittest.TestCase):
                  "compact_after_chat_run": {"resume": "R", "threshold": "150k", "started": "23:40 CET", "reason": "r",
                                             "pace": "p"},
                  "continue_foreign": {"reason": "r", "context": ""},
-                 "inbox_now": {"id": 1, "at": "21.10. 10:00", "text": "t", "notes": ""}}
+                 "inbox_now": {"id": 1, "at": "21.10. 10:00", "text": "t", "notes": "", "writer": "The owner",
+                               "reader": "the owner"}}
         for name, fields in kinds.items():
             # AFClaude's own text only: another project's inline rules are P3's change (SecondProjectTest)
             for manager in (True, False):

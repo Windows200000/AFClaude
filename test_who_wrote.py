@@ -227,6 +227,9 @@ class Others(Base):
                      title="Cake on Fridays")
         self.assertEqual(d["state"], "proposed")
         q = d["conflict_questions"][first]
+        asked = store.get_task(self.conn, q)["description"]
+        self.assertIn("Words of the editor \"Ann", asked)
+        self.assertIn('Your words: "bake bread every friday"', asked)
         with self.assertRaisesRegex(actions.Forbidden, "Only an owner can answer"):
             actions.perform(self.conn, "question.answer", {"task_id": q, "option": 0}, actor=self.editor,
                             via="dashboard")
