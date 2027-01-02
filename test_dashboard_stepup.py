@@ -42,6 +42,7 @@ NO_STEP_UP = {
     "account_devices_forget_all": "only takes trust away",
     "notice_put_away": "a mark for oneself only, changes nothing for anyone else (D-635)",
     "postbox_put_away": "a mark for oneself only, changes nothing for anyone else (D-634, D-635)",
+    "tidy_decide": "undone with one press (docs/phase7_plan.md §0)",
 }
 
 

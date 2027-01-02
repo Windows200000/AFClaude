@@ -196,7 +196,7 @@ class Tidy(Data):
         self.assertEqual((section["done"], section["total"]), (0, 0))
         self.assertEqual(self.press("viewer a, manager b", n, "undo", project=self.a).status_code, 403)
         self.assertEqual(self.press("editor a", n, "undo", project=self.a).status_code, 200)
-        self.assertEqual(self.status(n), "open")
+        self.assertEqual(self.status(n), "rejected")        # taken back: the code never does it again
 
     def test_text_goes_out_as_text_and_without_the_chat(self):
         chat = "chat 00000000-0000-0000-0000-000000000000"
