@@ -55,7 +55,7 @@ class CompressResponse(Model):
 class RemoveRequest(Model):
     files: list[int] = Field(default=[], max_length=ITEMS_MAX)
     pictures: list[int] = Field(default=[], max_length=ITEMS_MAX)
-    reason: str = Field(min_length=1, max_length=200)
+    reason: str = Field(min_length=1, max_length=writes.LENGTHS["reason"])
 
 
 class RemoveResponse(Model):
@@ -107,7 +107,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("storage", "GET", "/api/v1/storage", "session", None, StorageResponse, storage,
              "What takes the space: the biggest files and pictures (D-733)."),
     Endpoint("storage_compress", "POST", "/api/v1/storage/compress", "session", CompressRequest, CompressResponse,
-             compress, "Compress named files and pictures (D-733).", idempotent=True),
+             compress, "Compress named files and pictures (D-733)."),      # a repeat finds nothing left to shrink
     Endpoint("storage_remove", "POST", "/api/v1/storage/remove", "session", RemoveRequest, RemoveResponse, remove,
              "Remove named files and pictures; their messages say so (D-733).", role="manager",
              no_project_data=True, idempotent=True),

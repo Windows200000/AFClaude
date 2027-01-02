@@ -48,7 +48,7 @@ READERS: Final[dict[str, Reader]] = {
         "setting", "rule", "session", "install", "models", "backup", "prompt", "prompt_defaults", "sprint",
         "driven_session", "start_insert", "auth_challenge", "auth_failure", "setup_code", "machine_registration",
         "machine_token", "mds_list", "typed_message", "user_model", "cost_model", "usage_correction", "app_log",
-        "picture", "file", "runner_runs", "scheduled_job", "runner_state", "health_check")},
+        "picture", "file", "runner_runs", "scheduled_job", "runner_state", "health_check", "colors", "preference")},
 }
 SCAN = 500                                        # rows read at a time while filling a page
 LOOK = 20_000                                     # rows one request looks at, at most
@@ -214,7 +214,7 @@ class _Judge:
         if project_id not in self._projects:
             row = store.get_project(self.conn, project_id)
             self._projects[project_id] = None if row is None else HistoryProject(
-                id=project_id, name=str(row["name"]), color=read_views.project_color(row), highlighted=False)
+                id=project_id, name=str(row["name"]), color=read_views.project_color(row, self.visibility), highlighted=False)
         return self._projects[project_id]
 
     def _account_of(self, row: store.Row, before: dict[str, Any], after: dict[str, Any]) -> int | None:

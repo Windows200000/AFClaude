@@ -47,6 +47,13 @@ export interface LoaderOptions<T = never> {
   readonly onSignedOut: () => void;
 }
 
+const open = new Set<() => void>();
+
+/** Every page that is open reads again: something it shows was changed from elsewhere. */
+export function readAgain(): void {
+  for (const reload of open) reload();
+}
+
 export class Loader<T> {
   state: Loaded<T> = { load: "loading" };
   private readonly read: () => Promise<ApiResult<T>>;
@@ -68,8 +75,11 @@ export class Loader<T> {
     return () => this.listeners.delete(listener);
   }
 
+  private readonly again = (): void => this.reload();
+
   start(): void {
     const { env, every, fast } = this.options;
+    open.add(this.again);
     if (every !== undefined || fast !== undefined) {
       const due = (): void => {
         const wait = this.state.load === "ok" && fast?.(this.state.value) === true ? FAST_MS : every;
@@ -88,6 +98,7 @@ export class Loader<T> {
   }
 
   close(): void {
+    open.delete(this.again);
     this.latest += 1;
     for (const stop of this.stops) stop();
     this.stops = [];

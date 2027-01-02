@@ -17,8 +17,10 @@ from typing import Any, Final
 Doc = Mapping[str, Any]
 Names = Callable[[int], str]          # a user id -> the label the row's reader sees
 
+RETIRED: Final[frozenset[str]] = frozenset({"picture.prune"})       # gone (D-733); old audit rows stay hidden
 # machinery, bookkeeping and noise: no change anyone made to a thing they would look for
 HIDDEN: Final[frozenset[str]] = frozenset({
+    "user.set_preference",                  # a person's own, for nobody else (D-472)
     "auth.challenge_begin", "auth.challenge_claim", "auth.clear_failures", "auth.mds_retry", "auth.mds_store",
     "auth.oidc_begin", "auth.oidc_claim_flow", "auth.oidc_identity", "auth.record_failure", "auth.rehash_password",
     "auth.session_rotate", "auth.use_totp_step", "backup.prune", "backup.record", "cost_model.set",
@@ -28,7 +30,7 @@ HIDDEN: Final[frozenset[str]] = frozenset({
     "driven_session.add", "goal.moved", "handoff.consume", "health.tell", "host.renew_claim", "inbox.defer", "inbox.deliver",
     "inbox.hold", "inbox.include", "inbox.redeliver", "inbox.triage", "inbox.triage_hold", "install.claude_config",
     "install.legacy_root", "install.path_map", "install.setup_step", "install.stamp", "install.validation", "job.put",
-    "job.started", "log.prune", "machine.seen", "masterkey.check", "passkey.used", "picture.prune",
+    "job.started", "log.prune", "machine.seen", "masterkey.check", "passkey.used",
     "prompt.defaults_sync", "prompt_var.migrate", "proposal.alert", "question.import", "refusal.followed",
     "refusal.import", "request.finish", "request.start", "run.close", "run.deliver", "run.open", "runner.prune",
     "runner_state.save", "session.cleared", "setting.import", "start_insert.consume", "start_insert.set",
@@ -80,7 +82,6 @@ SETTING_NAMES: Final[Mapping[str, str]] = {
     "host_disk_fail_gb": "Fail when free space is below",
     "proposal_alert_hours": "Tell you about waiting suggestions after",
     "runner_start_catchup": "Make up a missed start within",
-    "picture_retention_days": "Keep pictures for",
     "runner_runs_retention_days": "Keep job records for",
     "restore_starts_paused": "Start paused after a restore",
     "backup_time": "Daily safety copy at",
@@ -221,6 +222,8 @@ WORDS: Final[Mapping[str, str | Callable[[Doc, Doc, Names], str]]] = {
     "task.cancel": _titled("task", "cancelled"), "task.reopen": _titled("task", "opened again"),
     "question.answer": _titled("question", "answered"), "question.decide": _titled("question", "decided"),
     "question.close": _titled("question", "closed without an answer"),
+    # sent files
+    "file.remove": "Removed sent files or pictures", "file.compress": "Compressed sent files or pictures",
     # projects
     "project.add": _project_say("added"), "project.edit": _project_say("changed"),
     "project.move": _project_say("moved in the order"), "project.priority": _project_say("given another priority"),
@@ -248,7 +251,7 @@ WORDS: Final[Mapping[str, str | Callable[[Doc, Doc, Names], str]]] = {
     "inbox.retry": "A message was sent once more",
     "notice.post": _titled("notice", "posted"), "notice.post_once": _titled("notice", "posted"),
     "notice.update": _titled("notice", "updated"), "notice.dismiss": _titled("notice", "dismissed"),
-    "notice.put_away": "A notice was put away", "inbox.put_away": "A conversation was put away",
+    "colors.share": "The colours for everyone were changed", "notice.put_away": "A notice was put away", "inbox.put_away": "A conversation was put away",
     "postbox.put_away": "An entry in the postbox was put away",
     "doc.append": "Notes of the project were added to", "doc.set": "Notes of the project were changed",
     "handoff.write": "A hand-off note was written",
@@ -381,7 +384,7 @@ def _values(action: str, before: Doc, after: Doc) -> tuple[str, str] | None:
 
 
 def shown(action: str) -> bool:
-    return action not in HIDDEN
+    return action not in HIDDEN and action not in RETIRED
 
 
 def word(action: str, target: str, before: Doc, after: Doc, names: Names) -> Wording:

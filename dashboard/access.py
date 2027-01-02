@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 from starlette.concurrency import run_in_threadpool
 
+import colors
 import roles
 import store
 from dashboard.routes import Principal, Visibility
@@ -47,10 +48,18 @@ class Access:
         if found is None or found[0] != "person":
             return Visibility(all_projects=False)
         grants = found[1]
+        own = await run_in_threadpool(self._own_colors, principal.user_id)
         if roles.is_owner(grants):
-            return Visibility(all_projects=True)
+            return Visibility(all_projects=True, colors=own)
         ids = roles.visible_projects(grants, ())                          # the ids matter for owners only
-        return Visibility(False, ids, {p: r for p in ids if (r := roles.effective_role(grants, p)) is not None})
+        return Visibility(False, ids, {p: r for p in ids if (r := roles.effective_role(grants, p)) is not None}, own)
+
+    def _own_colors(self, user_id: int) -> dict[int, str]:
+        conn = store.connect(self.db_path)
+        try:
+            return colors.own_project_colors(conn, user_id)
+        finally:
+            conn.close()
 
     def _read(self, user_id: int) -> tuple[str, list[roles.GrantRow]] | None:
         conn = store.connect(self.db_path)

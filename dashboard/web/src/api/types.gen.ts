@@ -176,6 +176,14 @@ export interface ClearingOut {
   readonly fresh_clears: number;
 }
 
+export interface ColorsResponse {
+  readonly projects: readonly SharedProject[];
+  readonly meanings: readonly Painted[];
+  readonly checks: readonly string[] | null;
+  readonly version: number;
+  readonly mine: Mine;
+}
+
 export interface CompressRequest {
   readonly files?: readonly number[];
   readonly pictures?: readonly number[];
@@ -713,6 +721,11 @@ export interface MeUser {
   readonly time_zone_moves_run_hours: boolean;
 }
 
+export interface MeaningPaint {
+  readonly id: string;
+  readonly color: string | null;
+}
+
 export interface MemberGrantOut {
   readonly project: number;
   readonly role: "viewer" | "editor" | "manager";
@@ -753,6 +766,18 @@ export interface MessageRequest {
 export interface MeterOut {
   readonly percent: number;
   readonly resets_at: string | null;
+}
+
+/**
+ * The reader's own; nobody else is given it.
+ */
+export interface Mine {
+  readonly own_colors: boolean;
+  readonly meanings: readonly Painted[];
+  readonly projects: readonly OwnProject[];
+  readonly checks: readonly string[] | null;
+  readonly ask: readonly number[];
+  readonly guide_done: boolean;
 }
 
 export interface NewProjectRequest {
@@ -920,6 +945,11 @@ export interface OverrideOut {
   readonly updated_at: string;
 }
 
+export interface OwnProject {
+  readonly id: number;
+  readonly color: string;
+}
+
 /**
  * The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most
  * `limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries
@@ -929,6 +959,11 @@ export interface OverrideOut {
 export interface PageParams {
   readonly limit?: number;
   readonly before?: number | null;
+}
+
+export interface Painted {
+  readonly id: string;
+  readonly color: string;
 }
 
 /**
@@ -1185,6 +1220,14 @@ export interface PostboxResponse {
 }
 
 /**
+ * `key`: one of colors.py's; `value` null: removed.
+ */
+export interface PreferenceRequest {
+  readonly key: string;
+  readonly value: boolean | string | readonly string[] | null;
+}
+
+/**
  * GET /api/v1/priority.
  */
 export interface PriorityResponse {
@@ -1228,6 +1271,11 @@ export interface ProjectPageParams {
   readonly limit?: number;
   readonly before?: number | null;
   readonly project: number;
+}
+
+export interface ProjectPaint {
+  readonly id: number;
+  readonly color: string | null;
 }
 
 export interface ProjectParams {
@@ -1437,6 +1485,10 @@ export interface RuleOut {
  */
 export type SanitizedHtml = string & { readonly __brand: "SanitizedHtml" };
 
+export interface Saved {
+  readonly id: number;
+}
+
 /**
  * GET /api/v1/server.
  */
@@ -1585,6 +1637,29 @@ export interface SetupPasskeyResponse {
  */
 export interface SetupStatusResponse {
   readonly status: "open" | "done";
+}
+
+/**
+ * Only what is named changes; a colour null: back to its default.
+ */
+export interface ShareRequest {
+  readonly version: number;
+  readonly projects: readonly ProjectPaint[];
+  readonly meanings: readonly MeaningPaint[];
+  readonly checks: readonly string[] | null;
+}
+
+export interface Shared {
+  readonly version: number;
+}
+
+export interface SharedProject {
+  readonly id: number;
+  readonly name: string;
+  readonly color: string;
+  readonly default_color: string;
+  readonly highlighted: boolean;
+  readonly can_write: boolean;
 }
 
 /**
@@ -1993,6 +2068,9 @@ export const ENDPOINTS = {
   chats: { method: "GET", path: "/api/v1/chats", access: "session", role: "viewer", idempotent: false },
   chats_finished: { method: "GET", path: "/api/v1/chats/finished", access: "session", role: "viewer", idempotent: false },
   request: { method: "GET", path: "/api/v1/requests/{id}", access: "session", role: "viewer", idempotent: false },
+  colors: { method: "GET", path: "/api/v1/colors", access: "session", role: "viewer", idempotent: false },
+  colors_share: { method: "POST", path: "/api/v1/colors", access: "session", role: "owner", idempotent: true },
+  preference: { method: "POST", path: "/api/v1/me/preferences", access: "session", role: "viewer", idempotent: true },
   decisions: { method: "GET", path: "/api/v1/decisions", access: "session", role: "viewer", idempotent: false },
   decision: { method: "GET", path: "/api/v1/decisions/{id}", access: "session", role: "viewer", idempotent: false },
   decision_new: { method: "POST", path: "/api/v1/decisions/messages", access: "session", role: "viewer", idempotent: true },
@@ -2022,6 +2100,9 @@ export const ENDPOINTS = {
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   project_create_by: { method: "POST", path: "/api/v1/settings/project_create_by", access: "session", role: "owner", idempotent: true },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
+  storage: { method: "GET", path: "/api/v1/storage", access: "session", role: "owner", idempotent: false },
+  storage_compress: { method: "POST", path: "/api/v1/storage/compress", access: "session", role: "owner", idempotent: false },
+  storage_remove: { method: "POST", path: "/api/v1/storage/remove", access: "session", role: "manager", idempotent: true },
   question_answer: { method: "POST", path: "/api/v1/questions/{question}/answer", access: "session", role: "editor", idempotent: true },
   question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "editor", idempotent: true },
   project_message: { method: "POST", path: "/api/v1/projects/{project}/messages", access: "session", role: "editor", idempotent: true },
@@ -2032,9 +2113,6 @@ export const ENDPOINTS = {
   tidy: { method: "GET", path: "/api/v1/tidy", access: "session", role: "viewer", idempotent: false },
   tidy_decide: { method: "POST", path: "/api/v1/projects/{project}/tidy/{n}", access: "session", role: "editor", idempotent: true },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
-  storage: { method: "GET", path: "/api/v1/storage", access: "session", role: "owner", idempotent: false },
-  storage_compress: { method: "POST", path: "/api/v1/storage/compress", access: "session", role: "owner", idempotent: true },
-  storage_remove: { method: "POST", path: "/api/v1/storage/remove", access: "session", role: "manager", idempotent: true },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
 
@@ -2088,6 +2166,9 @@ export interface EndpointTypes {
   readonly chats: { readonly params: null; readonly request: null; readonly response: ChatsResponse };
   readonly chats_finished: { readonly params: PageParams; readonly request: null; readonly response: FinishedResponse };
   readonly request: { readonly params: RequestParams; readonly request: null; readonly response: RequestResponse };
+  readonly colors: { readonly params: null; readonly request: null; readonly response: ColorsResponse };
+  readonly colors_share: { readonly params: null; readonly request: ShareRequest; readonly response: Shared };
+  readonly preference: { readonly params: null; readonly request: PreferenceRequest; readonly response: Saved };
   readonly decisions: { readonly params: DecisionsParams; readonly request: null; readonly response: DecisionsResponse };
   readonly decision: { readonly params: DecisionParams; readonly request: null; readonly response: DecisionResponse };
   readonly decision_new: { readonly params: null; readonly request: DecisionMessageRequest; readonly response: DecisionSent };
@@ -2117,6 +2198,9 @@ export interface EndpointTypes {
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly project_create_by: { readonly params: null; readonly request: CreateByRequest; readonly response: Written };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
+  readonly storage: { readonly params: null; readonly request: null; readonly response: StorageResponse };
+  readonly storage_compress: { readonly params: null; readonly request: CompressRequest; readonly response: CompressResponse };
+  readonly storage_remove: { readonly params: null; readonly request: dashboard__pages__storage__RemoveRequest; readonly response: RemoveResponse };
   readonly question_answer: { readonly params: QuestionPath; readonly request: AnswerRequest; readonly response: TalkResponse };
   readonly question_decide: { readonly params: QuestionPath; readonly request: DecideRequest; readonly response: TalkResponse };
   readonly project_message: { readonly params: ProjectPath; readonly request: MessageRequest; readonly response: TalkResponse };
@@ -2127,7 +2211,4 @@ export interface EndpointTypes {
   readonly tidy: { readonly params: TidyParams; readonly request: null; readonly response: TidyResponse };
   readonly tidy_decide: { readonly params: TidyDecideParams; readonly request: TidyDecideRequest; readonly response: TidyDecideResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
-  readonly storage: { readonly params: null; readonly request: null; readonly response: StorageResponse };
-  readonly storage_compress: { readonly params: null; readonly request: CompressRequest; readonly response: CompressResponse };
-  readonly storage_remove: { readonly params: null; readonly request: dashboard__pages__storage__RemoveRequest; readonly response: RemoveResponse };
 }

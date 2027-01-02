@@ -304,7 +304,7 @@ class Problems(Data):
 # What read_views and the page modules may import of this repository: the database reads, the rules about who may,
 # and the dashboard's own frame. A page step that needs more adds it here, after checking it brings no writer,
 # runner, keep-alive or model code.
-ALLOWED = {"store", "permissions", "roles", "pictures", "dashboard", "dashboard.api_types", "dashboard.errors",
+ALLOWED = {"colors", "store", "permissions", "roles", "pictures", "dashboard", "dashboard.api_types", "dashboard.errors",
            "dashboard.login", "dashboard.routes", "dashboard.read_views", "dashboard.markdown", "dashboard.pages",
            "dashboard.snapshot_models", "schedule", "prompts"}
 # never loaded by reading (design §4)
@@ -344,6 +344,8 @@ class Boundary(unittest.TestCase):
                 also.add("dashboard.writes")
             if os.path.basename(path) == "projects.py":     # X4: the three presses, by writes; a refusal's type
                 also |= {"actions", "dashboard.writes"}
+            if os.path.basename(path) == "colors.py":       # the colours and one's own settings, by writes
+                also.add("dashboard.writes")
             if os.path.basename(path) == "settings.py":     # the one setting written so far (D-732)
                 also.add("dashboard.writes")
             if os.path.basename(path) == "talk.py":
@@ -351,6 +353,8 @@ class Boundary(unittest.TestCase):
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below
+            if os.path.basename(path) == "storage.py":      # making room: the list from files.py; two presses, by writes
+                also |= {"files", "dashboard.writes"}
             if os.path.basename(path) == "files.py":    # the upload and a file's bytes; the row by writes.py
                 also |= {"files", "dashboard.writes"}
             if os.path.basename(path) == "decisions.py":

@@ -9,6 +9,7 @@ import type { ShellState } from "../shell.ts";
 import type { BoardPage } from "../views/settingsBoard.ts";
 import type { LinkProps } from "../views/projects.ts";
 import type { Role } from "../views/types.ts";
+import type { ColorsStore } from "./colors.ts";
 import type { LiveEnv } from "./load.ts";
 
 export interface ScreenContext {
@@ -26,6 +27,8 @@ export interface ScreenContext {
   readonly onSignedOut: () => void;
   /** A write was refused with `step_up_required`: asks that it is you. True: send it again. */
   readonly confirm?: ConfirmStepUp;
+  /** The colours and what is kept per person, read before any page is drawn. */
+  readonly colors: ColorsStore;
 }
 
 /** A page: mounted when it is opened, so it reads then. Null in a data module: the page isn't connected yet and

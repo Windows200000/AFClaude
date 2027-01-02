@@ -219,7 +219,7 @@ class Matrix(Fixture):
             "topbar": [(None, "topbar")],
             "home": [(None, "home")], "home_questions": [(None, "home/questions")],
             "home_notices": [(None, "home/notices")], "past": [(None, "past?limit=200")],
-            "postbox": [(None, "postbox")], "tidy": [(None, "tidy")],
+            "postbox": [(None, "postbox")], "tidy": [(None, "tidy")], "storage": [(None, "storage")],
             "picture": [(k, f"pictures/{of[k]['picture']}") for k, _ in either],
             "decisions": [(None, "decisions"), (None, "decisions?q=q"), ("a", f"decisions?project={self.a}"),
                           ("b", f"decisions?project={self.b}")],
@@ -231,7 +231,7 @@ class Matrix(Fixture):
             "project_doc": [(k, f"projects/{self.ids[k]}/docs/{kind}{of[k][of_kind]}")
                             for k, _ in either for kind, of_kind in (("d", "doc"), ("f", "file"))],
             "file": [(k, f"files/{of[k]['file']}") for k, _ in either],
-            "priority": [(None, "priority")],
+            "priority": [(None, "priority")], "colors": [(None, "colors")],
             "chats": [(None, "chats")], "chats_finished": [(None, "chats/finished")],
             "request": [(k, f"requests/{of[k]['request']}") for k, _ in either],
             "settings": [(None, "settings")], "hours": [(None, "hours")], "server": [(None, "server")],
@@ -252,6 +252,7 @@ class Matrix(Fixture):
         self.assertEqual(reads, set(self.paths()))
         self.assertEqual({e.name for e in table.ENDPOINTS if e.method != "GET"},
                          {"postbox_put_away", "notice_put_away", "server_renew", "tidy_decide",
+                          "storage_compress", "storage_remove",      # their roles: test_storage
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
                           "message_dismiss", "message_retry",
@@ -260,7 +261,9 @@ class Matrix(Fixture):
                           # per role: test_dashboard_page_project_writes
                           "project_add", "project_edit", "suggestion_review", "project_create_by",
                           # per role: test_decision_chat
-                          "decision_new", "decision_talk", "decision_undo"})
+                          "decision_new", "decision_talk", "decision_undo",
+                          # per role: test_dashboard_page_colors
+                          "colors_share", "preference"})
 
     def test_no_answer_holds_what_its_reader_may_not_see(self):
         endpoints = {e.name: e for e in table.ENDPOINTS}

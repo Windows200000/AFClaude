@@ -219,10 +219,15 @@ class Visibility:
     all_projects: bool
     project_ids: frozenset[int] = frozenset()
     levels: Mapping[int, Role] = field(default_factory=dict)
+    # the person's own project colours, empty while own colours are off (D-472): read_views.project_color
+    colors: Mapping[int, str] = field(default_factory=dict)
 
     def allows(self, project_id: int) -> bool:
         """Any grant there (enough to see it); a level is role_on's."""
         return self.all_projects or project_id in self.project_ids
+
+    def own_color(self, project_id: int) -> str | None:
+        return self.colors.get(project_id)
 
     def role_on(self, project_id: int | None) -> Role | None:
         """None = no access. `project_id` None (a row that belongs to no project): owners only."""

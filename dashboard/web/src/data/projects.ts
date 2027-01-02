@@ -10,7 +10,7 @@ import type { LatelyResponse, MessageOut, PictureOut, ProjectCard, ProjectRespon
   ThreadsResponse } from "../api/types.gen.ts";
 import { DraftContext } from "../components/drafts.ts";
 import { suggest } from "../colorMath.ts";
-import { DEFAULT_PALETTE, statusColors, type Colors } from "../palette.ts";
+import { mayEditShared, statusColors, type Colors } from "../palette.ts";
 import { href } from "../router.ts";
 import { LoadState } from "../views/loadState.ts";
 import { NewProjectColor } from "../views/newProjectColor.ts";
@@ -18,6 +18,7 @@ import { Projects, NEW_PATH } from "../views/projects.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
 import type { NewProject, Pressed, ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
 import type { Message, Picture, Project, ProjectChat, Role, Thread } from "../views/types.ts";
+import { useColors, type ColorsStore } from "./colors.ts";
 import { DocumentBody } from "./docs.ts";
 import { useLoaded, type Loaded } from "./load.ts";
 import { draftsOf, onItsWay, talkActions, threadSeen, unbuilt, UNBUILT, useAway } from "./talk.ts";
@@ -25,7 +26,6 @@ import { takeKept, write } from "./write.ts";
 import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
 
 export { UNBUILT, unbuilt };
-export const NOT_KEPT = "Your own colours aren't kept yet: they are gone when you leave this page.";
 const FILES_UNREAD: Readonly<Record<Exclude<ProjectResponse["files_unread"], "">, string>> = {
   folder: "The project's folder could not be read, so its files are as they were last read.",
   part: "Part of the project's folder could not be read; those files are as they were last read.",
@@ -206,12 +206,16 @@ export function projectActions(ctx: ScreenContext, reload: () => void, made: (id
   };
 }
 
-/** The popup for a new project's colour for everyone (D-496), before it is made: closing it keeps the colour
- * suggested, which is the one furthest from the others. Whoever makes the project gets it, owner or not. */
-function Asking(props: { readonly list: ProjectsResponse; readonly name: string; readonly role: Role;
-  readonly done: (color: string) => void }) {
-  const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
-  const projects = coloursProjects(props.list);
+/** The popup for a new project's colour (D-496), before it is made: first the one for everyone, closing it keeps
+ * the colour suggested, which is the one furthest from the others; whoever makes the project gets it, owner or
+ * not. Then, with own colours, one's own: `own`, to be kept once the project is there. */
+function Asking(props: { readonly store: ColorsStore; readonly name: string; readonly role: Role;
+  readonly done: (color: string, own: string | undefined) => void }) {
+  const state = useColors(props.store);
+  // a maker who may not set everyone's checks tries their own here
+  const [checks, setChecks] = useState<Colors["checks"] | null>(null);
+  const colors = checks === null ? state.colors : { ...state.colors, checks };
+  const projects = state.projects;
   const [suggested] = useState(() => suggest(projects, colors.checks, statusColors(colors.shared)));
   const chosen = useRef(suggested);
   return h(NewProjectColor, { project: { id: "new", name: props.name, color: suggested, current: false,
@@ -219,8 +223,12 @@ function Asking(props: { readonly list: ProjectsResponse; readonly name: string;
     onShared: (color) => {
       chosen.current = color;
     },
-    onChecks: (checks) => setColors({ ...colors, checks }),
-    onDone: () => props.done(chosen.current) });
+    onChecks: (next, own) => {
+      if (own) void props.store.change({ ...state.colors, own: { ...state.colors.own, checks: next } }, props.role);
+      else if (mayEditShared(props.role)) void props.store.change({ ...state.colors, checks: next }, props.role);
+      else setChecks(next);
+    },
+    onDone: (own, chose) => props.done(chosen.current, colors.onlyMe && chose ? own ?? "shared" : undefined) });
 }
 
 function page(ctx: ScreenContext, name: "colors" | "decisions" | "people", at?: string) {
@@ -235,13 +243,20 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
   const detail = props.detail === null ? null : { ...props.detail,
     threads: props.detail.threads.filter((item) => !away.hidden(`t${item.id}`, threadSeen(item))) };
   const shown = detail === null || open === null ? null : { id: Number(open), detail };
-  const [asking, setAsking] = useState<{ readonly name: string; readonly done: (color: string) => void } | null>(null);
-  const colorFor = (project: NewProject): Promise<string | null> => !list.can_create ? Promise.resolve(null)
-    : new Promise((resolve) => setAsking({ name: project.name, done: (color) => {
+  const [asking, setAsking] = useState<{ readonly name: string;
+    readonly done: (color: string, own: string | undefined) => void } | null>(null);
+  const mine = useRef<string | undefined>(undefined);
+  const colorFor = async (project: NewProject): Promise<string | null> => {
+    if (!list.can_create) return null;
+    await ctx.colors.load();
+    return new Promise((resolve) => setAsking({ name: project.name, done: (color, own) => {
       setAsking(null);
+      mine.current = own;
       resolve(color);
     } }));
+  };
   const presses = projectActions(ctx, props.reload, (id) => {
+    if (mine.current !== undefined) void ctx.colors.preference(`color:project:${id}`, mine.current);
     props.reload();
     ctx.go(`${href("queue")}/${id}`);
   }, colorFor);
@@ -258,7 +273,7 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
       page: (name, at) => page(ctx, name, at),
       onCreated: () => undefined,
       actions: { ...unbuiltActions(setSaid), ...presses, send, followUp, dismissThread, retry } }),
-    asking === null ? null : h(Asking, { key: "asking", list, role: ctx.role, ...asking }),
+    asking === null ? null : h(Asking, { key: "asking", store: ctx.colors, role: ctx.role, ...asking }),
   ]) }));
 }
 
@@ -305,38 +320,24 @@ function ProjectsScreen(props: { readonly ctx: ScreenContext }): VNode | null {
 
 // ---- Personalisation ----------------------------------------------------------------------------
 
-export function coloursProjects(list: ProjectsResponse): readonly Project[] {
-  return list.projects.map((card) => ({ id: String(card.id), name: card.name, color: card.color,
-    highlighted: card.highlighted, canWrite: card.can_write, current: false, threads: [] }));
-}
-
-/** Only what is the reader's own is taken on; a change of what everyone sees is a write. */
-export function ownChange(before: Colors, next: Colors): boolean {
-  return next.shared === before.shared && next.checks === before.checks;
-}
-
-function Colours(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse }) {
-  const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
-  const [said, setSaid] = useState<string | null>(null);
-  const { list, ctx } = props;
-  const defaults = Object.fromEntries(list.projects.map((card) => [String(card.id), card.default_color]));
+function Colours(props: { readonly ctx: ScreenContext }) {
+  const { ctx } = props;
+  const store = ctx.colors;
+  const state = useColors(store);
+  const defaults = Object.fromEntries(state.projects.map((project) => [project.id, store.defaultOf(project.id)!]));
   return h(Fragment, null, [
-    h(Notes, { key: "notes", lines: colors.onlyMe ? [NOT_KEPT] : [], said }),
-    h(ColoursPage, { key: "colours", projects: coloursProjects(list), colors, defaults, role: ctx.role,
-      onColors: (next: Colors) => {
-        if (ownChange(colors, next)) setColors(next);
-        else setSaid(UNBUILT);
-      },
-      onColor: () => setSaid(UNBUILT) }),
+    h(Notes, { key: "notes", lines: [], said: state.said }),
+    h(ColoursPage, { key: "colours", projects: state.projects, colors: state.colors, defaults, role: ctx.role,
+      onColors: (next: Colors) => void store.change(next, ctx.role),
+      onColor: (id: string, color: string) => void store.shareProject(id, color) }),
   ]);
 }
 
 function ColoursScreen(props: { readonly ctx: ScreenContext }): VNode | null {
   const { ctx } = props;
-  const [loaded, reload] = useLoaded(() => ctx.client.api.projects(null),
-    { env: ctx.live, onSignedOut: ctx.onSignedOut });
-  return loaded.load === "ok" ? h(Fragment, null, h(Colours, { ctx, list: loaded.value }))
-    : failedOr(loaded, "The colours", reload);
+  // as they are now, not as the visit began
+  const [loaded, reload] = useLoaded(() => ctx.colors.load(), { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  return loaded.load === "ok" ? h(Fragment, null, h(Colours, { ctx })) : failedOr(loaded, "The colours", reload);
 }
 
 export const screen: Screen | null = ProjectsScreen;

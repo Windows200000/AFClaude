@@ -3,9 +3,8 @@ import { test } from "node:test";
 import { h } from "preact";
 import { render } from "preact-render-to-string";
 import type { ProjectsResponse, ThreadOut } from "../api/types.gen.ts";
-import { DEFAULT_PALETTE } from "../palette.ts";
 import { Projects } from "../views/projects.ts";
-import { colors, coloursProjects, filesLines, openedIn, ownChange, projectInfo, projectsData, readAll, screen,
+import { colors, filesLines, openedIn, projectInfo, projectsData, readAll, screen,
   thread, projectActions, type Detail } from "./projects.ts";
 
 const LIST: ProjectsResponse = { can_create: true, unread: ["eta"], projects: [{
@@ -34,7 +33,6 @@ test("the list is read into the view; only the opened project has its page's par
   assert.equal(filesLines({ ...DETAIL.project, files_unread: "folder", files_more: 3 }).length, 2);
   assert.equal(projectInfo(LIST.projects[0]!, DETAIL, (id) => id).reports[0]?.body?.(), "d9");
   assert.deepEqual(projectInfo(LIST.projects[0]!).threads, []);
-  assert.deepEqual(coloursProjects(LIST)[0]?.color, "#19838f");
 });
 
 test("a message keeps only the marks it has", () => {
@@ -75,11 +73,6 @@ test("every page of a list is read, and a refusal is the answer", async () => {
   assert.deepEqual([all, asked], [{ ok: true, value: [1, 2] }, [null, 5]]);
   const refused = { ok: false, code: "unavailable" } as never;
   assert.equal(await readAll<{ items: number[] }>(async () => refused, (p) => p.items), refused);
-});
-
-test("only what is the reader's own is taken on", () => {
-  assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, onlyMe: true }), true);
-  assert.equal(ownChange(DEFAULT_PALETTE, { ...DEFAULT_PALETTE, shared: {} }), false);
 });
 
 test("a project's presses: what is sent, and why one failed", async () => {
