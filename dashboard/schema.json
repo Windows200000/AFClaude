@@ -707,6 +707,55 @@
     "title": "ClearingOut",
     "type": "object"
    },
+   "ColorsResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "checks": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Checks"
+     },
+     "meanings": {
+      "items": {
+       "$ref": "#/components/schemas/Painted"
+      },
+      "title": "Meanings",
+      "type": "array"
+     },
+     "mine": {
+      "$ref": "#/components/schemas/Mine"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/SharedProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "projects",
+     "meanings",
+     "checks",
+     "version",
+     "mine"
+    ],
+    "title": "ColorsResponse",
+    "type": "object"
+   },
    "ComputerOut": {
     "additionalProperties": false,
     "properties": {
@@ -3374,6 +3423,35 @@
     "title": "MeUser",
     "type": "object"
    },
+   "MeaningPaint": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 7,
+        "pattern": "^#[0-9A-Fa-f]{6}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Color"
+     },
+     "id": {
+      "maxLength": 16,
+      "title": "Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "color"
+    ],
+    "title": "MeaningPaint",
+    "type": "object"
+   },
    "MemberGrantOut": {
     "additionalProperties": false,
     "properties": {
@@ -3603,6 +3681,65 @@
      "resets_at"
     ],
     "title": "MeterOut",
+    "type": "object"
+   },
+   "Mine": {
+    "additionalProperties": false,
+    "description": "The reader's own; nobody else is given it.",
+    "properties": {
+     "ask": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Ask",
+      "type": "array"
+     },
+     "checks": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Checks"
+     },
+     "guide_done": {
+      "title": "Guide Done",
+      "type": "boolean"
+     },
+     "meanings": {
+      "items": {
+       "$ref": "#/components/schemas/Painted"
+      },
+      "title": "Meanings",
+      "type": "array"
+     },
+     "own_colors": {
+      "title": "Own Colors",
+      "type": "boolean"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/OwnProject"
+      },
+      "title": "Projects",
+      "type": "array"
+     }
+    },
+    "required": [
+     "own_colors",
+     "meanings",
+     "projects",
+     "checks",
+     "ask",
+     "guide_done"
+    ],
+    "title": "Mine",
     "type": "object"
    },
    "NewProjectRequest": {
@@ -4397,6 +4534,25 @@
     "title": "OverrideOut",
     "type": "object"
    },
+   "OwnProject": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "color"
+    ],
+    "title": "OwnProject",
+    "type": "object"
+   },
    "PageParams": {
     "additionalProperties": false,
     "description": "The paging convention of every long list (docs/phase6c_plan.md §0): newest first, at most\n`limit` rows, and `before` an id cursor (only rows with a smaller id). The response carries\n`next_before`, the cursor of the next page (null: nothing left; routes.page() computes it).\nAn endpoint with another cap redeclares `limit` with its own default and `le`.",
@@ -4423,6 +4579,25 @@
      }
     },
     "title": "PageParams",
+    "type": "object"
+   },
+   "Painted": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "color"
+    ],
+    "title": "Painted",
     "type": "object"
    },
    "PartOut": {
@@ -5682,6 +5857,44 @@
     "title": "PostboxResponse",
     "type": "object"
    },
+   "PreferenceRequest": {
+    "additionalProperties": false,
+    "description": "`key`: one of colors.py's; `value` null: removed.",
+    "properties": {
+     "key": {
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "string"
+       },
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "key",
+     "value"
+    ],
+    "title": "PreferenceRequest",
+    "type": "object"
+   },
    "PriorityResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/priority.",
@@ -5904,6 +6117,36 @@
      "project"
     ],
     "title": "ProjectPageParams",
+    "type": "object"
+   },
+   "ProjectPaint": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 7,
+        "pattern": "^#[0-9A-Fa-f]{6}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Color"
+     },
+     "id": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "color"
+    ],
+    "title": "ProjectPaint",
     "type": "object"
    },
    "ProjectParams": {
@@ -6780,6 +7023,20 @@
     "type": "string",
     "x-brand": "SanitizedHtml"
    },
+   "Saved": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "Saved",
+    "type": "object"
+   },
    "ServerResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/server.",
@@ -7524,6 +7781,110 @@
      "status"
     ],
     "title": "SetupStatusResponse",
+    "type": "object"
+   },
+   "ShareRequest": {
+    "additionalProperties": false,
+    "description": "Only what is named changes; a colour null: back to its default.",
+    "properties": {
+     "checks": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "maxItems": 8,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Checks"
+     },
+     "meanings": {
+      "items": {
+       "$ref": "#/components/schemas/MeaningPaint"
+      },
+      "maxItems": 6,
+      "title": "Meanings",
+      "type": "array"
+     },
+     "projects": {
+      "items": {
+       "$ref": "#/components/schemas/ProjectPaint"
+      },
+      "maxItems": 2000,
+      "title": "Projects",
+      "type": "array"
+     },
+     "version": {
+      "maximum": 9223372036854775807,
+      "minimum": 0,
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "version",
+     "projects",
+     "meanings",
+     "checks"
+    ],
+    "title": "ShareRequest",
+    "type": "object"
+   },
+   "Shared": {
+    "additionalProperties": false,
+    "properties": {
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "version"
+    ],
+    "title": "Shared",
+    "type": "object"
+   },
+   "SharedProject": {
+    "additionalProperties": false,
+    "properties": {
+     "can_write": {
+      "title": "Can Write",
+      "type": "boolean"
+     },
+     "color": {
+      "title": "Color",
+      "type": "string"
+     },
+     "default_color": {
+      "title": "Default Color",
+      "type": "string"
+     },
+     "highlighted": {
+      "title": "Highlighted",
+      "type": "boolean"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "color",
+     "default_color",
+     "highlighted",
+     "can_write"
+    ],
+    "title": "SharedProject",
     "type": "object"
    },
    "SpanOut": {
@@ -10553,6 +10914,85 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/colors": {
+   "get": {
+    "operationId": "colors",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ColorsResponse"
+        }
+       }
+      },
+      "description": "The colours for everyone and the reader's own, and whether the set-up's guide was finished."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The colours for everyone and the reader's own, and whether the set-up's guide was finished.",
+    "x-access": "session",
+    "x-role": "viewer"
+   },
+   "post": {
+    "operationId": "colors_share",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Shared"
+        }
+       }
+      },
+      "description": "Change the colours everyone sees (D-473). 409: changed since `version`."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Change the colours everyone sees (D-473). 409: changed since `version`.",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
   "/api/v1/decisions": {
    "get": {
     "operationId": "decisions",
@@ -11476,6 +11916,57 @@
     },
     "summary": "The signed-in user (null when nobody is), this session's CSRF token (send it as X-CSRF-Token on every write; keep it in memory only) and the display time zone. Starts a pre-session for an anonymous browser.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/me/preferences": {
+   "post": {
+    "operationId": "preference",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PreferenceRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Saved"
+        }
+       }
+      },
+      "description": "One of the reader's own settings. 404: a project that isn't theirs to see."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "One of the reader's own settings. 404: a project that isn't theirs to see.",
+    "x-access": "session",
+    "x-role": "viewer"
    }
   },
   "/api/v1/messages/{message}/dismiss": {

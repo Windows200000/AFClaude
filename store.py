@@ -1585,6 +1585,15 @@ CREATE TABLE IF NOT EXISTS inbox_put_away (
     at          TEXT NOT NULL,
     PRIMARY KEY (user_id, message_id)
 );
+-- a person's own settings of the dashboard (phase 7a X8; colors.py names the keys), value as JSON. Only that person
+-- reads and writes them, and revoking them removes the rows. Additive, no schema_version bump.
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    key         TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
 """
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
@@ -4080,6 +4089,31 @@ def put_setting(conn: sqlite3.Connection, key: str, value: object, updated_by: s
                  "updated_by=excluded.updated_by", (key, json.dumps(value, ensure_ascii=False), now_iso(),
                                                     updated_by))
     return get_setting_row(conn, key)
+
+
+def preferences(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+    """One person's own settings: {key: value}."""
+    return {r["key"]: json.loads(r["value"])
+            for r in conn.execute("SELECT key, value FROM user_preferences WHERE user_id=?", (user_id,))}
+
+
+def put_preference(conn: sqlite3.Connection, user_id: int, key: str, value: object) -> None:
+    """None: no entry."""
+    if value is None:
+        conn.execute("DELETE FROM user_preferences WHERE user_id=? AND key=?", (user_id, key))
+        return
+    conn.execute("INSERT INTO user_preferences(user_id, key, value, at) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT(user_id, key) DO UPDATE SET value=excluded.value, at=excluded.at",
+                 (user_id, key, json.dumps(value), now_iso()))
+
+
+def delete_preferences(conn: sqlite3.Connection, user_id: int) -> None:
+    conn.execute("DELETE FROM user_preferences WHERE user_id=?", (user_id,))
+
+
+def set_project_color(conn: sqlite3.Connection, project_id: int, color: str | None) -> None:
+    """The colour for everyone; None: back to the page's default."""
+    conn.execute("UPDATE projects SET color=? WHERE id=?", (color, project_id))
 
 
 def get_project_pause(conn: sqlite3.Connection, project_id: int) -> Row | None:

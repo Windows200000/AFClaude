@@ -214,7 +214,7 @@ class _Judge:
         if project_id not in self._projects:
             row = store.get_project(self.conn, project_id)
             self._projects[project_id] = None if row is None else HistoryProject(
-                id=project_id, name=str(row["name"]), color=read_views.project_color(row), highlighted=False)
+                id=project_id, name=str(row["name"]), color=read_views.project_color(row, self.visibility), highlighted=False)
         return self._projects[project_id]
 
     def _account_of(self, row: store.Row, before: dict[str, Any], after: dict[str, Any]) -> int | None:

@@ -37,8 +37,9 @@ export function NewProjectColor(props: {
   readonly onShared: (color: string) => void;
   /** The checks of one set: the reader's `own`, or everyone's. */
   readonly onChecks: (checks: CheckId[], own: boolean) => void;
-  /** Over: the reader's own colour, or undefined where theirs is the one for everyone. */
-  readonly onDone: (own: string | undefined) => void;
+  /** Over: the reader's own colour, or undefined where theirs is the one for everyone. `chose`: they pressed the
+   * button that sets it; else they closed it, and are asked again (D-557). */
+  readonly onDone: (own: string | undefined, chose: boolean) => void;
 }) {
   const { project, colors, onDone } = props;
   const shared = project.color;
@@ -121,7 +122,7 @@ export function NewProjectColor(props: {
     ? `Closing now keeps the ${colorName(shared)} for everyone${forMe ? ", and you see it too" : ""}.`
     : `Closing now keeps the colour for everyone, ${colorName(shared)}, for you too.`;
 
-  return h(Dialog, { wide: true, title: `New project: ${project.name}`, onClose: () => onDone(undefined),
+  return h(Dialog, { wide: true, title: `New project: ${project.name}`, onClose: () => onDone(undefined, false),
     children: h("div", { ref: body, className: "themed cp-new", style: projectVars(color) }, [
       note("div", "So you know for whom you are choosing.", { className: "cp-step", "aria-live": "polite" }, [
         h("h3", null, two ? h("span", { className: "cp-step-count" }, `${everyone ? 1 : 2} of 2`) : null, title),
@@ -142,15 +143,15 @@ export function NewProjectColor(props: {
           : rolesSeen({ ...colors, onlyMe: true }), look) }),
       h("div", { className: "cp-new-buttons" },
         note("p", "So nothing is left open if you stop here.", { className: "cp-new-closing" }, closing),
-        button("Close", "Stops here. The colours can be changed in the settings any time.", () => onDone(undefined),
+        button("Close", "Stops here. The colours can be changed in the settings any time.", () => onDone(undefined, false),
           true, "cp-new-close"),
         two && !everyone ? button("Back", "Returns to the colour for everyone.", () => setStep("everyone"), true)
           : null,
         everyone && two ? button("Next: yours", "Sets the colour for everyone, then asks for your own.", next)
           : everyone ? button("Use for everyone", "Sets this colour for all who see it.", () => {
             props.onShared(draft);
-            onDone(undefined);
+            onDone(undefined, true);
           }) : button("Use for me", "Sets what you see; others keep theirs.",
-            () => onDone(color === shared ? undefined : color))),
+            () => onDone(color === shared ? undefined : color, true))),
     ]) });
 }

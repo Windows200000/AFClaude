@@ -15,6 +15,8 @@ export interface WhatsNextProps {
   readonly onSettings: () => void;
   readonly onColors: () => void;
   readonly onSkip: () => void;
+  /** The guide was finished. */
+  readonly onGuided?: () => void;
 }
 
 interface Choice {
@@ -40,7 +42,7 @@ export function WhatsNext(props: WhatsNextProps) {
     const timer = setTimeout(() => {
       const heading = ref.current?.querySelector<HTMLElement>("h1");
       // only where something is drawn: a browser
-      if (typeof heading?.animate === "function") startSetupGuide(heading, () => {}, lastByKey());
+      if (typeof heading?.animate === "function") startSetupGuide(heading, () => props.onGuided?.(), lastByKey());
     }, 700);
     return () => {
       clearTimeout(timer);

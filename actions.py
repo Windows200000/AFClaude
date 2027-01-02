@@ -73,6 +73,7 @@ from zoneinfo import ZoneInfo
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import host  # noqa: E402  (repo_dir: the host path of this checkout)
+import colors  # noqa: E402  (the ids and what is a colour, X8)
 import store  # noqa: E402
 import afclaude_config  # noqa: E402
 import schedule  # noqa: E402
@@ -1030,6 +1031,78 @@ def _group_map_entries_of(conn: sqlite3.Connection, project_id: int) -> tuple[li
         if p is not None and p["id"] == project_id:
             mine.append(i)
     return saved, mine
+
+
+@action("colors.share", "colors")
+def colors_share(conn: sqlite3.Connection, ctx: Ctx, version: Any, projects: Any = None, meanings: Any = None,
+                 checks: Any = None) -> Result:
+    """The colours everyone sees (D-473): `projects` {id: colour}, `meanings` {id: colour}, null for one = back to
+    its default; `checks`: the picker's checks that are on, for everyone (D-496). Only what is named changes.
+    `version`: the one read; another write since is a conflict."""
+    now = colors.shared(conn)
+    if version != now["version"]:
+        raise Conflict("Someone else changed the colours for everyone meanwhile. Yours is still on your screen; "
+                       "choose it again to save it.")
+    changed: dict[str, Any] = {}
+    for key, named in (("projects", projects), ("meanings", meanings)):
+        if named is None:
+            continue
+        if not isinstance(named, dict) or not all(v is None or colors.is_color(v) for v in named.values()):
+            raise ValueError(f"{key}: every colour must be #rrggbb or null")
+        changed[key] = named
+    for pid, color in (projects or {}).items():
+        store.set_project_color(conn, _project(conn, int(pid))["id"], color)
+    roles_now = dict(now["roles"])
+    for role, color in (meanings or {}).items():
+        if role not in colors.ROLE_IDS:
+            raise ValueError(f"meanings: no such colour, {role!r}")
+        if color is None:
+            roles_now.pop(role, None)
+        else:
+            roles_now[role] = color
+    if checks is not None:
+        changed["checks"] = now["checks"] = colors.check_list(checks)
+    after = {"version": now["version"] + 1, "roles": roles_now, "checks": now["checks"]}
+    store.set_meta(conn, colors.SHARED_KEY, json.dumps(after))
+    return Result({"version": after["version"]}, SHARED_TARGET, None, changed)
+
+
+SHARED_TARGET = "shared"
+
+
+@action("user.set_preference", "preference", secret=("value",))
+def user_set_preference(conn: sqlite3.Connection, ctx: Ctx, user_id: Any, key: Any, value: Any = None) -> Result:
+    """One of a person's own settings (phase 7a X8; colors.py has the keys): null removes it. Switching own colours
+    on notes every project the person sees as following the colours for everyone, so that only projects that come
+    later are asked about (D-557). The audit row names the key only: the value is the person's own."""
+    user = _user(conn, user_id, kind="person", active=True)
+    uid = int(user["id"])
+    if not isinstance(key, str):
+        raise ValueError("key must be a string")
+    if key in (colors.OWN_ON, colors.GUIDE_DONE):
+        if not isinstance(value, bool):
+            raise ValueError(f"{key} must be true or false")
+    elif key == colors.CHECKS_KEY:
+        value = None if value is None else colors.check_list(value)
+    elif key.startswith(colors.ROLE_PREFIX) and key[len(colors.ROLE_PREFIX):] in colors.ROLE_IDS:
+        if value is not None and not colors.is_color(value):
+            raise ValueError("a colour must be #rrggbb")
+    elif key.startswith(colors.PROJECT_PREFIX) and key[len(colors.PROJECT_PREFIX):].isdigit():
+        number = _project(conn, int(key[len(colors.PROJECT_PREFIX):]))["id"]
+        key = f"{colors.PROJECT_PREFIX}{number}"
+        if value is not None and value != colors.FOLLOWS and not colors.is_color(value):
+            raise ValueError("a colour must be #rrggbb")
+    else:
+        raise ValueError(f"no such setting, {key!r}")
+    if key == colors.OWN_ON and value and store.preferences(conn, uid).get(key) is not True:
+        grants = [roles.GrantRow(g["user_id"], g["scope"], g["project_id"], g["level"], g["source"])
+                  for g in store.list_grants(conn, uid)]
+        seen = roles.visible_projects(grants, [p["id"] for p in store.list_projects(conn)])
+        known = colors.project_entries(store.preferences(conn, uid))
+        for pid in sorted(seen - set(known)):
+            store.put_preference(conn, uid, f"{colors.PROJECT_PREFIX}{pid}", colors.FOLLOWS)
+    store.put_preference(conn, uid, key, value)
+    return Result({"id": uid}, uid, None, {"key": key})
 
 
 @action("project.edit", "project", extra=store.PROJECT_EDITABLE)
@@ -8995,6 +9068,7 @@ def _revoke(conn: sqlite3.Connection, user: store.Row, version: Any) -> Result:
     before_owners, before_sso = _owner_state(conn), _sso_owners(conn)
     store.revoke_user_row(conn, user["id"])
     store.delete_known_addresses(conn, user["id"])
+    store.delete_preferences(conn, user["id"])
     tokens = store.revoke_machine_tokens(conn, user["id"]) if user["kind"] == "machine" else []
     ended = [r["id"] for r in store.open_auth_sessions(conn, user["id"])]
     for sid in ended:

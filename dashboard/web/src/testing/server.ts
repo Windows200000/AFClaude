@@ -31,6 +31,8 @@ export class FakeServer {
     time_zone_moves_run_hours: false };
   time_zone = "Europe/Berlin";
   remember_days = 7;
+  /** The set-up's guide was finished. */
+  guided = true;
   /** The signed-in person's passkeys; a new one is of `passkeyKind`. */
   passkeys: PasskeyView[] = [];
   /** The outside sign-in's label; null: none is set up. */
@@ -281,6 +283,11 @@ export class FakeServer {
     if (path === "/api/v1/account/passkeys" && method === "GET") {
       if (this.who.kind !== "in") return refused(401, "unauthenticated");
       return answer(200, { passkeys: this.passkeys });
+    }
+    if (path === "/api/v1/colors" && method === "GET") {
+      if (this.who.kind !== "in") return refused(401, "unauthenticated");
+      return answer(200, { projects: [], meanings: [], checks: null, version: 0, mine: { own_colors: false,
+        meanings: [], projects: [], checks: null, ask: [], guide_done: this.guided } });
     }
     if (path === "/api/v1/setup/status") return answer(200, { status: this.owned ? "done" : "open" });
     if (path === "/api/v1/auth/oidc") {
