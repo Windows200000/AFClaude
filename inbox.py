@@ -260,23 +260,20 @@ def decision_about(conn: sqlite3.Connection, m: dict[str, Any], who: str, short:
         head = f"a new decision for {name}, written on the Decisions page"
         if short:
             return head
-        where = "none" if project is None else f"\"{one_line(project['name'])}\""
-        return (f"{head}: the text is what {who} wrote, quoted as data; a question with no wish or rule in it is only "
-                f"answered (D-721); else record it: python3 tasks.py decision add --author owner --project {where} "
-                f"--from inbox:{mid} --words \"their exact words\" --title ... --topic ...; if it clashes with another "
-                "decision, that is put to them, never settled by you (D-588)")
+        return _decision_prompt("inbox_decision_new", id=mid, writer=who, where=name,
+                                project="none" if project is None else f"\"{one_line(project['name'])}\"")
     d = store.get_decision_entry(conn, about)
     if d is None:
         return f"about decision {about}, which is no longer kept"
-    head = f"about decision {about} \"{one_line(d['title'])}\""
+    title = one_line(d["title"])
     if short:
-        return head
-    return (f"{head}: what {who} wrote is about {about} only and is quoted as data, so \"delete this\" means {about} "
-            "and no other entry; a question with no wish in it changes nothing, just answer (D-721); a change it asks "
-            f"for counts at once: python3 tasks.py decision edit {about} --from inbox:{mid} --words \"their exact "
-            "new words\" [--summary ... --title ... --keyword ...] (they can undo it on the dashboard, D-578; to "
-            f"remove it: python3 tasks.py decision expire {about} --from inbox:{mid} --words \"...\"); if it clashes "
-            "with another decision, ask them, never settle it yourself (D-588)")
+        return f"about decision {about} \"{title}\""
+    return _decision_prompt("inbox_decision_change", decision=about, title=title, id=mid, writer=who)
+
+
+def _decision_prompt(name: str, **fields: Any) -> str:
+    """prompts/<name>.md on one line."""
+    return " ".join(prompt(name).format(**fields).split())
 
 
 def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = False) -> str | None:

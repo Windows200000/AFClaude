@@ -311,7 +311,10 @@ class People:
         """(name, is the reader's own). Several owners: an entry of "owner" doesn't say which. An editor's or
         manager's entry names them (its type, D-192)."""
         if entries.of_another(type):
-            name = str(type).split('"')[1]
+            said_by = entries.speakers(type)
+            if len(said_by) > 1:        # pieces of several people stand in it: all are named (X3)
+                return " and ".join(self.owner if s == "the owner" else s.split('"')[1] for s in said_by), False
+            name = said_by[0].split('"')[1]
             return name, name == owner_words.clean_name(self.users.get(self.user_id, ""))
         if author != "owner":
             return "AFClaude", False

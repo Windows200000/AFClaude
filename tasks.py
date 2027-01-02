@@ -1165,6 +1165,10 @@ def decision_write(conn, args):
     elif dc == "edit":
         fields = {k: getattr(args, k) for k in ("title", "date", "status", "summary", "words", "source", "scope",
                                                 "interpretation", "slug") if getattr(args, k) is not None}
+        if args.ref is None and args.words is not None:
+            if len(args.words) > 1:
+                raise ValueError("several --words go with --from (a change asked for on the Decisions page)")
+            fields["words"] = args.words[0]
         if args.ref is not None:      # a change asked for under the decision on the Decisions page
             fields.update(ref=args.ref, session=os.environ.get("CLAUDE_CODE_SESSION_ID"), keywords=args.keyword,
                           judged=args.judge, none_touch=args.none_touch, shown=args.shown)
@@ -1202,6 +1206,8 @@ def decision_write(conn, args):
         print("No entry quotes these parts of that message yet. Store each wish among them, or mark it "
               f"(tasks.py decision covered {r['evidence']} --in D-n | --nothing WHY [--part ID]):")
         print("\n".join(f"  [{x['part']}] {x['text']}" for x in r["uncovered"]))
+    if r.get("dropped"):
+        print("left out of the earlier wording: " + " | ".join(f'"{x}"' for x in r["dropped"]))
     if r.get("replaced"):
         print(f"replaced (deleted, in the audit log): {', '.join(r['replaced'])}")
     for old, qid in (r.get("conflict_questions") or {}).items():
@@ -2539,11 +2545,13 @@ def parser():
     q.add_argument("--dry-run", action="store_true", help="check and show, write nothing")
     q = dcs.add_parser("edit", parents=[js], help="overwrite fields of a native decision (audited; \"\" clears)")
     q.add_argument("id")
-    for f in ("title", "date", "status", "summary", "words", "source", "scope", "interpretation", "slug"):
+    for f in ("title", "date", "status", "summary", "source", "scope", "interpretation", "slug"):
         q.add_argument(f"--{f}")
+    q.add_argument("--words", action="append", help="the words it holds; with --from repeat it, in the order they "
+                   "shall stand: each piece quoted from that message or from the entry's present words")
     q.add_argument("--version", type=int, help="the version you read (refuse if it changed)")
     q.add_argument("--from", dest="ref", metavar="inbox:N", help="a change asked for under this decision on the "
-                   "Decisions page: --words quotes that message, the entry then holds their words (can be undone there)")
+                   "Decisions page, at least one --words from that message (can be undone there)")
     q.add_argument("--keyword", action="append", help="with --from: the keywords from now on (repeat)")
     q.add_argument("--judge", action="append", metavar="ID=VERDICT", help="with --from: fits | refines, for each "
                    "close decision the refused edit listed (repeat)")

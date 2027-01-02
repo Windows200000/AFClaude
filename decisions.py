@@ -312,6 +312,23 @@ def of_another(type: Optional[str]) -> bool:
     return bool(type) and str(type).startswith(('editor "', 'manager "', 'person "'))
 
 
+_SPEAKER_RE = re.compile(r'(?:editor|manager|person) "[^"]*"|the owner')
+
+
+def speakers(type: Optional[str]) -> list[str]:
+    """Whose words an entry holds, by its type: editors and managers, and "the owner" (D-192)."""
+    return _SPEAKER_RE.findall(str(type)) if of_another(type) else ["the owner"]
+
+
+def type_of(said_by: Sequence[str]) -> str:
+    """The type of an entry that holds the words of `said_by` (speakers): another's name goes first, so
+    of_another sees it, the owner's last."""
+    others = [s for s in dict.fromkeys(said_by) if s != "the owner"]
+    if not others:
+        return "owner"
+    return " and ".join(others + (["the owner"] if "the owner" in said_by else []))
+
+
 def words_label(type: Optional[str]) -> str:
     """Whose words an entry holds: the owner's, or those of the editor or manager its type names (D-192)."""
     return f"Words of the {type}" if of_another(type) else "Owner's words"

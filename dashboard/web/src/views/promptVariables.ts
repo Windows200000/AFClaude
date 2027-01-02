@@ -14,6 +14,7 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   context: { what: "Room for extra words when a chat of your own is continued; nothing is put there today", sample: "The export is half done." },
   date: { what: "The day the review is for", sample: "2027-05-01" },
   deploy_rule: { what: "A whole line on how the project is put live; left out if the project says nothing", sample: "", example: "- To put it live, run `make publish`." },
+  decision: { what: "The number of the decision you wrote under", sample: "D-012" },
   desc: { what: "The project's description, as you wrote it", sample: "A site that keeps our family recipes." },
   docs_rule: { what: "A whole line on how the project's documents are read and written", sample: "- The project's documents are in AFClaude: read and write them with its tool.", example: "- The documents are in the folder `docs`." },
   end: { what: "The time of day this session window ends", sample: "01:30" },
@@ -31,6 +32,8 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   held: { what: "Messages of yours that waited for this start, word for word", sample: "Please start with the phone layout." },
   id: { what: "The number of your message", sample: "41", in: {
       "proposal_notice": { what: "The number of the proposal's message", sample: "41" },
+      "inbox_decision_change": { what: "The number of your message", sample: "41" },
+      "inbox_decision_new": { what: "The number of your message", sample: "41" },
       "task_start": { what: "The number of the task", sample: "17" },
     } },
   last_hour: { what: "The time the last hour of the session window starts", sample: "00:30" },
@@ -60,7 +63,9 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
       "manager_first_start": { what: "Where the new project keeps its progress notes", sample: "/srv/projects/recipes/PROGRESS.md" },
     } },
   progress_location: { what: "Where the project's progress notes are", sample: "the project's progress document", example: "PROGRESS.md" },
-  project: { what: "The project's name", sample: "Recipes" },
+  project: { what: "The project's name", sample: "Recipes", in: {
+      "inbox_decision_new": { what: "What the command takes to name the project: its name in quotes, or none for all projects", sample: "\"Recipes\"" },
+    } },
   project_notes: { what: "A whole line of your own for the project's task-manager; left out if empty", sample: "", example: "- Keep the pages quick on a phone." },
   prompts: { what: "Your latest messages in that chat, oldest first", sample: "“why does the search find nothing?”" },
   public_repo_rule: { what: "A whole line with the rules for a public code store; left out if it is not public", sample: "", example: "- The code is public: no names, passwords or addresses in it." },
@@ -95,6 +100,7 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   threshold: { what: "The size of the chat, in tokens, above which it is cleared", sample: "180000" },
   title: { what: "The project's title", sample: "Recipes", in: {
       "nightly_task": { what: "The title of the task for the night", sample: "Usage review" },
+      "inbox_decision_change": { what: "The title of the decision", sample: "Amounts are metric" },
       "task_start": { what: "The title of the task", sample: "Add a search box" },
     } },
   tools: { what: "The folder of AFClaude's programs, written before their names", sample: "/srv/afclaude/" },
@@ -108,6 +114,10 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   worktree_rule: { what: "A whole line naming the files that are changed only in a separate copy; left out if none", sample: "", example: "- Change the live files only in a separate copy." },
   description: { what: "The task's description", sample: "A box on the start page that searches the recipes." },
   qa: { what: "Questions about the task you already answered, with your answers", sample: "Q: which language? A: English." },
-  writer: { what: "Who wrote the message; anyone but you is named, with what their word covers", sample: "The owner" },
+  where: { what: "What the new decision is for", sample: "project \"Recipes\"" },
+  writer: { what: "Who wrote the message; anyone but you is named, with what their word covers", sample: "The owner", in: {
+      "inbox_decision_change": { what: "Who wrote it, as it stands in the middle of a sentence", sample: "the owner" },
+      "inbox_decision_new": { what: "Who wrote it, as it stands in the middle of a sentence", sample: "the owner" },
+    } },
   writers: { what: "Whose messages follow: yours, or a note that each other one says whose it is", sample: "The owner's messages" },
 };

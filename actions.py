@@ -6361,9 +6361,11 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
                session: Any, keywords: Any, verdicts: dict[str, tuple[str, str]], why_none: str | None,
                shown: list[str]) -> Result:
     """decision.edit with `ref`: a change a person asked for under the entry on the Decisions page (X3, D-545). It
-    counts at once (D-578): the entry then holds their words (`words`, quoted from that message, checked), under
-    their name, and decision.undo brings the old wording back. A clash with another decision is not saved here
-    (D-588): it goes in as its own entry (decision.add), which puts the question to a person."""
+    counts at once (D-578): the entry then holds the pieces of `words` in their order, each quoted from that
+    message or from the entry's present words (D-104: what still holds is kept as it was said), under the names
+    of everyone whose words they are, and decision.undo brings the old wording back. A clash with another
+    decision is not saved here (D-588): it goes in as its own entry (decision.add), which puts the question to a
+    person."""
     what = f"decision.edit of {cur['id']}"
     if not decision_autonomous(conn, ctx):
         raise ValueError("from (ref) names the message an autonomous session changes a decision on")
@@ -6375,11 +6377,23 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
         raise ValueError(f"{what} from a message writes words, summary, title and keywords, not {', '.join(other)}")
     if cur["state"] == "proposed":
         raise store.InvalidTransition(f"{cur['id']} still waits to be confirmed: propose it again instead")
-    words = store._text(fields.get("words"), "words")
-    if words is None:
+    pieces = [owner_words.normalise(q) for q in _quotes(fields.get("words"))]
+    if not pieces:
         raise ValueError(f"{what} from a message needs the words it asks for, quoted from it (--words)")
-    ev = _owner_evidence(conn, ctx, what, [words], session, ref, project=cur["project_id"])
-    words = owner_words.normalise(words)
+    message = store.get_inbox(conn, int(str(ref).split(":")[1]))
+    assert message is not None          # _message_about found it
+    said = owner_words.normalise(str(message["text"]))
+    old = [owner_words.normalise(p) for p in decision_compaction.PIECE_RE.split(str(cur["words"] or "").strip('"'))]
+    new_pieces = [q for q in pieces if owner_words._has(said, q)]
+    kept = [q for q in pieces if any(owner_words._has(p, q) for p in old)]
+    for q in pieces:
+        if q not in new_pieces and q not in kept:
+            raise Forbidden(f"NOT SAVED: {q!r} is neither in that message nor in the present words of {cur['id']}: "
+                            "quote each piece exactly, whole words")
+    if not new_pieces:
+        raise Forbidden(f"NOT SAVED: no piece is quoted from {ref}: at least one has to be")
+    ev = _owner_evidence(conn, ctx, what, new_pieces, session, ref, project=cur["project_id"])
+    words = '" ... "'.join(pieces)      # rendered inside one pair of quotes, as decision.add joins several
     title = store._text(fields.get("title"), "title") or cur["title"]
     if title != cur["title"]:
         decisions.check_title(title)
@@ -6394,9 +6408,10 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
     if clash:
         raise Forbidden(f"NOT SAVED: the new wording clashes with or replaces {', '.join(clash)}: record it as its "
                         "own entry (decision add, judging them), which asks a person where one has to choose (D-588)")
-    kind = ev.who or "owner"
+    kind = decisions.type_of([ev.who or "the owner"] + (decisions.speakers(cur["type"]) if kept else []))
+    source = ev.label if not kept or not cur["source"] else f"{ev.label}; earlier: {cur['source']}"
     new: dict[str, Any] = {k: cur[k] for k in DECISION_EDIT_FIELDS}
-    new.update(title=title, type=kind, author="owner", words=words, summary=summary, source=ev.label,
+    new.update(title=title, type=kind, author="owner", words=words, summary=summary, source=source,
                date=ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d %H:%M"), interpretation=None)
     new["body"] = decisions.render_body(cur["id"], title, type=kind, date=new["date"], status=new["status"],
                                         summary=summary, words=words, source=new["source"], scope=new["scope"],
@@ -6409,6 +6424,9 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
     for i in linked:
         store.set_decision_link(conn, cur["id"], i, "refines", True, ctx.actor)
     extra: dict[str, Any] = {"evidence": ev.ref}
+    dropped = _left_out(old, kept)
+    if dropped:
+        extra["dropped"] = dropped
     if linked:
         extra["linked"] = linked
     if near and why_none:
@@ -6416,6 +6434,19 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
     view = dict(_decision_view(_decision_row(conn, cur["id"])), **extra)
     # the audit row keeps what differs only; `left` keeps how the entry stood after it, for decision.undo
     return Result(view, cur["id"], _decision_view(cur), dict(view, left={k: view[k] for k in UNDO_SAME}))
+
+
+def _left_out(old: Sequence[str], kept: Sequence[str]) -> list[str]:
+    """What of the pieces `old` no piece of `kept` quotes: the parts a change drops."""
+    rest = [p for p in old if p]
+    for q in kept:
+        pattern = r"(?<![A-Za-z0-9-])" + re.escape(q) + r"(?![A-Za-z0-9])"
+        for i, p in enumerate(rest):
+            found = re.search(pattern, p)
+            if found:
+                rest[i:i + 1] = [p[:found.start()], p[found.end():]]
+                break
+    return [s.strip() for s in rest if re.search(r"\w", s)]
 
 
 def _set_keywords(conn: sqlite3.Connection, cur: Mapping[str, Any], wanted: Sequence[str], by: str) -> store.Row:

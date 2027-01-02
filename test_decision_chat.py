@@ -68,7 +68,7 @@ class Chat(Data):
         words = f"Old words about {title.lower()} here."
         store.add_decision_entry(self.conn, {
             "id": did, "title": title, "project_id": project, "state": "active", "author": "owner",
-            "type": "owner", "date": "2027-01-01 10:00", "words": words, "status": "active", "keywords": ["old"],
+            "type": "owner", "date": "2027-01-01 10:00", "words": words, "source": "first message", "status": "active", "keywords": ["old"],
             "topics": ["ui"], "body": f"### {did} {title}\n- **Owner's words:** \"{words}\""}, "test")
         self.conn.commit()
         return did
@@ -278,6 +278,60 @@ class Chat(Data):
         self.conn.commit()
         with self.assertRaises(actions.Forbidden):
             self.edit(self.everywhere, m["id"], sid=SID["own"], words=NEW)
+
+
+    # ---- keeping what still holds (D-104, D-710) ----------------------------------------------
+
+    def test_a_change_keeps_the_rest_and_names_what_it_drops_and_who_said_what(self):
+        self.conn.execute("UPDATE decisions SET words=? WHERE id=?",
+                          ('Keep the units plain. Round to 5 grams.', self.entry))
+        self.conn.commit()
+        before = self.view(self.entry)
+        m = self.say("editor a", self.entry, "Make it round to 10 grams.")
+        out = self.edit(self.entry, m["id"], words=["Keep the units plain.", "round to 10 grams."])
+        self.assertEqual(out["dropped"], ["Round to 5 grams."])
+        after = self.view(self.entry)
+        self.assertEqual(after["words"], 'Keep the units plain." ... "round to 10 grams.')
+        self.assertEqual(after["type"], 'editor "Editor A" and the owner')
+        self.assertIn('**Words of the editor "Editor A" and the owner:**', after["body"])
+        self.assertTrue(after["source"].startswith(f"inbox #{m['id']} "), after["source"])
+        self.assertTrue(after["source"].endswith("; earlier: first message"), after["source"])
+        shown = self.read("owner", self.entry)
+        self.assertEqual((shown["by"], shown["you"]), ("Editor A and Owner", False))
+        self.assertEqual(self.undo("editor a", self.entry).status_code, 200)
+        back = self.view(self.entry)
+        for field in ("title", "words", "keywords", "body", "type", "source", "date"):
+            self.assertEqual(back[field], before[field], field)
+
+    def test_a_piece_from_nowhere_is_refused_and_so_is_a_change_without_a_new_piece(self):
+        before = self.view(self.entry)
+        m = self.say("editor a", self.entry)
+        for words, said in ((["Old words about units here.", "Never use inches anywhere.", NEW], "Never use inches"),
+                            (["Old words about uni", NEW], "Old words about uni"),
+                            (["Old words about units here."], "no piece is quoted")):
+            with self.assertRaises(actions.Forbidden) as caught:
+                self.edit(self.entry, m["id"], words=words)
+            self.assertIn(said, str(caught.exception))
+        self.assertEqual(self.view(self.entry), before)
+
+    def test_a_wording_said_all_anew_is_the_writers_alone(self):
+        m = self.say("editor a", self.entry)
+        out = self.edit(self.entry, m["id"], words=[NEW])
+        self.assertEqual(out["dropped"], ["Old words about units here."])
+        after = self.view(self.entry)
+        self.assertEqual((after["words"], after["type"]), (NEW, 'editor "Editor A"'))
+        self.assertTrue(after["source"].startswith(f"inbox #{m['id']} "))
+        self.assertNotIn("earlier", after["source"])
+
+    def test_the_instruction_is_a_prompt_with_the_commands(self):
+        m = self.say("editor a", self.entry)
+        text = inbox.question_about(self.conn, m)
+        self.assertIn("keep every piece of the present words that still holds", text)
+        self.assertIn(f"decision edit {self.entry} --from inbox:{m['id']}", text)
+        self.assertNotIn("\n", text)
+        new = self.press("owner", "decisions/messages", {"project": None, "text": "Write dates in full."})
+        text = inbox.question_about(self.conn, store.inbox_row(self.conn, new.json()["id"]))
+        self.assertIn("decision add --author owner --project none --from inbox:", text)
 
 
 if __name__ == "__main__":
