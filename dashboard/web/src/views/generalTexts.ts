@@ -145,8 +145,6 @@ export const SETTING_TEXTS: Readonly<Record<string, Meta>> = {
     about: say`A suggestion from Claude's helper chats waits for the ${kw("taskManager", "task-manager")}. After this long you are told once. Lower tells you sooner.` },
   runner_start_catchup: { name: "Make up a missed start within", unit: "min", step: 5,
     about: "If the server was down at a start time, work still starts if it is back within this. Later than that AFClaude pauses and tells you." },
-  picture_retention_days: { name: "Keep pictures for", unit: "days", step: 1,
-    about: "How long pictures stay after their question, notice or message is closed. Lower saves disk space." },
   runner_runs_retention_days: { name: "Keep job records for", unit: "days", step: 1,
     about: "How far back you can see which background jobs ran and how they ended. Higher takes more disk." },
   restore_starts_paused: { name: "Start paused after a restore",

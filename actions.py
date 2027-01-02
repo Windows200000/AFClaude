@@ -1831,8 +1831,6 @@ SETTINGS: dict[str, Setting] = {
                                  "or managers too (a manager who creates one is its manager). A project whose chats "
                                  "run on the server gives its Claude access to the whole server",
                                  section="auth", kind="enum", choices=("owners", "managers")),
-    "picture_retention_days": _num(30, 1, 3650, "How many days the pictures of a question, notice or message "
-                                   "thread stay after it was closed or dismissed (D-428)", section="storage"),
     "runner_runs_retention_days": _num(30, 1, 3650, "Runner: days of run records (runner_runs) kept before the "
                                        "runner's daily prune deletes them", "storage"),
     # --- backup / restore (phase 5c, docs/phase5c_plan.md; backup.py). Read from the RESTORED database
@@ -4176,6 +4174,63 @@ def file_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
     import files as files_mod
     ids = store.prune_files(conn, _iso(store._utcnow() - timedelta(seconds=files_mod.UNSENT_S)))
     return Result({"removed": len(ids), "ids": ids}, "files", None, {"ids": ids}, changed=True)
+
+
+REMOVE_REASON_MAX = 200
+REMOVED_NOTE = ("It is gone from AFClaude now; backups made before today still hold it until they are themselves "
+                "removed.")
+
+
+def _row_ids(value: Any) -> list[int]:
+    items = [] if value is None else value
+    if not isinstance(items, list) or any(type(i) is not int for i in items) or len(set(items)) != len(items):
+        raise ValueError("ids must be a list of numbers, each once")
+    return items
+
+
+@action("file.remove", "file")
+def file_remove(conn: sqlite3.Connection, ctx: Ctx, reason: Any, files: Any = None, pictures: Any = None) -> Result:
+    """Remove named files and pictures for good (D-733: a person, or Claude by itself once one has served its
+    purpose). The message, question or notice stays and says so. The caller runs files.sweep afterwards."""
+    file_ids, picture_ids = _row_ids(files), _row_ids(pictures)
+    if not file_ids and not picture_ids:
+        raise ValueError("name at least one file or picture")
+    why = " ".join(owner_words.clean_text(reason).split()) if isinstance(reason, str) else ""
+    if not why or len(why) > REMOVE_REASON_MAX:
+        raise ValueError(f"a removal needs a short reason (at most {REMOVE_REASON_MAX} characters)")
+    store.mark_removed(conn, "files", file_ids, ctx.actor, why)
+    store.mark_removed(conn, "pictures", picture_ids, ctx.actor, why)
+    out = {"files": file_ids, "pictures": picture_ids, "reason": why}
+    return Result({**out, "note": REMOVED_NOTE}, "files", None, out, changed=True)
+
+
+@action("file.compress", "file")
+def file_compress(conn: sqlite3.Connection, ctx: Ctx, files: Any = None, pictures: Any = None) -> Result:
+    """Rewrite named files and pictures smaller, losslessly. `files`: what files.compressed wrote ({id, old,
+    sha256, size, staged}); the new bytes get their name before the row names them, the old ones go with
+    files.sweep. `pictures`: ids."""
+    import files as files_mod
+    items, picture_ids, saved = files or [], _row_ids(pictures), 0
+    for item in items:
+        row = store.get_file(conn, item["id"])
+        if row is None or row["removed_at"] or row["sha256"] != item["old"] or not 0 <= item["size"] < row["bytes"]:
+            raise ValueError(f"file #{item['id']} changed meanwhile; look again")
+        files_mod.keep(files_mod.folder(conn), str(item["staged"]),
+                       files_mod.blob_name({"sha256": item["sha256"], "mime": row["mime"]}))
+        conn.execute("UPDATE files SET sha256=?, bytes=? WHERE id=?", (item["sha256"], item["size"], row["id"]))
+        saved += row["bytes"] - item["size"]
+    for number in picture_ids:
+        found = store.get_picture(conn, number)
+        small = files_mod.smaller_png(found[1]) if found and found[0] == "image/png" else None
+        if found is None or small is None:
+            raise ValueError(f"picture #{number} can't be made smaller here; it can only be removed")
+        conn.execute("UPDATE pictures SET data=?, bytes=?, sha256=? WHERE id=?",
+                     (small, len(small), hashlib.sha256(small).hexdigest(), number))
+        saved += len(found[1]) - len(small)
+    if not items and not picture_ids:
+        raise ValueError("name at least one file or picture")
+    out = {"files": [i["id"] for i in items], "pictures": picture_ids, "saved": saved}
+    return Result(out, "files", None, out, changed=True)
 
 
 def _about_project(conn: sqlite3.Connection, about: str) -> int | None:
@@ -9898,15 +9953,6 @@ def log_prune(conn: sqlite3.Connection, ctx: Ctx, batch_size: Any = 1000) -> Res
     after = {"deleted": deleted, "total": sum(deleted.values()), "cutoffs": cutoffs, "batch_size": batch_size}
     return Result(after, "app_log", None, after, changed=True)
 
-
-@action("picture.prune", "picture")
-def picture_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
-    """Daily, with log.prune (D-428): delete the pictures whose question, notice or thread has been closed for
-    picture_retention_days (store.expired_pictures). Always writes one audit row with the ids, as log.prune."""
-    cutoff = _iso(store._utcnow() - timedelta(days=get_setting(conn, "picture_retention_days")))
-    ids = store.expired_pictures(conn, cutoff)
-    out = {"removed": store.delete_pictures(conn, ids), "ids": ids, "cutoff": cutoff}
-    return Result(out, "pictures", None, out, changed=True)
 
 
 JOB_ON_INTERRUPT = ("rerun", "fail")   # an at-job's payload on_interrupt (phase 3a S4; absent: the runner's default)

@@ -218,6 +218,7 @@ import store  # noqa: E402  (reads)
 import decisions  # noqa: E402  (pure: the entry text, the writing rules)
 import actions  # noqa: E402  (every write: validation, one transaction, audit row)
 import manager_launch  # noqa: E402  (D-260: the task-manager launch choices)
+import files  # noqa: E402  (what `file list` shows; files.sweep after a removal)
 import identity  # noqa: E402  (phase 5a A2: who is acting)
 import machine_remote  # noqa: E402  (phase 6a S10: registering over the dashboard's API)
 import host as host_mod  # noqa: E402  (register-host is refused in the container)
@@ -1662,6 +1663,8 @@ def run(conn, args):
         run_refusals(conn, args)
     elif c == "notice":
         run_notice(conn, args)
+    elif c == "file":
+        run_file(conn, args)
     elif c == "machine":
         return run_machine(conn, args) or 0
     elif c == "grant":
@@ -2109,6 +2112,24 @@ def run_refusals(conn, args):
     for c in rows:
         print(f"#{c['id']} [{c['state']}] {c['count']}x, last {berlin(c['last_at'])}, {c['project_name'] or 'no project'}: {c['cause']}"
               + (f"\n   note: {c['note']}" if c["note"] else ""))
+    return None
+
+
+def run_file(conn, args):
+    """`tasks.py file list | remove` (D-733)."""
+    if args.file_cmd == "list":
+        rows = visible(conn, "inbox", files.biggest(conn), lambda r: r["project_id"])
+        if args.json:
+            return dump({"items": rows})
+        for r in rows:
+            print(f"{r['kind']} {r['id']}: {r['bytes']} bytes, {r['mime']}, {r['name']!r}, sent in {r['sent_in']} "
+                  f"{r['sent_id'] or ''} on {r['at'][:10]} by {r['by']}")
+        return None
+    out = act(conn, "file.remove", files=args.file, pictures=args.picture, reason=args.reason)
+    files.sweep(conn)
+    if args.json:
+        return dump(out)
+    print(f"removed {len(out['files'])} file(s) and {len(out['pictures'])} picture(s). {out['note']}")
     return None
 
 
@@ -2633,6 +2654,15 @@ def parser():
     q.add_argument("--reason", help="why it no longer holds, plain words for the owner (a task-manager must give one)")
     q.add_argument("--solved", action="store_true", help="the matter is fully over (a task-manager: this or --replaced-by)")
     q.add_argument("--replaced-by", type=int, metavar="N", help="the newer, shown notice with the current state")
+
+    p = sub.add_parser("file", help="the files and pictures sent in the dashboard (D-733): list | remove")
+    fs = p.add_subparsers(dest="file_cmd", required=True)
+    fs.add_parser("list", parents=[js], help="the biggest files and pictures still there, with their ids")
+    q = fs.add_parser("remove", parents=[js], help="remove ones that have served their purpose (a screenshot of a "
+                                                  "fixed issue); the message stays and says so")
+    q.add_argument("--file", type=int, action="append", default=[], metavar="ID", help="repeatable")
+    q.add_argument("--picture", type=int, action="append", default=[], metavar="ID", help="repeatable")
+    q.add_argument("--reason", required=True, help="a few plain words, shown where the file was")
 
     p = sub.add_parser("machine", help="machine users, one per machine running Claude Code (D-195, phase 5a): "
                                        "code | register | register-host | list | rename | revoke")
