@@ -44,6 +44,12 @@ def can_write(reader: Reader, project_id: int | None) -> bool:
     return role is not None and roles.ROLE_RANK[role] >= roles.ROLE_RANK["editor"]
 
 
+def can_manage(reader: Reader, project_id: int | None) -> bool:
+    """May run the project (rename, describe, take suggestions, D-334): its managers and owners."""
+    role = reader.role_on(project_id)
+    return role is not None and roles.ROLE_RANK[role] >= roles.ROLE_RANK["manager"]
+
+
 def is_owner(reader: Reader) -> bool:
     return reader.role_on(None) == "owner"
 
@@ -65,6 +71,7 @@ class ProjectRef:
     color: str
     highlighted: bool       # D-503; nothing stores a mark before 7a
     can_write: bool
+    can_manage: bool
 
 
 def project_color(row: Mapping[str, Any]) -> str:
@@ -74,7 +81,8 @@ def project_color(row: Mapping[str, Any]) -> str:
 
 def _ref(row: Mapping[str, Any], reader: Reader) -> ProjectRef:
     pid = int(row["id"])
-    return ProjectRef(pid, str(row["name"]), project_color(row), False, can_write(reader, pid))
+    return ProjectRef(pid, str(row["name"]), project_color(row), False, can_write(reader, pid),
+                      can_manage(reader, pid))
 
 
 def projects(conn: sqlite3.Connection, reader: Reader) -> list[ProjectRef]:

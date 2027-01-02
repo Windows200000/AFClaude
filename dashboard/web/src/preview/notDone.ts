@@ -3,5 +3,4 @@
 // version; empty = no list.
 export const NOT_DONE: readonly string[] = [
   "Someone without a role sees an empty dashboard",
-  "No cards on the other pages",
 ];

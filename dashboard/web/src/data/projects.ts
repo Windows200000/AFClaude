@@ -78,7 +78,7 @@ function chatOf(found: ProjectResponse["clearing"]): ProjectChat | null {
 
 export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportView): ProjectInfo {
   return {
-    id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write,
+    id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write, canManage: card.can_manage,
     current: card.activity === "working", about: card.about, activity: card.activity, paused: card.paused,
     forYou: card.for_you, builtIn: card.built_in, background: null, decisions: card.decisions,
     phases: card.phases.map((phase) => ({ id: phase.id, name: phase.name, state: phase.state, etaMs: phase.eta_ms,

@@ -4,8 +4,8 @@
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
-import type { AccountResponse, HistoryResponse, PasskeyView, ProjectsResponse, ServerResponse,
-  SettingsResponse } from "../api/types.gen.ts";
+import type { AccountResponse, HistoryResponse, PasskeyView, ProjectsResponse, PromptsResponse,
+  ServerResponse, SettingsResponse } from "../api/types.gen.ts";
 import { accountTiles, type AccountData } from "../views/account.ts";
 import { GeneralSettings, type GeneralActions, type GeneralData } from "../views/general.ts";
 import { changedByYou, onPage, type Held, type Setting } from "../views/generalModel.ts";
@@ -66,17 +66,21 @@ export interface BoardRead {
   readonly people: PeopleRead | null;
   /** Null: the reader has no Server tile. */
   readonly server: ServerResponse | null;
+  /** Null: the reader has no Prompts tile. */
+  readonly prompts: PromptsResponse | null;
 }
 
 const OF_SETTINGS: ReadonlySet<TileName> = new Set(["general", "signin"]);
 
 /** Reads what the reader's tiles show, and nothing for a tile they don't have. */
 export async function readBoard(api: Client["api"], tiles: readonly TileName[]): Promise<ApiResult<BoardRead>> {
-  const [projects, history, account, passkeys, settings, people, server] = await Promise.all([
+  const [projects, history, account, passkeys, settings, people, server, prompts] = await Promise.all([
     api.projects(null), api.history(null, { limit: AUDIT_READ }), api.account_overview(null), api.account_passkeys(null),
     tiles.some((name) => OF_SETTINGS.has(name)) ? api.settings(null) : null,
     tiles.includes("people") ? readPeople(api) : null,
-    tiles.includes("host") ? api.server(null) : null]);
+    tiles.includes("host") ? api.server(null) : null,
+    // the texts come whole with the first page; the projects after it aren't drawn here
+    tiles.includes("prompts") ? api.prompts(null, {}) : null]);
   if (!projects.ok) return projects;
   if (!history.ok) return history;
   if (!account.ok) return account;
@@ -84,9 +88,11 @@ export async function readBoard(api: Client["api"], tiles: readonly TileName[]):
   if (settings !== null && !settings.ok) return settings;
   if (people !== null && !people.ok) return people;
   if (server !== null && !server.ok) return server;
+  if (prompts !== null && !prompts.ok) return prompts;
   return { ok: true, value: { server: server === null ? null : server.value,
     people: people === null ? null : people.value, projects: projects.value, history: history.value, account: account.value,
-    passkeys: passkeys.value.passkeys, settings: settings === null ? null : settings.value } };
+    passkeys: passkeys.value.passkeys, settings: settings === null ? null : settings.value,
+    prompts: prompts === null ? null : prompts.value } };
 }
 
 function auditTile(read: BoardRead, now: string, timeZone: string): NonNullable<BoardData["audit"]> {
@@ -98,6 +104,14 @@ function auditTile(read: BoardRead, now: string, timeZone: string): NonNullable<
   const more = found.length > 0 && found.length === read.history.items.length && read.history.next_before !== null;
   return { colors: found.map((item) => item.project === null ? null : colors.get(item.project.id) ?? null),
     state: `${found.length}${more ? "+" : ""} today` };
+}
+
+/** A line per text, changed ones filled (for managers and editors: changed by an owner). The board draws only the
+ * first five, so the changed ones lead. */
+function promptsTile(read: PromptsResponse): NonNullable<BoardData["prompts"]> {
+  const changed = read.prompts.map((item) => item.override !== null || item.replaced).sort((a, b) => Number(b) - Number(a));
+  const count = changed.filter(Boolean).length;
+  return { changed, state: count === 0 ? "None changed" : `${count} changed` };
 }
 
 /** The account page's own tiles, as patches: amber where it says something needs a look. */
@@ -160,6 +174,7 @@ export function boardData(read: BoardRead, role: Role, now: string, timeZone: st
     account: accountTile(read, role, now, timeZone),
     ...(read.people === null ? {} : { people: peopleTile(read.people) }),
     ...(read.server === null ? {} : { host: hostTile(read.server, timeZone) }),
+    ...(read.prompts === null ? {} : { prompts: promptsTile(read.prompts) }),
     ...(settings === null ? {} : { signin: signinTile(settings), general: configTile(settings) }),
   };
 }

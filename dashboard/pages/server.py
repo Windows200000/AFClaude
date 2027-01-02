@@ -18,15 +18,12 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Literal, get_args
 
-from starlette.concurrency import run_in_threadpool
-
 import actions
 import host_view
 import identity
 import store
-from dashboard import login, snapshot_models
+from dashboard import login, snapshot_models, writes
 from dashboard.api_types import Model
-from dashboard.errors import ApiError
 from dashboard.routes import Call, Endpoint, Reply
 
 CheckName = Literal["bridge", "kit", "tmux", "claude", "logged_in", "mcp", "claude_version", "doctor", "usage",
@@ -306,20 +303,9 @@ async def server(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, read))
 
 
-def _renew(db_path: str | None, user_id: int) -> None:
-    conn = store.connect(db_path)
-    try:
-        actions.perform(conn, "host.renew", {}, actor=f"user:{user_id}", via="dashboard")
-    except store.InvalidTransition as e:        # the action's own plain words (host_renew.press_refusal)
-        raise ApiError(409, "conflict", str(e)) from e
-    finally:
-        conn.close()
-
-
 async def renew(call: Call) -> Reply:
-    if call.principal is None:
-        raise RuntimeError("a session endpoint without a principal")
-    await run_in_threadpool(_renew, call.ctx.db_path, call.principal.user_id)
+    # a refusal is the action's own plain words (host_renew.press_refusal), 409
+    await writes.perform(call, "host.renew", {})
     return Reply(RenewResponse(asked=True))
 
 
