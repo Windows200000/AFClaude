@@ -1481,9 +1481,7 @@ h3 {
 
 .lr-done {
   margin-top: 0.5rem;
-  padding: 0.6rem 0.8rem;
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--p) 14%, transparent);
+  padding: 0.4rem 0;
   font-size: 14px;
 }
 
@@ -5414,9 +5412,7 @@ a.pp-tile {
 }
 
 .pp-panel {
-  padding: 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--p-fill) 12%, var(--bg));
+  padding: 4px 0;
 }
 
 .pp-panel ul {
@@ -10010,9 +10006,6 @@ span.pr-chip[data-marked="true"] {
 }
 
 .tidy-text {
-  padding: 0.4rem 0.6rem;
-  border-radius: var(--radius);
-  background: var(--surface-2);
   white-space: pre-wrap;
   line-height: 1.6;
 }
@@ -10111,9 +10104,6 @@ span.pr-chip[data-marked="true"] {
 }
 
 .tidy-full pre {
-  padding: 0.5rem 0.7rem;
-  border-radius: var(--radius);
-  background: var(--surface-2);
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -10144,15 +10134,14 @@ span.pr-chip[data-marked="true"] {
   text-align: left;
 }
 
-/* the waiting global decision: the one box here, on the page itself */
+/* the waiting global decision: a thing to answer, so the line on the left and no card (D-445, D-577) */
 .global-card {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
-  padding: 0.9rem 1rem;
-  border: 2px solid var(--waiting);
-  border-radius: var(--radius);
+  padding-left: 0.9rem;
+  border-left: 3px solid var(--waiting);
   overflow-wrap: anywhere;
 }
 
