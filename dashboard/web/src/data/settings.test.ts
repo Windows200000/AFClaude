@@ -63,6 +63,7 @@ const READ: BoardRead = {
       project: null, say: "Something changed", before: null, after: null, secret: false }] },
   settings: SENT,
   server: FIXTURES.server,
+  prompts: null,
   people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], people: [
     { id: 2, name: "Kim", owner: false, owner_group: null, version: 0,
       grants: [{ project: 1, role: "viewer", group: null }] },
@@ -81,6 +82,16 @@ test("each tile shows what its page reads; today is the reader's", () => {
     { name: "Kim", patches: [{ color: "#19838f", looks: true }] }]);
   assert.equal(boardData({ ...READ, history: { ...READ.history, next_before: 1, items: READ.history.items.slice(0, 2) } },
     "owner", NOW, "UTC").audit!.state, "2+ today");
+});
+
+test("the Prompts tile draws the changed texts first, an owner's change hidden from the reader included", () => {
+  const [one] = FIXTURES.prompts.prompts;
+  const text = (more: Partial<typeof one>) => ({ ...one!, override: null, replaced: false, ...more });
+  const tile = (...prompts: ReturnType<typeof text>[]) =>
+    boardData({ ...READ, prompts: { ...FIXTURES.prompts, prompts } }, "manager", NOW, "UTC").prompts;
+  assert.deepEqual(tile(text({}), text({ replaced: true })), { changed: [true, false], state: "1 changed" });
+  assert.deepEqual(tile(text({})), { changed: [false], state: "None changed" });
+  assert.equal("prompts" in boardData(READ, "viewer", NOW, "UTC"), false);
 });
 
 test("without an owner's tiles the settings are neither read nor shown", async () => {
