@@ -151,6 +151,7 @@ class Secrets(Case):
                     ("decision.resolve", "keep"),       # which of two decisions holds: an id or "both"
                     ("typed.record", "text_sha256"),
                     ("auth.mds_store", "sha256"),       # the hash of a public list
+                    ("file.add", "sha256"),             # of the file's content, which the server read itself
                     ("notice.post", "replaces")}        # the id of the notice it replaces
         # the id and version of the password row a sign-in was checked against: numbers, no secret
         harmless |= {(a, p) for a in ("auth.session_login", "auth.remember_device")

@@ -54,12 +54,14 @@ class DecideRequest(Model):
 
 class MessageRequest(Model):
     text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
+    files: list[int] = Field(default=[], max_length=store.FILES_PER_MESSAGE)      # ids of the sender's uploads
 
 
 class ReplyRequest(Model):
     text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
     option: bool = False            # a click on a suggested answer, not typed words (D-440)
     seen: int | None = Field(default=None, ge=0, le=2**31)      # with `option`: the replies the card showed
+    files: list[int] = Field(default=[], max_length=store.FILES_PER_MESSAGE)      # ids of the sender's uploads
 
 
 class DismissRequest(Model):
@@ -108,6 +110,11 @@ async def _thread(call: Call, role: roles.Role = "editor") -> list[store.Row]:
     return rows
 
 
+def _with(ids: list[int]) -> dict[str, list[int]]:
+    """The `files` param of a message, only where it has any."""
+    return {"files": ids} if ids else {}
+
+
 async def answer(call: Call) -> Reply:
     body, number = call.json_body(AnswerRequest), call.typed_params(QuestionPath).question
     given = {k: v for k, v in (("answer", body.text), ("option", body.option)) if v is not None}
@@ -134,8 +141,8 @@ async def post_message(call: Call) -> Reply:
     body, number = call.json_body(MessageRequest), call.typed_params(ProjectPath).project
     reader = await call.visible_projects()
     await _db(call, lambda conn: read_views.project_ref(conn, reader, number))       # 404
-    sent = await writes.perform(call, "inbox.post", {"text": body.text, "project": number}, wake=True,
-                                says={422: NOT_SENDABLE}, message=True)
+    sent = await writes.perform(call, "inbox.post", {"text": body.text, "project": number, **_with(body.files)},
+                                wake=True, says={422: NOT_SENDABLE}, message=True)
     return Reply(TalkResponse(id=sent["id"]))
 
 
@@ -144,7 +151,7 @@ async def reply(call: Call) -> Reply:
     await _thread(call)
     number = call.typed_params(MessagePath).message
     sent = await writes.perform(call, "inbox.post", {"text": body.text, "parent": number, "option": body.option,
-                                                     "seen": body.seen}, wake=True,
+                                                     "seen": body.seen, **_with(body.files)}, wake=True,
                                 says={409: NEWER if body.option else FAILED, 422: NOT_SENDABLE}, message=True)
     return Reply(TalkResponse(id=sent["id"]))
 
@@ -163,7 +170,7 @@ async def reply_notice(call: Call) -> Reply:
         return None if root is None else int(root["id"])
 
     root = await _db(call, read)
-    params: dict[str, object] = {"text": body.text, "option": body.option, "seen": body.seen}
+    params: dict[str, object] = {"text": body.text, "option": body.option, "seen": body.seen, **_with(body.files)}
     if body.option:                 # a suggested answer is a follow-up in the notice's conversation
         if root is None:
             raise ApiError(409, "conflict", NEWER)

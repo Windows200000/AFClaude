@@ -4066,7 +4066,7 @@ def _notice_quote(n: Mapping[str, Any]) -> str:
 @action("inbox.post", "inbox")
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
                parent: Any = None, notice: Any = None, option: Any = False, seen: Any = None,
-               decision: Any = None) -> Result:
+               decision: Any = None, files: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
@@ -4083,6 +4083,9 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     `decision` (X3): an id, the text is about that decision and goes to its project's task-manager (for all projects:
     AFClaude's own), in the decision's one thread; or "new", a new decision for `project` (none: all projects). Only
     from who may change a decision there (D-735). A follow-up in such a thread stays about the decision."""
+    ids = _file_ids(files)
+    if ids and (option or decision is not None):
+        raise ValueError("a suggested answer and a message about a decision carry no file")
     if decision is not None:
         if any(x is not None for x in (session_id, parent, notice)) or option:
             raise ValueError("a message about a decision names nothing else")
@@ -4133,7 +4136,46 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote,
                         noted=NEW_PROJECT_REASON if store.new_project_id(sid) is not None else None,
                         origin="option" if option else "typed", decision_id=about)
-    return Result(m, m["id"], None, _inbox_audit(m))
+    audit = _inbox_audit(m)
+    if ids:
+        store.attach_files(conn, ids, m["id"], ctx.actor)
+        audit = {**(audit or {}), "files": ids}
+    return Result(m, m["id"], None, audit)
+
+
+def _file_ids(files: Any) -> list[int]:
+    if files is None:
+        return []
+    if not isinstance(files, list) or not all(type(i) is int for i in files) or len(set(files)) != len(files):
+        raise ValueError("files must be a list of upload ids, each once")
+    if len(files) > store.FILES_PER_MESSAGE:
+        raise ValueError(f"At most {store.FILES_PER_MESSAGE} files go with one message.")
+    return files
+
+
+# ---------------------------------------------------------------- files (D-451, D-579; files.py)
+
+@action("file.add", "file")
+def file_add(conn: sqlite3.Connection, ctx: Ctx, name: Any, mime: Any, size: Any, sha256: Any,
+             staged: Any) -> Result:
+    """A whole upload (files.Incoming: `staged`, its name in the tmp folder) gets its name and its row. Only the
+    web process's upload endpoint calls it: mime, size and hash are its own reading of the bytes."""
+    import files as files_mod
+    if mime not in files_mod.EXT or type(size) is not int or size < 0 or not re.fullmatch(r"[0-9a-f]{64}", str(sha256)):
+        raise ValueError("not a stored upload")
+    clean = files_mod.clean_name(str(name))
+    file_id = store.add_file(conn, clean, mime, size, sha256, ctx.actor)
+    files_mod.keep(files_mod.folder(conn), str(staged), files_mod.blob_name({"sha256": sha256, "mime": mime}))
+    return Result({"id": file_id, "name": clean, "mime": mime, "bytes": size}, file_id, None,
+                  {"mime": mime, "bytes": size, "sha256": sha256})
+
+
+@action("file.prune", "file")
+def file_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
+    """Daily, with log.prune: the uploads no message took within a day (files.sweep then removes their bytes)."""
+    import files as files_mod
+    ids = store.prune_files(conn, _iso(store._utcnow() - timedelta(seconds=files_mod.UNSENT_S)))
+    return Result({"removed": len(ids), "ids": ids}, "files", None, {"ids": ids}, changed=True)
 
 
 def _about_project(conn: sqlite3.Connection, about: str) -> int | None:

@@ -565,6 +565,24 @@ CREATE TABLE IF NOT EXISTS pictures (
 );
 """
 
+# Files sent with a message (D-451, D-579; files.py): the rows only, the bytes lie in the data directory, named by
+# sha256 and shared by every row with the same content. inbox_id NULL: uploaded, not sent yet (its sender's only,
+# pruned after a day). Additive, no schema_version bump.
+FILES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    name       TEXT NOT NULL,      -- the sender's, text only
+    mime       TEXT NOT NULL,      -- from the content
+    bytes      INTEGER NOT NULL,
+    sha256     TEXT NOT NULL,
+    inbox_id   INTEGER
+);
+CREATE INDEX IF NOT EXISTS files_message ON files(inbox_id);
+CREATE INDEX IF NOT EXISTS files_content ON files(sha256);
+"""
+
 # ---- telemetry (dashboard phase 2c, D-161, §7.2/§7.3): the usage files' rows in the DB.
 # Append-only tables (TELEMETRY_APPEND): one row per file line, written only through the
 # registered actions.py appenders (actions.APPENDERS); each row carries ts, actor, via and
@@ -2067,6 +2085,7 @@ def init(conn: sqlite3.Connection, backed_up: bool = False) -> None:
     conn.executescript(OIDC_LOGOUT_SCHEMA)
     conn.executescript(DECISION_COMPACT_SCHEMA)
     conn.executescript(PUT_AWAY_SCHEMA)
+    conn.executescript(FILES_SCHEMA)
     with transaction(conn):    # BEGIN IMMEDIATE: concurrent connects add each column once
         _init_decisions_fts(conn)
         conn.execute("INSERT OR IGNORE INTO accounts(id, label, created_at) VALUES (?, ?, ?)",
@@ -6635,6 +6654,42 @@ def inbox_past_threads(conn: sqlite3.Connection, limit: int = 100) -> list[list[
     return [[_inbox_dict(r), *kids.get(r["id"], [])] for r in roots]
 
 
+# ---- files (D-451) ----
+
+FILES_PER_MESSAGE = 10          # files with one message; more are refused
+
+def add_file(conn: sqlite3.Connection, name: str, mime: str, size: int, sha256: str, actor: str) -> int:
+    cur = conn.execute("INSERT INTO files(created_at, created_by, name, mime, bytes, sha256) VALUES (?, ?, ?, ?, ?, ?)",
+                       (now_iso(), actor, name, mime, size, sha256))
+    return int(cur.lastrowid or 0)
+
+
+def get_file(conn: sqlite3.Connection, file_id: int) -> Row | None:
+    r = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    return None if r is None else dict(r)
+
+
+def files_of(conn: sqlite3.Connection, inbox_id: int) -> list[Row]:
+    """The files of one message, in the order they were uploaded."""
+    return [dict(r) for r in conn.execute("SELECT * FROM files WHERE inbox_id=? ORDER BY id", (inbox_id,))]
+
+
+def attach_files(conn: sqlite3.Connection, ids: Sequence[int], inbox_id: int, actor: str) -> None:
+    """Give uploads to the message they are sent with: only the sender's own, and each only once."""
+    for file_id in ids:
+        changed = conn.execute("UPDATE files SET inbox_id=? WHERE id=? AND created_by=? AND inbox_id IS NULL",
+                               (inbox_id, file_id, actor)).rowcount
+        if changed != 1:
+            raise ValueError("One of the files isn't there any more or was already sent. Add it again.")
+
+
+def prune_files(conn: sqlite3.Connection, cutoff: str) -> list[int]:
+    """Delete the rows of uploads no message took since before `cutoff` -> their ids (the bytes: files.sweep)."""
+    ids = [int(r[0]) for r in conn.execute("SELECT id FROM files WHERE inbox_id IS NULL AND created_at < ?", (cutoff,))]
+    conn.executemany("DELETE FROM files WHERE id=?", [(i,) for i in ids])
+    return ids
+
+
 # ---- pictures (D-428) ----
 
 def add_pictures(conn: sqlite3.Connection, items: Sequence[Mapping[str, Any]], actor: str, *,
@@ -8500,6 +8555,9 @@ def _main(argv: list[str] | None = None) -> int:
                                   actor="runner:retention", via="runner")
             out["pictures"] = actions.perform(conn, "picture.prune", {}, actor="runner:retention",
                                               via="runner")["removed"]      # D-428
+            out["files"] = actions.perform(conn, "file.prune", {}, actor="runner:retention",
+                                           via="runner")["removed"]
+            importlib.import_module("files").sweep(conn)      # unsent uploads' bytes, dead uploads' leftovers
             print(json.dumps(out, ensure_ascii=False))
             return 0
         except (DBError, ValueError) as e:

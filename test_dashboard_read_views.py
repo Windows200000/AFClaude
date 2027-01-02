@@ -351,6 +351,8 @@ class Boundary(unittest.TestCase):
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below
+            if os.path.basename(path) == "files.py":    # the upload and a file's bytes; the row by writes.py
+                also |= {"files", "dashboard.writes"}
             if os.path.basename(path) == "decisions.py":
                 also |= {"decisions", "owner_words"}      # whose words an entry holds (D-192): neither writes
                 # its writes go by writes.py; from actions only chat_change (what Undo can take back) is read, from

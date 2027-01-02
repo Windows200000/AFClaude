@@ -71,6 +71,7 @@ sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import claude_auth  # noqa: E402
 import decisions  # noqa: E402
+import files  # noqa: E402
 import owner_words  # noqa: E402
 import prompts  # noqa: E402
 import proposals  # noqa: E402
@@ -329,6 +330,12 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
     return about
 
 
+def with_files(conn: sqlite3.Connection, m: dict[str, Any], line: str) -> str:
+    """`line` (about message m) with what files came with it, if any (files.note)."""
+    note = files.note(conn, store.files_of(conn, m["id"]))
+    return f"{line} {note}" if note else line
+
+
 def _stamp(m: dict[str, Any], about: str | None) -> str:
     """"21.10. 10:00" (+ ", answer to your question #N <title>") for the parentheses after a message's id."""
     return f"{berlin(m['created_at'])}" + (f", {about}" if about else "")
@@ -376,7 +383,7 @@ def notes_insert(conn: sqlite3.Connection, session_id: str, room: int | None = N
     total = len(store.list_inbox(conn, "noted", session_id, limit=1000)) if noted else 0
     for m in noted:
         w = writer_of(conn, m)
-        item = _note_item(m, w, question_about(conn, m))
+        item = with_files(conn, m, _note_item(m, w, question_about(conn, m)))
         if items and size + len(item) > NOTES_MAX:
             break
         writers.append(w)
@@ -431,6 +438,7 @@ def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, 
         if size + len(item) > HELD_MAX:
             item = (f"{marker(m['id'])} ({_stamp(m, _signed(w, question_about(conn, m, short=True)))}): "
                     f"(its text: python3 tasks.py inbox show {m['id']})")
+        item = with_files(conn, m, item)
         items.append(item)
         ids.append(m["id"])
         size += len(item)

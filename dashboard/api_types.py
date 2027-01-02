@@ -52,6 +52,15 @@ class BytesReply(Model):
     data: bytes
 
 
+class FileReply(BytesReply):
+    """A BytesReply sent from a file on the disk, in parts where asked (Range), so it has no size cap: `inline`
+    is shown in place, else it is a download under `name`."""
+    path: str
+    name: str
+    inline: bool
+    data: bytes = b""
+
+
 class ErrorBody(Model):
     code: ErrorCode
     message: str

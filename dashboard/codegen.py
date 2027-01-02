@@ -87,6 +87,9 @@ def openapi(endpoints: Sequence[Endpoint]) -> dict[str, Any]:
             op["x-role"] = ep.role
         if ep.request is not None:
             op["requestBody"] = {"required": True, "content": content(refs[(ep.request, "validation")])}
+        if ep.upload:
+            op["requestBody"] = {"required": True, "content": {"application/octet-stream": {
+                "schema": {"type": "string", "format": "binary"}}}}
         parameters: list[dict[str, Any]] = []
         if ep.idempotent:
             parameters.append({"name": "Idempotency-Key", "in": "header", "required": True,
@@ -226,11 +229,12 @@ def typescript(doc: dict[str, Any], endpoints: Sequence[Endpoint]) -> str:
         else:
             out.append(f"export type {ts_name(name)} = {ts_type(schema)};")
         out.append("")
-    # what answers bytes is no call of the client: a page puts its path into an element's address
-    calls = [ep for ep in endpoints if not issubclass(ep.response, BytesReply)]
+    # what answers or takes bytes is no call of the client: a page puts its path into an element's address, or
+    # sends the file itself
+    calls = [ep for ep in endpoints if not issubclass(ep.response, BytesReply) and not ep.upload]
     out.append("export const FILES = {")
     for ep in endpoints:
-        if issubclass(ep.response, BytesReply):
+        if issubclass(ep.response, BytesReply) or ep.upload:
             out.append(f"  {ep.name}: {{ path: {json.dumps(ep.path)} }},")
     out += ["} as const;", ""]
     out.append("export const ENDPOINTS = {")

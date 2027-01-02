@@ -1979,6 +1979,22 @@
     "title": "FiguresOut",
     "type": "object"
    },
+   "FilePath": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "FilePath",
+    "type": "object"
+   },
    "FillOut": {
     "additionalProperties": false,
     "properties": {
@@ -3541,6 +3557,15 @@
    "MessageRequest": {
     "additionalProperties": false,
     "properties": {
+     "files": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 10,
+      "title": "Files",
+      "type": "array"
+     },
      "text": {
       "maxLength": 4000,
       "minLength": 1,
@@ -6493,6 +6518,15 @@
    "ReplyRequest": {
     "additionalProperties": false,
     "properties": {
+     "files": {
+      "default": [],
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 10,
+      "title": "Files",
+      "type": "array"
+     },
      "option": {
       "default": false,
       "title": "Option",
@@ -8690,6 +8724,35 @@
     "title": "TopBarResponse",
     "type": "object"
    },
+   "UploadResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "bytes": {
+      "title": "Bytes",
+      "type": "integer"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "mime": {
+      "title": "Mime",
+      "type": "string"
+     },
+     "name": {
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "mime",
+     "bytes"
+    ],
+    "title": "UploadResponse",
+    "type": "object"
+   },
    "UsageOut": {
     "additionalProperties": false,
     "properties": {
@@ -10811,6 +10874,190 @@
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/DecisionParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/files": {
+   "post": {
+    "operationId": "file_upload",
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UploadResponse"
+        }
+       }
+      },
+      "description": "Upload a file a message then names (D-451)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Upload a file a message then names (D-451).",
+    "x-access": "session",
+    "x-role": "editor"
+   }
+  },
+  "/api/v1/files/{id}": {
+   "get": {
+    "operationId": "file",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Id",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "application/pdf": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/aac": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/amr": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/flac": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/mp4": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/mpeg": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/ogg": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "audio/wav": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "image/jpeg": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "image/png": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "image/webp": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "text/plain": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "video/3gpp": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "video/mp4": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "video/quicktime": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       },
+       "video/webm": {
+        "schema": {
+         "format": "binary",
+         "type": "string"
+        }
+       }
+      },
+      "description": "A sent file, for who may read its message."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A sent file, for who may read its message.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/FilePath"
     },
     "x-role": "viewer"
    }

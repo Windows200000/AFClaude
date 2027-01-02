@@ -242,7 +242,8 @@ WORDS: Final[Mapping[str, str | Callable[[Doc, Doc, Names], str]]] = {
     "decision.compact_contained": "A decision whose words another one already holds was removed",
     "decision.compact_lossless": "A tidied decision text that drops no words was accepted",
     # messages, notices, notes
-    "inbox.post": "A message was sent", "inbox.reply": "A message was answered",
+    "inbox.post": "A message was sent", "file.add": "A file was uploaded",
+    "file.prune": "Unsent uploads were removed", "inbox.reply": "A message was answered",
     "inbox.dismiss": "A message was put away", "inbox.fail": "A message could not be handled",
     "inbox.retry": "A message was sent once more",
     "notice.post": _titled("notice", "posted"), "notice.post_once": _titled("notice", "posted"),
