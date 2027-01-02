@@ -6414,7 +6414,8 @@ def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], field
     if near and why_none:
         extra["none_touch"] = why_none
     view = dict(_decision_view(_decision_row(conn, cur["id"])), **extra)
-    return Result(view, cur["id"], _decision_view(cur), view)
+    # the audit row keeps what differs only; `left` keeps how the entry stood after it, for decision.undo
+    return Result(view, cur["id"], _decision_view(cur), dict(view, left={k: view[k] for k in UNDO_SAME}))
 
 
 def _set_keywords(conn: sqlite3.Connection, cur: Mapping[str, Any], wanted: Sequence[str], by: str) -> store.Row:
@@ -6428,25 +6429,25 @@ def _set_keywords(conn: sqlite3.Connection, cur: Mapping[str, Any], wanted: Sequ
 # what decision.undo puts back, and what has to be as the change left it
 UNDO_FIELDS = ("title", "type", "author", "date", "status", "summary", "words", "source", "scope",
                "interpretation", "body")
-UNDO_SAME = UNDO_FIELDS + ("state", "supersedes", "project_id")
+UNDO_SAME = UNDO_FIELDS + ("keywords", "state", "supersedes", "project_id")
 
 
-def chat_change(conn: sqlite3.Connection, cur: Mapping[str, Any]) -> tuple[int, dict[str, Any], dict[str, Any]]:
-    """The change decision.undo would take back: (its audit row's id, the entry before it, after it). Only the last
-    change of `cur`, made through its chat, while the entry still is as it left it; else Conflict with the sentence a
-    person reads."""
+def chat_change(conn: sqlite3.Connection, cur: Mapping[str, Any]) -> tuple[int, dict[str, Any], list[str]]:
+    """The change decision.undo would take back: (its audit row's id, the fields it changed as they were before it,
+    the links it added). Only the last change of `cur`, made through its chat, while the entry still is as it left
+    it; else Conflict with the sentence a person reads."""
     row = conn.execute("SELECT id, action, before, after FROM audit_log WHERE target_type = 'decision' AND "
                        "target_id = ? AND action IN ('decision.edit', 'decision.undo') ORDER BY id DESC LIMIT 1",
                        (cur["id"],)).fetchone()
     after = json.loads(row["after"]) if row is not None and row["after"] else {}
     if row is None or row["action"] != "decision.edit" or _message_about(conn, after.get("evidence")) != cur["id"]:
         raise Conflict("There is no change from this chat left to take back.")
-    now = _decision_view(cur)
-    if now["project_id"] != after["project_id"]:
+    now, left = _decision_view(cur), after["left"]
+    if now["project_id"] != left["project_id"]:
         raise Conflict("This decision was moved to another project since: the change can't be taken back.")
-    if any(now[k] != after[k] for k in UNDO_SAME) or sorted(now["keywords"]) != sorted(after["keywords"]):
+    if any(now[k] != left[k] for k in UNDO_SAME):
         raise Conflict("This decision was changed again since: the change can't be taken back.")
-    return int(row["id"]), json.loads(row["before"]), after
+    return int(row["id"]), json.loads(row["before"]), after.get("linked", [])
 
 
 @action("decision.undo", "decision")
@@ -6456,10 +6457,11 @@ def decision_undo(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: An
     cur = _decision_row(conn, decision)
     _require_decider(conn, ctx, cur["project_id"])
     _check_version(cur, version, f"decision {cur['id']}")
-    undid, old, after = chat_change(conn, cur)
-    back = store.update_decision_entry(conn, cur["id"], {k: old[k] for k in UNDO_FIELDS}, ctx.actor)
-    back = _set_keywords(conn, back, old["keywords"], ctx.actor)
-    for i in after.get("linked", []):
+    undid, old, linked = chat_change(conn, cur)
+    back = store.update_decision_entry(conn, cur["id"], {k: old[k] for k in UNDO_FIELDS if k in old}, ctx.actor)
+    if "keywords" in old:
+        back = _set_keywords(conn, back, old["keywords"], ctx.actor)
+    for i in linked:
         if store.get_decision_entry(conn, i) is not None:
             store.set_decision_link(conn, cur["id"], i, "refines", False, ctx.actor)
     view = dict(_decision_view(_decision_row(conn, cur["id"])), undid=undid)

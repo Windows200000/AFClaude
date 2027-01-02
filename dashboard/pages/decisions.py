@@ -460,7 +460,7 @@ def _changes(conn: sqlite3.Connection, did: str, current: str, who: People) -> t
     changed: Stamp | None = None
     before: str | None = None
     for row in conn.execute("SELECT ts, actor, before FROM audit_log WHERE target_type = 'decision' "
-                            "AND target_id = ? AND action = 'decision.edit' ORDER BY id DESC", (did,)):
+                            "AND target_id = ? AND action IN ('decision.edit', 'decision.undo') ORDER BY id DESC", (did,)):
         if changed is None:
             changed = Stamp(at=row["ts"], by=who.name(row["actor"]))
         old = json.loads(row["before"]) if row["before"] else {}
@@ -528,10 +528,10 @@ def _undo(conn: sqlite3.Connection, reader: read_views.Reader, row: Row) -> str 
     if not read_views.may_change_decision(reader, row["project_id"]):
         return None
     try:
-        _id, old, _after = actions.chat_change(conn, row)
+        _id, old, _linked = actions.chat_change(conn, row)
     except actions.Conflict:
         return None
-    return str(old["summary"] or old["words"] or "")
+    return str(old.get("summary", row["summary"]) or old.get("words", row["words"]) or "")
 
 
 def build_entry(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, did: str) -> DecisionResponse:
@@ -601,8 +601,8 @@ def _entry(conn: sqlite3.Connection, reader: read_views.Reader, did: str) -> Row
     return row
 
 
-async def _send(call: Call, text: str, params: Mapping[str, Any], nowhere: bool) -> Reply:
-    """One message to the task-manager. `nowhere`: there is none it could go to."""
+async def _may_send(call: Call, text: str, nowhere: bool) -> None:
+    """What holds for any message before it is posted. `nowhere`: there is no task-manager it could go to."""
     if not text.strip():
         raise ApiError(422, "validation", BLANK)
     if nowhere:
@@ -610,8 +610,6 @@ async def _send(call: Call, text: str, params: Mapping[str, Any], nowhere: bool)
     by = f"user:{_user(call)}"
     if not await login._db(call.ctx.db_path, lambda conn: inbox.rate_ok(conn, by=by)):
         raise ApiError(429, "rate_limited", TOO_MANY)
-    sent = await writes.perform(call, "inbox.post", {"text": text, **params}, wake=True)
-    return Reply(DecisionSent(id=sent["id"]))
 
 
 def _nowhere(conn: sqlite3.Connection, project_id: int | None) -> bool:
@@ -631,7 +629,10 @@ async def decision_new(call: Call) -> Reply:
         return _nowhere(conn, body.project)
 
     nowhere = await login._db(call.ctx.db_path, look)
-    return await _send(call, body.text, {"decision": "new", "project": body.project}, nowhere)
+    await _may_send(call, body.text, nowhere)
+    sent = await writes.perform(call, "inbox.post", {"text": body.text, "decision": "new", "project": body.project},
+                                wake=True)
+    return Reply(DecisionSent(id=sent["id"]))
 
 
 async def decision_talk(call: Call) -> Reply:
@@ -640,7 +641,9 @@ async def decision_talk(call: Call) -> Reply:
     row, nowhere = await login._db(call.ctx.db_path, lambda conn: (
         entry := _entry(conn, reader, did), _nowhere(conn, entry["project_id"])))
     _may(reader, row["project_id"])
-    return await _send(call, body.text, {"decision": did}, nowhere)
+    await _may_send(call, body.text, nowhere)
+    sent = await writes.perform(call, "inbox.post", {"text": body.text, "decision": did}, wake=True)
+    return Reply(DecisionSent(id=sent["id"]))
 
 
 async def decision_undo(call: Call) -> Reply:

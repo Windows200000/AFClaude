@@ -77,7 +77,7 @@ CLASSES = [
       "decision.link decision.resolve decision.judge decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
-    (["decision.confirm", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
+    (["decision.confirm", "decision.undo", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
      NO_AGENT_NO_TM),
     (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager
