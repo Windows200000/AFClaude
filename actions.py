@@ -3955,6 +3955,7 @@ def start_insert_consume(conn: sqlite3.Connection, ctx: Ctx, session_ids: Any, b
 INBOX_REASON_MAX = 300
 INBOX_ERROR_MAX = 1000
 INBOX_VIA_MAX = 200
+NEW_PROJECT_REASON = "the project's task-manager is not created yet: its first start takes it along"
 
 
 def _digest(text: str | None) -> dict[str, Any] | None:
@@ -3995,13 +3996,14 @@ def _short(value: Any, what: str, limit: int, required: bool = True) -> str | No
 
 def _inbox_session(conn: sqlite3.Connection, project: Any = None) -> str:
     """The task-manager session a message for `project` (a name, id or directory; None: the first project's
-    task-manager, rank order, D-064) goes to. None exists: ValueError (D-235), never a guess."""
+    task-manager, rank order, D-064) goes to. A project that has none yet: its new_project_session, where the
+    message waits for the first start (D-230). No task-manager at all: ValueError (D-235), never a guess."""
     if project is not None:
         p = store.get_project(conn, project)
         if p is None:
             raise ValueError(f"unknown project {project!r}")
         if not p.get("manager_session"):
-            raise ValueError(f"project {p['name']!r} has no task-manager session yet (created at its first start)")
+            return store.new_project_session(p["id"])
         return str(p["manager_session"])
     tms = store.manager_sessions(conn)
     if not tms:
@@ -4081,6 +4083,7 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     elif sid is None:
         sid = session_id if session_id is not None else _inbox_session(conn, project)
     m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote,
+                        noted=NEW_PROJECT_REASON if store.new_project_id(sid) is not None else None,
                         origin="option" if option else "typed")
     return Result(m, m["id"], None, _inbox_audit(m))
 
@@ -4153,6 +4156,17 @@ def inbox_hold(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any)
         return Result(before, before["id"], None, None, changed=False)
     after = store.update_inbox(conn, before["id"], ("pending",), hold=why,
                                hold_since=before["hold_since"] or store.now_iso())
+    return _inbox_change(before, after)
+
+
+@action("inbox.defer", "inbox")
+def inbox_defer(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, reason: Any) -> Result:
+    """A "now" message whose writer may not wake the task-manager any more (D-186, the role as it is at the
+    delivery) and no session of it at work: noted, it goes with the next message."""
+    _runner_only(ctx, "a deferral")
+    before = _pending_now(conn, message_id)
+    after = store.update_inbox(conn, before["id"], ("pending",), status="noted", verdict="note",
+                               verdict_reason=_short(reason, "reason", INBOX_REASON_MAX), hold=None, hold_since=None)
     return _inbox_change(before, after)
 
 
@@ -5106,7 +5120,15 @@ def _protected(cur: Mapping[str, Any]) -> bool:
     return bool(cur["author"] == "owner" or cur.get("confirmed_at"))
 
 
+def _not_owner(conn: sqlite3.Connection, ctx: Ctx) -> bool:
+    """A signed-in person or machine without the owner role. Their words never change or replace someone else's
+    decision (the strict side, until the owner says otherwise)."""
+    return not owner_words.writer(conn, ctx.actor, []).owner
+
+
 def _decision_owner_guard(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], what: str) -> None:
+    if _protected(cur) and _not_owner(conn, ctx):
+        raise Forbidden(f"Only an owner can change this decision ({cur['id']}).")
     if _protected(cur) and decision_autonomous(conn, ctx):
         whose = "an owner's" if cur["author"] == "owner" else "an owner-confirmed"
         raise Forbidden(f"decision.{what} of {whose} decision {cur['id']} is not allowed for an autonomous AFClaude "
@@ -5249,7 +5271,7 @@ def _quotes(words: Any) -> list[str]:
 
 def _owner_evidence(conn: sqlite3.Connection, ctx: Ctx, what: str, quotes: list[str], session: Any, ref: Any,
                     *, word: bool = False, since: datetime | None = None,
-                    option_ok: bool = False) -> owner_words.Evidence:
+                    option_ok: bool = False, project: int | None = None) -> owner_words.Evidence:
     """The stored owner message an autonomous caller's write rests on (owner_words.find, in the caller's own
     session: the MCP actor's, else the `session` the CLI passes from CLAUDE_CODE_SESSION_ID); a refusal
     says what to do (Forbidden, D-235: no write without the owner's words, D-104, D-285). option_ok (an owner's
@@ -5262,7 +5284,7 @@ def _owner_evidence(conn: sqlite3.Connection, ctx: Ctx, what: str, quotes: list[
             if ev is not None:
                 return ev
         return owner_words.find(conn, quotes, ctx.session or store._text(session, "session"),
-                                store._text(ref, "from"), word=word, since=since)
+                                store._text(ref, "from"), word=word, since=since, project=project)
     except owner_words.OwnerWordsError as err:
         raise Forbidden(f"{what} by an autonomous AFClaude session needs a message of the owner: {err}") from err
 
@@ -5327,7 +5349,7 @@ def _judge_gate(conn: sqlite3.Connection, ctx: Ctx, new: dict[str, Any], verdict
 
 
 def _plan_verdicts(conn: sqlite3.Connection, ctx: Ctx, verdicts: dict[str, tuple[str, str]], author: str,
-                   words: str | None, sup: list[str]) -> tuple[list[store.Row], list[store.Row]]:
+                   words: str | None, sup: list[str], strict: bool = False) -> tuple[list[store.Row], list[store.Row]]:
     """Check the verdicts before anything is written -> (entries to remove as replaced, entries in conflict).
     A task-manager entry that replaces an owner's one joins `sup` instead: a proposal (D-322)."""
     replaced: list[store.Row] = []
@@ -5341,6 +5363,9 @@ def _plan_verdicts(conn: sqlite3.Connection, ctx: Ctx, verdicts: dict[str, tuple
         if author == "task-manager" and _protected(old):
             sup.append(i)
             continue
+        if _protected(old) and strict:
+            raise Forbidden(f"Only an owner can replace the decision {i}. Judge it {i}=conflicts instead: "
+                            "the owner is then asked.")
         if _protected(old):
             quote = owner_words.normalise(arg).lower()
             if len(quote) < 3 or quote not in owner_words.normalise(words or "").lower():
@@ -5493,6 +5518,8 @@ def decision_resolve(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: A
     or "both" with `words` saying how they go together. An autonomous session only with the owner's own words
     (D-104, D-588)."""
     a, b = store.decision_id(decision), store.decision_id(other)
+    if _not_owner(conn, ctx):
+        raise Forbidden("Only an owner can settle which of two decisions holds.")
     c = _open_conflict(conn, a, b)
     text = store._text(words, "words")
     both = str(keep).strip().lower() == "both"
@@ -6015,7 +6042,8 @@ def decision_judge(conn: sqlite3.Connection, ctx: Ctx, decision: Any, other: Any
         raise ValueError(f"{new['id']} ({new['date']}) is older than {old['id']} ({old['date']}): it can't "
                          "replace it (the newer entry goes first)")
     sup: list[str] = []
-    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, new["author"], new["words"], sup)
+    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, new["author"], new["words"], sup,
+                                           strict=_not_owner(conn, ctx) or decisions.of_another(new["type"]))
     if sup:
         raise ValueError(f"{old['id']} is the owner's (or confirmed by them): a task-manager entry can't replace "
                          f"it. Judge conflicts, or add an entry that supersedes it")
@@ -6100,7 +6128,9 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         if date is not None:
             raise ValueError("an owner's decision recorded by an autonomous session takes its date from the "
                              "owner's message: don't pass a date")
-        ev = _owner_evidence(conn, ctx, "decision.add of an owner's decision", quotes, session, ref, option_ok=True)
+        pid = permissions.decision_home(conn, project, _ids(supersedes))
+        ev = _owner_evidence(conn, ctx, "decision.add of an owner's decision", quotes, session, ref, option_ok=True,
+                             project=pid)
         quotes = [owner_words.normalise(q) for q in quotes]
     f = {k: store._text(v, k) for k, v in (("summary", summary), ("scope", scope), ("source", source),
                                            ("interpretation", interpretation), ("date", date),
@@ -6123,19 +6153,26 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
                          "are yours to change (decision.edit) or delete; supersedes is for an entry that "
                          "replaces an owner's one, which waits for the owner (D-322)")
     pid = permissions.decision_home(conn, project, sup)
+    # whose statement an `owner` entry holds: an editor's or manager's (D-192) is a person's, not the owner's
+    said_by: str | None = ev.who if ev is not None else None
+    if author == "owner" and ev is None and _not_owner(conn, ctx):
+        w = owner_words.writer(conn, ctx.actor, [] if pid is None else [pid])
+        said_by = f'{w.role or "person"} "{w.name}"'
+    kind = said_by or author
     if author == "owner":
         _refuse_duplicate(conn, ctx, f["words"], ev.label if ev is not None else f["source"], f["summary"],
                           set(sup) | {i for i, (v, _) in verdicts.items() if v == "replaces"})
     near = _judge_gate(conn, ctx, {"title": t, "words": f["words"], "summary": f["summary"], "keywords": kws,
                                    "scope": f["scope"], "topics": tops}, verdicts, why_none, _ids(shown), sup)
-    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup)
+    replaced, conflicting = _plan_verdicts(conn, ctx, verdicts, author, f["words"], sup, strict=said_by is not None)
     if ev is not None:                                # "replaces" is by the owner's *newer* words only
         said = ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d")
         for o in replaced:
             if _protected(o) and said < str(o["date"])[:10]:
                 raise ValueError(f"judge {o['id']}=replaces: the message is from {said}, older than that entry "
                                  f"({o['date']}): it can't replace it. {o['id']}=conflicts")
-    held = author == "task-manager" and any(_protected(o) for o in conflicting)   # D-322: not in force against it
+    # D-322: not in force against an owner's entry until the owner decides; the same for another person's words
+    held = (author == "task-manager" or said_by is not None) and any(_protected(o) for o in conflicting)
     did = store.next_decision_id(conn)
     state = "proposed" if sup or held else "active"   # D-322: only a change to an owner's entry waits
     stat = f["status"] or ("active" if state == "active" else decisions.PROPOSED_STATUS)
@@ -6145,11 +6182,11 @@ def decision_add(conn: sqlite3.Connection, ctx: Ctx, title: Any, topics: Any, au
         day = ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d %H:%M")
         src = ev.label + (f"; {src}" if src else "")
     sup_text = ", ".join(sup) or None
-    body = decisions.render_body(did, t, type=author, date=day, status=stat, summary=f["summary"], words=f["words"],
+    body = decisions.render_body(did, t, type=kind, date=day, status=stat, summary=f["summary"], words=f["words"],
                                  source=src, scope=f["scope"], interpretation=f["interpretation"],
                                  supersedes=sup_text)
     row = store.add_decision_entry(conn, {
-        "id": did, "title": t, "type": author, "date": day, "status": stat, "state": state, "author": author,
+        "id": did, "title": t, "type": kind, "date": day, "status": stat, "state": state, "author": author,
         "summary": f["summary"], "words": f["words"], "source": src, "scope": f["scope"],
         "interpretation": f["interpretation"], "body": body, "slug": sl, "project_id": pid, "keywords": kws,
         "topics": tops, "supersedes": sup_text}, ctx.actor)
@@ -6208,6 +6245,9 @@ def decision_move(conn: sqlite3.Connection, ctx: Ctx, ids: Any, project: Any, re
     One audit row per moved decision with the project before and after, so moving back undoes it."""
     why = store._text(reason, "reason")
     plan = plan_decision_move(conn, ids, project)
+    if _not_owner(conn, ctx):
+        for d in plan["move"]:
+            _decision_owner_guard(conn, ctx, _decision_row(conn, d["id"]), "move")
     for d in plan["move"]:
         store.set_decision_project(conn, d["id"], plan["project_id"], ctx.actor)
         after = {"project_id": plan["project_id"], "project": plan["project"]}
@@ -6304,6 +6344,8 @@ def decision_expire(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: A
     yes (D-104): `words` from the owner's message `ref` (inbox:N, their answer click included), checked like every
     owner quote; words, source and the answered question go into the reason."""
     cur = _decision_row(conn, decision)
+    if _protected(cur) and _not_owner(conn, ctx):
+        _decision_owner_guard(conn, ctx, cur, "expire")
     quote, src = store._text(words, "words"), store._text(ref, "from")
     extra = store._text(reason, "reason")
     if (quote is None) != (src is None):
@@ -6522,6 +6564,8 @@ def _answer_message(conn: sqlite3.Connection, ctx: Ctx, t: Mapping[str, Any], te
     option / edit when the text is the task-manager's wording (never counted as the owner's words, D-285).
     `noted`: a verdict note given at once (a decision answer). Audited as inbox.post."""
     sid = _inbox_session(conn, t["project_id"])
+    if store.new_project_id(sid) is not None:
+        noted = noted or NEW_PROJECT_REASON
     m = store.add_inbox(conn, text, sid, ctx.actor, question_id=t["id"], noted=noted, origin=origin)
     _audit_row(conn, ctx, "inbox.post", "inbox", m["id"], None, _inbox_audit(m))
     return m
@@ -6559,6 +6603,9 @@ def question_answer(conn: sqlite3.Connection, ctx: Ctx, task_id: Any, answer: An
         return Result(t, task_id, t, t, changed=False)
     if t["status"] != "blocked":
         raise store.InvalidTransition(f"question #{task_id} is {t['status']}: it was answered or closed already")
+    if _not_owner(conn, ctx) and any(c["question_id"] == t["id"] and not c["resolved_at"]
+                                     for c in store.decision_conflicts(conn)):
+        raise Forbidden("Only an owner can answer this: it is about two decisions that contradict each other.")
     after = store.answer_task(conn, task_id, answer)
     m = _answer_message(conn, ctx, t, answer, origin)
     for c in store.decision_conflicts(conn):

@@ -4045,7 +4045,11 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
             raise ValueError(f"project {project['name']!r} has a task-manager session already: "
                              "not created twice")
         tmux = _free_tmux(conn, sid, "task-manager", project["name"], None, arm, actor)
-        msg = first_start_message(project["name"], path, row.get("description") or "", insert)
+        desc = row.get("description") or ""
+        # D-230: what was written to the project before it had a task-manager goes with its first message
+        room = TMUX_LINE_MAX - len(first_start_message(project["name"], path, desc, insert).encode()) - 1
+        notes, note_ids = inbox_notes(store.new_project_session(row["id"]), max(room, 0))
+        msg = first_start_message(project["name"], path, desc, with_notes(insert, notes))
         if len(msg.encode()) > TMUX_LINE_MAX:       # before anything is stored: tmux would refuse the line
             raise ValueError(f"the first-start message of project {project['name']!r} is {len(msg.encode())} bytes, "
                              f"over the {TMUX_LINE_MAX} tmux can type in one line even with the description "
@@ -4086,6 +4090,11 @@ def create_task_manager(project, arm=True, insert=None, actor=None):
         time.sleep(5)
     tp = transcript_path(sid)
     out["reply"] = verify_reply(tp, sent_at) if tp else None
+    # read only with a reply: without one (no sign-in, D-685) they stay noted and go with the next message
+    if note_ids and out["reply"] and not inbox_included(note_ids, f"first start {sid[:8]}"):
+        fail_stop("noted inbox messages not marked included",
+                  f"messages {note_ids} went to the new task-manager of {project['name']!r}; "
+                  "they would go out once more", sid)
     return out
 
 

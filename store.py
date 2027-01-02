@@ -3372,6 +3372,13 @@ def update_project(conn: sqlite3.Connection, ref: object, **fields: object) -> R
         if clean:
             conn.execute(f"UPDATE projects SET {', '.join(f'{k}=?' for k in clean)}, updated_at=? WHERE id=?",
                          list(clean.values()) + [now_iso(), p["id"]])
+        if "manager_session" in clean:    # what waits for the task-manager moves with it (new_project_session)
+            new, waiting = clean["manager_session"], new_project_session(p["id"])
+            if new:
+                conn.execute("UPDATE inbox_messages SET session_id=? WHERE session_id=?", (new, waiting))
+            else:                         # a first start that was taken back
+                conn.execute("UPDATE inbox_messages SET session_id=? WHERE session_id=? AND status='noted'",
+                             (waiting, p["manager_session"]))
         return _project_row(conn, p["id"])
 
 
@@ -6062,6 +6069,7 @@ HANDOFF_TEXT_MAX = 2000        # summary, notes
 HANDOFF_ITEM_MAX = 500         # one list item
 HANDOFF_OWNER_ITEM_MAX = 1500  # one owner message, verbatim
 HANDOFF_ITEMS_MAX = 30         # items per list (open_question_ids: 50)
+NEW_PROJECT_PREFIX = "00000000-0000-0000-0000-"      # new_project_session
 SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
@@ -6401,6 +6409,32 @@ INBOX_ORIGINS = ("typed", "option", "edit")
 PROPOSAL_ORIGIN = "proposal"
 
 
+def new_project_session(project_id: int) -> str:
+    """Where a message waits for a project whose task-manager does not exist yet (D-230): a session id no session
+    has. The project's first start carries it; setting its manager_session moves the messages there."""
+    return f"{NEW_PROJECT_PREFIX}{int(project_id):012d}"
+
+
+def new_project_id(session_id: str) -> int | None:
+    """The project of a new_project_session id, else None."""
+    return int(session_id[len(NEW_PROJECT_PREFIX):]) if session_id.startswith(NEW_PROJECT_PREFIX) else None
+
+
+def session_projects(conn: sqlite3.Connection, session_id: str) -> list[int]:
+    """The projects a task-manager session (with the ids it was cleared from and into) is for, rank order: those
+    it manages, else the one it was started for; none: []."""
+    pid = new_project_id(session_id)
+    if pid is not None:
+        return [pid]
+    fam = tuple(session_family(conn, session_id.strip()))
+    marks = ",".join("?" * len(fam))
+    rows = conn.execute(f"SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id", fam).fetchall()
+    if not rows:
+        rows = conn.execute("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
+                            f"IN ({marks}) LIMIT 1", fam).fetchall()
+    return [int(r[0]) for r in rows]
+
+
 def add_inbox(conn: sqlite3.Connection, text: object, session_id: object, created_by: str,
               question_id: int | None = None, noted: str | None = None, origin: str = "typed",
               parent_id: int | None = None, notice_id: int | None = None, notice_quote: str | None = None) -> Row:
@@ -6611,8 +6645,9 @@ def inbox_revived(conn: sqlite3.Connection, root: Mapping[str, Any]) -> bool:
     return bool(r[0])
 
 
-def inbox_posted_since(conn: sqlite3.Connection, since: str) -> int:
-    r = conn.execute("SELECT COUNT(*) FROM inbox_messages WHERE created_at >= ?", (since,)).fetchone()
+def inbox_posted_since(conn: sqlite3.Connection, since: str, created_by: str) -> int:
+    r = conn.execute("SELECT COUNT(*) FROM inbox_messages WHERE created_at >= ? AND created_by = ?",
+                     (since, created_by)).fetchone()
     return int(r[0])
 
 

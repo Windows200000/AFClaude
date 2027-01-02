@@ -383,21 +383,24 @@ def triage_text(conn: Any, m: dict[str, Any]) -> str:
     answer; for a follow-up in a thread card (D-324) a line saying so, and whether the reply it follows asked
     the owner something, so Haiku can weigh it (the triage still decides now or note). Only for this call: the
     stored text stays what the owner wrote."""
+    w = inbox.writer_of(conn, m)
+    own, text = f"{w.short}'s", str(m["text"])
     if m.get("parent_id") is not None:
         if not inbox.replied_before(conn, m):              # D-377: added to a message the task-manager has not answered yet
-            return (f"(the owner's follow-up to their own earlier message on inbox #{m['parent_id']}, "
-                    f"not answered yet)\n{m['text']}")
+            return (f"({own} follow-up to their own earlier message on inbox #{m['parent_id']}, "
+                    f"not answered yet)\n{text}")
         asked = (", which asked the owner something or waited for their decision"
                  if inbox.answers_needs_input(conn, m) else "")
-        return f"(the owner's follow-up to the task-manager's reply on inbox #{m['parent_id']}{asked})\n{m['text']}"
+        return f"({own} follow-up to the task-manager's reply on inbox #{m['parent_id']}{asked})\n{text}"
     about = inbox.question_about(conn, m, short=True)    # a reply to a notice: its title is enough here (D-409)
     if about is None:
-        return str(m["text"])
-    return "(" + about.replace("your question", "the task-manager's question", 1) + ")\n" + str(m["text"])
+        return text
+    return "(" + about.replace("your question", "the task-manager's question", 1) + ")\n" + text
 
 
 def triage(conn: Any, m: dict[str, Any], now: datetime | None = None) -> str | None:
-    """Sort one message: "now" without a Haiku call while its task-manager is active (D-252),
+    """Sort one message: an editor's (or a role-less person's) is noted without a Haiku call (D-186), unless its
+    task-manager is active; else "now" without a Haiku call while its task-manager is active (D-252),
     else the Haiku verdict. A call that failed for a cause that passes by itself (the account's usage limit,
     the login, a timeout, an overloaded API) holds the message until it is sorted again (triage_retry, D-244,
     D-355); any other failure is an error. -> its verdict, "held" (waiting to be sorted again), or None
@@ -410,9 +413,13 @@ def triage(conn: Any, m: dict[str, Any], now: datetime | None = None) -> str | N
     except Exception as e:   # noqa: BLE001 - an error on the message (D-235/D-244), never a triage instead
         failed(conn, m, "inbox activity check failed", f"{type(e).__name__}: {e}")
         return None
+    w = inbox.writer_of(conn, m)
     if active:
         t: dict[str, Any] = {"verdict": "now", "reason": f"task-manager active ({active}): no triage",
                              "cost_usd": None, "usage": None}
+    elif not w.wakes:
+        t = {"verdict": "note", "reason": f"{w.short} does not wake the task-manager (D-186): no triage",
+             "cost_usd": None, "usage": None}
     elif claude_auth.is_expired(ka.USAGE_STATE_FILE, claude_auth.DEFAULT):      # D-685: no call that can't work
         return login_wait(conn, m, now)
     else:
@@ -553,12 +560,15 @@ def build(conn: Any, m: dict[str, Any], plan: str, cwd: str) -> tuple[str, list[
         raise RuntimeError(f"a proposal notice goes into the running task-manager only, but the plan is {plan}")
     notes, ids = inbox.notes_insert(conn, m["session_id"])
     about = inbox.question_about(conn, m)       # a plain answer to a question names it
+    w = inbox.writer_of(conn, m)
     for n, i in ((notes, ids), (None, [])):
         if plan == "send-keys":
-            msg = inbox.now_message(m, n, about)
+            msg = inbox.now_message(m, n, about, w)
         else:
             msg = ka.session_message("inbox_now", repo=cwd or None, hooked=ka.rules_hooked(cwd),
-                                   **inbox.now_fields(m, n, about))
+                                   **inbox.now_fields(m, n, about, w))
+            if not w.owner:
+                msg = inbox.marked(m["id"], msg)
         if inbox.fits(msg):
             return msg, i
     raise RuntimeError(f"the message is too long to type in ({len(msg.encode())} bytes > {inbox.MESSAGE_MAX_BYTES})")
@@ -582,6 +592,16 @@ def deliver(conn: Any, m: dict[str, Any], now: datetime, verify: Callable[..., A
             log(f"inbox #{m['id']}: no longer pending ({cur['status'] if cur else 'gone'}), not sent")
             return "gone"
         m = cur
+        try:       # D-186, the role as it is now: an editor's message goes in only while the task-manager works
+            waits = not inbox.writer_of(conn, m).wakes and not manager_active(sid, now)
+        except Exception as e:   # noqa: BLE001 - an error on the message (D-235)
+            failed(conn, m, "inbox activity check failed", f"{type(e).__name__}: {e}")
+            return "failed"
+        if waits:
+            _act(conn, "inbox.defer", message_id=m["id"],
+                 reason="its writer does not wake the task-manager (D-186): it goes with the next message")
+            log(f"inbox #{m['id']}: noted for the next message")
+            return "gone"
         if m["origin"] == store.PROPOSAL_ORIGIN:
             try:
                 waits = proposal_wake(conn, m, sid, now)

@@ -239,22 +239,37 @@ def notice_about(notice_id: int, n: dict[str, str], short: bool = False) -> str:
     return f"{head}, which read (not the owner's words): \"{one_line(n['title'])}: {text}\""
 
 
+def writer_of(conn: sqlite3.Connection, m: dict[str, Any]) -> owner_words.Writer:
+    """Who wrote the message, as their role is now. A proposal notice is nobody's message: no name for it."""
+    return owner_words.OWNER if m.get("origin") == store.PROPOSAL_ORIGIN else owner_words.message_writer(conn, m)
+
+
+def text_of(m: dict[str, Any], w: owner_words.Writer) -> str:
+    """The message's text on one line; another person's as data (owner_words.clean_text)."""
+    return one_line(m["text"] if w.owner else owner_words.clean_text(m["text"]))
+
+
 def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = False) -> str | None:
     """The delivery header of a message that answers a question (phase 4b Q3): "answer to your question #N
     <title>", and what the owner chose: for a decision question its choice (on the question, not in the
     message's text), for an option button the option's number. A follow-up in a thread's card (D-324) names the
     thread's first message instead. A reply to a notice, and every follow-up of it, quotes the notice (D-409,
-    notice_about; `short`: its title only). None for any other message."""
+    notice_about; `short`: its title only). None for any other message. Anyone but the owner is named
+    (owner_words.Writer.short)."""
+    who = writer_of(conn, m).short
     if m.get("parent_id") is not None:
         root = store.get_inbox(conn, m["parent_id"])
         nid = root.get("notice_id") if root is not None else None
         saw = quoted(m) or (quoted(root) if root is not None else None)
         on = f"; the thread is about {notice_about(nid, saw, short)}" if nid is not None and saw else ""
         if not replied_before(conn, m):                    # D-377: added to a message that has no reply yet
-            return (f"follow-up to the owner's own message inbox #{m['parent_id']}, which you have not answered yet "
+            first = writer_of(conn, root).short if root is not None else "the owner"
+            mine = (f"the owner's own message inbox #{m['parent_id']}" if first == who == "the owner"
+                   else f"inbox #{m['parent_id']} (a message of {first})")
+            return (f"follow-up to {mine}, which you have not answered yet "
                     f"(python3 tasks.py inbox show {m['parent_id']}){on}")
         if m.get("origin") == "option":                    # D-440: a click, so the wording is yours
-            on = f"; the owner clicked one of your suggested answers{on}"
+            on = f"; {who} clicked one of your suggested answers{on}"
         return f"follow-up to your reply on inbox #{m['parent_id']} (python3 tasks.py inbox show {m['parent_id']}){on}"
     own = quoted(m)
     if m.get("notice_id") is not None and own:
@@ -274,11 +289,11 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
                   f"words\" --from inbox:{m['id']}; if unclear or they ask something back, answer them and "
                   f"python3 tasks.py decision ask {a} {b} --note \"what is open\")")
     if q.get("decision_id") and q.get("answer"):
-        about += f" (the owner chose: {q['answer']})"
+        about += f" ({who} chose: {q['answer']})"
     elif m.get("origin") == "option":       # the text is one of the question's own options: say so
         opts = list(q.get("options") or [])
         n = opts.index(m["text"]) + 1 if m["text"] in opts else None
-        about += f" (the owner chose option {n}: {one_line(m['text'])})" if n else " (the owner chose an option)"
+        about += f" ({who} chose option {n}: {one_line(m['text'])})" if n else f" ({who} chose an option)"
     return about
 
 
@@ -287,11 +302,25 @@ def _stamp(m: dict[str, Any], about: str | None) -> str:
     return f"{berlin(m['created_at'])}" + (f", {about}" if about else "")
 
 
-def _note_item(m: dict[str, Any], about: str | None = None) -> str:
-    text = one_line(m["text"])
+def _signed(w: owner_words.Writer, about: str | None) -> str | None:
+    """`about` with who wrote it in front, for a line of several messages: the owner's go unnamed."""
+    if w.owner:
+        return about
+    return f"from {w.full}" + (f", {about}" if about else "")
+
+
+def _headed(items: list[owner_words.Writer]) -> dict[str, str]:
+    """The {writers} and {reader} of a line of messages."""
+    if all(w.owner for w in items):
+        return {"writers": "The owner's messages", "reader": "the owner"}
+    return {"writers": "Messages (each one that is not the owner's says whose it is)", "reader": "whoever wrote it"}
+
+
+def _note_item(m: dict[str, Any], w: owner_words.Writer, about: str | None = None) -> str:
+    text = text_of(m, w)
     if len(text) > NOTE_ITEM_MAX:
         text = text[:NOTE_ITEM_MAX] + f"... (cut; the full text: python3 tasks.py inbox show {m['id']})"
-    return f"#{m['id']} ({_stamp(m, about)}): \"{text}\""
+    return f"#{m['id']} ({_stamp(m, _signed(w, about))}): \"{text}\""
 
 
 def notes_insert(conn: sqlite3.Connection, session_id: str, room: int | None = None) -> tuple[str | None, list[int]]:
@@ -303,23 +332,28 @@ def notes_insert(conn: sqlite3.Connection, session_id: str, room: int | None = N
     long hand-off: notes go first, tmux refuses a line over 16 KiB)."""
     items: list[str] = []
     ids: list[int] = []
+    writers: list[owner_words.Writer] = []
     size = 0
     noted = list(reversed(store.list_inbox(conn, "noted", session_id, limit=200)))
 
     def text(left: int) -> str:
         more = f" ({left} more: python3 tasks.py inbox list)" if left > 0 else ""
-        return prompt("inbox_notes").format(notes=" ".join(items) + more).strip()
+        head = _headed(writers)
+        return prompt("inbox_notes").format(notes=" ".join(items) + more, writers=head["writers"]).strip()
 
     total = len(store.list_inbox(conn, "noted", session_id, limit=1000)) if noted else 0
     for m in noted:
-        item = _note_item(m, question_about(conn, m))
+        w = writer_of(conn, m)
+        item = _note_item(m, w, question_about(conn, m))
         if items and size + len(item) > NOTES_MAX:
             break
+        writers.append(w)
         if room is not None:
             items.append(item)
             fits = len(text(total - len(ids) - 1).encode()) <= room
             items.pop()
             if not fits:
+                writers.pop()
                 break
         items.append(item)
         ids.append(m["id"])
@@ -346,6 +380,7 @@ def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, 
     -> (text, ids: mark them delivered once the message went out), or (None, [])."""
     items: list[str] = []
     ids: list[int] = []
+    writers: list[owner_words.Writer] = []
     held: list[store.Row] = []
     size = 0
     for m in reversed(store.list_inbox(conn, "pending", session_id, limit=200)):
@@ -354,13 +389,15 @@ def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, 
         if m["origin"] == store.PROPOSAL_ORIGIN:
             held.append(m)
             continue
-        text = one_line(m["text"])
+        w = writer_of(conn, m)
+        writers.append(w)
+        text = text_of(m, w)
         if len(text) > NOTE_ITEM_MAX:
             text = text[:NOTE_ITEM_MAX] + f"... (cut; the full text: python3 tasks.py inbox show {m['id']})"
-        stamp = _stamp(m, question_about(conn, m))
+        stamp = _stamp(m, _signed(w, question_about(conn, m)))
         item = f"{marker(m['id'])} ({stamp}): \"{text}\""
         if size + len(item) > HELD_MAX:
-            item = (f"{marker(m['id'])} ({_stamp(m, question_about(conn, m, short=True))}): "
+            item = (f"{marker(m['id'])} ({_stamp(m, _signed(w, question_about(conn, m, short=True)))}): "
                     f"(its text: python3 tasks.py inbox show {m['id']})")
         items.append(item)
         ids.append(m["id"])
@@ -389,7 +426,7 @@ def held_insert(conn: sqlite3.Connection, session_id: str) -> tuple[str | None, 
         size += len(item)
     if short > NOTICE_MARKERS:
         notices.append(f"and {short - NOTICE_MARKERS} more: python3 tasks.py proposals")
-    parts = ([prompt("inbox_held").format(held=" ".join(items)).strip()] if items else []) + \
+    parts = ([prompt("inbox_held").format(held=" ".join(items), **_headed(writers)).strip()] if items else []) + \
         ([prompt("proposal_held").format(notices=" ".join(notices)).strip()] if notices else [])
     return (" ".join(parts), ids) if parts else (None, [])
 
@@ -459,22 +496,36 @@ def seen(path: str, offset: int, mark: str) -> bool:
         return False
 
 
-def now_fields(m: dict[str, Any], notes: str | None, about: str | None = None) -> dict[str, Any]:
+def now_fields(m: dict[str, Any], notes: str | None, about: str | None = None,
+               writer: owner_words.Writer = owner_words.OWNER) -> dict[str, Any]:
     """The placeholders of inbox_now.md for message m (+ the noted ones going along). `about`
-    (question_about): the question the message answers, named after the time."""
-    return {"id": m["id"], "at": _stamp(m, about), "text": one_line(m["text"]), "notes": notes or ""}
+    (question_about): the question the message answers, named after the time. `writer` (writer_of): an edited
+    prompt that has no {writer} gets who it is after the time, so it is never taken for the owner's."""
+    if not writer.owner and "writer" not in (prompts.placeholders(prompt("inbox_now")) or ()):
+        about = _signed(writer, about)
+    full = writer.full
+    return {"id": m["id"], "at": _stamp(m, about), "text": text_of(m, writer), "notes": notes or "",
+            "writer": full[:1].upper() + full[1:], "reader": writer.short}
 
 
-def now_message(m: dict[str, Any], notes: str | None, about: str | None = None) -> str:
+def now_message(m: dict[str, Any], notes: str | None, about: str | None = None,
+                writer: owner_words.Writer = owner_words.OWNER) -> str:
     """The "now" message as typed into a live session: inbox_now.md on one line (a proposal notice:
     proposal_notice.md, phase 5a A5; its opening tells the readers of the transcript that it is no owner's
-    message, so a prompt edited without it gets it in front)."""
+    message, so a prompt edited without it gets it in front). Another person's message always opens with its
+    marker: a transcript reader then never takes it for the owner's own prompt."""
     notice = m.get("origin") == store.PROPOSAL_ORIGIN
     name = "proposal_notice" if notice else "inbox_now"
-    msg = " ".join(prompt(name).format(**now_fields(m, notes, about)).split())
+    fields = now_fields(m, notes, about, writer)
+    msg = " ".join(prompt(name).format(**fields).split())
     if notice and not msg.startswith(owner_words.proposal_opening(m["id"])):
         msg = owner_words.proposal_opening(m["id"]) + "notice: " + msg
-    return msg
+    return msg if notice or writer.owner else marked(m["id"], msg)
+
+
+def marked(msg_id: int, message: str) -> str:
+    """`message` starting with its inbox marker."""
+    return message if message.startswith(marker(msg_id)) else f"{marker(msg_id)} {message}"
 
 
 def owner_facing(m: dict[str, Any]) -> bool:
@@ -856,8 +907,8 @@ def summary(conn: sqlite3.Connection) -> dict[str, Any]:
             "unanswered": counts["delivered"]}
 
 
-def rate_ok(conn: sqlite3.Connection, now: datetime | None = None) -> bool:
-    """At most RATE_MAX messages in the last hour (each one costs a Haiku call)."""
+def rate_ok(conn: sqlite3.Connection, now: datetime | None = None, by: str = "owner") -> bool:
+    """At most RATE_MAX messages of the actor `by` in the last hour (each one costs a Haiku call)."""
     since = ((now or datetime.now(UTC)) - timedelta(hours=1)).astimezone(UTC)
     stamp = since.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (since.microsecond // 1000)   # as now_iso()
-    return store.inbox_posted_since(conn, stamp) < RATE_MAX
+    return store.inbox_posted_since(conn, stamp, by) < RATE_MAX

@@ -295,13 +295,7 @@ def _session_projects(conn: sqlite3.Connection, sid: Any) -> Scope:
     else the one it was started for, else none (global)."""
     if not isinstance(sid, str):
         return SCOPE_GLOBAL
-    fam = tuple(store.session_family(conn, sid.strip()))
-    rows = conn.execute(_in("SELECT id FROM projects WHERE manager_session IN ({marks}) ORDER BY rank, id",
-                            fam), fam).fetchall()
-    if not rows:
-        rows = conn.execute(_in("SELECT project_id FROM driven_sessions WHERE project_id IS NOT NULL AND session_id "
-                                "IN ({marks}) LIMIT 1", fam), fam).fetchall()
-    return tuple(int(r[0]) for r in rows) or SCOPE_GLOBAL
+    return tuple(store.session_projects(conn, sid.strip())) or SCOPE_GLOBAL
 
 
 def _r_project_edit(conn: sqlite3.Connection, p: Params) -> Scope:
@@ -666,7 +660,7 @@ MATRIX: dict[str, Perm] = {
     "task.update": _proj("task", agent="direct_if", agent_if="assigned_task"),
     # --- questions (D-196: editors and up answer, viewers read)
     "question.answer": _proj("task", agent="refuse", task_manager="no"),
-    "question.decide": _proj("task", agent="refuse", task_manager="no"),
+    "question.decide": _proj("task", human="owner", agent="refuse", task_manager="no"),   # as decision.confirm, D-322
     "question.close": _proj("task"),
     "question.import": DEPLOY,
     # --- projects (creation and rank are global, §0)
@@ -746,6 +740,7 @@ MATRIX: dict[str, Perm] = {
     "inbox.triage_hold": INTERNAL,
     "inbox.hold": INTERNAL,
     "inbox.redeliver": INTERNAL,
+    "inbox.defer": INTERNAL,
     "inbox.deliver": INTERNAL,
     "inbox.include": INTERNAL,
     "inbox.fail": INTERNAL,
