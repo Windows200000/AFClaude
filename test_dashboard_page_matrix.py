@@ -241,6 +241,8 @@ class Matrix(Fixture):
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
                           "message_dismiss", "message_retry",
+                          # per role: test_dashboard_page_project_writes
+                          "project_add", "project_edit", "suggestion_review", "project_create_by",
                           # per role: test_decision_chat
                           "decision_new", "decision_talk", "decision_undo"})
 

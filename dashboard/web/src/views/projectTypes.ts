@@ -74,6 +74,8 @@ export interface Background {
 }
 
 export interface ProjectInfo extends Project {
+  /** Of the name and description, sent back with a change of one; none in the preview. */
+  readonly version?: string;
   /** What it is for: the project's description (D-301). */
   readonly about: string;
   readonly activity: Activity;
@@ -109,6 +111,8 @@ export interface ProjectsData {
   readonly timeZone: string;
   /** The reader's highest role: owners and managers may create, rename, pause and start projects. */
   readonly role: Role;
+  /** Whether the reader may make a project (D-732); left out: by the role. */
+  readonly canCreate?: boolean;
   /** In today's order. */
   readonly projects: readonly ProjectInfo[];
   readonly places: Places;
@@ -127,27 +131,33 @@ export interface NewProject {
   readonly schedule?: Schedule | null;
 }
 
+/** How a press that the server answers ended: null done; else it wasn't, and the words say why ("": nothing to
+ * say, e.g. called off). What was typed stays. */
+export type Pressed = Promise<string | null>;
+
 export interface ProjectsActions {
   send(projectId: string, text: string, files?: readonly File[]): void;
   followUp(projectId: string, threadId: string, text: string, files?: readonly File[], option?: boolean): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
-  rename(projectId: string, name: string): void;
-  describe(projectId: string, about: string): void;
+  /** `version`: ProjectInfo.version as it was when the box opened. */
+  rename(projectId: string, name: string, version?: string): void | Pressed;
+  describe(projectId: string, about: string, version?: string): void | Pressed;
   setPaused(projectId: string, paused: boolean): void;
   setPlace(projectId: string, place: Place): void;
   runNow(projectId: string): void;
   setSchedule(projectId: string, schedule: Schedule | null): void;
   setSteps(projectId: string, steps: readonly string[]): void;
-  decideSuggestion(projectId: string, suggestionId: string, take: boolean): void;
-  /** Returns the new project's id. */
-  create(project: NewProject): string;
+  decideSuggestion(projectId: string, suggestionId: string, take: boolean): void | Pressed;
+  /** Returns the new project's id; or, where the server is asked, how that ended (the adapter goes there). */
+  create(project: NewProject): string | Pressed;
 }
 
 export const mayManage = (data: ProjectsData, project: ProjectInfo): boolean =>
   project.canManage ?? ((data.role === "owner" || data.role === "manager") && project.canWrite);
 
-export const mayCreate = (data: ProjectsData): boolean => data.role === "owner" || data.role === "manager";
+export const mayCreate = (data: ProjectsData): boolean =>
+  data.canCreate ?? (data.role === "owner" || data.role === "manager");
 
 export const stateOf = (project: ProjectInfo): ProjectState => project.paused ? "paused" : project.activity;
 

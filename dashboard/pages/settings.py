@@ -1,5 +1,5 @@
-"""Settings, Config (docs/phase6c_plan.md §4.7, §4.8, §5 S9). Reading only: setting, resetting and undoing stay for
-phase 7b.
+"""Settings, Config (docs/phase6c_plan.md §4.7, §4.8, §5 S9). Reading, but for who may create a project (D-732):
+setting, resetting and undoing the rest stay for phase 7b.
 
 Every setting of the registry is read through actions.settings(), the one source of values, defaults and bounds, and
 is for owners only (D-149). A secret leaves as whether one is set, never its text, masked or not. "Changed by a
@@ -12,15 +12,16 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import JsonValue
 
 import actions
-from dashboard import login
+from dashboard import login, writes
 from dashboard.api_types import Model
 from dashboard.routes import Call, Endpoint, Reply
 
+CREATE_BY = "project_create_by"
 _PERSON = re.compile(r"^user:[1-9][0-9]*\Z")
 
 
@@ -64,7 +65,26 @@ async def settings(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, build))
 
 
+class CreateByRequest(Model):
+    value: Literal["owners", "managers"]
+
+
+class Written(Model):
+    key: str
+
+
+async def set_create_by(call: Call) -> Reply:
+    body = call.json_body(CreateByRequest)
+    await writes.perform(call, "setting.set", {"key": CREATE_BY, "value": body.value})
+    return Reply(Written(key=CREATE_BY))
+
+
 ENDPOINTS: tuple[Endpoint, ...] = (
+    # the one setting Config writes so far (D-732); the others come with phase 7b. It widens who reaches the
+    # server, so it needs a fresh sign-in
+    Endpoint("project_create_by", "POST", "/api/v1/settings/project_create_by", "session", CreateByRequest, Written,
+             set_create_by, "Who may create a project (D-732). 403 step_up_required.", role="owner", step_up=True,
+             idempotent=True),
     Endpoint("settings", "GET", "/api/v1/settings", "session", None, SettingsResponse, settings,
              "Every setting with its value, default and bounds; secrets only as set or not. Owners only.",
              role="owner"),

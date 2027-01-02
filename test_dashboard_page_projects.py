@@ -78,7 +78,10 @@ class Endpoints(Data):
 
     def test_the_endpoints_and_their_roles(self):
         self.assertEqual([(e.name, e.access, e.role, e.project) for e in projects.ENDPOINTS],
-                         [("projects", "session", "viewer", None), ("project", "session", "viewer", "project"),
+                         [("project_add", "session", "manager", None),
+                          ("project_edit", "session", "manager", "project"),
+                          ("suggestion_review", "session", "editor", projects._suggestion_project),
+                          ("projects", "session", "viewer", None), ("project", "session", "viewer", "project"),
                           ("project_lately", "session", "viewer", "project"),
                           ("project_threads", "session", "viewer", "project")])
         self.assertEqual((self.get("nobody").status_code, self.get("no grant").status_code), (401, 403))
@@ -187,7 +190,10 @@ class Endpoints(Data):
                          [("Collect the recipes", "done"), ("Share them: with the family", "doing"),
                           ("Print a booklet", "open"), ("Tidy the pantry", "open")])
         self.assertEqual(sorted(r["title"] for r in body["reports"]), ["Goals", "Progress", "Review garden"])
-        self.assertEqual([s["text"] for s in body["suggestions"]], ["Add a compost bin"])
+        # one about a decision goes by who may write there (D-735)
+        self.assertEqual(sorted(s["text"] for s in body["suggestions"]), ["Add a compost bin", "Record a choice"])
+        viewer = self.get("viewer a, manager b", f"/{self.a}").json()
+        self.assertEqual([s["text"] for s in viewer["suggestions"]], ["Add a compost bin"])
         self.assertEqual(len(self.get("owner", f"/{self.a}").json()["suggestions"]), 2)
 
     def test_the_chats_values_are_the_owners_and_only_with_a_chat(self):

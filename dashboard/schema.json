@@ -813,6 +813,24 @@
     "title": "CopyOut",
     "type": "object"
    },
+   "CreateByRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "value": {
+      "enum": [
+       "owners",
+       "managers"
+      ],
+      "title": "Value",
+      "type": "string"
+     }
+    },
+    "required": [
+     "value"
+    ],
+    "title": "CreateByRequest",
+    "type": "object"
+   },
    "CreationOptions": {
     "additionalProperties": false,
     "properties": {
@@ -1724,6 +1742,50 @@
      "since"
     ],
     "title": "DoubtOut",
+    "type": "object"
+   },
+   "EditProjectRequest": {
+    "additionalProperties": false,
+    "description": "The name, the description, or both; null: as it is. `version`: ProjectCard.version as shown.",
+    "properties": {
+     "about": {
+      "anyOf": [
+       {
+        "maxLength": 16384,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "About"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "version": {
+      "maxLength": 16,
+      "minLength": 16,
+      "title": "Version",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "about",
+     "version"
+    ],
+    "title": "EditProjectRequest",
     "type": "object"
    },
    "ErrorBody": {
@@ -3516,6 +3578,42 @@
      "resets_at"
     ],
     "title": "MeterOut",
+    "type": "object"
+   },
+   "NewProjectRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "about": {
+      "maxLength": 16384,
+      "title": "About",
+      "type": "string"
+     },
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 7,
+        "pattern": "^#[0-9A-Fa-f]{6}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Color"
+     },
+     "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "about",
+     "color"
+    ],
+    "title": "NewProjectRequest",
     "type": "object"
    },
    "NightDidOut": {
@@ -5563,6 +5661,10 @@
     "additionalProperties": false,
     "description": "GET /api/v1/priority.",
     "properties": {
+     "can_create": {
+      "title": "Can Create",
+      "type": "boolean"
+     },
      "pieces": {
       "items": {
        "$ref": "#/components/schemas/PieceOut"
@@ -5580,7 +5682,8 @@
     },
     "required": [
      "projects",
-     "pieces"
+     "pieces",
+     "can_create"
     ],
     "title": "PriorityResponse",
     "type": "object"
@@ -5687,6 +5790,10 @@
       },
       "title": "Phases",
       "type": "array"
+     },
+     "version": {
+      "title": "Version",
+      "type": "string"
      }
     },
     "required": [
@@ -5699,6 +5806,7 @@
      "can_manage",
      "built_in",
      "about",
+     "version",
      "activity",
      "paused",
      "for_you",
@@ -5865,10 +5973,28 @@
     "title": "ProjectResponse",
     "type": "object"
    },
+   "ProjectWritten": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "ProjectWritten",
+    "type": "object"
+   },
    "ProjectsResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/projects.",
     "properties": {
+     "can_create": {
+      "title": "Can Create",
+      "type": "boolean"
+     },
      "projects": {
       "items": {
        "$ref": "#/components/schemas/ProjectCard"
@@ -5891,6 +6017,7 @@
     },
     "required": [
      "projects",
+     "can_create",
      "unread"
     ],
     "title": "ProjectsResponse",
@@ -7603,6 +7730,36 @@
     "title": "SuggestionOut",
     "type": "object"
    },
+   "SuggestionPath": {
+    "additionalProperties": false,
+    "properties": {
+     "suggestion": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Suggestion",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "suggestion"
+    ],
+    "title": "SuggestionPath",
+    "type": "object"
+   },
+   "SuggestionRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "take": {
+      "title": "Take",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "take"
+    ],
+    "title": "SuggestionRequest",
+    "type": "object"
+   },
    "TalkResponse": {
     "additionalProperties": false,
     "properties": {
@@ -8792,6 +8949,20 @@
      "sun"
     ],
     "title": "WeekOut",
+    "type": "object"
+   },
+   "Written": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "title": "Key",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key"
+    ],
+    "title": "Written",
     "type": "object"
    },
    "dashboard__pages__chats__OwnerOut": {
@@ -11668,6 +11839,55 @@
     "summary": "The reader's projects: what each block and page head shows, and their colours.",
     "x-access": "session",
     "x-role": "viewer"
+   },
+   "post": {
+    "operationId": "project_add",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NewProjectRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ProjectWritten"
+        }
+       }
+      },
+      "description": "A new project (D-732: owners, or managers too by the setting). 403: not yours to create."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "A new project (D-732: owners, or managers too by the setting). 403: not yours to create.",
+    "x-access": "session",
+    "x-role": "manager"
    }
   },
   "/api/v1/projects/{project}": {
@@ -11787,6 +12007,71 @@
      "$ref": "#/components/schemas/DocParams"
     },
     "x-role": "viewer"
+   }
+  },
+  "/api/v1/projects/{project}/edit": {
+   "post": {
+    "operationId": "project_edit",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EditProjectRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ProjectWritten"
+        }
+       }
+      },
+      "description": "Rename a project or change its description (D-301, D-334)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Rename a project or change its description (D-301, D-334).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ProjectParams"
+    },
+    "x-role": "manager"
    }
   },
   "/api/v1/projects/{project}/lately": {
@@ -12442,6 +12727,57 @@
     "x-role": "owner"
    }
   },
+  "/api/v1/settings/project_create_by": {
+   "post": {
+    "operationId": "project_create_by",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CreateByRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Written"
+        }
+       }
+      },
+      "description": "Who may create a project (D-732). 403 step_up_required."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Who may create a project (D-732). 403 step_up_required.",
+    "x-access": "session",
+    "x-role": "owner"
+   }
+  },
   "/api/v1/setup/begin": {
    "post": {
     "operationId": "setup_begin",
@@ -12703,6 +13039,71 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/suggestions/{suggestion}/review": {
+   "post": {
+    "operationId": "suggestion_review",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "suggestion",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Suggestion",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SuggestionRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ProjectWritten"
+        }
+       }
+      },
+      "description": "Take or drop what an agent proposes (D-182, D-190)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Take or drop what an agent proposes (D-182, D-190).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/SuggestionPath"
+    },
+    "x-role": "editor"
    }
   },
   "/api/v1/tidy": {

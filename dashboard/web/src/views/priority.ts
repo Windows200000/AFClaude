@@ -19,6 +19,8 @@ import type { Role } from "./types.ts";
 
 export interface PriorityData {
   readonly role: Role;
+  /** The New project button (D-732); left out: by the role. */
+  readonly canCreate?: boolean;
   readonly projects: readonly ProjectInfo[];
   /** The list, top first; only projects that don't repeat. */
   readonly order: readonly Leaf[];
@@ -449,7 +451,7 @@ export function PriorityPage(props: PriorityProps) {
       note("h1", "So the right thing comes first: AFClaude works from the top down.", {}, "Priority"),
       h(Tooltip, { text: "Back to the Projects page.", control: true,
         children: h("a", { className: "button button--quiet", ...props.link(null) }, "Projects") }),
-      may ? h(Tooltip, { text: "Gives AFClaude something new to work on. It starts at the bottom of the list.",
+      data.canCreate ?? may ? h(Tooltip, { text: "Gives AFClaude something new to work on. It starts at the bottom of the list.",
         control: true, children: h("a", { className: "button button--quiet", ...props.link(NEW_PATH) },
           "New project") }) : null,
     ]),

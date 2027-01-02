@@ -178,6 +178,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1629,7 +1630,10 @@ COLUMNS = {
                  # D-457: the project's own colour as "#rrggbb"; NULL until one is chosen (the page then shows a
                  # fixed palette by project id). The column checks it for every writer
                  ("color", "TEXT CHECK (color IS NULL OR color GLOB "
-                           "'#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')")],
+                           "'#[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]')"),
+                 # X4: the folder name a project made on the dashboard gets under the working root at its
+                 # first start (keepalive makes it; the web service can't). NULL: none wanted
+                 ("folder", "TEXT")],
     # D-299: the owner's own first message (at most FIRST_PROMPT_MAX characters), written by stalled.scan, for
     # owners only: the reads of whole session rows leave it out (first_prompts() is the one way to it).
     # NULL: not looked for (a row from before the column, or an entry that could not be classified); '': none yet
@@ -3183,8 +3187,20 @@ def _rowid(cur: sqlite3.Cursor) -> int:
     return rid
 
 
+def folder_name(name: str) -> str:
+    """A project's name as a folder name: ASCII letters, digits and single dashes, never a path (X4)."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:40].rstrip("-") or "project"
+
+
+def text_version(name: object, description: object) -> str:
+    """The version of a project's name and description as a page showed them: a change of anything else about
+    the project (its rank, its chat) leaves it as it was (projects.version counts those too)."""
+    return hashlib.sha256(json.dumps([name, description or ""]).encode()).hexdigest()[:16]
+
+
 def add_project(conn: sqlite3.Connection, name: object, description: object = None, path: object = None,
-                rank: object = None) -> Row:
+                rank: object = None, color: object = None, folder: str | None = None) -> Row:
     """New project at the bottom of the list (or at `rank`, pushing the others down)."""
     name = _text(name, "name", required=True)
     if name.startswith(("/", "~")):
@@ -3204,6 +3220,9 @@ def add_project(conn: sqlite3.Connection, name: object, description: object = No
                            "VALUES (?, ?, ?, ?, ?, ?)", (name, n + 1, _text(description, "description"),
                                                          path, ts, ts))
         pid = _rowid(cur)
+        # apart, and only when given: these columns are younger than the table (an older copy's database)
+        if color is not None or folder is not None:
+            conn.execute("UPDATE projects SET color=?, folder=? WHERE id=?", (color, folder, pid))
         if rank is not None:
             move_project(conn, pid, rank)
         return _project_row(conn, pid)
@@ -3295,7 +3314,8 @@ def pick_project(conn: sqlite3.Connection, chained: object = None) -> Row:
     continue, best first (phase 3b S4, docs/phase3b_plan.md §2), read-only:
     {"candidates": [registry row + ready, best, why], "skipped": [(name, why)]}.
       - a paused project (D-244) is skipped; so is one with no task-manager session yet AND no ready
-        stage (D-281 creates its session at its first start, which needs work to start for);
+        stage (D-281 creates its session at its first start, which needs work to start for). A message
+        waiting for that first start counts as work (X4), where there is a folder to start in;
       - `chained` (a project id: the run before is still going, D-274) comes first (D-281);
       - then the projects with ready stages (READY_STATUSES): all whose best stage is high, by
         project rank, then medium, then low (D-064; inside the project its task-manager decides);
@@ -3310,6 +3330,10 @@ def pick_project(conn: sqlite3.Connection, chained: object = None) -> Row:
             f"FROM tasks WHERE status IN ({marks}) AND project_id IS NOT NULL GROUP BY project_id",
             READY_STATUSES):
         work[int(pid)] = (int(n), int(best))
+    written = {new_project_id(str(s)) for (s,) in conn.execute(
+        "SELECT session_id FROM inbox_messages WHERE status IN ('pending', 'noted') AND session_id LIKE ?",
+        (NEW_PROJECT_PREFIX + "%",))}
+    startable = {int(i) for (i,) in conn.execute("SELECT id FROM projects WHERE path IS NOT NULL OR folder IS NOT NULL")}
     first: list[Row] = []
     ready: list[Row] = []
     rest: list[Row] = []
@@ -3319,7 +3343,8 @@ def pick_project(conn: sqlite3.Connection, chained: object = None) -> Row:
         if t["paused"]:
             skipped.append((str(t["name"]), f"paused ({t['pause_reason']})"))
             continue
-        if not t["session"] and not n:
+        waiting = int(t["project_id"]) in written and int(t["project_id"]) in startable
+        if not t["session"] and not n and not waiting:
             skipped.append((str(t["name"]), "no task-manager session yet and no ready stage"))
             continue
         c = dict(t, ready=n, best=PRIORITIES[best] if n else None)
@@ -3329,6 +3354,9 @@ def pick_project(conn: sqlite3.Connection, chained: object = None) -> Row:
         elif n:
             c["why"] = f"{n} ready stage(s), best priority {c['best']}, project rank {t['rank']} (D-064)"
             ready.append(c)
+        elif not t["session"]:
+            c["why"] = f"a message waits for its first start, project rank {t['rank']} (D-230)"
+            rest.append(c)
         else:
             c["why"] = f"no ready stage, project rank {t['rank']}: its task-manager continues its own work"
             rest.append(c)
@@ -3387,8 +3415,8 @@ def update_project(conn: sqlite3.Connection, ref: object, **fields: object) -> R
             if new:
                 conn.execute("UPDATE inbox_messages SET session_id=? WHERE session_id=?", (new, waiting))
             else:                         # a first start that was taken back
-                conn.execute("UPDATE inbox_messages SET session_id=? WHERE session_id=? AND status='noted'",
-                             (waiting, p["manager_session"]))
+                conn.execute("UPDATE inbox_messages SET session_id=? WHERE session_id=? AND status='noted' "
+                             "AND origin != ?", (waiting, p["manager_session"], DESCRIPTION_ORIGIN))
         return _project_row(conn, p["id"])
 
 
@@ -6417,6 +6445,9 @@ INBOX_ORIGINS = ("typed", "option", "edit")
 # phase 5a A5: a notice of an agent's proposal for the task-manager (add_proposal_notice), no owner text: born
 # "now" (no triage), kept out of the owner's views (inbox.thread / summary), delivered like a "now" message
 PROPOSAL_ORIGIN = "proposal"
+# X4 (D-301): the note that a project's description changed (put_description_note): noted, no triage, nobody's
+# typed words, kept out of the conversations
+DESCRIPTION_ORIGIN = "description"
 
 
 def new_project_session(project_id: int) -> str:
@@ -6470,6 +6501,28 @@ def add_inbox(conn: sqlite3.Connection, text: object, session_id: object, create
         m = get_inbox(conn, _rowid(cur))
     assert m is not None
     return m
+
+
+def put_description_note(conn: sqlite3.Connection, session_id: str, description: str | None, name: str,
+                         created_by: str) -> None:
+    """D-301: tell the task-manager session once that its project's description changed; a note it has not read
+    yet is rewritten, so that only the latest stands."""
+    head = f"The description of the project {name} was changed. "
+    text = head + (f"It now reads: {description}" if description else "It is empty now.")
+    if len(text) > INBOX_TEXT_MAX:
+        text = head + "Read it in full with `tasks.py project show`."
+    clean, ts = inbox_text(text), now_iso()
+    with transaction(conn):
+        sid = _session_id(session_id)
+        family = session_family(conn, sid)       # a note from before a /clear is the same task-manager's (D-328)
+        cur = conn.execute("UPDATE inbox_messages SET text=?, session_id=?, created_by=?, created_at=?, "
+                           f"version=version+1 WHERE session_id IN ({','.join('?' * len(family))}) AND origin=? "
+                           "AND status='noted'", (clean, sid, created_by, ts, *family, DESCRIPTION_ORIGIN))
+        if not cur.rowcount:
+            conn.execute("INSERT INTO inbox_messages(created_at, created_by, session_id, text, origin, status, "
+                         "verdict, verdict_reason, triaged_at) VALUES (?, ?, ?, ?, ?, 'noted', 'note', ?, ?)",
+                         (ts, created_by, sid, clean, DESCRIPTION_ORIGIN,
+                          "a changed description: a note, no triage (D-301)", ts))
 
 
 def decision_messages(conn: sqlite3.Connection, decision: str) -> list[Row]:

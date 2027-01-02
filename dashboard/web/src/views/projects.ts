@@ -144,7 +144,12 @@ export function Projects(props: ProjectsProps) {
   const project = props.open === null ? undefined : props.data.projects.find((item) => item.id === props.open);
   const content = props.open === NEW_PATH && mayCreate(props.data)
     ? h(NewProjectForm, { link: props.link(null),
-      places: props.data.role === "owner" ? props.data.places : undefined, onCreate: (made) => props.onCreated(props.actions.create(made)) })
+      places: props.data.role === "owner" ? props.data.places : undefined, onCreate: (made) => {
+        const result = props.actions.create(made);
+        if (typeof result !== "string") return result;
+        props.onCreated(result);
+        return undefined;
+      } })
     : project !== undefined
       ? h(ProjectPage, { key: project.id, project, data: props.data, back: props.link(null), page: props.page,
         actions: props.actions })

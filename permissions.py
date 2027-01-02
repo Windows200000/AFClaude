@@ -26,7 +26,7 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final, Literal, Optional
@@ -576,6 +576,24 @@ def _p_review_report(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     return name.strip() in [r for r, _ in _review_tasks(conn, who)]
 
 
+def may_create_project(conn: sqlite3.Connection, grants: Sequence[roles.GrantRow]) -> bool:
+    """D-732: owners always; managers too where the setting says so. Read at the press, and by the pages for
+    their button."""
+    if roles.is_owner(grants):
+        return True
+    if not any(g.scope == "project" and g.level == "manager" for g in grants):
+        return False
+    import actions      # late: actions imports this module
+    return bool(actions.get_setting(conn, "project_create_by") == "managers")
+
+
+def _p_project_creator(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
+    """A manager's New project: only what the dashboard's form sends (no path, no rank). The colour is the new
+    project's own, which whoever makes it chooses for everyone (D-496); no other project's (D-473)."""
+    return (p.get("setup") is True and set(p) <= {"name", "description", "setup", "color"}
+            and may_create_project(conn, who.grants))
+
+
 def _p_self_user(conn: sqlite3.Connection, who: Who, p: Params) -> bool:
     """A user acts on their own account (the login's group sync, 6b)."""
     return who.user_id is not None and p.get("user_id") == who.user_id
@@ -626,7 +644,7 @@ PREDICATES: dict[str, Predicate] = {
     "tidy_proposal": _p_tidy_proposal,
     "pause_clear": _p_pause_clear, "own_session": _p_own_session, "assigned_task": _p_assigned_task,
     "start_pending": _p_start_pending, "alerts_doc": _p_alerts_doc, "review_session": _p_review_session,
-    "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user,
+    "review_writer": _p_review_writer, "review_report": _p_review_report, "self_user": _p_self_user, "project_creator": _p_project_creator,
     "own_login_session": _p_own_login_session, "first_owner_link": _p_first_owner_link,
     "first_owner_grant": _p_first_owner_grant, "self_or_link": _p_self_or_link,
     "self_or_login": _p_self_or_login,
@@ -682,7 +700,7 @@ MATRIX: dict[str, Perm] = {
     "question.close": _proj("task"),
     "question.import": DEPLOY,
     # --- projects (creation and rank are global, §0)
-    "project.add": OWNER,
+    "project.add": Perm(kinds=("user",), kinds_if="project_creator", note="D-732: managers too, by a setting"),
     "project.move": OWNER,
     "project.delete": OWNER,
     "project.manager_launch": OWNER,
