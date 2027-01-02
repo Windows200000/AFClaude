@@ -6773,6 +6773,13 @@
       "title": "Files",
       "type": "array"
      },
+     "kept": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Kept",
+      "type": "array"
+     },
      "note": {
       "title": "Note",
       "type": "string"
@@ -6788,6 +6795,7 @@
     "required": [
      "files",
      "pictures",
+     "kept",
      "note"
     ],
     "title": "RemoveResponse",
@@ -8190,6 +8198,13 @@
       "title": "Id",
       "type": "integer"
      },
+     "ids": {
+      "items": {
+       "type": "integer"
+      },
+      "title": "Ids",
+      "type": "array"
+     },
      "kind": {
       "enum": [
        "file",
@@ -8252,6 +8267,10 @@
       ],
       "title": "Sent In",
       "type": "string"
+     },
+     "times": {
+      "title": "Times",
+      "type": "integer"
      }
     },
     "required": [
@@ -8266,7 +8285,9 @@
      "project",
      "sent_in",
      "sent_id",
-     "saves"
+     "saves",
+     "ids",
+     "times"
     ],
     "title": "StoredItem",
     "type": "object"

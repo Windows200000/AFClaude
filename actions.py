@@ -4252,6 +4252,7 @@ def file_prune(conn: sqlite3.Connection, ctx: Ctx) -> Result:
 REMOVE_REASON_MAX = DASHBOARD_LIMITS["reason"]
 REMOVED_NOTE = ("It is gone from AFClaude now; backups made before today still hold it until they are themselves "
                 "removed.")
+KEPT_NOTE = "Bytes another message still has stay on the disk."
 
 
 def _row_ids(value: Any) -> list[int]:
@@ -4273,25 +4274,36 @@ def file_remove(conn: sqlite3.Connection, ctx: Ctx, reason: Any, files: Any = No
         raise ValueError(f"a removal needs a short reason (at most {REMOVE_REASON_MAX} characters)")
     store.mark_removed(conn, "files", file_ids, ctx.actor, why)
     store.mark_removed(conn, "pictures", picture_ids, ctx.actor, why)
-    out = {"files": file_ids, "pictures": picture_ids, "reason": why}
-    return Result({**out, "note": REMOVED_NOTE}, "files", None, out, changed=True)
+    kept = [i for i in file_ids if conn.execute(
+        "SELECT 1 FROM files WHERE removed_at IS NULL AND sha256=(SELECT sha256 FROM files WHERE id=?)", (i,)).fetchone()]
+    out = {"files": file_ids, "pictures": picture_ids, "reason": why, **({"kept": kept} if kept else {})}
+    note = (KEPT_NOTE if kept and len(kept) == len(file_ids) and not picture_ids
+            else f"{REMOVED_NOTE} {KEPT_NOTE}" if kept else REMOVED_NOTE)
+    return Result({**out, "kept": kept, "note": note}, "files", None, out, changed=True)
 
 
 @action("file.compress", "file")
 def file_compress(conn: sqlite3.Connection, ctx: Ctx, files: Any = None, pictures: Any = None) -> Result:
     """Rewrite named files and pictures smaller, losslessly. `files`: what files.compressed wrote ({id, old,
-    sha256, size, staged}); the new bytes get their name before the row names them, the old ones go with
-    files.sweep. `pictures`: ids."""
+    sha256, size, staged}); the new bytes get their name before the rows name them, the old ones go with
+    files.sweep. Every row with the same content changes with the named one (else nothing would be freed).
+    `pictures`: ids. `saved`: what the disk gets back."""
     import files as files_mod
     items, picture_ids, saved = files or [], _row_ids(pictures), 0
+    changed: list[int] = []
     for item in items:
         row = store.get_file(conn, item["id"])
         if row is None or row["removed_at"] or row["sha256"] != item["old"] or not 0 <= item["size"] < row["bytes"]:
             raise ValueError(f"file #{item['id']} changed meanwhile; look again")
         files_mod.keep(files_mod.folder(conn), str(item["staged"]),
                        files_mod.blob_name({"sha256": item["sha256"], "mime": row["mime"]}))
-        conn.execute("UPDATE files SET sha256=?, bytes=? WHERE id=?", (item["sha256"], item["size"], row["id"]))
-        saved += row["bytes"] - item["size"]
+        # bytes that another file already has cost nothing more
+        there = conn.execute("SELECT 1 FROM files WHERE sha256=? AND removed_at IS NULL", (item["sha256"],)).fetchone()
+        changed += [int(r[0]) for r in conn.execute(
+            "SELECT id FROM files WHERE sha256=? AND removed_at IS NULL ORDER BY id", (item["old"],))]
+        conn.execute("UPDATE files SET sha256=?, bytes=? WHERE sha256=? AND removed_at IS NULL",
+                     (item["sha256"], item["size"], item["old"]))
+        saved += row["bytes"] - (0 if there else item["size"])
     for number in picture_ids:
         found = store.get_picture(conn, number)
         small = files_mod.smaller_png(found[1]) if found and found[0] == "image/png" else None
@@ -4302,7 +4314,7 @@ def file_compress(conn: sqlite3.Connection, ctx: Ctx, files: Any = None, picture
         saved += len(found[1]) - len(small)
     if not items and not picture_ids:
         raise ValueError("name at least one file or picture")
-    out = {"files": [i["id"] for i in items], "pictures": picture_ids, "saved": saved}
+    out = {"files": changed, "pictures": picture_ids, "saved": saved}
     return Result(out, "files", None, out, changed=True)
 
 

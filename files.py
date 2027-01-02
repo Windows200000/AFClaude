@@ -390,22 +390,31 @@ def _picture(conn: sqlite3.Connection, number: int) -> bytes:
     return found[1]
 
 
-def biggest(conn: sqlite3.Connection, limit: int = BIGGEST) -> list[dict[str, Any]]:
+def biggest(conn: sqlite3.Connection, limit: int = BIGGEST,
+            see: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None) -> list[dict[str, Any]]:
     """The biggest files and pictures still there, biggest first, with where each was sent and what compressing
-    would save. `project_id` None: none (or not sent yet)."""
+    would save. `project_id` None: none (or not sent yet). A file sent more than once is listed once: `ids`, all its
+    rows, `times`, how many messages have it, the rest from the first sent one. `see`: the rows the reader may see,
+    asked before they are put together."""
     rows = conn.execute(
         "SELECT 'file' AS kind, f.id, f.name, f.mime, f.bytes, f.sha256, f.created_at, f.created_by, f.inbox_id, "
         "NULL AS task_id, NULL AS notice_id FROM files f WHERE f.removed_at IS NULL "
         "UNION ALL SELECT 'picture', p.id, COALESCE(p.caption, ''), p.mime, length(p.data), p.sha256, p.created_at, "
         "p.created_by, p.inbox_id, p.task_id, p.notice_id FROM pictures p WHERE p.removed_at IS NULL "
-        "ORDER BY 5 DESC, 1, 2 LIMIT ?", (limit,)).fetchall()
+        "ORDER BY 5 DESC, 1, 2").fetchall()
+    found = [{**dict(r), "project_id": permissions.sent_projects(
+        conn, "files" if r["kind"] == "file" else "pictures", dict(r))[0]} for r in rows]
+    stored: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for f in found if see is None else see(found):
+        stored.setdefault((f["kind"], f["sha256"] if f["kind"] == "file" else str(f["id"])), []).append(f)
     directory = folder(conn)
     out = []
-    for r in rows:
+    for same in list(stored.values())[:limit]:
+        sent = [f for f in same if any(f[c] is not None for c in ("task_id", "notice_id", "inbox_id"))]
+        r = (sent or same)[0]
         kind, number = str(r["kind"]), int(r["id"])
         where, what = next(((w, int(r[c])) for w, c in (("question", "task_id"), ("notice", "notice_id"),
                                                         ("message", "inbox_id")) if r[c] is not None), ("unsent", 0))
-        project = permissions.sent_projects(conn, "files" if kind == "file" else "pictures", dict(r))[0]
         if kind == "file":
             path = os.path.join(directory, blob_name(r))
             save = saving(r["mime"], r["sha256"], r["bytes"], lambda: _read(path)) if os.path.isfile(path) else None
@@ -413,8 +422,9 @@ def biggest(conn: sqlite3.Connection, limit: int = BIGGEST) -> list[dict[str, An
             save = saving(r["mime"], r["sha256"], r["bytes"], lambda: _picture(conn, number))
         out.append({"kind": kind, "id": number, "name": str(r["name"]), "mime": str(r["mime"]),
                     "bytes": int(r["bytes"]), "at": str(r["created_at"]), "by": who(str(r["created_by"])),
-                    "project_id": project,
-                    "sent_in": where, "sent_id": what or None, "saves": save})
+                    "project_id": r["project_id"],
+                    "sent_in": where, "sent_id": what or None, "saves": save,
+                    "ids": tuple(int(f["id"]) for f in same), "times": len(sent)})
     return out
 
 
@@ -430,11 +440,15 @@ def compressed(conn: sqlite3.Connection, ids: Sequence[int]) -> list[dict[str, A
     write lock: it takes a while). Each: {id, old, sha256, size, staged}. ValueError: one can't be made
     smaller; NoRoom. Discard with sweep (tmp leftovers) when the action fails."""
     directory, out = folder(conn), []
+    seen: set[str] = set()
     try:
         for number in ids:
             row = store.get_file(conn, number)
             if row is None or row["removed_at"]:
                 raise ValueError(f"file #{number} isn't there any more")
+            if row["sha256"] in seen:       # the same file, named twice over: one rewrite changes every row
+                continue
+            seen.add(row["sha256"])
             source = os.path.join(directory, blob_name(row))
             small = (smaller_png(_read(source)) if row["mime"] == "image/png" and row["bytes"] <= SHOWN_MAX
                      and os.path.isfile(source) else None)

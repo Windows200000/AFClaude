@@ -46,7 +46,7 @@ the fence and leaves the live database as it was):
      runner's clean-exit mark is set (the rollback stopped it) and its heartbeat is the swap time (the window
      starts in between ran on the install before: they are not "missed"); then the fence ends and the locks are
      released.
-A rollback only rewinds the database: sessions that ran and commits that were pushed meanwhile stay. Rows the
+The sent files follow the database afterwards (_sent_files, D-733). A rollback only rewinds the database: sessions that ran and commits that were pushed meanwhile stay. Rows the
 install handled after the moment are open again in it (inbox messages pending or noted at the moment, pending
 at-jobs): `pending_again` in the dry run and the result counts them (run-now requests are not counted);
 whether they are marked handled from the `.before-<utc>` copy is the owner's call.
@@ -72,6 +72,7 @@ A connection a long-lived process opened before the swap is refused after it (st
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import glob
 import json
@@ -612,14 +613,59 @@ def _maintenance(db: str, directory: str, work: str, facts: dict[str, Any], wait
             shutil.rmtree(meta)               # Litestream's local state of the replaced database: derived, not history
         res = _restored(db, facts, actor)
         store.fence_release(db, token)
-        return dict(facts, before=before, install_epoch=res["install_epoch"], paused=res["paused"],
-                    reason=res["reason"], kept_archive=kept_archive)
     except BaseException as e:
         _failed(db, token, swapping, e, actor)
+        for fd in locks:
+            os.close(fd)
         raise
+    try:        # the rollback is done: the locks stay held while the sent files are put right
+        try:
+            sent = _sent_files(db, directory, actor)
+        except Exception as e:
+            raise RollbackError(f"the database is rolled back to {stamp} (paused), but the sent files could not be "
+                                f"put right ({type(e).__name__}: {e}): run the same rollback again") from e
+        return dict(facts, before=before, install_epoch=res["install_epoch"], paused=res["paused"],
+                    reason=res["reason"], kept_archive=kept_archive, **sent)
     finally:
         for fd in locks:
             os.close(fd)
+
+
+GONE_REASON = "its content was removed after the moment the database was taken back to"
+
+
+def _sent_files(db: str, directory: str, actor: str) -> dict[str, list[str]]:
+    """The rolled-back database can name sent files whose bytes were removed since (D-733): each comes back from the
+    store beside the daily bundles, checked by its hash; one the store no longer has is marked removed, so that it
+    reads as gone and no backup fails over it. -> {files_brought_back, files_gone}, only the ones with a file."""
+    import files
+    folder = os.path.join(directory, files.SUBDIR)
+    store_dir = os.path.join(directory, backup.BACKUP_SUBDIR, backup.STORE)
+    back: list[str] = []
+    gone: dict[int, str] = {}
+    conn = store.connect(db)
+    try:
+        with files.lock(store_dir, shared=True) if os.path.isdir(store_dir) else contextlib.nullcontext():
+            for r in files.live_rows(conn):
+                name, label = files.blob_name(r), f"#{r['id']} {r['name']!r}"
+                target = os.path.join(folder, name)
+                if os.path.isfile(target):
+                    continue
+                os.makedirs(os.path.join(folder, files.TMP), mode=0o755, exist_ok=True)
+                part = os.path.join(folder, files.TMP, f"back-{name}")
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(part)
+                if backup._copy_checked(os.path.join(store_dir, name), part, r["sha256"]):
+                    os.chmod(part, 0o644)           # a session on the host may run as another user
+                    os.replace(part, target)
+                    back.append(label)
+                else:
+                    gone[int(r["id"])] = label
+        if gone:
+            actions.perform(conn, "file.remove", {"files": list(gone), "reason": GONE_REASON}, actor=actor, via="cli")
+    finally:
+        conn.close()
+    return {**({"files_brought_back": back} if back else {}), **({"files_gone": list(gone.values())} if gone else {})}
 
 
 def _restores_nothing(archive: str) -> bool:

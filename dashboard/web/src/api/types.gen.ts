@@ -1407,6 +1407,7 @@ export interface RegistrationCredential {
 export interface RemoveResponse {
   readonly files: readonly number[];
   readonly pictures: readonly number[];
+  readonly kept: readonly number[];
   readonly note: string;
 }
 
@@ -1726,6 +1727,8 @@ export interface StoredItem {
   readonly sent_in: "message" | "question" | "notice" | "unsent";
   readonly sent_id: number | null;
   readonly saves: number | null;
+  readonly ids: readonly number[];
+  readonly times: number;
 }
 
 export interface SubtaskOut {

@@ -2118,12 +2118,13 @@ def run_refusals(conn, args):
 def run_file(conn, args):
     """`tasks.py file list | remove` (D-733)."""
     if args.file_cmd == "list":
-        rows = visible(conn, "inbox", files.biggest(conn), lambda r: r["project_id"])
+        rows = files.biggest(conn, see=lambda all_: visible(conn, "inbox", all_, lambda r: r["project_id"]))
         if args.json:
             return dump({"items": rows})
         for r in rows:
             print(f"{r['kind']} {r['id']}: {r['bytes']} bytes, {r['mime']}, {r['name']!r}, sent in {r['sent_in']} "
-                  f"{r['sent_id'] or ''} on {r['at'][:10]} by {r['by']}")
+                  f"{r['sent_id'] or ''} on {r['at'][:10]} by {r['by']}"
+                  + (f", sent {r['times']} times (ids {', '.join(map(str, r['ids']))})" if len(r["ids"]) > 1 else ""))
         return None
     out = act(conn, "file.remove", files=args.file, pictures=args.picture, reason=args.reason)
     files.sweep(conn)

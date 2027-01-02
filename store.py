@@ -6040,7 +6040,8 @@ def clear_backup_problem(conn: sqlite3.Connection, source: str) -> bool:
 
 def prune_backups(conn: sqlite3.Connection, keep: int) -> list[Row]:
     """Delete the backup rows past retention: every row that is neither among the newest `keep` rows (any
-    tier) nor protected (backups_protected). The delete runs through backups_prune_gate, opened and closed in
+    tier) nor protected (backups_protected). Where the newest bundle lacks a sent file (its manifest says missing),
+    the newest complete one stays too, so failed runs never push it out. The delete runs through backups_prune_gate, opened and closed in
     THIS transaction only (no other connection sees it open); the triggers refuse a protected row even then.
     -> the deleted rows (oldest first). The files are the caller's (backup.prune, after this commits)."""
     if isinstance(keep, bool) or not isinstance(keep, int) or keep < 0:
@@ -6049,6 +6050,13 @@ def prune_backups(conn: sqlite3.Connection, keep: int) -> list[Row]:
         rows = [dict(r) for r in conn.execute(
             "SELECT * FROM backups WHERE id NOT IN (SELECT id FROM backups_protected) AND id NOT IN "
             "(SELECT id FROM backups ORDER BY id DESC LIMIT ?) ORDER BY id", (keep,))]
+        newest_first = conn.execute("SELECT id, manifest FROM backups ORDER BY id DESC")
+        for n, (backup_id, manifest) in enumerate(newest_first):
+            if not any(f.get("missing") for f in json.loads(manifest).get("files", {}).values()):
+                if n:
+                    rows = [r for r in rows if r["id"] != backup_id]
+                break
+        newest_first.close()
         conn.execute("UPDATE backups_prune_gate SET allowed=1 WHERE id=1")
         try:
             for r in rows:

@@ -32,6 +32,8 @@ class StoredItem(Model):
     sent_in: Literal["message", "question", "notice", "unsent"]
     sent_id: int | None
     saves: int | None               # bytes compressing would free; None: it can only be removed
+    ids: tuple[int, ...]            # every row with this content (a file sent more than once is listed once)
+    times: int                      # how many messages have it
 
 
 class StorageResponse(Model):
@@ -61,6 +63,7 @@ class RemoveRequest(Model):
 class RemoveResponse(Model):
     files: tuple[int, ...]
     pictures: tuple[int, ...]
+    kept: tuple[int, ...]           # removed files whose bytes stay: another message still has them
     note: str
 
 
@@ -100,7 +103,8 @@ async def remove(call: Call) -> Reply:
     out = await writes.perform(call, "file.remove", {"files": body.files, "pictures": body.pictures,
                                                      "reason": body.reason})
     await login._db(call.ctx.db_path, _sweep)
-    return Reply(RemoveResponse(files=tuple(out["files"]), pictures=tuple(out["pictures"]), note=out["note"]))
+    return Reply(RemoveResponse(files=tuple(out["files"]), pictures=tuple(out["pictures"]),
+                                kept=tuple(out["kept"]), note=out["note"]))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (

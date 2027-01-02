@@ -13,6 +13,7 @@ import unittest
 import uuid
 import zlib
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from unittest import mock
 
 import testenv  # noqa: F401  (sets the test's data dir before anything reads it)
@@ -167,6 +168,30 @@ class Web(test_files.Web):
         self.assertIn(f"file {row['id']}:", out.getvalue())
         self.assertFalse(os.path.exists(self.blob(row)))
 
+    def test_a_file_sent_twice_is_compressed_everywhere_and_listed_once(self):
+        one, two = self.attached(big_png()), self.attached(big_png(), name="again.png")
+        got = self.clients["owner"].get("/api/v1/storage").json()["items"]
+        self.assertEqual([(i["ids"], i["times"]) for i in got], [([one["id"], two["id"]], 2)])
+        r = self.press("owner", "/api/v1/storage/compress", {"files": [one["id"]]})
+        self.assertEqual(r.status_code, 200, r.text)
+        after = [store.get_file(self.conn, f["id"]) for f in (one, two)]
+        self.assertEqual({(a["sha256"], a["bytes"]) for a in after}, {(after[0]["sha256"], after[0]["bytes"])})
+        self.assertEqual(r.json()["saved"], one["bytes"] - after[0]["bytes"])
+        self.assertEqual(sorted(os.listdir(self.dir)), sorted(["tmp", files.blob_name(after[0])]))
+
+    def test_naming_both_rows_of_one_file_compresses_it_once(self):
+        one, two = self.attached(big_png()), self.attached(big_png(), name="again.png")
+        r = self.press("owner", "/api/v1/storage/compress", {"files": [one["id"], two["id"]]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["saved"], one["bytes"] - store.get_file(self.conn, two["id"])["bytes"])
+
+    def test_removing_one_of_two_says_the_bytes_stay(self):
+        one, two = self.attached(big_png()), self.attached(big_png(), name="again.png")
+        first = self.remove("owner", [one["id"]]).json()
+        self.assertEqual((first["kept"], first["note"]), ([one["id"]], actions.KEPT_NOTE))
+        last = self.remove("owner", [two["id"]]).json()
+        self.assertEqual((last["kept"], last["note"]), ([], actions.REMOVED_NOTE))
+
     def test_nothing_goes_by_time(self):
         row = self.attached(big_png())
         notice = self.notice(self.a)
@@ -263,11 +288,50 @@ class Backups(BackupBase):
                 self.restored(bundle)
             into, out = self.restored(bundle, without_lost_files=True)
             self.assertEqual(out["lost_files"], [f"#{row['id']} 'n'"])
+
+    def test_a_lost_file_never_stops_the_database_backup(self):
+        row, other = self.add(b"abc" * 100), self.add(b"there" * 100)
         os.remove(os.path.join(self.dir, files.blob_name(row)))
-        with self.assertRaisesRegex(backup.BackupError, f"no backup of them: #{row['id']}"):
-            self.make()
+        label = f"#{row['id']} 'n'"
+        made = backup.create(self.out, self.src)
+        self.assertEqual(made["lost_files"], [label])
+        bundle = made["path"]
+        entries = made["manifest"]["files"]
+        self.assertTrue(entries[f"files/{files.blob_name(row)}"]["missing"])
+        self.assertNotIn("missing", entries[f"files/{files.blob_name(other)}"])
+        self.assertEqual(os.listdir(self.store), [files.blob_name(other)])
+        for deep in (False, True):
+            self.assertEqual(backup.verify(bundle, deep=deep)["lost_files"], [label])
+        with self.assertRaisesRegex(backup.BackupError, "--without-lost-files"):
+            self.restored(bundle)
+        into, out = self.restored(bundle, without_lost_files=True)
+        self.assertEqual(out["lost_files"], [label])
+        self.assertEqual(os.listdir(os.path.join(into, "files")), [files.blob_name(other)])
+        with self.assertRaisesRegex(backup.BackupError, f"no backup of them: {label}"):
+            self.make(kind="move", password=b"correct horse battery staple")
         self.assertEqual(len(self.bundles()), 1)
         self.assertEqual(self.leftovers(self.out), [])
+
+    def test_the_daily_run_fails_loudly_and_keeps_the_last_complete_bundle(self):
+        row = self.add(b"abc" * 100)
+        days = [datetime(2027, 1, d, 3, 0, tzinfo=timezone.utc) for d in range(1, 21)]
+        with mock.patch.object(backup, "backup_dir", return_value=self.out), \
+                mock.patch.object(backup.store, "current_db", return_value=self.src), \
+                mock.patch.object(actions, "backup_keep", return_value=0):
+            def run(day):
+                with mock.patch.object(backup.store, "now_iso", return_value=day.strftime("%Y-%m-%dT%H:%M:%S.000Z")):
+                    return backup.run_scheduled(now=day)
+            complete = run(days[0])["file"]
+            os.remove(os.path.join(self.dir, files.blob_name(row)))
+            os.remove(os.path.join(self.out, "files", files.blob_name(row)))
+            for day in days[1:]:
+                with self.assertRaisesRegex(backup.BackupError, f"database is backed up.*#{row['id']} 'n'"):
+                    run(day)
+            names = [r["file"] for r in backup.listing()]
+        self.assertIn(complete, names)
+        self.assertGreater(len(names), 1)
+        self.assertLess(len(names), len(days))          # the retention still runs
+        self.assertEqual(self.bundles(), sorted(names))
 
     def test_a_full_backup_disk_leaves_no_half_copy(self):
         self.add(b"abc" * 100)
