@@ -256,6 +256,13 @@ class Matrix(Fixture):
         for who in ROLE:
             self.assertEqual(seen[who], MAY[who], who)
 
+    def test_what_the_page_of_someone_without_a_role_asks_is_answered(self):
+        # the empty dashboard and the own account (dashboard/web/src/shell.ts NO_ROLE_PAGES, D-622)
+        for path in ("me", "auth/oidc", "account", "account/passkeys"):
+            response = self.clients["no grant"].get("/api/v1/" + path)
+            self.assertEqual(response.status_code, 200, f"{path}: {response.text[:300]}")
+            self.check("no grant", path, response)
+
     def test_a_put_away_of_an_item_that_is_not_the_readers_changes_and_says_nothing(self):
         notice = self.made["b"]["notice"]
         for who in ("editor a", "viewer a", "manager a", "no grant", "machine", "nobody"):

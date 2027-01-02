@@ -149,6 +149,33 @@ class Pages(Fixture):
         self.browser.events.clear()
         return [f"{tabs.get(tab, '?')}: {what}" for tab, what in found]
 
+    def test_someone_without_a_role_is_refused_nothing(self):
+        """D-622: the app's frame with an empty Home and the own account; no request the server refuses."""
+        from dashboard.sessions import COOKIE as cookie_name
+        browser = self.browser
+        tab = browser.tab()
+        browser.cookie(cookie_name, self.raws["no grant"], "127.0.0.1")
+        frames = os.environ.get("AFCLAUDE_FRAMES")
+        faults = []
+        for size, (width, height) in SIZES.items():
+            browser.go(tab, BLANK)
+            browser.viewport(tab, width, height)
+            for path in ("/", "/settings", "/account"):
+                self.reported({})
+                browser.go(tab, self.origin + path, wait="interactive")
+                where = f"no grant, {size}, {path}"
+                faults += [f"{where}: {f}" for f in self.faults(tab, path)]
+                shown = browser.js(tab, "[document.body.innerText, "
+                                        "[...document.querySelectorAll('.nav a')].map(a => a.getAttribute('href'))]")
+                if path == "/":
+                    self.assertIn("You're signed in. An owner has to give you access.", shown[0])
+                self.assertEqual(shown[1], ["/", "/settings"], where)
+                if frames and size == "phone":
+                    os.makedirs(frames, exist_ok=True)
+                    browser.shot(tab, os.path.join(frames, f"norole-{path.strip('/') or 'home'}.png"))
+                faults += self.reported({tab: where})
+        self.assertEqual(faults, [], "\n" + "\n".join(faults))
+
     def test_every_page_draws(self):
         browser = self.browser
         frames = os.environ.get("AFCLAUDE_FRAMES")

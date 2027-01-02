@@ -64,6 +64,7 @@ const READ: BoardRead = {
   settings: SENT,
   server: FIXTURES.server,
   prompts: null,
+  hours: null,
   people: { you: 1, projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }], people: [
     { id: 2, name: "Kim", owner: false, owner_group: null, version: 0,
       grants: [{ project: 1, role: "viewer", group: null }] },
@@ -106,4 +107,28 @@ test("without an owner's tiles the settings are neither read nor shown", async (
   assert.deepEqual(["general" in data, "signin" in data], [false, false]);
   await readBoard(api, ["general"]);
   assert.ok(asked.includes("settings"));
+});
+
+test("the Hours tile draws the week's sessions and the next start in the run hours' zone", async () => {
+  const off = { mon: null, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null };
+  const hours: NonNullable<BoardRead["hours"]> = { ...FIXTURES.hours, zone: "UTC", paused: false, off_page: [],
+    week: { ...off, mon: { start: 23 * 60, n: 2 }, fri: { start: 23 * 60 + 30, n: 1 } } };
+  // 1.1.2027 is a Friday
+  const tile = (more: Partial<typeof hours> = {}, now = NOW) =>
+    boardData({ ...READ, hours: { ...hours, ...more } }, "owner", now, "UTC").window;
+  assert.equal(tile()!.state, "today 23:30");
+  assert.equal(tile({}, "2027-01-03T12:00:00.000Z")!.state, "tomorrow 23");
+  assert.deepEqual(tile()!.days.map((day) => day.length), [2, 0, 0, 0, 1, 0, 0]);
+  assert.equal(tile({ week: off })!.state, "Off");
+  assert.equal(tile({ paused: true })!.state, "Paused");
+  assert.equal(tile({ off_page: [{ day: "mon", start: "01:15", n: 1 }] }), undefined);
+  const asked: string[] = [];
+  const api = new Proxy({}, { get: (_, name: string) => async () => {
+    asked.push(name);
+    return { ok: true, value: FIXTURES[name as keyof typeof FIXTURES] };
+  } }) as Parameters<typeof readBoard>[0];
+  await readBoard(api, ["colors"]);
+  assert.ok(!asked.includes("hours"));
+  const read = await readBoard(api, ["window"]);
+  assert.ok(read.ok && asked.includes("hours") && "window" in boardData(read.value, "owner", NOW, "UTC"));
 });
