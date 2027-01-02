@@ -251,8 +251,19 @@ def threads(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None
         if not all(sees(reader, p) for p in owners):
             continue
         out.append(Thread(int(root["id"]), owners[0], rows, needs_answer(rows),
-                          all(can_write(reader, p) for p in owners)))
+                          all(can_write(reader, p) for p in owners) and _may_go_on(conn, reader, root["decision_id"])))
     return out
+
+
+def _may_go_on(conn: sqlite3.Connection, reader: Reader, about: str | None) -> bool:
+    """Whether inbox.post takes a follow-up in a thread about the decision `about` (X3): only from who may change
+    that one, and none once it is gone. None: a thread about no decision."""
+    if about is None:
+        return True
+    if about.startswith("new:"):
+        return may_change_decision(reader, None if about == "new:all" else int(about[4:]))
+    entry = store.get_decision_entry(conn, about)
+    return entry is not None and may_change_decision(reader, entry["project_id"])
 
 
 def for_you(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None) -> int:
