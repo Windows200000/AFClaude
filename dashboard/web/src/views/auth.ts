@@ -486,19 +486,6 @@ function SetupWarning(props: { readonly warning: string; readonly onDrop: () => 
     onKeep: () => setRead(true), onDrop: props.onDrop });
 }
 
-/** A signed-in person whom nobody has given a role yet (design §2). */
-export function NoAccess(props: { readonly error?: Failure | null; readonly busy?: boolean | undefined;
-  readonly onSignOut: () => void }) {
-  const error = props.error ?? null;
-  // nothing follows: a set-up that ends here ends with the splash
-  signUp(false);
-  return h(AuthCard, { title: "No access yet", children: [
-    note("p", WHAT_NOW, {}, "You're signed in. An owner has to give you access."),
-    h(ErrorText, { of: error, text: error === null ? null : failureText(error, "That didn't work.") }),
-    h(Button, { text: "Sign out", tip: "Ends your sign-in in this browser, so someone else can sign in.", busy: props.busy, onClick: props.onSignOut }),
-  ] });
-}
-
 /** Every zone the browser knows, with the ones in use even if it doesn't list them. */
 export function zones(...used: readonly string[]): readonly string[] {
   return [...new Set([...Intl.supportedValuesOf("timeZone"), ...used])].sort();

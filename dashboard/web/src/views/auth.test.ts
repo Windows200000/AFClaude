@@ -11,7 +11,7 @@ import { AccountDemo, sampleAccount, SetupDemo, SignInDemo } from "../preview/pr
 import type { NavigationEnv } from "../router.ts";
 import { PreviewApp } from "../preview/previewApp.ts";
 import { Account, type AccountActions, type AccountData } from "./account.ts";
-import { NoAccess, RecoveryCodes, SecondStep, Setup, SignIn, TimeZonePopup, zones, type SetupState }
+import { RecoveryCodes, SecondStep, Setup, SignIn, TimeZonePopup, zones, type SetupState }
   from "./auth.ts";
 import { APP_CODE_PATTERN, RECOVERY_CODE_PATTERN, type Failure } from "./forms.ts";
 
@@ -179,9 +179,7 @@ test("account: every part, its failures, and the devices' buttons named", () => 
   assert.ok(alone.includes("Every device is asked for a code.") && !alone.includes("Sign out all others"));
 });
 
-test("no access yet says what is missing; the zone popup offers the browser's zone first", () => {
-  assert.ok(render(h(NoAccess, { onSignOut: nothing })).includes("An owner has to give you access."));
-  assert.ok(render(h(NoAccess, { error: { kind: "away" }, onSignOut: nothing })).includes('role="alert"'));
+test("the zone popup offers the browser's zone first", () => {
   const popup = (movesRunHours: boolean, browser = "America/Lima"): string => render(h(TimeZonePopup,
     { browser, current: "Europe/Berlin", movesRunHours, onSave: nothing, onKeep: nothing }));
   assert.ok(/<option[^>]*selected[^>]*>America\/Lima</.test(popup(false)));

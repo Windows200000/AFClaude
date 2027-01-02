@@ -116,6 +116,21 @@ test("without data the top bar shows no value, no switch and no count", () => {
   }
 });
 
+test("without a role: an empty Home with the two facts, Home and Settings, no postbox (D-622)", () => {
+  const at = (path: string): string => render(h(Shell, { env: fakeEnv(path), noRole: true }));
+  const home = at("/");
+  assert.ok(home.includes("You&#39;re signed in. An owner has to give you access.")
+    || home.includes("You're signed in. An owner has to give you access."));
+  for (const text of [">Projects<", ">Chats<", ">Priority<", ">Decisions<", "postbox", 'class="pill', "<textarea"]) {
+    assert.ok(!home.includes(text), `must not show: ${text}`);
+  }
+  assert.ok(home.includes(">Settings<") && home.includes('aria-label="Dark mode"'));
+  const settings = at("/settings");
+  assert.ok(settings.includes("door--account") && !settings.includes("door--general")
+    && !settings.includes("door--audit") && !settings.includes("door--colors"));
+  assert.ok(at("/queue").includes("No such page.") && at("/audit").includes("No such page."));
+});
+
 test("an unknown path renders the not_found view, not a crash", () => {
   const html = render(h(Shell, { env: fakeEnv("/nope") }));
   assert.ok(html.includes("No such page."));

@@ -47,14 +47,56 @@ test("a page opened signed out asks for the sign-in and then shows that page", a
   assert.equal(path(), "/account");
 });
 
-test("no role yet: only that, and the way out", async () => {
+const NOBODY = { id: 2, role: null, name: "kim", time_zone_set: false, time_zone_moves_run_hours: false };
+/** What the server gives someone without a role (routes.py: "signed_in"), and the sign-in's own calls. */
+const SIGNED_IN = ["/api/v1/me", "/api/v1/auth/oidc", "/api/v1/account", "/api/v1/account/passkeys"];
+
+test("no role: the app's frame with an empty Home, the own account, and nothing that is refused (D-622)", async () => {
   const server = new FakeServer();
-  server.user = { id: 2, role: null, name: "kim", time_zone_set: false, time_zone_moves_run_hours: false };
-  const { page } = open("/", server);
+  server.user = NOBODY;
+  const { page, path } = open("/", server);
   await signIn(page);
-  await page.until(() => page.text().includes("No access yet"));
+  await page.until(() => page.text().includes("You're signed in. An owner has to give you access."));
+  const links = () => page.root.querySelectorAll("a").map((a) => a.getAttribute("href"));
+  assert.deepEqual([...new Set(links())].sort(), ["/", "/settings"]);
+  assert.ok(!page.text().includes("Your time zone"));
+  // no On/Paused and no postbox
+  assert.ok(page.root.querySelectorAll("button").every((b) => !/Pause|Resume|Postbox|Inbox/i.test(b.getAttribute("aria-label") ?? "")));
+  assert.equal(page.root.querySelectorAll("textarea").length, 0);
+  assert.ok(!page.text().includes("New "));
+  const link = (to: string) => page.root.querySelectorAll("a").find((a) => a.getAttribute("href") === to)!;
+  // the shell listens for moves once its effects have run
+  await new Promise((done) => setTimeout(done, 100));
+  await page.press(link("/settings"));
+  await page.until(() => page.root.querySelectorAll("a").some((a) => a.getAttribute("href") === "/account"));
+  await page.press(link("/account"));
+  await page.until(() => page.text().includes("kim") && page.text().includes("No access"));
+  assert.deepEqual([...new Set(links())].sort(), ["/", "/account", "/settings"]);
+  assert.deepEqual(server.calls.filter((call) => call.startsWith("GET ")
+    && !SIGNED_IN.includes(call.slice(4).split("?")[0]!)), []);
   await page.press(page.button("Sign out"));
-  await page.until(() => page.text().includes("Password"));
+  await page.until(() => page.text().includes("Password") && path() === "/login");
+});
+
+test("no role: another page's address says that there is no such page, and asks for nothing", async () => {
+  const server = new FakeServer();
+  server.user = NOBODY;
+  const { page } = open("/queue", server);
+  await signIn(page);
+  await page.until(() => page.text().includes("No such page."));
+  assert.deepEqual(server.calls.filter((call) => call.startsWith("GET ") && !["GET /api/v1/me", "GET /api/v1/auth/oidc"].includes(call)), []);
+});
+
+test("once an owner gave a role, the next load shows the app", async () => {
+  const server = new FakeServer();
+  server.user = NOBODY;
+  const first = open("/", server);
+  await signIn(first.page);
+  await first.page.until(() => first.page.text().includes("An owner has to give you access."));
+  server.user = { ...NOBODY, role: "viewer", time_zone_set: true };
+  const { page } = open("/", server);
+  await page.until(() => page.root.querySelectorAll("a").some((a) => a.getAttribute("href") === "/queue"));
+  assert.ok(!page.text().includes("An owner has to give you access."));
 });
 
 test("a server that can't be reached: said, and tried again", async () => {
