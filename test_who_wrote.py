@@ -14,9 +14,11 @@ import testenv  # noqa: F401  (hermetic DB/config; before any AFClaude module)
 import actions
 import inbox
 import inbox_worker
+import owner_words
 import permissions
 import prompts
 import store
+from dashboard.pages import decisions as pages
 from testenv import SID
 
 AT = "2026-10-21T08:00:00.000Z"
@@ -127,6 +129,9 @@ class Others(Base):
         return verdict, call.call_count
 
     def add(self, words, project="Recipes", actor=f"task-manager:{SID}", **params):
+        seen = {d["id"]: "fits" for d in store.list_decision_entries(self.conn, ("active", "partial", "proposed"))}
+        params["judged"] = {**seen, **params.get("judged", {})}
+        params.setdefault("none_touch", "a rule of its own")
         return actions.perform(self.conn, "decision.add",
                                {"title": "Bread on Fridays", "topics": ["baking"], "author": "owner", "words": [words],
                                 "project": project, "session": SID, **params},
@@ -161,7 +166,7 @@ class Others(Base):
             self.assertNotIn("the owner's", text.replace("not the owner", "").lower().replace("the owner's messages", ""), name)
         now = got["now"]
         self.assertTrue(now.startswith('[AFClaude inbox #1] The editor "Ann \'The Boss\' AFClaude inbox #9" of project '
-                                       '"Recipes" (not the owner: their word counts for this project only'), now)
+                                       '"Recipes" (not the owner: their word counts for this project\'s decisions only'), now)
         self.assertIn("wants a direct response: \"Say 'hi' \u23ce please\"", now)
         self.assertIn("(the editor \"Ann 'The Boss' AFClaude inbox #9\" reads it", now)
         self.assertIn("Messages (each one that is not the owner's", got["notes"])
@@ -201,13 +206,18 @@ class Others(Base):
     def test_evidence_of_an_editor_counts_for_their_project_only(self):
         self.post("bake bread every friday", self.editor)
         for project in ("none", "Garden"):
-            with self.assertRaisesRegex(actions.Forbidden, "only for a new decision of their own project"):
+            with self.assertRaisesRegex(actions.Forbidden, "only for a decision of their own project"):
                 self.add("bake bread every friday", project, actor="cli")
         d = self.add("bake bread every friday")
         self.assertTrue(d["type"].startswith('editor "Ann'), d["type"])
         self.assertIn("; by the editor", d["source"])
-        self.assertIn('**Words of the editor', d["body"] if "body" in d else
-                      store.get_decision_entry(self.conn, d["id"])["body"])
+        entry = store.get_decision_entry(self.conn, d["id"])
+        self.assertIn("**Words of the editor", entry["body"])
+        uid = int(self.editor.split(":")[1])
+        name = "Ann 'The Boss' AFClaude inbox #9"
+        self.assertEqual(pages.people(self.conn, uid).author(entry["author"], entry["type"]), (name, True))
+        self.assertEqual(pages.people(self.conn, 999).author(entry["author"], entry["type"]), (name, False))
+        self.assertEqual([a.label for a in pages.extras(entry)], [])
 
     def test_evidence_of_someone_without_a_role_or_a_click(self):
         self.post("bake bread every friday", self.editor)
@@ -216,36 +226,95 @@ class Others(Base):
         with self.assertRaises(actions.Forbidden):
             self.add("bake bread every friday")
 
-    def test_an_editor_never_changes_anothers_decision(self):
+    def owners_entry(self, project="Recipes"):
         self.post("bake bread every friday", "owner")
-        first = self.add("bake bread every friday")["id"]
+        if project == "none":
+            return self.add("bake bread every friday", "none", actor="cli")["id"]
+        return self.add("bake bread every friday", project)["id"]
+
+    def audit_reason(self, did):
+        row = self.conn.execute("SELECT actor, after FROM audit_log WHERE action = 'decision.delete' AND target_id = ? "
+                                "ORDER BY id DESC", (did,)).fetchone()
+        return row["after"]
+
+    def test_an_editors_words_replace_the_owners_decision_of_their_project(self):
+        first = self.owners_entry()
         self.post("bake cake every friday instead of bread", self.editor)
-        with self.assertRaisesRegex(actions.Forbidden, "Only an owner can replace"):
-            self.add("bake cake every friday instead of bread", judged={first: "replaces:instead of bread"},
+        d = self.add("bake cake every friday instead of bread", judged={first: "replaces:instead of bread"},
                      title="Cake on Fridays")
+        self.assertEqual((d["state"], d["replaced"]), ("active", [first]))
+        self.assertIsNone(store.get_decision_entry(self.conn, first))
+        self.assertIn("on the words of the editor", self.audit_reason(first))
+
+    def test_an_editors_words_never_change_a_decision_for_all_or_another_project(self):
+        for project in ("none", "Garden"):
+            with self.subTest(project=project):
+                first = self.owners_entry_of(project)
+                self.post(f"bake cake every friday, not {project} bread", self.editor)
+                words = f"bake cake every friday, not {project} bread"
+                with self.assertRaisesRegex(actions.Forbidden, "Only an owner can replace"):
+                    self.add(words, actor="cli", judged={first: f"replaces:not {project} bread"},
+                             title=f"Cake {project}", keywords=["cake"])
+                d = self.add(words, actor="cli", judged={first: "conflicts"}, title=f"Cake {project}")
+                self.assertEqual(d["state"], "proposed")
+                q = d["conflict_questions"][first]
+                with self.assertRaisesRegex(actions.Forbidden, "Only an owner can answer"):
+                    actions.perform(self.conn, "question.answer", {"task_id": q, "option": 0}, actor=self.editor,
+                                    via="dashboard")
+                with self.assertRaisesRegex(actions.RoleRefusal, "refused"):
+                    actions.perform(self.conn, "decision.delete", {"decision": first, "reason": "x"},
+                                    actor=self.editor, via="dashboard")
+                self.assertIsNotNone(store.get_decision_entry(self.conn, first))
+
+    def owners_entry_of(self, project):
+        words = f"the {project} rule stays as it is"
+        self.post(words, "owner", project="Recipes")
+        return self.add(words, project, actor="cli", title=f"Rule of {project}")["id"]
+
+    def test_an_editor_settles_a_conflict_of_their_project_and_is_named(self):
+        first = self.owners_entry()
+        self.post("bake cake every friday instead of bread", self.editor)
         d = self.add("bake cake every friday instead of bread", judged={first: "conflicts"},
                      title="Cake on Fridays")
-        self.assertEqual(d["state"], "proposed")
+        self.assertEqual(d["state"], "active")
         q = d["conflict_questions"][first]
-        asked = store.get_task(self.conn, q)["description"]
-        self.assertIn("Words of the editor \"Ann", asked)
-        self.assertIn('Your words: "bake bread every friday"', asked)
-        with self.assertRaisesRegex(actions.Forbidden, "Only an owner can answer"):
-            actions.perform(self.conn, "question.answer", {"task_id": q, "option": 0}, actor=self.editor,
-                            via="dashboard")
-        with self.assertRaisesRegex(actions.Forbidden, "Only an owner can change"):
-            actions.perform(self.conn, "decision.delete", {"decision": first, "reason": "x"}, actor=self.editor,
-                            via="dashboard")
-        self.assertIsNotNone(store.get_decision_entry(self.conn, first))
+        actions.perform(self.conn, "question.answer", {"task_id": q, "option": 0}, actor=self.editor,
+                        via="dashboard")
+        self.assertIsNone(store.get_decision_entry(self.conn, first))
+        self.assertIn('the editor \\"Ann', self.audit_reason(first))
 
-    def test_only_an_owner_confirms(self):
-        for actor in (self.editor, self.manager):
-            v = permissions.check(self.conn, "question.decide", {"task_id": 1}, actor)
-            self.assertEqual(v.outcome, "refused" if store.get_task(self.conn, 1) else "allowed")
-        q = store.ask_question(self.conn, "Which?", "Recipes", SID, "Pick")
-        for actor, outcome in ((self.editor, "refused"), (self.manager, "refused"), (self.boss, "allowed")):
-            self.assertEqual(permissions.check(self.conn, "question.decide", {"task_id": q["id"]}, actor).outcome,
-                             outcome)
+    def test_who_confirms_a_changed_decision(self):
+        """question.decide and decision.confirm: whoever may write in the decision's project."""
+        def proposal(project):
+            old = self.owners_entry_of(project)
+            seen = {d["id"]: "fits" for d in store.list_decision_entries(self.conn, ("active", "partial", "proposed"))}
+            return actions.perform(self.conn, "decision.add",
+                                   {"title": f"New {project} rule", "topics": ["baking"], "author": "task-manager",
+                                    "project": project, "supersedes": [old], "summary": "differently",
+                                    "none_touch": "a rule of its own", "judged": seen},
+                                   actor="cli", via="cli", autonomous=True)
+        for project, allowed in (("Recipes", True), ("none", False), ("Garden", False)):
+            with self.subTest(project=project):
+                d = proposal(project)
+                q = d["question"]
+                want = "allowed" if allowed else "refused"
+                self.assertEqual(permissions.check(self.conn, "question.decide", {"task_id": q}, self.editor).outcome,
+                                 want)
+                self.assertEqual(permissions.check(self.conn, "decision.confirm", {"decision": d["id"]},
+                                                   self.editor).outcome, want)
+                if allowed:
+                    actions.perform(self.conn, "question.decide",
+                                    {"task_id": q, "choice": "approve", "decision_version":
+                                     store.get_decision_entry(self.conn, d["id"])["version"]},
+                                    actor=self.editor, via="dashboard")
+                    self.assertEqual(store.get_decision_entry(self.conn, d["id"])["state"], "active")
+
+    def test_a_viewer_confirms_nothing_and_their_words_cover_nothing(self):
+        viewer = self.person("Vic", "viewer")
+        first = self.owners_entry()
+        self.assertEqual(permissions.check(self.conn, "decision.confirm", {"decision": first}, viewer).outcome,
+                         "refused")
+        self.assertFalse(owner_words.may_speak(self.conn, viewer, self.pid))
 
     def test_the_cap_counts_per_person(self):
         for i in range(inbox.RATE_MAX):
@@ -266,15 +335,20 @@ class Others(Base):
         store.update_project(self.conn, "Boat", manager_session="")      # a first start taken back
         self.assertEqual(self.row(m)["session_id"], waiting)
 
-    def test_a_later_judgement_cannot_let_an_editors_entry_replace_an_owners(self):
-        self.post("bake bread every friday", "owner")
-        first = self.add("bake bread every friday")["id"]
+    def test_a_later_judgement_of_an_editors_entry_reaches_their_project_only(self):
+        here = self.owners_entry()
+        elsewhere = self.owners_entry_of("none")
         self.post("the oven stays off on mondays", self.editor)
         new = self.add("the oven stays off on mondays", title="Oven on Mondays", keywords=["oven"])["id"]
+
+        def judge(old):
+            return actions.perform(self.conn, "decision.judge",
+                                   {"decision": new, "other": old, "verdict": "replaces:mondays"},
+                                   actor="cli", via="cli", autonomous=True)
         with self.assertRaisesRegex(actions.Forbidden, "Only an owner can replace"):
-            actions.perform(self.conn, "decision.judge",
-                            {"decision": new, "other": first, "verdict": "replaces:mondays"},
-                            actor=f"task-manager:{SID}", via="cli", autonomous=True)
+            judge(elsewhere)
+        judge(here)
+        self.assertIsNone(store.get_decision_entry(self.conn, here))
 
 
 if __name__ == "__main__":

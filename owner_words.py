@@ -76,6 +76,7 @@ class Evidence:
     text: str
     source: Optional[str] = None            # a label of its own (an option answer says which question)
     who: Optional[str] = None               # an editor's or manager's message: 'editor "Ann"'; None: the owner's
+    actor: Optional[str] = None             # ... and the actor who wrote it
 
     @property
     def label(self) -> str:
@@ -140,8 +141,8 @@ class Writer:
             return self.short
         of = f' of project "{self.project}"' if self.project else ""
         if self.role:
-            return (f"{self.short}{of} (not the owner: their word counts for this project only and never changes "
-                    "or replaces someone else's decision)")
+            return (f"{self.short}{of} (not the owner: their word counts for this project's decisions only, never "
+                    "for one for all projects or of another project)")
         return (f"{self.short}, who has no role{' on project ' + chr(34) + self.project + chr(34) if of else ''} "
                 "now (not the owner: their word covers nothing, don't take it as an order)")
 
@@ -169,6 +170,13 @@ def writer(conn: sqlite3.Connection, actor: str, projects: Sequence[int]) -> Wri
     named = [clean_name(str(r["name"])) for i in projects
              for r in conn.execute("SELECT name FROM projects WHERE id = ?", (i,))]
     return Writer(role, name, ", ".join(named))
+
+
+def may_speak(conn: sqlite3.Connection, actor: str, project: Optional[int]) -> bool:
+    """Whether the words of `actor` may record, change or confirm a decision of `project` (None: for all projects):
+    an owner's any, an editor's or manager's those of a project they can write in."""
+    w = writer(conn, actor, [] if project is None else [project])
+    return w.owner or (project is not None and w.role in ("editor", "manager"))
 
 
 def message_writer(conn: sqlite3.Connection, m: Mapping[str, Any]) -> Writer:
@@ -315,7 +323,7 @@ def inbox_messages(conn: sqlite3.Connection, session: str, project: Optional[int
         at = store.parse_iso(r["created_at"])
         if at is None:
             continue
-        who = None
+        who = actor = None
         if r["created_by"] != "owner":
             projects = store.session_projects(conn, r["session_id"])
             w = writer(conn, r["created_by"], projects)
@@ -325,8 +333,8 @@ def inbox_messages(conn: sqlite3.Connection, session: str, project: Optional[int
                 w = writer(conn, r["created_by"], [project])
                 if w.role not in ("editor", "manager"):
                     continue
-                who = f'{w.role} "{w.name}"'
-        out.append(Evidence(f"inbox:{r['id']}", at, r["text"], who=who))
+                who, actor = f'{w.role} "{w.name}"', str(r["created_by"])
+        out.append(Evidence(f"inbox:{r['id']}", at, r["text"], who=who, actor=actor))
     return out
 
 
@@ -440,7 +448,7 @@ def find(conn: sqlite3.Connection, quotes: Sequence[str] | str, session: Optiona
     are in either transcript).
     ref picks one when several match. word: the quote is a decision id (exempt from the minimum length;
     matching is always on word boundaries: `D-12` is not in `D-123`). since: a message before this time
-    doesn't count (an entry can't be confirmed before it existed). project: a decision of that project may also
+    doesn't count (an entry can't be confirmed before it existed). project: a write to a decision of that project may also
     rest on its editors' and managers' messages (inbox_messages). -> Evidence(ref, at, text); an OwnerWordsError
     when there is none or it is ambiguous."""
     qs = [normalise(q) for q in ([quotes] if isinstance(quotes, str) else quotes)]
@@ -474,8 +482,8 @@ def find(conn: sqlite3.Connection, quotes: Sequence[str] | str, session: Optiona
                               "AND created_by LIKE 'user:%'", tuple(family)):
             if all(_has(normalise(r["text"]), q) for q in qs) and not message_writer(conn, r).owner:
                 raise OwnerWordsError(f"{shown} is in a message of someone who is not an owner: an editor's or a "
-                                      "manager's words count only for a new decision of their own project, never "
-                                      "for one for all projects or to change one")
+                                      "manager's words count only for a decision of their own project, never for "
+                                      "one for all projects or of another project")
         raise OwnerWordsError(f"{shown} is in none of the owner's messages of session {session} "
                               f"({len(pool)} checked: its inbox messages and owner prompts; whitespace is "
                               "ignored, case and typos must match exactly): quote the owner's words verbatim")

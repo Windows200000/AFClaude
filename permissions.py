@@ -272,6 +272,16 @@ def _r_decision_move(conn: sqlite3.Connection, p: Params) -> Scope:
     return tuple(dict.fromkeys(scope))
 
 
+def _r_decision_question(conn: sqlite3.Connection, p: Params) -> Scope:
+    """A decision question is held to the decision's project (the one for all projects: owners), whatever project
+    the question sits in; any other task to its own (the action refuses it)."""
+    t = _task(conn, p)
+    d = None if t is None or not t.get("decision_id") else store.get_decision_entry(conn, t["decision_id"])
+    if d is None:
+        return _r_task(conn, p)
+    return SCOPE_GLOBAL if d["project_id"] is None else (int(d["project_id"]),)
+
+
 def _r_tidy_entry(conn: sqlite3.Connection, p: Params) -> Scope:
     """The projects of the entries a tidy-up proposal takes away (`by` only stays)."""
     x = next((x for x in store.decision_proposals(conn) if x["id"] == p.get("proposal")), None)
@@ -391,6 +401,7 @@ SCOPES: dict[str, Resolver] = {
     "project_edit": _r_project_edit,
     "task": _r_task,
     "decision": _r_decision,
+    "decision_question": _r_decision_question,
     "decision_move": _r_decision_move,
     "tidy_entry": _r_tidy_entry,
     "doc": _r_project_strict,
@@ -660,7 +671,7 @@ MATRIX: dict[str, Perm] = {
     "task.update": _proj("task", agent="direct_if", agent_if="assigned_task"),
     # --- questions (D-196: editors and up answer, viewers read)
     "question.answer": _proj("task", agent="refuse", task_manager="no"),
-    "question.decide": _proj("task", human="owner", agent="refuse", task_manager="no"),   # as decision.confirm, D-322
+    "question.decide": _proj("decision_question", agent="refuse", task_manager="no"),   # as decision.confirm
     "question.close": _proj("task"),
     "question.import": DEPLOY,
     # --- projects (creation and rank are global, §0)
@@ -794,7 +805,7 @@ MATRIX: dict[str, Perm] = {
     "decision.ask": _proj("decision"),
     "decision.covered": _proj("decision"),
     "decision.move": _proj("decision_move"),
-    "decision.confirm": Perm(scope="decision", human="owner"),
+    "decision.confirm": Perm(scope="decision", human="editor"),   # whoever may write there; for all projects: owners
     # D-706/D-707: agents add proposals (nothing changes by that); approve, reject and undo are the owner's
     "decision.compact_add": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),
     "decision.compact_close": Perm(task_manager="if", agent="direct_if", agent_if="tidy_proposal"),

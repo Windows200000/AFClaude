@@ -58,8 +58,8 @@ NO_AGENT_NO_TM = exp("A A A A R R A R R R R R R".replace(" ", ""))       # edito
 CLASSES = [
     (("project.add project.move project.delete project.manager_launch session.decide session.clear rule.add "
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
-      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code decision.confirm install.unfenced masterkey.rotate "
-      "install.setup_step install.working_root install.path_map install.setup_setting goal.set question.decide"
+      "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code install.unfenced masterkey.rotate "
+      "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
       " decision.compact_approve decision.compact_reject decision.compact_undo"     # D-707: the owner's click
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
@@ -77,7 +77,7 @@ CLASSES = [
       "decision.link decision.resolve decision.judge decision.ask decision.covered decision.move refusal.solve refusal.reopen").split(), PROJECT_WRITE),
     (["task.start"], TASK_START),
     (["task.answer", "task.forward"], exp("AAAARRARARRRR")),
-    (["question.answer", "inbox.post", "inbox.retry", "inbox.dismiss"],
+    (["decision.confirm", "question.answer", "question.decide", "inbox.post", "inbox.retry", "inbox.dismiss"],
      NO_AGENT_NO_TM),
     (["inbox.reply", "notice.dismiss"], exp("AAAARRARARRRR")),
     (["proposal.review"], exp("AAAARRARARRRR")),                      # editors up and the project's task-manager
@@ -247,8 +247,7 @@ class Matrix(Base):
 class Rules(Base):
     def test_viewers_see_questions_but_cannot_answer(self):
         q = self.cli("task.ask", question="which?", project="alpha")["id"]
-        self.assertEqual(self.outcome("question.decide", "editor", task_id=q), "refused")   # D-322: an owner's
-        for name in ("task.answer", "question.answer"):
+        for name in ("task.answer", "question.answer", "question.decide"):
             self.assertEqual(self.outcome(name, "viewer", task_id=q), "refused")
             self.assertEqual(self.outcome(name, "editor", task_id=q), "allowed")
         seen = actions.read_filter(self.conn, self.actor["viewer"], None, "tasks",
