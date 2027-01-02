@@ -14,7 +14,7 @@ const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
   phases: [{ id: "p3-1", name: "Dashboard 1", state: "doing", eta_ms: null,
     subtasks: [{ id: "7", title: "Sow", state: "done" }, { id: "8", title: "Water", state: "pending" }] }],
 }] };
-const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, messages: [
+const TALK: ThreadOut = { id: 5, needs_you: true, quiet: false, seen: 1, messages: [
   { mine: true, text: "Which bed first?", at: "2027-01-01T10:00:00.000Z", failed: false, noted: false,
     sorting: false, suggestions: [], held_until: null, by: null, pictures: [] },
   { mine: false, text: "The north one.", at: "2027-01-01T10:01:00.000Z", failed: false, noted: false,

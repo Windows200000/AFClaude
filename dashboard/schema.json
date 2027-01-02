@@ -170,6 +170,43 @@
     "title": "Also",
     "type": "object"
    },
+   "AnswerRequest": {
+    "additionalProperties": false,
+    "description": "The typed text, or the index of the option that was clicked; one of the two.",
+    "properties": {
+     "option": {
+      "anyOf": [
+       {
+        "maximum": 1000,
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Option"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "maxLength": 4000,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Text"
+     }
+    },
+    "required": [
+     "text",
+     "option"
+    ],
+    "title": "AnswerRequest",
+    "type": "object"
+   },
    "ApiSchemaResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).",
@@ -852,6 +889,25 @@
     "title": "DayOut",
     "type": "object"
    },
+   "DecideRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "accept": {
+      "title": "Accept",
+      "type": "boolean"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "accept",
+     "version"
+    ],
+    "title": "DecideRequest",
+    "type": "object"
+   },
    "DecisionItem": {
     "additionalProperties": false,
     "properties": {
@@ -1319,6 +1375,21 @@
      "free_bytes"
     ],
     "title": "DiskOut",
+    "type": "object"
+   },
+   "DismissRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "seen_at": {
+      "maxLength": 64,
+      "title": "Seen At",
+      "type": "string"
+     }
+    },
+    "required": [
+     "seen_at"
+    ],
+    "title": "DismissRequest",
     "type": "object"
    },
    "DocNode": {
@@ -3276,6 +3347,38 @@
     "title": "MessageOut",
     "type": "object"
    },
+   "MessagePath": {
+    "additionalProperties": false,
+    "properties": {
+     "message": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Message",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "message"
+    ],
+    "title": "MessagePath",
+    "type": "object"
+   },
+   "MessageRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "title": "MessageRequest",
+    "type": "object"
+   },
    "MeterOut": {
     "additionalProperties": false,
     "properties": {
@@ -3417,6 +3520,12 @@
     "title": "NightOut",
     "type": "object"
    },
+   "NoBody": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoBody",
+    "type": "object"
+   },
    "NoticeOut": {
     "additionalProperties": false,
     "properties": {
@@ -3453,9 +3562,24 @@
       "title": "Replies",
       "type": "array"
      },
+     "seen": {
+      "title": "Seen",
+      "type": "integer"
+     },
      "text": {
       "title": "Text",
       "type": "string"
+     },
+     "thread": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Thread"
      },
      "title": {
       "title": "Title",
@@ -3469,9 +3593,27 @@
      "text",
      "at",
      "pictures",
+     "thread",
+     "seen",
      "replies"
     ],
     "title": "NoticeOut",
+    "type": "object"
+   },
+   "NoticePath": {
+    "additionalProperties": false,
+    "properties": {
+     "notice": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Notice",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "notice"
+    ],
+    "title": "NoticePath",
     "type": "object"
    },
    "NoticePutAwayRequest": {
@@ -5533,6 +5675,22 @@
     "title": "ProjectParams",
     "type": "object"
    },
+   "ProjectPath": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project"
+    ],
+    "title": "ProjectPath",
+    "type": "object"
+   },
    "ProjectResponse": {
     "additionalProperties": false,
     "description": "GET /api/v1/projects/{project}: what the list doesn't hold.",
@@ -5880,6 +6038,17 @@
      "text": {
       "title": "Text",
       "type": "string"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
      }
     },
     "required": [
@@ -5890,9 +6059,26 @@
      "options",
      "pictures",
      "blocking",
-     "at"
+     "at",
+     "version"
     ],
     "title": "QuestionOut",
+    "type": "object"
+   },
+   "QuestionPath": {
+    "additionalProperties": false,
+    "properties": {
+     "question": {
+      "maximum": 9223372036854775807,
+      "minimum": 1,
+      "title": "Question",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "question"
+    ],
+    "title": "QuestionPath",
     "type": "object"
    },
    "QuestionsResponse": {
@@ -6061,6 +6247,41 @@
      "asked"
     ],
     "title": "RenewResponse",
+    "type": "object"
+   },
+   "ReplyRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "option": {
+      "default": false,
+      "title": "Option",
+      "type": "boolean"
+     },
+     "seen": {
+      "anyOf": [
+       {
+        "maximum": 2147483648,
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Seen"
+     },
+     "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "title": "ReplyRequest",
     "type": "object"
    },
    "ReportOut": {
@@ -7268,6 +7489,20 @@
     "title": "SuggestionOut",
     "type": "object"
    },
+   "TalkResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "TalkResponse",
+    "type": "object"
+   },
    "ThreadOut": {
     "additionalProperties": false,
     "properties": {
@@ -7289,12 +7524,17 @@
      "quiet": {
       "title": "Quiet",
       "type": "boolean"
+     },
+     "seen": {
+      "title": "Seen",
+      "type": "integer"
      }
     },
     "required": [
      "id",
      "needs_you",
      "quiet",
+     "seen",
      "messages"
     ],
     "title": "ThreadOut",
@@ -7377,6 +7617,687 @@
      "unread"
     ],
     "title": "ThreadsResponse",
+    "type": "object"
+   },
+   "TidyDecideParams": {
+    "additionalProperties": false,
+    "properties": {
+     "n": {
+      "maximum": 2147483648,
+      "minimum": 1,
+      "title": "N",
+      "type": "integer"
+     },
+     "project": {
+      "minimum": 0,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project",
+     "n"
+    ],
+    "title": "TidyDecideParams",
+    "type": "object"
+   },
+   "TidyDecideRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "press": {
+      "enum": [
+       "approve",
+       "reject",
+       "undo"
+      ],
+      "title": "Press",
+      "type": "string"
+     }
+    },
+    "required": [
+     "press"
+    ],
+    "title": "TidyDecideRequest",
+    "type": "object"
+   },
+   "TidyDecideResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "TidyDecideResponse",
+    "type": "object"
+   },
+   "TidyDiff": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "parts": {
+      "items": {
+       "anyOf": [
+        {
+         "maxItems": 2,
+         "minItems": 2,
+         "prefixItems": [
+          {
+           "enum": [
+            "same",
+            "del",
+            "ins"
+           ],
+           "type": "string"
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "type": "array"
+        },
+        {
+         "maxItems": 3,
+         "minItems": 3,
+         "prefixItems": [
+          {
+           "const": "fold",
+           "type": "string"
+          },
+          {
+           "type": "string"
+          },
+          {
+           "type": "integer"
+          }
+         ],
+         "type": "array"
+        }
+       ]
+      },
+      "title": "Parts",
+      "type": "array"
+     },
+     "type": {
+      "const": "diff",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "parts"
+    ],
+    "title": "TidyDiff",
+    "type": "object"
+   },
+   "TidyDropped": {
+    "additionalProperties": false,
+    "properties": {
+     "pieces": {
+      "items": {
+       "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "boolean"
+         }
+        ],
+        "type": "array"
+       },
+       "type": "array"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "who": {
+      "const": "yours",
+      "title": "Who",
+      "type": "string"
+     }
+    },
+    "required": [
+     "who",
+     "pieces"
+    ],
+    "title": "TidyDropped",
+    "type": "object"
+   },
+   "TidyEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "also": {
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "title": "Also",
+      "type": "array"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "type": {
+      "const": "entry",
+      "title": "Type",
+      "type": "string"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "title",
+     "what",
+     "text",
+     "also"
+    ],
+    "title": "TidyEntry",
+    "type": "object"
+   },
+   "TidyFrom": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "pieces": {
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "type": {
+      "const": "from",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "pieces"
+    ],
+    "title": "TidyFrom",
+    "type": "object"
+   },
+   "TidyGone": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "type": {
+      "const": "gone",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "text"
+    ],
+    "title": "TidyGone",
+    "type": "object"
+   },
+   "TidyItem": {
+    "additionalProperties": false,
+    "properties": {
+     "by_code": {
+      "title": "By Code",
+      "type": "boolean"
+     },
+     "decided_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Decided At"
+     },
+     "dropped": {
+      "items": {
+       "$ref": "#/components/schemas/TidyDropped"
+      },
+      "title": "Dropped",
+      "type": "array"
+     },
+     "full": {
+      "items": {
+       "$ref": "#/components/schemas/TidyText"
+      },
+      "title": "Full",
+      "type": "array"
+     },
+     "global_note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Global Note"
+     },
+     "heading": {
+      "title": "Heading",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "remove",
+       "merge",
+       "shorten",
+       "categories"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "lines": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Lines",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "replaced_by": {
+      "items": {
+       "$ref": "#/components/schemas/TidyReplacedBy"
+      },
+      "title": "Replaced By",
+      "type": "array"
+     },
+     "rows": {
+      "items": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/TidyDiff"
+        },
+        {
+         "$ref": "#/components/schemas/TidyGone"
+        },
+        {
+         "$ref": "#/components/schemas/TidyFrom"
+        },
+        {
+         "$ref": "#/components/schemas/TidyLost"
+        },
+        {
+         "$ref": "#/components/schemas/TidyNote"
+        },
+        {
+         "$ref": "#/components/schemas/TidyList"
+        },
+        {
+         "$ref": "#/components/schemas/TidyEntry"
+        }
+       ]
+      },
+      "title": "Rows",
+      "type": "array"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "integer"
+     },
+     "sentence": {
+      "title": "Sentence",
+      "type": "string"
+     },
+     "stale_why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Stale Why"
+     },
+     "status": {
+      "enum": [
+       "open",
+       "stale",
+       "approved",
+       "rejected"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "kind",
+     "status",
+     "heading",
+     "what",
+     "lines",
+     "reason",
+     "sentence",
+     "dropped",
+     "replaced_by",
+     "global_note",
+     "rows",
+     "full",
+     "saved",
+     "stale_why",
+     "decided_at",
+     "by_code"
+    ],
+    "title": "TidyItem",
+    "type": "object"
+   },
+   "TidyList": {
+    "additionalProperties": false,
+    "properties": {
+     "added": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Added",
+      "type": "array"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "removed": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Removed",
+      "type": "array"
+     },
+     "type": {
+      "const": "list",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "added",
+     "removed"
+    ],
+    "title": "TidyList",
+    "type": "object"
+   },
+   "TidyLost": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "texts": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Texts",
+      "type": "array"
+     },
+     "type": {
+      "const": "lost",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "texts"
+    ],
+    "title": "TidyLost",
+    "type": "object"
+   },
+   "TidyNote": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "type": {
+      "const": "note",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "text"
+    ],
+    "title": "TidyNote",
+    "type": "object"
+   },
+   "TidyParams": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "default": 0,
+      "maximum": 100000,
+      "minimum": 0,
+      "title": "After",
+      "type": "integer"
+     }
+    },
+    "title": "TidyParams",
+    "type": "object"
+   },
+   "TidyReplacedBy": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "already",
+       "replaced"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "pieces": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "title",
+     "pieces"
+    ],
+    "title": "TidyReplacedBy",
+    "type": "object"
+   },
+   "TidyResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/tidy: the open suggestions and those approved in the last week, with each section's counts.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/TidyItem"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_after": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next After"
+     },
+     "sections": {
+      "items": {
+       "$ref": "#/components/schemas/TidySection"
+      },
+      "title": "Sections",
+      "type": "array"
+     }
+    },
+    "required": [
+     "sections",
+     "items",
+     "next_after"
+    ],
+    "title": "TidyResponse",
+    "type": "object"
+   },
+   "TidySection": {
+    "additionalProperties": false,
+    "properties": {
+     "done": {
+      "title": "Done",
+      "type": "integer"
+     },
+     "last": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "integer"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project",
+     "done",
+     "total",
+     "saved",
+     "last"
+    ],
+    "title": "TidySection",
+    "type": "object"
+   },
+   "TidyText": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "text"
+    ],
+    "title": "TidyText",
     "type": "object"
    },
    "TimeZoneRequest": {
@@ -9846,6 +10767,266 @@
     "x-access": "public"
    }
   },
+  "/api/v1/messages/{message}/dismiss": {
+   "post": {
+    "operationId": "message_dismiss",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "message",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Message",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DismissRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Put a conversation away for yourself (D-731)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Put a conversation away for yourself (D-731).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/MessagePath"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/messages/{message}/replies": {
+   "post": {
+    "operationId": "message_reply",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "message",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Message",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReplyRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Write on in a conversation, or press a suggested answer (D-440)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Write on in a conversation, or press a suggested answer (D-440).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/MessagePath"
+    },
+    "x-role": "editor"
+   }
+  },
+  "/api/v1/messages/{message}/retry": {
+   "post": {
+    "operationId": "message_retry",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "message",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Message",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NoBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Send a failed message of a conversation again."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Send a failed message of a conversation again.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/MessagePath"
+    },
+    "x-role": "editor"
+   }
+  },
+  "/api/v1/notices/{notice}/replies": {
+   "post": {
+    "operationId": "notice_reply",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "notice",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Notice",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ReplyRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Reply to a notice (D-409)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Reply to a notice (D-409).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/NoticePath"
+    },
+    "x-role": "editor"
+   }
+  },
   "/api/v1/past": {
    "get": {
     "operationId": "past",
@@ -10391,6 +11572,71 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/projects/{project}/messages": {
+   "post": {
+    "operationId": "project_message",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Project",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/MessageRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Write to a project's task-manager (D-444)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Write to a project's task-manager (D-444).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/ProjectPath"
+    },
+    "x-role": "editor"
+   }
+  },
   "/api/v1/projects/{project}/threads": {
    "get": {
     "operationId": "project_threads",
@@ -10467,6 +11713,81 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/projects/{project}/tidy/{n}": {
+   "post": {
+    "operationId": "tidy_decide",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "minimum": 0,
+       "title": "Project",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "path",
+      "name": "n",
+      "required": true,
+      "schema": {
+       "maximum": 2147483648,
+       "minimum": 1,
+       "title": "N",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TidyDecideRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TidyDecideResponse"
+        }
+       }
+      },
+      "description": "Yes, no or undo for one tidy-up suggestion."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Yes, no or undo for one tidy-up suggestion.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/TidyDecideParams"
+    },
+    "x-role": "editor"
+   }
+  },
   "/api/v1/prompts": {
    "get": {
     "operationId": "prompts",
@@ -10528,6 +11849,136 @@
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/PromptsParams"
+    },
+    "x-role": "editor"
+   }
+  },
+  "/api/v1/questions/{question}/answer": {
+   "post": {
+    "operationId": "question_answer",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "question",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Question",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AnswerRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Answer a question with typed words or a clicked option (D-300)."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Answer a question with typed words or a clicked option (D-300).",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/QuestionPath"
+    },
+    "x-role": "editor"
+   }
+  },
+  "/api/v1/questions/{question}/decide": {
+   "post": {
+    "operationId": "question_decide",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "question",
+      "required": true,
+      "schema": {
+       "maximum": 9223372036854775807,
+       "minimum": 1,
+       "title": "Question",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DecideRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TalkResponse"
+        }
+       }
+      },
+      "description": "Yes or no to a changed decision (D-322); the yes needs a fresh sign-in."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Yes or no to a changed decision (D-322); the yes needs a fresh sign-in.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/QuestionPath"
     },
     "x-role": "editor"
    }
@@ -10959,6 +12410,53 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/tidy": {
+   "get": {
+    "operationId": "tidy",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "after",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "maximum": 100000,
+       "minimum": 0,
+       "title": "After",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TidyResponse"
+        }
+       }
+      },
+      "description": "The tidy-up suggestions the reader may see, by section."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The tidy-up suggestions the reader may see, by section.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/TidyParams"
+    },
+    "x-role": "viewer"
    }
   },
   "/api/v1/topbar": {

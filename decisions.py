@@ -448,11 +448,13 @@ def unjudged_text(missing: list[dict[str, Any]], shown: list[str], problems: lis
     return "\n".join(out)
 
 
-def _whose(d: dict[str, Any]) -> list[str]:
+def _whose(d: dict[str, Any], yours: bool) -> list[str]:
+    """`yours`: only the owner reads the question, so their words are "your words"."""
     out = [f"\"{d['title']}\""]
-    said = f"Words of the {d['type']}" if of_another(d.get("type")) else "Your words"    # D-192
+    theirs = "Your words" if yours else "Owner's words"
+    said = f"Words of the {d['type']}" if of_another(d.get("type")) else theirs         # D-192
     out.append(f"{said}: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
-               else "This one is the task-manager's own, not your words" + (f": {d['summary']}" if d.get("summary")
+               else "This one is the task-manager's own, not " + ("your words" if yours else "the owner's words") + (f": {d['summary']}" if d.get("summary")
                                                                            else "."))
     out.append(f"({d['id']})")
     return out
@@ -472,9 +474,10 @@ def conflict_text(new: dict[str, Any], old: dict[str, Any]) -> tuple[str, str, l
     words, the ids only small in the text."""
     same = str(new.get("date"))[:10] == str(old.get("date"))[:10]
     title = "Two decisions contradict each other: which one holds?"
+    yours = new.get("project_id") is None and old.get("project_id") is None    # a project's editors read it (D-735)
     lines = ["Two decisions contradict each other. Neither is followed until this is settled.", "",
-             f"The newer one, {_from(new, same)}:", *_whose(new), "",
-             f"The older one, {_from(old, same)}:", *_whose(old), "",
+             f"The newer one, {_from(new, same)}:", *_whose(new, yours), "",
+             f"The older one, {_from(old, same)}:", *_whose(old, yours), "",
              "Pick the one that holds (the other one is removed), or write how it should be."]
     return title, "\n".join(lines), [f"The newer one, {_from(new, same)}", f"The older one, {_from(old, same)}"]
 

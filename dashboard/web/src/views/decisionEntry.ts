@@ -246,10 +246,11 @@ function Open(props: Listing & { readonly decision: Decision }) {
     decision.status === null ? null : h("span", null, decision.status),
   ];
   const ask = (yes: () => void, no: () => void, words: string, tips: readonly [string, string]) =>
-    mayConfirm(data) ? h("div", { className: "dec-buttons" }, [
+    mayConfirm(data, decision.project) ? h("div", { className: "dec-buttons" }, [
       h(Button, { label: "Confirm", tip: tips[0], onClick: yes }),
       h(Button, { label: words, quiet: true, tip: tips[1], onClick: no }),
-    ]) : h("p", { className: "dec-note" }, "Waiting for the owner.");
+    ]) : h("p", { className: "dec-note" },
+      decision.project === null ? "Waiting for the owner." : "Waiting for an editor or manager.");
   return h("div", { className: "dec-open" }, [
     h(Back, { ...props, key: "back" }),
     change === undefined ? null : h("div", { key: "ask", className: "dec-ask", "data-part": "" }, [

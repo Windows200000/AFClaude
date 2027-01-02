@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
+import owner_words
 import permissions
 import pictures
 import roles
@@ -109,9 +110,19 @@ def _one(conn: sqlite3.Connection, sql: str, key: object) -> sqlite3.Row:
 
 
 def question_project(conn: sqlite3.Connection, question_id: int) -> int | None:
-    """None (owners only) also for a question about a decision: a proposal to confirm is the owner's (§4.1)."""
     q = _one(conn, "SELECT project_id, decision_id FROM tasks WHERE id=?", question_id)
-    return None if q["decision_id"] is not None else q["project_id"]
+    return asked_of(conn, q)
+
+
+def asked_of(conn: sqlite3.Connection, task: Mapping[str, Any] | sqlite3.Row) -> int | None:
+    """The project whose people a question is put to. A proposal (a change to a decision) belongs to that
+    decision's project (D-735); None (owners only) for one of all projects."""
+    if task["decision_id"] is None:
+        project: int | None = task["project_id"]
+    else:
+        entry = store.get_decision_entry(conn, task["decision_id"])
+        project = None if entry is None else entry["project_id"]
+    return project
 
 
 def notice_project(conn: sqlite3.Connection, notice_id: int) -> int | None:
@@ -119,18 +130,29 @@ def notice_project(conn: sqlite3.Connection, notice_id: int) -> int | None:
     return project
 
 
-def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
-    """The project whose readers may see a message, None: owners only. It goes by what its thread is about (a
-    notice, a question); one about neither is AFClaude's own project's (§1: a message has no project)."""
-    message = _one(conn, "SELECT id, parent_id, question_id FROM inbox_messages WHERE id=?", message_id)
+def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | None, ...]:
+    """The projects a message belongs to, never empty; None: owners only. It goes by what its thread is about (a
+    notice, a question); one about neither is its task-manager's: every project of a chat that runs several (rank
+    order), and AFClaude's own where its chat is no project's. Only who may see all of them sees it."""
+    message = _one(conn, "SELECT id, parent_id, question_id, session_id FROM inbox_messages WHERE id=?", message_id)
     root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
                 message["parent_id"] or message["id"])
     if root["notice_id"] is not None:
-        return notice_project(conn, root["notice_id"])
+        return (notice_project(conn, root["notice_id"]),)
     question = message["question_id"] or root["question_id"]
     if question is not None:
-        return question_project(conn, question)
-    return permissions.afclaude_project_id(conn)
+        return (question_project(conn, question),)
+    of_chat = store.session_projects(conn, message["session_id"])               # the rule the actions go by
+    return tuple(of_chat) or (permissions.afclaude_project_id(conn),)
+
+
+def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
+    """The project a message is listed under: the first of message_projects."""
+    return message_projects(conn, message_id)[0]
+
+
+def sees_message(conn: sqlite3.Connection, reader: Reader, message_id: int) -> bool:
+    return all(sees(reader, p) for p in message_projects(conn, message_id))
 
 
 # ---- questions and message threads --------------------------------------------------------------
@@ -149,7 +171,7 @@ def open_questions(conn: sqlite3.Connection, reader: Reader) -> list[Question]:
     for row in store.list_tasks(conn, status="blocked"):
         if row["blocked_by"] and not row["forwarded_at"]:
             continue
-        project = None if row["decision_id"] is not None else row["project_id"]
+        project = asked_of(conn, row)
         if sees(reader, project):
             out.append(Question(row, project))
     return sorted(out, key=lambda q: int(q.row["id"]))
@@ -176,17 +198,48 @@ def needs_answer(messages: Sequence[Mapping[str, Any]]) -> bool:
     return bool(last["needs_input"]) and all(m["created_at"] <= last["answered_at"] for m in messages if m is not last)
 
 
-def threads(conn: sqlite3.Connection, reader: Reader) -> list[Thread]:
-    """The threads the reader may see, oldest first. Every message of one must be theirs to see: an answer to
-    another project's question inside a thread hides the thread from who can't see that project."""
+def newer_than(conn: sqlite3.Connection, reader: Reader, user_id: int, rows: Iterable[Mapping[str, Any]],
+               seen_at: str) -> bool:
+    """D-636: of `rows`, something the reader may see is newer than what the user had seen when they put it away:
+    a reply of the task-manager, or a message of anyone but them."""
+    seen = store.parse_iso(seen_at)
+    if seen is None:
+        return False
+    for m in rows:
+        if not sees_message(conn, reader, m["id"]):
+            continue
+        stamps = [r["at"] for r in store.inbox_replies(m)]
+        if m["created_by"] != f"user:{user_id}":
+            stamps.append(m["created_at"])
+        if any((at := store.parse_iso(str(s))) is not None and at > seen for s in stamps):
+            return True
+    return False
+
+
+WAITING = ("pending", "delivered", "noted", "error")    # a message without a card that the page still shows
+
+
+def threads(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None) -> list[Thread]:
+    """The threads the reader may see, oldest first: the cards (store.inbox_threads) and the messages still on
+    their way, kept for later or failed, which the page shows as such (D-246, D-250, D-378). Every message of one
+    must be theirs to see: an answer to another project's question inside a thread hides the thread from who can't
+    see that project. `user_id`: without what this user put away, unless something newer came (D-731)."""
     under_notice = {root["id"] for n in store.list_notices(conn)
                     if (root := store.inbox_notice_root(conn, n["id"])) is not None}
+    found = store.inbox_threads(conn)
+    carded = {rows[0]["id"] for rows in found}
+    found += [[m] for m in store.list_inbox(conn, WAITING, limit=200)
+              if m["parent_id"] is None and m["dismissed_at"] is None and m["id"] not in carded]
+    away = {} if user_id is None else store.inbox_put_away(conn, user_id)
     out: list[Thread] = []
-    for rows in store.inbox_threads(conn):
+    for rows in sorted(found, key=lambda r: int(r[0]["id"])):
         root = rows[0]
         if root["id"] in under_notice or root["origin"] == store.PROPOSAL_ORIGIN:
             continue
-        owners = [message_project(conn, m["id"]) for m in rows]
+        mark = away.get(int(root["id"]))
+        if mark is not None and user_id is not None and not newer_than(conn, reader, user_id, rows, mark["seen_at"]):
+            continue
+        owners = [p for m in rows for p in message_projects(conn, m["id"])]
         if not all(sees(reader, p) for p in owners):
             continue
         out.append(Thread(int(root["id"]), owners[0], rows, needs_answer(rows),
@@ -194,11 +247,11 @@ def threads(conn: sqlite3.Connection, reader: Reader) -> list[Thread]:
     return out
 
 
-def for_you(conn: sqlite3.Connection, reader: Reader) -> int:
+def for_you(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None) -> int:
     """The inbox badge (views/types.ts inboxCount): the questions and proposals the reader may settle and the
     threads waiting for their reply. Notices need nothing and don't count."""
     return (sum(can_write(reader, q.project_id) for q in open_questions(conn, reader))
-            + sum(t.needs_you and t.can_write for t in threads(conn, reader)))
+            + sum(t.needs_you and t.can_write for t in threads(conn, reader, user_id)))
 
 
 CHAT_RESET_HOURS = 5.0          # actions' default of ui_chat_reset_hours (a test compares)
@@ -220,7 +273,7 @@ class Message:
     pictures: tuple[PictureRef, ...] = ()
 
 
-OWNER_NAME = "The owner"        # until phase 7a lets others write, every person's message is the owner's
+OWNER_NAME = "The owner"        # an owner's message, to anyone but an owner
 
 
 @dataclass(frozen=True)
@@ -230,23 +283,32 @@ class Extras:
     holds_unread: bool                  # a message is held and that section can't be used now (D-235)
     by: str | None                      # what a person's message is signed with; None: the reader wrote it
     others: Mapping[int, str] = field(default_factory=dict)     # message id -> another user's name (D-636)
+    own: frozenset[int] = frozenset()   # the messages the reader wrote
 
 
-def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Iterable[Thread]) -> Extras:
+def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Iterable[Thread],
+           user_id: int | None = None) -> Extras:
+    found = list(found)
+    rows = [m for t in found for m in t.messages]
+    others = {} if user_id is None else other_writers(conn, rows, user_id)
+    own = frozenset(int(m["id"]) for m in rows if user_id is not None and m["created_by"] == f"user:{user_id}")
     waiting = any(m["hold"] and m["status"] == "pending" for t in found for m in t.messages)
     holds = section(conn, "holds", now)
     items = holds.payload.get("held") if holds.payload is not None else None
     held = {int(i["id"]): str(i["until"]) for i in items} if isinstance(items, list) else {}
-    return Extras(held, waiting and not isinstance(items, list), None if is_owner(reader) else OWNER_NAME)
+    return Extras(held, waiting and not isinstance(items, list), None if is_owner(reader) else OWNER_NAME,
+                  others, own)
 
 
 def other_writers(conn: sqlite3.Connection, rows: Iterable[Mapping[str, Any]], user_id: int) -> dict[int, str]:
-    """message id -> the name of the signed-in user other than `user_id` who wrote it."""
+    """message id -> how the signed-in user other than `user_id` who wrote it is named: by owner_words, as in what
+    the task-manager is given (D-192)."""
     out: dict[int, str] = {}
     for m in rows:
         kind, _, number = str(m["created_by"]).partition(":")
-        if kind == "user" and int(number) != user_id and (user := store.get_user(conn, int(number))) is not None:
-            out[int(m["id"])] = str(user["label"])
+        if kind == "user" and int(number) != user_id:
+            writer = owner_words.message_writer(conn, m)
+            out[int(m["id"])] = OWNER_NAME if writer.owner else writer.name
     return out
 
 
@@ -256,6 +318,11 @@ def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Me
     covered = {m["id"] for m in rows if m["status"] not in ("answered", "error")   # D-377
                and any(r["answered_at"] and r["id"] > m["id"] and r["answered_at"] >= m["created_at"] for r in rows)}
     out: list[Message] = []
+    asked = rows[0]["question_id"] if rows else None
+    # D-304: question, answer, reply; without a reply it is the answer alone, on its way like any message
+    if (asked is not None and any(m["answered_at"] for m in rows)
+            and (question := store.get_task(conn, asked)) is not None):
+        out.append(Message(False, str(question["blocked_question"] or question["title"]), str(question["created_at"])))
     for m in rows:
         waits = m["id"] not in covered and m["status"] != "answered"
         held = extra.held.get(int(m["id"])) if waits and m["status"] == "pending" and m["hold"] else None
@@ -263,7 +330,7 @@ def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Me
                            failed=waits and m["status"] == "error",
                            noted=waits and m["status"] in ("noted", "included"),
                            sorting=waits and m["status"] == "pending" and m["verdict"] is None,
-                           held_until=held, by=extra.others.get(int(m["id"]), extra.by), pictures=pictures_of(conn, "inbox", m["id"])))
+                           held_until=held, by=None if m["id"] in extra.own else extra.others.get(int(m["id"]), extra.by), pictures=pictures_of(conn, "inbox", m["id"])))
         out += [Message(False, r["text"], str(r["at"]), pictures=pictures_of(conn, "inbox", m["id"], i))
                 for i, r in enumerate(store.inbox_replies(m))]
     out.sort(key=lambda msg: msg.at)

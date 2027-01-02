@@ -72,6 +72,14 @@ export interface Also {
 }
 
 /**
+ * The typed text, or the index of the option that was clicked; one of the two.
+ */
+export interface AnswerRequest {
+  readonly text: string | null;
+  readonly option: number | null;
+}
+
+/**
  * GET /api/v1/schema.json (session): the OpenAPI 3.1 document of this API (codegen.openapi()).
  */
 export interface ApiSchemaResponse {
@@ -206,6 +214,11 @@ export interface DayOut {
   readonly n: number;
 }
 
+export interface DecideRequest {
+  readonly accept: boolean;
+  readonly version: number;
+}
+
 export interface DecisionItem {
   readonly id: string;
   readonly title: string;
@@ -279,6 +292,10 @@ export interface DecisionsResponse {
 export interface DiskOut {
   readonly place: "data" | "claude" | "projects";
   readonly free_bytes: number;
+}
+
+export interface DismissRequest {
+  readonly seen_at: string;
 }
 
 /**
@@ -673,6 +690,14 @@ export interface MessageOut {
   readonly pictures: readonly PictureOut[];
 }
 
+export interface MessagePath {
+  readonly message: number;
+}
+
+export interface MessageRequest {
+  readonly text: string;
+}
+
 export interface MeterOut {
   readonly percent: number;
   readonly resets_at: string | null;
@@ -697,6 +722,9 @@ export interface NightOut {
   readonly session_starts: readonly string[];
 }
 
+export interface NoBody {
+}
+
 export interface NoticeOut {
   readonly id: number;
   readonly project: number | null;
@@ -704,7 +732,13 @@ export interface NoticeOut {
   readonly text: string;
   readonly at: string;
   readonly pictures: readonly PictureOut[];
+  readonly thread: number | null;
+  readonly seen: number;
   readonly replies: readonly MessageOut[];
+}
+
+export interface NoticePath {
+  readonly notice: number;
 }
 
 export interface NoticePutAwayRequest {
@@ -1139,6 +1173,10 @@ export interface ProjectParams {
   readonly project: number;
 }
 
+export interface ProjectPath {
+  readonly project: number;
+}
+
 /**
  * GET /api/v1/projects/{project}: what the list doesn't hold.
  */
@@ -1213,6 +1251,11 @@ export interface QuestionOut {
   readonly pictures: readonly PictureOut[];
   readonly blocking: boolean;
   readonly at: string;
+  readonly version: number | null;
+}
+
+export interface QuestionPath {
+  readonly question: number;
 }
 
 /**
@@ -1260,6 +1303,12 @@ export interface RemovedResponse {
 
 export interface RenewResponse {
   readonly asked: boolean;
+}
+
+export interface ReplyRequest {
+  readonly text: string;
+  readonly option?: boolean;
+  readonly seen?: number | null;
 }
 
 export interface ReportOut {
@@ -1524,10 +1573,15 @@ export interface SuggestionOut {
   readonly text: string;
 }
 
+export interface TalkResponse {
+  readonly id: number;
+}
+
 export interface ThreadOut {
   readonly id: number;
   readonly needs_you: boolean;
   readonly quiet: boolean;
+  readonly seen: number;
   readonly messages: readonly MessageOut[];
 }
 
@@ -1544,6 +1598,122 @@ export interface ThreadsResponse {
   readonly threads: readonly ThreadOut[];
   readonly next_before: number | null;
   readonly unread: readonly ("running" | "eta" | "holds")[];
+}
+
+export interface TidyDecideParams {
+  readonly project: number;
+  readonly n: number;
+}
+
+export interface TidyDecideRequest {
+  readonly press: "approve" | "reject" | "undo";
+}
+
+export interface TidyDecideResponse {
+  readonly id: number;
+}
+
+export interface TidyDiff {
+  readonly type: "diff";
+  readonly label: string;
+  readonly parts: readonly (readonly ["same" | "del" | "ins", string] | readonly ["fold", string, number])[];
+}
+
+export interface TidyDropped {
+  readonly who: "yours";
+  readonly pieces: readonly (readonly (readonly [string, boolean])[])[];
+}
+
+export interface TidyEntry {
+  readonly type: "entry";
+  readonly label: string;
+  readonly title: string;
+  readonly what: string;
+  readonly text: string;
+  readonly also: readonly (readonly [string, string])[];
+}
+
+export interface TidyFrom {
+  readonly type: "from";
+  readonly label: string;
+  readonly pieces: readonly (readonly [string, string])[];
+}
+
+export interface TidyGone {
+  readonly type: "gone";
+  readonly label: string;
+  readonly text: string;
+}
+
+export interface TidyItem {
+  readonly id: number;
+  readonly project: number | null;
+  readonly kind: "remove" | "merge" | "shorten" | "categories";
+  readonly status: "open" | "stale" | "approved" | "rejected";
+  readonly heading: string;
+  readonly what: string;
+  readonly lines: readonly string[];
+  readonly reason: string;
+  readonly sentence: string;
+  readonly dropped: readonly TidyDropped[];
+  readonly replaced_by: readonly TidyReplacedBy[];
+  readonly global_note: string | null;
+  readonly rows: readonly (TidyDiff | TidyGone | TidyFrom | TidyLost | TidyNote | TidyList | TidyEntry)[];
+  readonly full: readonly TidyText[];
+  readonly saved: number;
+  readonly stale_why: string | null;
+  readonly decided_at: string | null;
+  readonly by_code: boolean;
+}
+
+export interface TidyList {
+  readonly type: "list";
+  readonly label: string;
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+}
+
+export interface TidyLost {
+  readonly type: "lost";
+  readonly label: string;
+  readonly texts: readonly string[];
+}
+
+export interface TidyNote {
+  readonly type: "note";
+  readonly text: string;
+}
+
+export interface TidyParams {
+  readonly after?: number;
+}
+
+export interface TidyReplacedBy {
+  readonly kind: "already" | "replaced";
+  readonly title: string;
+  readonly pieces: readonly string[];
+}
+
+/**
+ * GET /api/v1/tidy: the open suggestions and those approved in the last week, with each section's counts.
+ */
+export interface TidyResponse {
+  readonly sections: readonly TidySection[];
+  readonly items: readonly TidyItem[];
+  readonly next_after: number | null;
+}
+
+export interface TidySection {
+  readonly project: number | null;
+  readonly done: number;
+  readonly total: number;
+  readonly saved: number;
+  readonly last: string | null;
+}
+
+export interface TidyText {
+  readonly title: string;
+  readonly text: string;
 }
 
 /**
@@ -1720,6 +1890,15 @@ export const ENDPOINTS = {
   server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
+  question_answer: { method: "POST", path: "/api/v1/questions/{question}/answer", access: "session", role: "editor", idempotent: true },
+  question_decide: { method: "POST", path: "/api/v1/questions/{question}/decide", access: "session", role: "editor", idempotent: true },
+  project_message: { method: "POST", path: "/api/v1/projects/{project}/messages", access: "session", role: "editor", idempotent: true },
+  message_reply: { method: "POST", path: "/api/v1/messages/{message}/replies", access: "session", role: "editor", idempotent: true },
+  notice_reply: { method: "POST", path: "/api/v1/notices/{notice}/replies", access: "session", role: "editor", idempotent: true },
+  message_dismiss: { method: "POST", path: "/api/v1/messages/{message}/dismiss", access: "session", role: "viewer", idempotent: true },
+  message_retry: { method: "POST", path: "/api/v1/messages/{message}/retry", access: "session", role: "editor", idempotent: true },
+  tidy: { method: "GET", path: "/api/v1/tidy", access: "session", role: "viewer", idempotent: false },
+  tidy_decide: { method: "POST", path: "/api/v1/projects/{project}/tidy/{n}", access: "session", role: "editor", idempotent: true },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -1796,5 +1975,14 @@ export interface EndpointTypes {
   readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
+  readonly question_answer: { readonly params: QuestionPath; readonly request: AnswerRequest; readonly response: TalkResponse };
+  readonly question_decide: { readonly params: QuestionPath; readonly request: DecideRequest; readonly response: TalkResponse };
+  readonly project_message: { readonly params: ProjectPath; readonly request: MessageRequest; readonly response: TalkResponse };
+  readonly message_reply: { readonly params: MessagePath; readonly request: ReplyRequest; readonly response: TalkResponse };
+  readonly notice_reply: { readonly params: NoticePath; readonly request: ReplyRequest; readonly response: TalkResponse };
+  readonly message_dismiss: { readonly params: MessagePath; readonly request: DismissRequest; readonly response: TalkResponse };
+  readonly message_retry: { readonly params: MessagePath; readonly request: NoBody; readonly response: TalkResponse };
+  readonly tidy: { readonly params: TidyParams; readonly request: null; readonly response: TidyResponse };
+  readonly tidy_decide: { readonly params: TidyDecideParams; readonly request: TidyDecideRequest; readonly response: TidyDecideResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }

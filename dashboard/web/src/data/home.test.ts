@@ -6,7 +6,7 @@ import type { ApiResult, Client } from "../api/client.ts";
 import type { HomeResponse, MessageOut, NoticeOut, PastOut, QuestionOut } from "../api/types.gen.ts";
 import { Home } from "../views/home.ts";
 import type { Role } from "../views/types.ts";
-import { actionsFor, homeData, readCurrent, readPast, screen, type Current, noticeSeen } from "./home.ts";
+import { homeData, readCurrent, readPast, screen, type Current, noticeSeen } from "./home.ts";
 
 const AT = "2027-01-01T10:00:00.000Z";
 const NOW = "2027-01-01T12:00:00.000Z";
@@ -32,17 +32,17 @@ const OWNER: NonNullable<HomeResponse["owner"]> = {
   host: { ran_at: AT, total: 18, issues: [{ level: "warn", name: "disk", detail: "Little room left", fix: null }] },
   split: { afclaude_points: 23, own_points: 38 }, review: { at: "2027-02-01T09:00:00Z", label: "Monthly usage review" } };
 const QUESTION: QuestionOut = { id: 7, project: 3, proposal: false, text: "Which colour?", blocking: true, at: AT,
-  options: [{ key: "A", text: "Red" }], pictures: [{ id: 2, label: "A", width: 4, height: 5 }] };
+  version: null, options: [{ key: "A", text: "Red" }], pictures: [{ id: 2, label: "A", width: 4, height: 5 }] };
 const NOTICE: NoticeOut = { id: 9, project: 3, title: "The bed is dug", text: "All done.", at: AT, pictures: [],
-  replies: [SENT] };
+  thread: 4, seen: 0, replies: [SENT] };
 const PAST: PastOut = { id: "n1", project: 3, text: "The folder was full", outcome: "Put away", at: AT, more: "Made room.",
   replies: [] };
 const CURRENT: Current = { home: HOME, questions: [QUESTION, { ...QUESTION, id: 5, proposal: true, project: null,
   options: [], pictures: [] }], notices: [NOTICE], unread: [],
-  threads: new Map([[3, [{ id: 4, needs_you: true, quiet: false, messages: [{ ...SENT, text: "Sow the north bed" }] }]]]) };
+  threads: new Map([[3, [{ id: 4, needs_you: true, quiet: false, seen: 1, messages: [{ ...SENT, text: "Sow the north bed" }] }]]]) };
 
 const data = (role: Role) => homeData({ load: "ok", value: CURRENT }, [PAST], role, "UTC", NOW);
-const page = (role: Role) => render(h(Home, { data: data(role), actions: actionsFor(() => undefined, () => undefined) }));
+const page = (role: Role) => render(h(Home, { data: data(role), actions: {} as never }));
 
 test("connected", () => assert.ok(screen !== null));
 
@@ -77,7 +77,7 @@ test("an owner's tiles are the server's, and a part that could not be read is na
     got.owner?.split, got.owner?.review, got.owner?.unread],
   [{ at: AT, from: 3, to: 96 }, { weekEnd: 78, threshold: 94 }, 1.9, { afclaudePoints: 23, ownPoints: 38 }, null,
     ["review"]]);
-  const html = render(h(Home, { data: got, actions: actionsFor(() => undefined, () => undefined) }));
+  const html = render(h(Home, { data: got, actions: {} as never }));
   for (const shown of ["Server checks", "Next message", "AFClaude / you", "80k"]) assert.ok(html.includes(shown), shown);
 });
 
@@ -93,15 +93,6 @@ test("loading and a failed read are the page's own states", () => {
   const loading = homeData({ load: "loading" }, [], "owner", "UTC", NOW);
   const failed = homeData({ load: "failed", code: "unavailable" }, [], "owner", "UTC", NOW);
   assert.deepEqual([loading.load, failed.load, failed.questions], ["loading", "unreachable", []]);
-});
-
-test("every press that would write says it isn't built, with what was typed", () => {
-  const said: string[] = [];
-  const actions = actionsFor((words) => said.push(words), () => undefined);
-  actions.answer("7", "Red");
-  actions.dismissNotice("9");
-  assert.match(said[0]!, /isn't built yet.*“Red”/);
-  assert.match(said[1]!, /isn't built yet/);
 });
 
 function api(refuse?: "project_threads" | "past"): { readonly api: Client["api"]; readonly asked: string[] } {

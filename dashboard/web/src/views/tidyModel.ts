@@ -88,6 +88,8 @@ export interface Suggestion extends CardData {
   readonly id: number;
   readonly status: "open" | "stale" | "approved" | "rejected";
   readonly decidedAt: string | null;
+  /** AFClaude approved it by itself (D-713, D-728): never said to be the reader's yes. */
+  readonly byCode?: boolean;
 }
 
 export interface Tidy {
@@ -95,6 +97,12 @@ export interface Tidy {
   readonly run: { readonly doing: string } | null;
   /** The last run's suggestions. */
   readonly suggestions: readonly Suggestion[];
+  /** The server's counts: `suggestions` holds only the open ones and those approved lately. Left out (the
+   * preview): counted from `suggestions`. `done` leaves out what AFClaude approved by itself. */
+  readonly done?: number;
+  readonly total?: number;
+  readonly saved?: number;
+  readonly last?: string | null;
 }
 
 export const NO_TIDY: Tidy = { run: null, suggestions: [] };
@@ -119,17 +127,17 @@ export const approvedOnes = (tidy: Tidy, now: string): readonly Suggestion[] =>
     && Date.parse(now) - Date.parse(one.decidedAt) < 7 * 86_400_000)
     .sort((a, b) => Date.parse(b.decidedAt!) - Date.parse(a.decidedAt!));
 
-export const savedBy = (tidy: Tidy): number =>
+export const savedBy = (tidy: Tidy): number => tidy.saved ??
   tidy.suggestions.reduce((sum, one) => sum + (one.status === "approved" ? one.saved : 0), 0);
 
 export function tidyState(tidy: Tidy): TidyState {
   if (tidy.run !== null) return "reading";
   if (openOnes(tidy).length > 0) return "waiting";
-  return tidy.suggestions.length > 0 ? "done" : "idle";
+  return (tidy.total ?? 0) > 0 || tidy.suggestions.length > 0 ? "done" : "idle";
 }
 
 /** When the last one was decided. */
-export const lastDecided = (tidy: Tidy): string | null =>
+export const lastDecided = (tidy: Tidy): string | null => tidy.last !== undefined ? tidy.last :
   tidy.suggestions.reduce<string | null>((last, one) => one.decidedAt !== null
     && (last === null || Date.parse(one.decidedAt) > Date.parse(last)) ? one.decidedAt : last, null);
 

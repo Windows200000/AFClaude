@@ -23,20 +23,21 @@ class TopBarResponse(Model):
     state_at: str | None                    # when the runner state was read; null: no snapshot
 
 
-def build(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime) -> TopBarResponse:
+def build(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime,
+          user_id: int | None = None) -> TopBarResponse:
     paused = read_views.pause(conn)
     runner = read_views.runner_state(conn, paused, now)
     return TopBarResponse(
         paused=paused is not None, runner=runner.state, why=runner.why,
-        for_you=read_views.for_you(conn, reader), can_pause=read_views.is_owner(reader),
+        for_you=read_views.for_you(conn, reader, user_id), can_pause=read_views.is_owner(reader),
         login_expired_since=read_views.login_expired_since(conn),
         backup_failing_since=read_views.backup_failing_since(conn, reader), state_at=runner.state_at)
 
 
 async def topbar(call: Call) -> Reply:
-    reader = await call.visible_projects()
+    reader, user = await call.visible_projects(), call.user_id
     now = datetime.now(timezone.utc)
-    return Reply(await login._db(call.ctx.db_path, lambda conn: build(conn, reader, now)))
+    return Reply(await login._db(call.ctx.db_path, lambda conn: build(conn, reader, now, user)))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (

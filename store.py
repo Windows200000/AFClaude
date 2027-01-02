@@ -1559,6 +1559,13 @@ CREATE TABLE IF NOT EXISTS postbox_put_away (
     at          TEXT NOT NULL,
     PRIMARY KEY (user_id, entry_id)
 );
+CREATE TABLE IF NOT EXISTS inbox_put_away (
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    message_id  INTEGER NOT NULL,
+    seen_at     TEXT NOT NULL,
+    at          TEXT NOT NULL,
+    PRIMARY KEY (user_id, message_id)
+);
 """
 DECISIONS_FTS = ("CREATE VIRTUAL TABLE IF NOT EXISTS decisions_fts USING fts5(id UNINDEXED, title, keywords, "
                  "summary, words, body, tokenize = 'porter unicode61')")
@@ -6758,6 +6765,18 @@ def set_notice_put_away(conn: sqlite3.Connection, user_id: int, notice_id: int, 
     conn.execute("INSERT INTO notice_put_away(user_id, notice_id, seen_at, at) VALUES (?, ?, ?, ?) "
                  "ON CONFLICT(user_id, notice_id) DO UPDATE SET seen_at=excluded.seen_at, at=excluded.at",
                  (user_id, notice_id, seen_at, now_iso()))
+
+
+def inbox_put_away(conn: sqlite3.Connection, user_id: int) -> dict[int, Row]:
+    """id of a thread's first message -> the row of the conversations this user put away for themselves."""
+    return {int(r["message_id"]): dict(r) for r in
+            conn.execute("SELECT * FROM inbox_put_away WHERE user_id=?", (user_id,))}
+
+
+def set_inbox_put_away(conn: sqlite3.Connection, user_id: int, message_id: int, seen_at: str) -> None:
+    conn.execute("INSERT INTO inbox_put_away(user_id, message_id, seen_at, at) VALUES (?, ?, ?, ?) "
+                 "ON CONFLICT(user_id, message_id) DO UPDATE SET seen_at=excluded.seen_at, at=excluded.at",
+                 (user_id, message_id, seen_at, now_iso()))
 
 
 def postbox_put_away(conn: sqlite3.Connection, user_id: int) -> set[int]:

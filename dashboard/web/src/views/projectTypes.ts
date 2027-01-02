@@ -129,7 +129,7 @@ export interface NewProject {
 
 export interface ProjectsActions {
   send(projectId: string, text: string, files?: readonly File[]): void;
-  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[], option?: boolean): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
   rename(projectId: string, name: string): void;

@@ -5,6 +5,7 @@ import { focusBlock } from "../leave.ts";
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useReturned } from "../components/drafts.ts";
 import { Files } from "../components/files.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { paintedClass, paintedLine } from "../components/marked.ts";
@@ -154,7 +155,7 @@ const drafted = (draft: Draft, onChange: (change: Partial<Draft>) => void) => ({
 
 /** "Follow up" under a message that waits for its reply (D-377), as on today's page: a press opens its
  * field. What was typed is the caller's, so that closing a list loses nothing. */
-function FollowUp(props: { readonly about: string; readonly draft: Draft;
+function FollowUp(props: { readonly about: string; readonly keep: string; readonly draft: Draft;
   readonly onChange: (change: Partial<Draft>) => void;
   readonly onSend: (text: string, files: readonly File[]) => void }) {
   const root = useRef<HTMLDivElement | null>(null);
@@ -163,6 +164,7 @@ function FollowUp(props: { readonly about: string; readonly draft: Draft;
     if (props.draft.open && pressed.current) root.current?.querySelector("textarea")?.focus();
     pressed.current = false;
   }, [props.draft.open]);
+  useReturned(props.keep, () => props.onChange({ open: true }));
   const button = h("button", {
     type: "button",
     className: "link-button",
@@ -182,6 +184,7 @@ function FollowUp(props: { readonly about: string; readonly draft: Draft;
       ? h(Field, {
         placeholder: "Follow up",
         label: `Follow up on: ${props.about}`,
+        keep: props.keep,
         tip: "Something to add. It goes to AFClaude along with the message.",
         button: "Send",
         ...drafted(props.draft, props.onChange),
@@ -271,6 +274,7 @@ export function Queued(props: { readonly threads: readonly Thread[]; readonly cl
             ])),
             h(FollowUp, {
               about: saying(thread.messages[0]),
+              keep: `thread:${thread.id}`,
               draft,
               onChange: (change) => setDrafts((all) =>
                 ({ ...all, [thread.id]: { ...(all[thread.id] ?? NO_DRAFT), ...change } })),
@@ -322,7 +326,7 @@ export function SendState(props: { readonly threads: readonly Thread[] }) {
 }
 
 export interface ThreadActions {
-  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[], option?: boolean): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
 }
@@ -339,6 +343,8 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
   const pending = waiting && thread.messages.some((message) => message.from === "you" && message.failed !== true);
   const last = thread.messages[thread.messages.length - 1];
   let className = "item thread";
+  const keep = `thread:${thread.id}`;
+  useReturned(keep, () => setOpen(true));
 
   // a thread nobody wrote in for a while folds to one line; one still waiting never does (D-324), nor one
   // that something is being written in
@@ -376,13 +382,14 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
       : null,
     h(Bubbles, { messages: thread.messages, clock, canWrite: project.canWrite,
       onRetry: () => actions.retry(project.id, thread.id),
-      onSuggest: (text) => actions.followUp(project.id, thread.id, text) }),
+      onSuggest: (text) => actions.followUp(project.id, thread.id, text, [], true) }),
     // an answered message keeps its own reply field (D-324); anything new goes into the project's one box (D-444)
     project.canWrite && answered
       ? h(Field, {
         placeholder: waiting ? "Follow up" : "Reply",
         tip: "Write on in this conversation. For something new use the project's own box above.",
         button: "Send",
+        keep,
         // the same draft as below: a reply that arrives while a follow-up is typed takes nothing away
         ...drafted(draft, redraft),
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),
@@ -392,6 +399,7 @@ export function ThreadCard(props: { readonly project: Project; readonly thread: 
     project.canWrite && !answered && pending
       ? h(FollowUp, {
         about: saying(thread.messages[0]),
+        keep,
         draft,
         onChange: redraft,
         onSend: (text, files) => actions.followUp(project.id, thread.id, text, files),

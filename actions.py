@@ -4574,23 +4574,49 @@ def _self(ctx: Ctx) -> int:
     return int(rest)
 
 
+def _seen_stamp(seen_at: Any) -> str:
+    """The time of the newest message a put-away card showed, as stored: never later than now, and now when not
+    given."""
+    now = store._utcnow()
+    if seen_at is None:
+        return store.iso(now) or ""
+    if not isinstance(seen_at, str) or (given := store.parse_iso(seen_at)) is None or given.tzinfo is None:
+        raise ValueError("seen_at is a time with its zone (ISO 8601)")
+    return store.iso(min(given, now)) or ""
+
+
 @action("notice.put_away", "put_away")
 def notice_put_away(conn: sqlite3.Connection, ctx: Ctx, notice_id: Any, seen_at: Any = None) -> Result:
     """One user puts a notice away for themselves (D-635); anyone who may see it, viewers too. seen_at: the time
     of the newest message their card showed (default now): a later one of someone else brings it back (D-636)."""
     uid, n = _self(ctx), store.notice_row(conn, notice_id)
-    now = store._utcnow()
-    seen = now
-    if seen_at is not None:
-        if not isinstance(seen_at, str) or (given := store.parse_iso(seen_at)) is None or given.tzinfo is None:
-            raise ValueError("seen_at is a time with its zone (ISO 8601)")
-        seen = min(given, now)
-    stamp = store.iso(seen) or ""
+    stamp = _seen_stamp(seen_at)
     old = store.notice_put_away(conn, uid).get(n["id"])
     if old is not None and old["seen_at"] == stamp:
         return Result({"notice_id": n["id"]}, n["id"], None, None, changed=False)
     store.set_notice_put_away(conn, uid, n["id"], stamp)
     return Result({"notice_id": n["id"]}, n["id"], None, {"user_id": uid, "seen_at": stamp})
+
+
+@action("inbox.put_away", "put_away")
+def inbox_put_away(conn: sqlite3.Connection, ctx: Ctx, message_id: Any, seen_at: Any = None) -> Result:
+    """One user puts an answered conversation away for themselves (D-731); its first message names it. seen_at: as
+    notice.put_away: a later reply, or a later message of someone else, brings it back (D-636)."""
+    uid, m = _self(ctx), store.inbox_row(conn, message_id)
+    if m["parent_id"] is not None:
+        raise store.InvalidTransition(f"inbox message #{m['id']} is a follow-up: put its thread away")
+    if m["notice_id"] is not None:
+        n = store.get_notice(conn, m["notice_id"])
+        if n is not None and n["dismissed_at"] is None:
+            raise store.InvalidTransition(f"inbox message #{m['id']} is a reply to a notice still shown")
+    if not store.inbox_thread_answered(conn, m["id"]):
+        raise store.InvalidTransition(f"inbox message #{m['id']} has no reply yet: nothing to put away")
+    stamp = _seen_stamp(seen_at)
+    old = store.inbox_put_away(conn, uid).get(m["id"])
+    if old is not None and old["seen_at"] == stamp:
+        return Result({"message_id": m["id"]}, m["id"], None, None, changed=False)
+    store.set_inbox_put_away(conn, uid, m["id"], stamp)
+    return Result({"message_id": m["id"]}, m["id"], None, {"user_id": uid, "seen_at": stamp})
 
 
 @action("postbox.put_away", "put_away")

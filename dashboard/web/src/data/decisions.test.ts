@@ -1,3 +1,6 @@
+import { NOT_DECIDED, projectNumber, readTidy, tidyOf } from "./tidy.ts";
+import { savedBy, tidyState } from "../views/tidyModel.ts";
+import type { TidyItem, TidyResponse } from "../api/types.gen.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
@@ -29,6 +32,15 @@ const ENTRY: DecisionResponse = {
 };
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value });
 const REFUSED = { ok: false, code: "unavailable", message: "no", details: null } as const;
+
+const NO_SUGGESTIONS: TidyResponse = { sections: [], items: [], next_after: null };
+const ITEM: TidyItem = { id: 4, project: 1, kind: "shorten", status: "open", heading: "Shorten", what: "D-001",
+  lines: ["One line"], reason: "Fewer words.", sentence: "Says <b>it</b> shorter.", dropped: [], replaced_by: [],
+  global_note: null, rows: [], full: [], saved: 12, stale_why: null, decided_at: null, by_code: false };
+const TIDY: TidyResponse = { next_after: null, items: [ITEM,
+  { ...ITEM, id: 5, status: "approved", sentence: "Two became one.", decided_at: "2027-03-01T10:00:00+00:00",
+    by_code: true }],
+  sections: [{ project: 1, done: 3, total: 4, saved: 90, last: "2027-03-01T10:00:00+00:00" }] };
 
 test("the list has titles only; an opened entry brings its text and what touches it", () => {
   const state = { list: { load: "ok", value: LIST } as const, entries: {} };
@@ -67,11 +79,12 @@ test("every page of the list is read, and a refusal on the way is the answer", a
 });
 
 async function signedIn(decisions: () => Promise<ApiResult<DecisionsResponse>>,
-    decision: () => Promise<ApiResult<DecisionResponse>>, path = "/decisions") {
+    decision: () => Promise<ApiResult<DecisionResponse>>, path = "/decisions", more: object = {}) {
   const at = browser(path);
   const client = new FakeServer().client();
   const page = mount(h(App, { env: at.env, screens: SCREENS,
-    client: { ...client, api: { ...client.api, decisions, decision } } }));
+    client: { ...client, api: { ...client.api, decisions, decision,
+      tidy: () => Promise.resolve(ok(NO_SUGGESTIONS)), ...more } } }));
   await page.until(() => page.text().includes("Password"));
   await page.send({ username: "alex", password: PASSWORD });
   await page.until(() => page.text().includes("Enter your code"));
@@ -105,4 +118,54 @@ test("in the app: a list that could not be read says so, and can be read again",
   assert.ok(!page.text().includes("Nothing decided yet."));
   await page.press(button("Try again"));
   await page.until(() => page.text().includes("Whole beds"));
+});
+
+test("the suggestions reach the page as the view takes them, with the server's counts", async () => {
+  const section = tidyOf(TIDY)["1"]!;
+  assert.deepEqual([section.done, section.total, section.saved, savedBy(section), tidyState(section)],
+    [3, 4, 90, 90, "waiting"]);
+  assert.deepEqual(section.suggestions.map((s) => [s.id, s.byCode, s.decidedAt !== null, s.replacedBy]),
+    [[4, false, false, []], [5, true, true, []]]);
+  assert.equal(tidyState({ run: null, suggestions: [], total: 2 }), "done");
+  assert.deepEqual([projectNumber(""), projectNumber("7")], [0, 7]);
+  let turn = 0;
+  const all = await readTidy((params) => {
+    assert.equal(params.after, turn === 0 ? undefined : 1);
+    return Promise.resolve(ok(turn++ === 0 ? { ...TIDY, items: [ITEM], next_after: 1 } : { ...TIDY, items: [ITEM] }));
+  });
+  assert.ok(all.ok && all.value.items.length === 2);
+  assert.equal((await readTidy(() => Promise.resolve(REFUSED))).ok, false);
+});
+
+test("in the app: yes and undo are sent and the page reads again; a refusal is said", async () => {
+  const sent: unknown[] = [];
+  let reads = 0;
+  const { page, button } = await signedIn(() => Promise.resolve(ok(LIST)), () => Promise.resolve(ok(ENTRY)),
+    "/decisions/1", {
+      tidy: () => {
+        reads++;
+        return Promise.resolve(ok(TIDY));
+      },
+      tidy_decide: (body: unknown, params: unknown) => {
+        sent.push([body, params]);
+        return Promise.resolve(sent.length === 1 ? ok({ id: 4 }) : { ok: false, status: 409, code: "conflict",
+          message: "D-001 has changed since this was proposed", serverMessage: true });
+      },
+    });
+  await page.until(() => page.text().includes("3 of 4 decided"));
+  assert.ok(page.text().includes("Says <b>it</b> shorter."));
+  await page.press(button("Approve"));
+  await page.until(() => reads === 2);
+  await page.press(button("Approved lately"));
+  assert.ok(page.text().includes("Done by AFClaude, without asking"));
+  await page.press(button("Undo"));
+  await page.until(() => reads === 3);
+  assert.deepEqual(sent, [[{ press: "approve" }, { project: 1, n: 4 }], [{ press: "undo" }, { project: 1, n: 5 }]]);
+  await page.until(() => page.text().includes(NOT_DECIDED) || page.text().includes("has changed since"));
+});
+
+test("in the app: suggestions that could not be read fail the page", async () => {
+  const { page } = await signedIn(() => Promise.resolve(ok(LIST)), () => Promise.resolve(ok(ENTRY)), "/decisions/1",
+    { tidy: () => Promise.resolve(REFUSED) });
+  await page.until(() => page.text().includes("The decisions could not be loaded."));
 });

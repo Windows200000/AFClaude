@@ -1411,6 +1411,7 @@ class EveryAction(Base):
                                                  "usage.correct",           # excluded: needs a stored sample (test_usage_move)
                                                  "install.validation",      # excluded: needs a restore record (test_validate_restore)
                                                  "auth.reset_user",         # excluded: only a signed-in owner (test_passkey_store)
+                                                 "inbox.put_away",          # excluded: its writer on the message (test_dashboard_page_talk)
                                                  # the sign-in provider's: need a set-up provider (test_dashboard_oidc)
                                                  "auth.oidc_configure", "auth.oidc_begin", "auth.oidc_claim_flow",
                                                  "auth.oidc_identity", "auth.oidc_refused",

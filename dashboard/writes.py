@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from starlette.concurrency import run_in_threadpool
 
 import actions
+import inbox
 import store
 from dashboard.errors import ApiError
 
@@ -27,6 +28,7 @@ LENGTHS: Mapping[str, int] = {**actions.DASHBOARD_LIMITS, "text": store.INBOX_TE
 WRITES_PER_MINUTE = 120         # per person, all tabs: a full postbox swiped away stays well below
 KEY_USED = "This press was already used for something else. Reload the page and try again."
 NOT_THERE = "not found"
+TOO_MANY = f"You sent {inbox.RATE_MAX} messages in the last hour, which is the most. Try again later. Nothing was sent."
 
 
 class Limit:
@@ -53,15 +55,17 @@ class Limit:
 
 def person(call: Call) -> int:
     """The signed-in user's id."""
-    if call.principal is None:
-        raise RuntimeError("a session endpoint without a principal")
-    return call.principal.user_id
+    return call.user_id
 
 
 def _perform(db_path: str | None, user_id: int, name: str, params: Mapping[str, Any], key: str | None,
-             wake: bool, says: Mapping[int, str]) -> Any:
+             wake: bool, says: Mapping[int, str], message: bool) -> Any:
     conn = store.connect(db_path)
     try:
+        # the messages' own hourly cap, per person (each costs a sorting call); a replayed key sends nothing new
+        if (message and (key is None or store.get_idempotency(conn, key) is None)
+                and not inbox.rate_ok(conn, store._utcnow(), by=f"user:{user_id}")):
+            raise ApiError(429, "rate_limited", TOO_MANY)
         # a replayed key and a change of nothing write no audit row: those wake nobody
         written: list[str] = []
         conn.set_trace_callback(lambda sql: written.append(sql) if sql.startswith("INSERT INTO audit_log") else None)
@@ -85,11 +89,11 @@ def _perform(db_path: str | None, user_id: int, name: str, params: Mapping[str, 
 
 
 async def perform(call: Call, action: str, params: Mapping[str, Any], *, wake: bool = False,
-                  says: Mapping[int, str] | None = None) -> Any:
+                  says: Mapping[int, str] | None = None, message: bool = False) -> Any:
     """Run `action` with `params` for the signed-in user -> its result. `says`: by status (404, 409, 422), the
     sentence a person reads instead of the action's own, where that one is worded for the terminal. `wake`: the
-    runner has to act on what was written. A database error goes on to the dispatcher (503)."""
+    runner has to act on what was written. `message`: the press sends a message, so inbox.rate_ok holds. A database error goes on to the dispatcher (503)."""
     user = person(call)
     call.ctx.writes.count(user)
     return await run_in_threadpool(_perform, call.ctx.db_path, user, action, params, call.idempotency_key, wake,
-                                   says or {})
+                                   says or {}, message)

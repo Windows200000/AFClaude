@@ -1,17 +1,19 @@
 // Home (docs/phase6c_plan.md §4.1, §5 S4): views/home.ts over `home`, `home_questions`, `home_notices` and each
-// project's `project_threads`, read every REFRESH_MS, and `past`, read when the page opens. Else reading only:
-// every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b). Putting a
-// notice away writes (D-635): it is the reader's own mark.
+// project's `project_threads`, read every REFRESH_MS (every FAST_MS while a message of the reader's is on its
+// way), and `past`, read when the page opens. Its presses write through talk.ts; putting a notice away is the
+// reader's own mark (D-635).
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
 import type { HomeResponse, NoticeOut, NoticesResponse, PastOut, PastResponse, QuestionOut, QuestionsResponse,
   ThreadOut, ThreadsResponse } from "../api/types.gen.ts";
+import { DraftContext } from "../components/drafts.ts";
 import { Home } from "../views/home.ts";
 import type { Holding, HomeActions, HomeData, Meter, OwnerStatus, PastItem, Role } from "../views/types.ts";
 import { REFRESH_MS, useLoaded, type Loaded } from "./load.ts";
-import { message, Notes, pictures, readAll, thread, unbuilt } from "./projects.ts";
+import { message, Notes, pictures, readAll, thread } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
+import { draftsOf, newestOf, onItsWay, talkActions, threadSeen, useAway, type Away } from "./talk.ts";
 import { takeKept, write } from "./write.ts";
 
 export const NO_PAST = "The past items could not be read.";
@@ -150,6 +152,7 @@ export function homeData(loaded: Loaded<Current>, past: readonly PastOut[], role
     notices: notices.map((notice) => ({ id: String(notice.id),
       project: notice.project === null ? null : String(notice.project), title: notice.title, text: notice.text,
       at: notice.at, replies: notice.replies.map(message),
+      ...(notice.thread === null ? {} : { thread: String(notice.thread) }),
       ...(notice.pictures.length === 0 ? {} : { pictures: pictures(notice.pictures) }) })),
     projects: home.projects.map((project) => ({ id: String(project.id), name: project.name, color: project.color,
       highlighted: project.highlighted, current: project.current, canWrite: project.can_write,
@@ -158,64 +161,60 @@ export function homeData(loaded: Loaded<Current>, past: readonly PastOut[], role
   };
 }
 
-/** The newest thing a notice's card shows: what is newer than this brings a put-away notice back (D-636). */
-export function noticeSeen(notice: NoticeOut): string {
-  return notice.replies.reduce((latest, reply) => Date.parse(reply.at) > Date.parse(latest) ? reply.at : latest,
-    notice.at);
+export const noticeSeen = (notice: NoticeOut): string => newestOf(notice.at, notice.replies);
+
+/** What is shown: without what a press here took away. */
+export function without(value: Current, away: Away): Current {
+  return { ...value,
+    questions: value.questions.filter((item) => !away.hidden(`q${item.id}`)),
+    notices: value.notices.filter((item) => !away.hidden(`n${item.id}`, noticeSeen(item))),
+    threads: new Map([...value.threads].map(([project, threads]) =>
+      [project, threads.filter((item) => !away.hidden(`t${item.id}`, threadSeen(item)))])) };
 }
 
-export function actionsFor(say: (words: string) => void, reload: () => void,
-    dismissNotice: (id: string) => void = () => say(unbuilt())): HomeActions {
-  const no = (): void => say(unbuilt());
-  const typed = (text: string): void => say(unbuilt(text));
-  return {
-    answer: (_question, text) => typed(text), decide: no, dismissNotice,
-    replyNotice: (_notice, text) => typed(text), send: (_project, text) => typed(text),
-    followUp: (_project, _thread, text) => typed(text), dismissThread: no, retry: no, reload,
-  };
-}
+/** A message of the reader's is on its way somewhere on the page (D-246). */
+export const busy = (value: Current): boolean =>
+  [...value.threads.values()].some((threads) => threads.some((item) => onItsWay(item.messages)))
+  || value.notices.some((item) => onItsWay(item.replies));
 
 function HomeScreen(props: { readonly ctx: ScreenContext }): VNode | null {
   const { ctx } = props;
   const [loaded, reload] = useLoaded(() => readCurrent(ctx.client.api),
-    { env: ctx.live, every: REFRESH_MS, onSignedOut: ctx.onSignedOut });
+    { env: ctx.live, every: REFRESH_MS, fast: busy, onSignedOut: ctx.onSignedOut });
   const [past, reloadPast] = useLoaded(() => readPast(ctx.client.api),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });
   const [said, setSaid] = useState<string | null>(() => takeKept(ctx.user.id));
-  // notices put away here, by id, with what their card showed: one with something newer is the server's news
-  const [away, setAway] = useState<ReadonlyMap<number, string>>(new Map());
-  const shown: Loaded<Current> = loaded.load !== "ok" ? loaded : { load: "ok", value: { ...loaded.value,
-    notices: loaded.value.notices.filter((notice) => {
-      const seen = away.get(notice.id);
-      return seen === undefined || Date.parse(noticeSeen(notice)) > Date.parse(seen);
-    }) } };
+  const away = useAway();
+  const current = loaded.load === "ok" ? loaded.value : null;
+  const shown: Loaded<Current> = loaded.load !== "ok" ? loaded : { load: "ok", value: without(loaded.value, away) };
   const data = homeData(shown, past.load === "ok" ? past.value : [], ctx.role, ctx.timeZone,
     new Date(ctx.live.now()).toISOString());
+  const reloadAll = (): void => {
+    reload();
+    reloadPast();
+  };
   const dismissNotice = (id: string): void => {
-    const notice = loaded.load === "ok" ? loaded.value.notices.find((item) => item.id === Number(id)) : undefined;
+    const notice = current?.notices.find((item) => item.id === Number(id));
     if (notice === undefined) return;
     const seen = noticeSeen(notice);
-    setAway((old) => new Map([...old, [notice.id, seen]]));
+    away.hide(`n${notice.id}`, seen);
     void write({ send: () => ctx.client.api.notice_put_away({ id: notice.id, seen_at: seen }),
       otherwise: NOT_PUT_AWAY, onSignedOut: ctx.onSignedOut,
-      done: () => {
-        reload();
-        reloadPast();
-      },
+      done: reloadAll,
       failed: () => {
-        setAway((old) => new Map([...old].filter(([other]) => other !== notice.id)));
+        away.show(`n${notice.id}`);
         setSaid(NOT_PUT_AWAY);
       } });
   };
+  const actions: HomeActions = { ...talkActions({ ctx, say: setSaid, reload: reloadAll, away,
+    threads: current === null ? [] : [...current.threads.values()].flat(),
+    questions: current?.questions ?? [], notices: current?.notices ?? [] }), dismissNotice, reload: reloadAll };
   const lines = loaded.load !== "ok" ? []
     : [...loaded.value.unread.map((part) => UNREAD[part]), ...(past.load === "failed" ? [NO_PAST] : [])];
-  return h(Fragment, null, [
+  return h(Fragment, null, h(DraftContext.Provider, { value: draftsOf(ctx), children: h(Fragment, null, [
     h(Notes, { key: "notes", lines, said }),
-    h(Home, { key: "home", data, actions: actionsFor(setSaid, () => {
-      reload();
-      reloadPast();
-    }, dismissNotice) }),
-  ]);
+    h(Home, { key: "home", data, actions }),
+  ]) }));
 }
 
 export const screen: Screen | null = HomeScreen;

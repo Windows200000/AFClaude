@@ -1,11 +1,13 @@
 // Projects, a project's page and the Personalisation page (docs/phase6c_plan.md §4.2, §4.4, §5 S7):
 // views/projects.ts over `projects`, and for an opened one `project`, `project_lately` and `project_threads`.
-// Reading only: every press that would write says so, with what was typed, and changes nothing (phases 7a, 7b).
+// Writing to a project and its conversations goes through talk.ts; every other press that would write says so,
+// with what was typed, and changes nothing (phases 7a, 7b).
 import { Fragment, h, type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
 import type { LatelyResponse, MessageOut, PictureOut, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
   ThreadsResponse } from "../api/types.gen.ts";
+import { DraftContext } from "../components/drafts.ts";
 import { DEFAULT_PALETTE, type Colors } from "../palette.ts";
 import { href } from "../router.ts";
 import { LoadState } from "../views/loadState.ts";
@@ -15,9 +17,11 @@ import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projec
 import type { Message, Picture, Project, ProjectChat, Role, Thread } from "../views/types.ts";
 import { DocumentBody } from "./docs.ts";
 import { useLoaded, type Loaded } from "./load.ts";
+import { draftsOf, onItsWay, talkActions, threadSeen, unbuilt, UNBUILT, useAway } from "./talk.ts";
+import { takeKept } from "./write.ts";
 import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
 
-export const UNBUILT = "This isn't built yet. Nothing was changed.";
+export { UNBUILT, unbuilt };
 export const NOT_KEPT = "Your own colours aren't kept yet: they are gone when you leave this page.";
 const FILES_UNREAD: Readonly<Record<Exclude<ProjectResponse["files_unread"], "">, string>> = {
   folder: "The project's folder could not be read, so its files are as they were last read.",
@@ -144,14 +148,13 @@ export function Notes(props: { readonly lines: readonly string[]; readonly said:
   ]);
 }
 
-export const unbuilt = (typed?: string): string => typed === undefined ? UNBUILT : `${UNBUILT} What you wrote: “${typed}”`;
-
-function actionsFor(say: (words: string) => void): ProjectsActions {
+/** The presses of 7b and of the later steps: each still says that it isn't built. */
+function unbuiltActions(say: (words: string) => void): Omit<ProjectsActions, "send" | "followUp" | "dismissThread"
+    | "retry"> {
   const no = (): void => say(unbuilt());
   const typed = (text: string): void => say(unbuilt(text));
   return {
-    send: (_project, text) => typed(text), followUp: (_project, _thread, text) => typed(text),
-    dismissThread: no, retry: no, rename: (_project, name) => typed(name), describe: (_project, about) => typed(about),
+    rename: (_project, name) => typed(name), describe: (_project, about) => typed(about),
     setPaused: no, setPlace: no, runNow: no, setSchedule: no, setSteps: no, decideSuggestion: no,
     create: (made) => {
       typed([made.name, made.about].filter((text) => text !== "").join(": "));
@@ -165,11 +168,16 @@ function page(ctx: ScreenContext, name: "colors" | "decisions" | "people", at?: 
 }
 
 function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse; readonly open: string | null;
-  readonly detail: Detail | null }) {
+  readonly detail: Detail | null; readonly reload: () => void }) {
   const { ctx, list, open } = props;
-  const [said, setSaid] = useState<string | null>(null);
-  const shown = props.detail === null || open === null ? null : { id: Number(open), detail: props.detail };
-  return h(Fragment, null, [
+  const [said, setSaid] = useState<string | null>(() => takeKept(ctx.user.id));
+  const away = useAway();
+  const detail = props.detail === null ? null : { ...props.detail,
+    threads: props.detail.threads.filter((item) => !away.hidden(`t${item.id}`, threadSeen(item))) };
+  const shown = detail === null || open === null ? null : { id: Number(open), detail };
+  const { send, followUp, dismissThread, retry } = talkActions({ ctx, say: setSaid, reload: props.reload, away,
+    threads: props.detail?.threads ?? [] });
+  return h(Fragment, null, h(DraftContext.Provider, { value: draftsOf(ctx), children: h(Fragment, null, [
     h(Notes, { key: "notes", said,
       lines: [...[...new Set([...list.unread, ...(props.detail?.unread ?? [])])].map((part) => UNREAD[part]),
         ...(props.detail === null ? [] : filesLines(props.detail.project))] }),
@@ -179,20 +187,27 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
       link: (to) => ctx.link(to === null ? href("queue") : `${href("queue")}/${to}`),
       page: (name, at) => page(ctx, name, at),
       onCreated: () => undefined,
-      actions: actionsFor(setSaid) }),
-  ]);
+      actions: { ...unbuiltActions(setSaid), send, followUp, dismissThread, retry } }),
+  ]) }));
 }
 
 function failedOr<T>(loaded: Loaded<T>, what: string, retry: () => void): VNode | null {
   return loaded.load === "ok" ? null : h(Fragment, null, h(LoadState, { load: loaded.load, what, onRetry: retry }));
 }
 
-function Opened(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse; readonly id: number }) {
+/** A message of the reader's is on its way in this project (D-246). */
+export const busy = (detail: Detail): boolean => detail.threads.some((item) => onItsWay(item.messages));
+
+function Opened(props: { readonly ctx: ScreenContext; readonly list: ProjectsResponse; readonly id: number;
+  readonly reload: () => void }) {
   const { ctx, id } = props;
   const [loaded, reload] = useLoaded(() => readDetail(ctx.client.api, id),
-    { env: ctx.live, onSignedOut: ctx.onSignedOut });
+    { env: ctx.live, fast: busy, onSignedOut: ctx.onSignedOut });
   return loaded.load === "ok"
-    ? h(View, { ctx, list: props.list, open: String(id), detail: loaded.value })
+    ? h(View, { ctx, list: props.list, open: String(id), detail: loaded.value, reload: () => {
+      reload();
+      props.reload();
+    } })
     : failedOr(loaded, "The project", reload);
 }
 
@@ -211,9 +226,10 @@ function ProjectsScreen(props: { readonly ctx: ScreenContext }): VNode | null {
   // one the reader has no grant on, or none at all, shows the list
   const known = loaded.value.projects.find((card) => String(card.id) === open);
   if (known !== undefined) {
-    return h(Fragment, null, h(Opened, { key: known.id, ctx, list: loaded.value, id: known.id }));
+    return h(Fragment, null, h(Opened, { key: known.id, ctx, list: loaded.value, id: known.id, reload }));
   }
-  return h(Fragment, null, h(View, { ctx, list: loaded.value, open: open === NEW_PATH ? open : null, detail: null }));
+  return h(Fragment, null, h(View, { ctx, list: loaded.value, open: open === NEW_PATH ? open : null, detail: null,
+    reload }));
 }
 
 // ---- Personalisation ----------------------------------------------------------------------------

@@ -123,6 +123,7 @@ function Conversation(props: PageProps) {
         placeholder: isEmpty(project) ? "Say what it should do first" : "Message…",
         label: `Message to ${project.name}`,
         button: "Send",
+        keep: `send:${project.id}`,
         tip: say`Just write. It is answered now, or read with the ${kw("run", "next run")}, so no usage is spent for nothing.`,
         onSend: (text, files) => actions.send(project.id, text, files),
       }),
