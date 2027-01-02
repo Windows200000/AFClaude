@@ -137,6 +137,13 @@ All are `POST`, as every write built so far, carry an `Idempotency-Key`, and ans
 - **Web** (`data/write.ts`): one function that sends, asks for the fresh sign-in where the server wants it (today inside `askRenew`), reloads the page on success, and on failure brings the block back (as `dismissNotice` does) and says why, with what was typed, where the "not built" line stands today. Nothing typed is ever lost (D-235).
 - **Right per project:** managers' buttons go by the reader's highest role today (`mayManage`), so a manager of one project sees them in another where they only edit. `read_views.ProjectRef` gets `can_manage` next to `can_write`.
 
+**As built; how a page adds a write.**
+- Server: a `POST` row in the page's `ENDPOINTS` with `role`, `project` and `idempotent=True`; the request model takes `max_length` from `writes.LENGTHS[field]` (every str field has one).
+- The handler checks what is there (404), then `await writes.perform(call, action, params, wake=..., says={409: "..."})` and answers `{id}`; `says` replaces by status (404, 409, 422) a sentence worded for the terminal.
+- Wake and audit come with it; a test walks the table (`test_dashboard_writes.py`). The three older writes have no retry key: a press repeated after a lost answer changes nothing there.
+- Web (`data/write.ts`): `write({send, otherwise, onSignedOut: ctx.onSignedOut, confirm: ctx.confirm, typed: {user, text}, done, failed})`; `failed(line)` brings the block back and shows `line` (what was typed is in it).
+- A screen with typed presses starts its line with `takeKept(ctx.user.id)`: what was typed when the sign-in had ended.
+
 ### 3.2 High-impact writes (Y0)
 `Endpoint.step_up` (6b P7) set per §2's column; `Endpoint.confirm` carries the consequence text the client shows (D-230: noun-style title, the explanation in the dialog body, e.g. "starts the task-manager now, outside the window and the budget"). `Spec.high_impact` in `actions.py` makes `_perform` append an alert entry (actor, action, target; never the payload text) to the alerts doc of the target's project, or AFClaude's for install-wide writes, in the same transaction. The route-table test asserts that every endpoint whose action is on the §9.5 list has `step_up=True` and a confirm text.
 

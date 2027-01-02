@@ -151,6 +151,8 @@ export interface Project {
   readonly threads: readonly Thread[];
   /** The reader may send messages here. */
   readonly canWrite: boolean;
+  /** The reader manages this project, as the server says; left out (the preview): it goes by `role`. */
+  readonly canManage?: boolean;
 }
 
 export interface Meter {
