@@ -412,7 +412,8 @@ def _files() -> Any:
 
 def _user_files(copy: str) -> dict[str, dict[str, Any]]:
     """The files the database `copy` names (not the ones of a later moment): blob name -> {size, sha256, label}."""
-    conn = sqlite3.connect(copy)
+    # read-only: closing it never checkpoints a live database (the WAL archive's, RF-053)
+    conn = sqlite3.connect(pathlib.Path(copy).as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
         files = _files()
