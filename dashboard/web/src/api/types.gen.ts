@@ -1895,7 +1895,7 @@ export const ENDPOINTS = {
   project_message: { method: "POST", path: "/api/v1/projects/{project}/messages", access: "session", role: "editor", idempotent: true },
   message_reply: { method: "POST", path: "/api/v1/messages/{message}/replies", access: "session", role: "editor", idempotent: true },
   notice_reply: { method: "POST", path: "/api/v1/notices/{notice}/replies", access: "session", role: "editor", idempotent: true },
-  message_dismiss: { method: "POST", path: "/api/v1/messages/{message}/dismiss", access: "session", role: "editor", idempotent: true },
+  message_dismiss: { method: "POST", path: "/api/v1/messages/{message}/dismiss", access: "session", role: "viewer", idempotent: true },
   message_retry: { method: "POST", path: "/api/v1/messages/{message}/retry", access: "session", role: "editor", idempotent: true },
   tidy: { method: "GET", path: "/api/v1/tidy", access: "session", role: "viewer", idempotent: false },
   tidy_decide: { method: "POST", path: "/api/v1/projects/{project}/tidy/{n}", access: "session", role: "editor", idempotent: true },

@@ -10829,7 +10829,7 @@
     "x-params": {
      "$ref": "#/components/schemas/MessagePath"
     },
-    "x-role": "editor"
+    "x-role": "viewer"
    }
   },
   "/api/v1/messages/{message}/replies": {
