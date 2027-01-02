@@ -34,6 +34,9 @@ class Reader(Protocol):
     def role_on(self, project_id: int | None) -> roles.Role | None:
         """None = no access; `project_id` None (no project): owners only."""
 
+    def own_color(self, project_id: int) -> str | None:
+        """The reader's own colour for it; None: the one for everyone."""
+
 
 def sees(reader: Reader, project_id: int | None) -> bool:
     return reader.role_on(project_id) is not None
@@ -81,14 +84,17 @@ class ProjectRef:
     can_manage: bool
 
 
-def project_color(row: Mapping[str, Any]) -> str:
-    """The project's own colour, else the palette's one for it."""
-    return str(row["color"] or PALETTE[int(row["id"]) % len(PALETTE)])
+def project_color(row: Mapping[str, Any], reader: Reader | None = None) -> str:
+    """The colour this reader sees: their own (D-472), else the project's for everyone, else the palette's one for
+    it. The one place that decides it; without a `reader`, the colour for everyone."""
+    pid = int(row["id"])
+    own = None if reader is None else reader.own_color(pid)
+    return str(own or row["color"] or PALETTE[pid % len(PALETTE)])
 
 
 def _ref(row: Mapping[str, Any], reader: Reader) -> ProjectRef:
     pid = int(row["id"])
-    return ProjectRef(pid, str(row["name"]), project_color(row), False, can_write(reader, pid),
+    return ProjectRef(pid, str(row["name"]), project_color(row, reader), False, can_write(reader, pid),
                       can_manage(reader, pid))
 
 

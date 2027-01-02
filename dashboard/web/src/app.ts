@@ -6,15 +6,21 @@ import { AccountPage, type ConfirmStepUp, type ProviderLink } from "./accountPag
 import type { Client } from "./api/client.ts";
 import { announceStepUp, browserStepUpEnv, StepUp, type StepUpEnv } from "./auth/stepup.ts";
 import { browserCredentials, type CredentialSource } from "./auth/webauthn.ts";
+import { useMode } from "./colorPicker.ts";
+import { useCalmMoment } from "./components/calm.ts";
+import { ColorsStore, NOT_READ } from "./data/colors.ts";
 import { SCREENS, shellViews, type Screens } from "./data/index.ts";
 import { browserLive, type LiveEnv } from "./data/load.ts";
 import type { ScreenContext } from "./data/screen.ts";
+import { rolesSeen, useRoleColors } from "./palette.ts";
 import { href, resolve, STEP_UP_DONE_PATH, watchedEnv, type NavigationEnv } from "./router.ts";
 import { SignInSession, type SessionState } from "./session.ts";
 import { SetupSession } from "./setupSession.ts";
 import { PLACEHOLDER_STATE, Shell, type ShellState } from "./shell.ts";
 import { Account, AccountLoading } from "./views/account.ts";
 import { Checking, SecondStep, Setup, SignIn, TimeZonePopup } from "./views/auth.ts";
+import { LoadState } from "./views/loadState.ts";
+import { NewProjectColor } from "./views/newProjectColor.ts";
 import { WhatsNext } from "./views/whatsNext.ts";
 import type { Failure } from "./views/forms.ts";
 import { StepUpDialog, StepUpDone } from "./views/stepUp.ts";
@@ -185,7 +191,8 @@ function signedInEnv(env: NavigationEnv): NavigationEnv {
 function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client; readonly session: SignInSession;
   readonly role: Role | null; readonly credentials: CredentialSource | null; readonly stepUpEnv: StepUpEnv;
   readonly state: Extract<SessionState, { readonly step: "signed_in" }>; readonly screens: Screens;
-  readonly live: LiveEnv; readonly link: ProviderLink }) {
+  readonly live: LiveEnv; readonly link: ProviderLink; readonly colors: ColorsStore | null;
+  readonly stepUp: StepUp }) {
   const { user, time_zone, problem, zone_error: zoneError, busy } = props.state;
   const [browser] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   // closed while it can't be saved: asked again the next time the page is opened
@@ -194,9 +201,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   const [path, setPath] = useState(() => signedInEnv(props.env).pathname());
   const [env] = useState(() => watchedEnv(signedInEnv(props.env), (_view, at) => setPath(at)));
   // one for every page: two changes that need it share its dialog
-  const [stepUp] = useState(() => new StepUp(props.client, user.id, props.credentials, props.stepUpEnv,
-    () => void props.session.load(), (me) => props.session.read(me)));
-  useEffect(() => () => stepUp.close(), [stepUp]);
+  const stepUp = props.stepUp;
   const [confirm] = useState(() => (refusal: Parameters<ConfirmStepUp>[0], signal: AbortSignal) =>
     stepUp.confirm(refusal, signal));
   useEffect(() => {
@@ -204,6 +209,7 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
   }, []);
   // no role (D-622): no page's adapter runs, so nothing is asked that the server would refuse
   const ctx: ScreenContext | null = props.role === null ? null : {
+    colors: props.colors!,
     client: props.client, user, role: props.role, timeZone: time_zone, live: props.live, path,
     link: (to) => ({
       href: env.href === undefined ? to : env.href(to),
@@ -239,6 +245,63 @@ function SignedIn(props: { readonly env: NavigationEnv; readonly client: Client;
       movesRunHours: user.time_zone_moves_run_hours, busy, onSave: save,
       onKeep: () => (zoneError === undefined ? save(time_zone) : setDismissed(true)),
       ...(zoneError === undefined ? {} : { error: zoneError }) }),
+  ]);
+}
+
+/** Between the sign-in and the app: the colours are read first, so that nothing is drawn in others (D-472), and
+ * with them whether the set-up's guide was finished: until it was, the screen it comes with is shown (D-526,
+ * D-624). Then the app, with the popup for a project new to a reader with own colours (D-557). */
+function Inside(props: Omit<Parameters<typeof SignedIn>[0], "colors" | "stepUp"> & { readonly fresh: boolean;
+  readonly onWelcomed: () => void }) {
+  const { client, session, env, role } = props;
+  const { user } = props.state;
+  const [stepUp] = useState(() => new StepUp(client, user.id, props.credentials, props.stepUpEnv,
+    () => void session.load(), (me) => session.read(me)));
+  useEffect(() => () => stepUp.close(), [stepUp]);
+  // without a role there is nothing with a colour, and no guide
+  const [store] = useState(() => role === null ? null : new ColorsStore(client, () => void session.load(),
+    (refusal, signal) => stepUp.confirm(refusal, signal)));
+  const [state, setState] = useState(store?.state ?? null);
+  const [failed, setFailed] = useState(false);
+  const [welcomed, setWelcomed] = useState(false);
+  const mode = useMode();
+  const load = (): void => {
+    setFailed(false);
+    void store?.load().then((result) => setFailed(!result.ok));
+  };
+  useEffect(() => {
+    const stop = store?.subscribe(() => setState(store.state));
+    load();
+    return stop;
+  }, [store]);
+  useRoleColors(state === null ? {} : rolesSeen(state.colors), mode);
+  const due = useCalmMoment(state?.ask[0] ?? null);
+  if (store !== null && state === null) {
+    return h("main", { className: "bare", "data-view": "login" },
+      h(LoadState, { load: failed ? "failed" : "loading", what: NOT_READ, onRetry: load }));
+  }
+  if (store !== null && !welcomed && (props.fresh || store.welcome)) {
+    const go = (view: "inbox" | "settings" | "colors") => (): void => {
+      env.replaceState(href(view));
+      setWelcomed(true);
+      props.onWelcomed();
+    };
+    return h("main", { className: "bare", "data-view": "setup" }, h(WhatsNext, { onProject: go("inbox"),
+      onSettings: go("settings"), onColors: go("colors"), onSkip: go("inbox"),
+      onGuided: () => void store.preference("guide_done", true) }));
+  }
+  const asked = due === null ? undefined : state?.projects.find((project) => project.id === due);
+  const { fresh: _fresh, onWelcomed: _onWelcomed, ...rest } = props;
+  return h(Fragment, null, [
+    h(SignedIn, { ...rest, key: "app", colors: store, stepUp }),
+    asked === undefined ? null : h(NewProjectColor, { key: `ask ${asked.id}`, project: asked,
+      projects: state!.projects, colors: state!.colors, role: role!, mineOnly: true,
+      onShared: () => undefined,
+      onChecks: (checks) => void store!.change({ ...state!.colors, own: { ...state!.colors.own, checks } }, role!),
+      onDone: (own, chose) => {
+        if (chose) void store!.preference(`color:project:${asked.id}`, own ?? "shared");
+        store!.asked(asked.id);
+      } }),
   ]);
 }
 
@@ -321,19 +384,11 @@ export function App(props: { readonly env: NavigationEnv; readonly client: Clien
     } });
   }
   if (state.step === "signed_in") {
-    // without a role there is nothing to go on to
-    if (fresh && state.user.role !== null) {
-      const go = (view: "inbox" | "settings" | "colors") => (): void => {
-        props.env.replaceState(href(view));
-        setFresh(false);
-      };
-      return h("main", { className: "bare", "data-view": "setup" }, h(WhatsNext, { onProject: go("inbox"),
-        onSettings: go("settings"), onColors: go("colors"), onSkip: go("inbox") }));
-    }
     // another person in this browser starts with a fresh app: nothing of the one before stays
     // and a role given or taken starts it anew
-    return h(SignedIn, { link, key: `${state.user.id} ${state.user.role === null}`, env: props.env, client: props.client, credentials, stepUpEnv, session,
-      role: state.user.role, state, screens: props.screens ?? SCREENS, live: props.live ?? browserLive });
+    return h(Inside, { link, key: `${state.user.id} ${state.user.role === null}`, env: props.env,
+      client: props.client, credentials, stepUpEnv, session, role: state.user.role, state,
+      screens: props.screens ?? SCREENS, live: props.live ?? browserLive, fresh, onWelcomed: () => setFresh(false) });
   }
   return h("main", { className: "bare", "data-view": "login" }, h(SessionScreen, { session, state,
     leave: props.env.leave }));

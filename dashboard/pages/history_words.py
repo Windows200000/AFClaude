@@ -19,6 +19,7 @@ Names = Callable[[int], str]          # a user id -> the label the row's reader 
 
 # machinery, bookkeeping and noise: no change anyone made to a thing they would look for
 HIDDEN: Final[frozenset[str]] = frozenset({
+    "user.set_preference",                  # a person's own, for nobody else (D-472)
     "auth.challenge_begin", "auth.challenge_claim", "auth.clear_failures", "auth.mds_retry", "auth.mds_store",
     "auth.oidc_begin", "auth.oidc_claim_flow", "auth.oidc_identity", "auth.record_failure", "auth.rehash_password",
     "auth.session_rotate", "auth.use_totp_step", "backup.prune", "backup.record", "cost_model.set",
@@ -248,7 +249,7 @@ WORDS: Final[Mapping[str, str | Callable[[Doc, Doc, Names], str]]] = {
     "inbox.retry": "A message was sent once more",
     "notice.post": _titled("notice", "posted"), "notice.post_once": _titled("notice", "posted"),
     "notice.update": _titled("notice", "updated"), "notice.dismiss": _titled("notice", "dismissed"),
-    "notice.put_away": "A notice was put away", "inbox.put_away": "A conversation was put away",
+    "colors.share": "The colours for everyone were changed", "notice.put_away": "A notice was put away", "inbox.put_away": "A conversation was put away",
     "postbox.put_away": "An entry in the postbox was put away",
     "doc.append": "Notes of the project were added to", "doc.set": "Notes of the project were changed",
     "handoff.write": "A hand-off note was written",
