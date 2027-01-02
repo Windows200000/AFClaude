@@ -45,6 +45,7 @@ NO_STEP_UP = {
     "project_message": "a message", "message_reply": "a message", "notice_reply": "a message",
     "message_dismiss": "a mark for oneself only (D-731)", "message_retry": "sends the same message again",
     "postbox_put_away": "a mark for oneself only, changes nothing for anyone else (D-634, D-635)",
+    "tidy_decide": "undone with one press (docs/phase7_plan.md §0)",
 }
 
 

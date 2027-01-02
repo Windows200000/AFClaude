@@ -1,10 +1,11 @@
 // Decisions (docs/phase6c_plan.md §4.3, §5 S6): views/decisions.ts over `decisions` and `decision`. The list comes
-// first, without the entries' text; an entry is read when it is opened; the search is the server's. Writing is
-// phase 7: every press that would write says so, with what was typed, and changes nothing.
+// first, without the entries' text; an entry is read when it is opened; the search is the server's. The tidy-up
+// suggestions come with it (data/tidy.ts). Of the writes only their yes, no and undo work yet: every other press
+// that would write says so, with what was typed, and changes nothing.
 import { h, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiResult } from "../api/client.ts";
-import type { DecisionItem, DecisionResponse, DecisionsResponse } from "../api/types.gen.ts";
+import type { DecisionItem, DecisionResponse, DecisionsResponse, TidyResponse } from "../api/types.gen.ts";
 import { href } from "../router.ts";
 import { BARE, type Decision, type DecisionId, type DecisionsActions, type DecisionsData,
   type Found } from "../views/decisionModel.ts";
@@ -12,6 +13,8 @@ import { Decisions } from "../views/decisions.ts";
 import type { Role } from "../views/types.ts";
 import { useLoaded, type Loaded } from "./load.ts";
 import type { Screen } from "./screen.ts";
+import { NOT_DECIDED, projectNumber, readTidy, tidyOf } from "./tidy.ts";
+import { write } from "./write.ts";
 
 /** How long the typing rests before the search is sent. */
 export const SEARCH_AFTER_MS = 200;
@@ -44,12 +47,16 @@ export type Opened = Decision | "loading" | "failed";
 export interface PageState {
   readonly list: Loaded<DecisionsResponse>;
   readonly entries: Readonly<Record<DecisionId, Opened>>;
+  readonly tidy?: Loaded<TidyResponse>;
   readonly found?: Found;
   readonly notice?: DecisionsData["notice"];
 }
 
 export function decisionsData(state: PageState, role: Role, timeZone: string, now: string): DecisionsData {
-  const { list, entries } = state;
+  const { list, entries, tidy } = state;
+  // the page is one: with its suggestions missing it would say that nothing is being tidied
+  const load = [list.load, tidy?.load].includes("failed") ? "failed"
+    : [list.load, tidy?.load].includes("loading") ? "loading" : "ok";
   const value = list.load === "ok" ? list.value : { projects: [], items: [] };
   const decisions = value.items.map((item) => {
     const base = listed(item);
@@ -59,7 +66,8 @@ export function decisionsData(state: PageState, role: Role, timeZone: string, no
   return { now, timeZone, role, decisions, changes: [], talks: {}, run: null, fixes: {}, done: null,
     projects: value.projects.map((project) => ({ id: String(project.id), name: project.name, color: project.color,
       highlighted: project.highlighted, canWrite: project.can_write, current: false, threads: [] })),
-    ...(list.load === "ok" ? {} : { load: list.load }),
+    ...(load === "ok" ? {} : { load }),
+    ...(tidy?.load === "ok" ? { tidy: tidyOf(tidy.value) } : {}),
     ...(state.found === undefined ? {} : { found: state.found }),
     ...(state.notice === undefined ? {} : { notice: state.notice }) };
 }
@@ -86,6 +94,12 @@ export function found(text: string, result: ApiResult<DecisionsResponse>): Found
 export const screen: Screen = ({ ctx }) => {
   const [list, reload] = useLoaded(() => readAll((params) => ctx.client.api.decisions(null, params)),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  const [tidy, reloadTidy] = useLoaded(() => readTidy((params) => ctx.client.api.tidy(null, params)),
+    { env: ctx.live, onSignedOut: ctx.onSignedOut });
+  const reloadAll = (): void => {
+    reload();
+    reloadTidy();
+  };
   const [entries, setEntries] = useState<PageState["entries"]>({});
   const [answer, setAnswer] = useState<Found>();
   const [notice, setNotice] = useState<PageState["notice"]>();
@@ -119,10 +133,25 @@ export const screen: Screen = ({ ctx }) => {
   /** A press that would write: said where it was pressed, with what was typed so that it isn't lost. */
   const unbuilt = (id: DecisionId | null, typed?: string): void =>
     setNotice({ id, words: typed === undefined ? UNBUILT : `${UNBUILT} What you wrote: “${typed}”` });
+  /** Yes, no or undo on a tidy-up suggestion. Refused, the page reads again too: someone else may have decided,
+   * or an entry changed since. */
+  const decideTidy = (project: string, id: number, press: "approve" | "reject" | "undo"): void => {
+    setNotice(undefined);
+    const again = (): void => {
+      setEntries({});              // an opened entry may read differently now
+      reloadAll();
+    };
+    void write({ send: () => ctx.client.api.tidy_decide({ press }, { project: projectNumber(project), n: id }),
+      otherwise: NOT_DECIDED, onSignedOut: ctx.onSignedOut, confirm: ctx.confirm, done: again,
+      failed: (line) => {
+        again();
+        if (line !== null) setNotice({ id: null, words: line });
+      } });
+  };
   const actions: DecisionsActions = {
     open: (id) => void open(id),
     search: look,
-    reload,
+    reload: reloadAll,
     add: (_project, words) => unbuilt(null, words),
     talk: (id, text) => unbuilt(id, text),
     revert: (id) => unbuilt(id),
@@ -137,12 +166,12 @@ export const screen: Screen = ({ ctx }) => {
     takeAll: () => unbuilt(null),
     undo: () => unbuilt(null),
     tidyStart: () => unbuilt(null),
-    tidyDecide: () => unbuilt(null),
-    tidyUndo: () => unbuilt(null),
+    tidyDecide: (project, id, accept) => decideTidy(project, id, accept ? "approve" : "reject"),
+    tidyUndo: (project, id) => decideTidy(project, id, "undo"),
     offerAnswer: () => unbuilt(null),
     global: (id) => unbuilt(id),
   };
-  const data = decisionsData({ list, entries, ...(answer === undefined ? {} : { found: answer }),
+  const data = decisionsData({ list, tidy, entries, ...(answer === undefined ? {} : { found: answer }),
     ...(notice === undefined ? {} : { notice }) }, ctx.role, ctx.timeZone, new Date(ctx.live.now()).toISOString());
   // which project is open is in the address (D-555); "" is the one for all projects
   const base = href("decisions");

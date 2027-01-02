@@ -64,6 +64,8 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   past: { items: [], next_before: null },
   postbox: { items: [], next_before: null, projects: [] },
   postbox_put_away: { id: 1 },
+  tidy: { sections: [], items: [], next_after: null },
+  tidy_decide: { id: 1 },
   notice_put_away: { id: 1 },
   question_answer: { id: 1 }, question_decide: { id: 1 }, project_message: { id: 1 }, message_reply: { id: 1 },
   notice_reply: { id: 1 }, message_dismiss: { id: 1 }, message_retry: { id: 1 },

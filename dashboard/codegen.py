@@ -128,7 +128,7 @@ def ts_name(name: str) -> str:
 
 
 def _paren(t: str) -> str:
-    return f"({t})" if " | " in t else t
+    return f"({t})" if " | " in t or t.startswith("readonly ") else t
 
 
 def ts_type(schema: Any, indent: str = "") -> str:

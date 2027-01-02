@@ -19,6 +19,7 @@ if not SKIP:
     from starlette.testclient import TestClient
 
     import claude_auth
+    import decision_compaction
     import store
     from dashboard import routes, sessions
     from dashboard.app import create_app
@@ -144,6 +145,12 @@ class Fixture(Data):
         for other in ("D-003", "D-004"):
             self.add("decision_links", from_id="D-002", to_id=other, kind="refines")
             self.add("decision_links", from_id=other, to_id="D-001", kind="requires")
+        # a tidy-up suggestion over each entry: it quotes the entry whole
+        run = store.open_compaction(self.conn, "test")
+        for did in ("D-001", "D-002", "D-003", "D-004"):
+            store.add_decision_proposal(self.conn, run, {
+                "kind": "remove", "entries": {}, "after": {}, "reason": "r",
+                "before": {did: decision_compaction.view(store.get_decision_entry(self.conn, did))}}, "test")
         # about no project: the owners alone
         self.add("notices", created_at=AFTER, created_by="cli", title="QOWNER_notice", text="QOWNER_notice_text")
         self.question(None)
@@ -199,7 +206,7 @@ class Matrix(Fixture):
             "topbar": [(None, "topbar")],
             "home": [(None, "home")], "home_questions": [(None, "home/questions")],
             "home_notices": [(None, "home/notices")], "past": [(None, "past?limit=200")],
-            "postbox": [(None, "postbox")],
+            "postbox": [(None, "postbox")], "tidy": [(None, "tidy")],
             "picture": [(k, f"pictures/{of[k]['picture']}") for k, _ in either],
             "decisions": [(None, "decisions"), (None, "decisions?q=q"), ("a", f"decisions?project={self.a}"),
                           ("b", f"decisions?project={self.b}")],
@@ -230,7 +237,7 @@ class Matrix(Fixture):
         reads = {e.name for e in table.ENDPOINTS if e.method == "GET"}
         self.assertEqual(reads, set(self.paths()))
         self.assertEqual({e.name for e in table.ENDPOINTS if e.method != "GET"},
-                         {"postbox_put_away", "notice_put_away", "server_renew",
+                         {"postbox_put_away", "notice_put_away", "server_renew", "tidy_decide",
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
                           "message_dismiss", "message_retry"})

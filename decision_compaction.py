@@ -28,7 +28,7 @@ import functools
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import decisions
 import store
@@ -1150,15 +1150,19 @@ def card(p: Mapping[str, Any], others: Sequence[Mapping[str, Any]] = ()) -> dict
             "rows": rows, "full": full, "saved": chars_saved(p), "status": p["status"], "stale_why": p["stale_why"]}
 
 
-def page(conn: sqlite3.Connection) -> dict[str, Any]:
+def page(conn: sqlite3.Connection, shown: Callable[[Mapping[str, Any]], bool] | None = None,
+         others: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
     """The dashboard's "Tidy up decisions": the open proposals (a stale one says so and can only be
-    rejected), the approved ones of the last week, newest first (undo), and the progress."""
+    rejected), the approved ones of the last week, newest first (undo), and the progress. `shown` and
+    `others`: a reader who may see only some proposals and entries."""
     rows = [p for p in store.decision_proposals(conn)          # a withdrawn one is never shown
-            if not (p["status"] == "rejected" and p["decided_by"] == DUPLICATE_BY)]
+            if not (p["status"] == "rejected" and p["decided_by"] == DUPLICATE_BY)
+            and (shown is None or shown(p))]
     waiting, done, recent = [], [], []
     by_code = 0
     named = referenced(conn)
-    others = store.list_decision_entries(conn, decisions.CURRENT)
+    if others is None:
+        others = store.list_decision_entries(conn, decisions.CURRENT)
     week_ago = (datetime.now(timezone.utc) - timedelta(days=UNDO_DAYS)).isoformat()
     rows = [p for p in rows if p["status"] == "approved" or not waiting_confirmation(p)]
     for p in rows:
@@ -1176,8 +1180,11 @@ def page(conn: sqlite3.Connection) -> dict[str, Any]:
     mine = [p for p in recent if p["decided_by"] != DUPLICATE_BY][UNDO_MAX:]     # the code's all keep their Undo
     recent = [p for p in recent if p not in mine]
     rejected = sum(p["status"] == "rejected" for p in rows)
-    return {"open": waiting, "approved": [card(p, others) for p in recent], "done": len(done) - by_code + rejected,
-            "total": len(rows) - by_code, "saved": sum(done)}
+    decided = [str(p["decided_at"]) for p in rows if p["status"] in ("approved", "rejected")]
+    return {"open": waiting, "approved": [{**card(p, others), "decided_at": p["decided_at"],
+                                           "by_code": p["decided_by"] == DUPLICATE_BY} for p in recent],
+            "done": len(done) - by_code + rejected, "total": len(rows) - by_code, "saved": sum(done),
+            "last": max(decided, default=None)}
 
 
 # ---------------------------------------------------------------- an approval's writes (inside its transaction)

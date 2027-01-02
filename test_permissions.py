@@ -60,7 +60,6 @@ CLASSES = [
       "rule.remove setting.set setting.reset window.set prompt.set prompt.reset user.rename user.revoke "
       "machine.rename machine.revoke machine.code auth.session_revoke setup.mint_code install.unfenced masterkey.rotate "
       "install.setup_step install.working_root install.path_map install.setup_setting goal.set"
-      " decision.compact_approve decision.compact_reject decision.compact_undo"     # D-707: the owner's click
       ).split(), OWNER_GLOBAL),
     (("question.import setting.import install.stamp install.legacy_root install.claude_config install.restored install.moved prompt.defaults_sync prompt_var.migrate "
       "decision.import decision.seed decision.activate_own").split(), DEPLOY),
@@ -88,6 +87,8 @@ CLASSES = [
     (["doc.sync"], exp("AAAARRARARRRA")),
     (["decision.compact_add", "decision.compact_close", "decision.compact_duplicates"], exp("AARRRRRRAAAAR")),   # D-706: any agent proposes
     (["decision.compact_sentences", "decision.compact_by"], exp("AARRRRRRRRARR")),   # D-722, D-726
+    (["decision.compact_approve", "decision.compact_reject", "decision.compact_undo"],   # D-735: who may write there
+     NO_AGENT_NO_TM),
     (["decision.compact_confirm", "decision.compact_decline"], exp("AARRRRRRARRRR")),   # D-715: owner and task-manager
     (["user_model.set", "cost_model.set"], exp("AARRRRRRRRRRA")),
     (["automation.set"], exp("AARRRRRRRRARA")),                       # paused=False: a pause clear (D-283)
@@ -181,7 +182,8 @@ class Base(unittest.TestCase):
             "kind": "remove", "entries": {}, "before": {self.dec: {"project_id": self.A}}, "after": {},
             "reason": "r"}, "cli")
         self.conn.commit()
-        p["decision.compact_confirm"] = p["decision.compact_decline"] = {"proposal": tidy}
+        for n in ("confirm", "decline", "approve", "reject", "undo"):
+            p[f"decision.compact_{n}"] = {"proposal": tidy}
         for n in ("inbox.post",):
             p[n] = {"project": "alpha"}
         for n in ("inbox.reply", "inbox.retry", "inbox.dismiss"):
@@ -780,6 +782,19 @@ class Around(Base):
         for who in ("host", "none", "machine_ungranted", "tm_own", "agent"):
             with self.subTest(who), self.assertRaises(actions.Conflict):
                 actions.perform(self.conn, "task.add", req, actor=self.actor[who], via="mcp", key="k" * 12)
+
+
+class TidyRoles(Base):
+    def test_a_suggestion_for_all_projects_stays_the_owners(self):
+        """D-708, D-735: an editor decides in their project, never what holds for all."""
+        n = store.add_decision_proposal(self.conn, store.open_compaction(self.conn, "cli"), {
+            "kind": "remove", "entries": {}, "before": {"D-900": {"project_id": None}}, "after": {},
+            "reason": "r"}, "cli")
+        self.conn.commit()
+        for name in ("approve", "reject", "undo"):
+            got = {who: self.outcome(f"decision.compact_{name}", who, proposal=n)
+                   for who in ("owner", "manager", "editor", "viewer")}
+            self.assertEqual(got, {"owner": "allowed", "manager": "refused", "editor": "refused", "viewer": "refused"})
 
 
 class Reads(Base):
