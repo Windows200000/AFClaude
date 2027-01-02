@@ -22,6 +22,7 @@ if not SKIP:
     import runner
     from dashboard import read_views, sessions, writes
     from dashboard.app import create_app
+    from dashboard.routes import Visibility
 
 SID = {"own": "11111111-1111-4111-8111-111111111111", "a": "22222222-2222-4222-8222-222222222222",
        "b": "33333333-3333-4333-8333-333333333333"}
@@ -220,6 +221,22 @@ class Chat(Data):
         self.assertEqual(read_views.message_projects(self.conn, m["id"]), (None,))
         self.assertEqual(self.read("editor a", self.entry)["talk"], [])
         self.assertEqual(len(self.read("owner", self.entry)["talk"]), 1)
+
+    def test_a_card_offers_to_write_on_only_where_the_press_works(self):
+        def offered(who_may):
+            return [t.can_write for t in read_views.threads(self.conn, who_may)]
+        owner = Visibility(True)
+        own = Visibility(False, frozenset({self.own}), {self.own: "editor"})
+        a = Visibility(False, frozenset({self.a}), {self.a: "editor"})
+        self.say("owner", self.everywhere)          # goes to AFClaude's own chat, but only an owner decides it
+        self.assertEqual((offered(owner), offered(own)), ([True], [False]))
+        actions.perform(self.conn, "inbox.post", {"text": NEW, "decision": "new", "project": self.a}, actor="owner",
+                        via="cli")
+        self.assertEqual(offered(a), [True])
+        self.say("owner", self.entry)
+        self.assertEqual(offered(a), [True, True])
+        store.delete_decision_entry(self.conn, self.entry)
+        self.assertEqual(offered(a), [True, False])
 
     # ---- the change and its undo --------------------------------------------------------------
 
