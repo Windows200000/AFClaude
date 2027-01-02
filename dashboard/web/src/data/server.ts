@@ -16,6 +16,7 @@ import type { ServerState } from "../views/serverModel.ts";
 import { useLoaded } from "./load.ts";
 import { UNBUILT } from "./projects.ts";
 import type { Screen, ScreenContext } from "./screen.ts";
+import { write } from "./write.ts";
 
 export const NOT_KNOWN = "not known";
 export const NOT_BUILT = "Not built yet";
@@ -104,17 +105,12 @@ export function hostPart(host: OnServerOut): HostPart {
 /** Ask for the renewal, confirming who you are when the server wants it. Null: done or called off; else what to say. */
 export async function askRenew(client: Client, confirm: ConfirmStepUp | undefined, signal: AbortSignal,
     onSignedOut: () => void): Promise<string | null> {
-  let result = await client.api.server_renew(null);
-  if (!result.ok && result.code === "step_up_required" && confirm !== undefined) {
-    if (!await confirm(result, signal)) return null;
-    result = await client.api.server_renew(null);
-  }
-  if (result.ok) return null;
-  if (result.code === "unauthenticated") {
-    onSignedOut();
-    return null;
-  }
-  return result.code === "conflict" && inServerWords(result) ? result.message : NOT_ASKED;
+  let said: string | null = null;
+  await write({ send: () => client.api.server_renew(null), confirm, signal, onSignedOut, otherwise: NOT_ASKED,
+    failed: (line) => {
+      said = line;
+    } });
+  return said;
 }
 
 export function serverState(read: ServerResponse, timeZone: string): ServerState {

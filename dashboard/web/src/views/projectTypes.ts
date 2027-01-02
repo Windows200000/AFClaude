@@ -145,7 +145,7 @@ export interface ProjectsActions {
 }
 
 export const mayManage = (data: ProjectsData, project: ProjectInfo): boolean =>
-  (data.role === "owner" || data.role === "manager") && project.canWrite;
+  project.canManage ?? ((data.role === "owner" || data.role === "manager") && project.canWrite);
 
 export const mayCreate = (data: ProjectsData): boolean => data.role === "owner" || data.role === "manager";
 

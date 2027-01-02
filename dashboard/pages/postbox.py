@@ -1,5 +1,5 @@
-"""The postbox and putting a notice away (D-634 to D-637), per user. The two writes here are the new dashboard's
-first; they go through actions.py (audited), with the dispatcher's session, origin and CSRF checks.
+"""The postbox and putting a notice away (D-634 to D-637), per user. The two writes go through
+dashboard/writes.py (audited), after the dispatcher's session, origin and CSRF checks.
 
 An entry is one audit_log row of another user: a decision they added, changed or confirmed, or a question they
 answered. Who that was is the row's actor (`user:<id>`), or, when Claude recorded a decision for a user, the writer
@@ -16,11 +16,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from starlette.concurrency import run_in_threadpool
+from pydantic import Field
 
-import actions
 import store
-from dashboard import login, read_views
+from dashboard import login, read_views, writes
 from dashboard.api_types import Model, PageParams
 from dashboard.errors import ApiError
 from dashboard.pages.home import notice_rows, sized
@@ -75,7 +74,8 @@ class PostboxPutAwayRequest(Model):
 
 class NoticePutAwayRequest(Model):
     id: int
-    seen_at: str | None                     # the newest message the card showed; null: now
+    # the newest message the card showed; null: now
+    seen_at: str | None = Field(max_length=64)
 
 
 class PutAwayResponse(Model):
@@ -197,28 +197,14 @@ def build(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int,
 
 # ---- the endpoints ------------------------------------------------------------------------------
 
-def _user(call: Call) -> int:
-    if call.principal is None:
-        raise RuntimeError("a session endpoint without a principal")
-    return call.principal.user_id
-
-
-def _perform(db_path: str | None, user_id: int, name: str, params: Mapping[str, Any]) -> None:
-    conn = store.connect(db_path)
-    try:
-        actions.perform(conn, name, params, actor=f"user:{user_id}", via="dashboard")
-    finally:
-        conn.close()
-
-
 async def postbox(call: Call) -> Reply:
-    params, user = call.typed_params(PostboxParams), _user(call)
+    params, user = call.typed_params(PostboxParams), writes.person(call)
     reader = await call.visible_projects()
     return Reply(await login._db(call.ctx.db_path, lambda conn: build(conn, reader, user, params)))
 
 
 async def postbox_put_away(call: Call) -> Reply:
-    body, user = call.json_body(PostboxPutAwayRequest), _user(call)
+    body, user = call.json_body(PostboxPutAwayRequest), writes.person(call)
     reader = await call.visible_projects()
 
     def mine(conn: sqlite3.Connection) -> bool:
@@ -227,25 +213,18 @@ async def postbox_put_away(call: Call) -> Reply:
 
     if not await login._db(call.ctx.db_path, mine):
         raise ApiError(404, "not_found", "not found")
-    await run_in_threadpool(_perform, call.ctx.db_path, user, "postbox.put_away", {"entry_id": body.id})
+    await writes.perform(call, "postbox.put_away", {"entry_id": body.id})
     return Reply(PutAwayResponse(id=body.id))
 
 
 async def notice_put_away(call: Call) -> Reply:
-    body, user = call.json_body(NoticePutAwayRequest), _user(call)
+    body, user = call.json_body(NoticePutAwayRequest), writes.person(call)
     reader = await call.visible_projects()
     if not await login._db(call.ctx.db_path, lambda conn: any(
             n["id"] == body.id for n in notice_rows(conn, reader, user, dismissed=False))):
         raise ApiError(404, "not_found", "not found")
-    if body.seen_at is not None:
-        try:
-            given = store.parse_iso(body.seen_at)
-        except ValueError:
-            given = None
-        if given is None or given.tzinfo is None:
-            raise ApiError(422, "validation", "seen_at is a time with its zone")
-    await run_in_threadpool(_perform, call.ctx.db_path, user, "notice.put_away",
-                            {"notice_id": body.id, "seen_at": body.seen_at})
+    await writes.perform(call, "notice.put_away", {"notice_id": body.id, "seen_at": body.seen_at},
+                         says={422: "seen_at is a time with its zone"})
     return Reply(PutAwayResponse(id=body.id))
 
 

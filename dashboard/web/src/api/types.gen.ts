@@ -1112,6 +1112,7 @@ export interface ProjectCard {
   readonly default_color: string;
   readonly highlighted: boolean;
   readonly can_write: boolean;
+  readonly can_manage: boolean;
   readonly built_in: boolean;
   readonly about: string;
   readonly activity: "working" | "you" | "turn" | "idle";

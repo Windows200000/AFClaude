@@ -43,7 +43,7 @@ const OIDC_SETTINGS: EndpointTypes["auth_oidc_settings"]["response"] = {
 export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["response"] } = {
   health: { status: "ok", db: "ok" },
   projects: { unread: [], projects: [{ id: 1, name: "Balcony", color: "#19838f", default_color: "#19838f",
-    highlighted: false, can_write: true, built_in: false, about: "Plan the planters.", activity: "turn",
+    highlighted: false, can_write: true, can_manage: true, built_in: false, about: "Plan the planters.", activity: "turn",
     paused: false, for_you: 0, decisions: 1, phases: [{ id: "4", name: "Measure", state: "pending", eta_ms: null,
       subtasks: [] }] }] },
   project: { goals: [{ id: "0", text: "Measure the sill", state: "open" }],
