@@ -7,7 +7,7 @@ what can grow without end (what was done, the conversations) pages on its own en
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Literal, cast
 
@@ -154,6 +154,7 @@ class ThreadOut(Model):
     id: int
     needs_you: bool
     quiet: bool
+    seen: int                   # how many replies it holds: what a press on the card says it showed
     messages: tuple[MessageOut, ...]
 
 
@@ -199,14 +200,15 @@ def _decision_counts(conn: sqlite3.Connection, owner: bool) -> dict[int, int]:
     return {int(r[0]): int(r[1]) for r in conn.execute(sql + " GROUP BY project_id")}
 
 
-def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime) -> ProjectsResponse:
+def build_list(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime,
+               user_id: int | None = None) -> ProjectsResponse:
     refs = read_views.projects(conn, reader)
     rows = {int(r["id"]): r for r in store.list_projects(conn)}
     eta = read_views.etas(conn, now)
     running, running_read = working_projects(conn, now)
     paused = {int(r["project_id"]) for r in store.project_pauses(conn)}
     questions = read_views.open_questions(conn, reader)
-    threads = read_views.threads(conn, reader)
+    threads = read_views.threads(conn, reader, user_id)
     own = permissions.afclaude_project_id(conn)
     decisions = _decision_counts(conn, read_views.is_owner(reader))
     cards: list[ProjectCard] = []
@@ -304,19 +306,24 @@ def message_out(m: read_views.Message) -> MessageOut:
                       suggestions=m.suggestions, held_until=m.held_until, by=m.by, pictures=pictures_out(m.pictures))
 
 
+def replies_in(rows: Sequence[Mapping[str, object]]) -> int:
+    return sum(len(store.inbox_replies(m)) for m in rows)
+
+
 def thread_out(conn: sqlite3.Connection, thread: read_views.Thread, now: datetime,
                extra: read_views.Extras) -> ThreadOut:
     return ThreadOut(id=thread.root_id, needs_you=thread.needs_you, quiet=read_views.quiet(conn, thread, now),
+                     seen=replies_in(thread.messages),
                      messages=tuple(message_out(m) for m in read_views.messages(conn, thread, extra)))
 
 
 def build_threads(conn: sqlite3.Connection, reader: read_views.Reader, params: ThreadPageParams,
-                  now: datetime) -> ThreadsResponse:
+                  now: datetime, user_id: int | None = None) -> ThreadsResponse:
     read_views.project_ref(conn, reader, params.project)
     found: Sequence[read_views.Thread] = [
-        t for t in reversed(read_views.threads(conn, reader))        # newest first
+        t for t in reversed(read_views.threads(conn, reader, user_id))       # newest first
         if t.project_id == params.project and (params.before is None or t.root_id < params.before)]
-    extra = read_views.extras(conn, reader, now, found)
+    extra = read_views.extras(conn, reader, now, found, user_id)
     shown: list[ThreadOut] = []
     size = 0
     for thread in found[:params.limit]:
@@ -332,9 +339,10 @@ def build_threads(conn: sqlite3.Connection, reader: read_views.Reader, params: T
 # ---- the endpoints ------------------------------------------------------------------------------
 
 async def projects(call: Call) -> Reply:
+    user = call.user_id
     reader = await call.visible_projects()
     now = datetime.now(timezone.utc)
-    return Reply(await login._db(call.ctx.db_path, lambda conn: build_list(conn, reader, now)))
+    return Reply(await login._db(call.ctx.db_path, lambda conn: build_list(conn, reader, now, user)))
 
 
 async def project(call: Call) -> Reply:
@@ -354,7 +362,8 @@ async def project_threads(call: Call) -> Reply:
     params = call.typed_params(ThreadPageParams)
     reader = await call.visible_projects()
     now = datetime.now(timezone.utc)
-    return Reply(await login._db(call.ctx.db_path, lambda conn: build_threads(conn, reader, params, now)))
+    user = call.user_id
+    return Reply(await login._db(call.ctx.db_path, lambda conn: build_threads(conn, reader, params, now, user)))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (

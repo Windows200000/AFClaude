@@ -336,8 +336,10 @@ class Boundary(unittest.TestCase):
             # settings.py and server.py read settings, whose one source of values and defaults is actions.py; a page
             # writes through dashboard/writes.py alone: postbox.py the put-away marks (D-635, D-634), server.py one press
             also = {"actions"} if os.path.basename(path) in ("settings.py", "server.py") else set()
-            if os.path.basename(path) in ("postbox.py", "server.py"):
+            if os.path.basename(path) in ("postbox.py", "server.py", "talk.py"):
                 also.add("dashboard.writes")
+            if os.path.basename(path) == "talk.py":
+                also.add("dashboard.stepup")        # the fresh sign-in for a yes to a changed decision
             if os.path.basename(path) == "server.py":
                 also.add("identity")        # host_name only (below): this server is no "other computer" (D-574)
                 also.add("host_view")       # reads the stored state of the part on the server; its one write is below

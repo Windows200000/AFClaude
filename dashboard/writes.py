@@ -53,9 +53,7 @@ class Limit:
 
 def person(call: Call) -> int:
     """The signed-in user's id."""
-    if call.principal is None:
-        raise RuntimeError("a session endpoint without a principal")
-    return call.principal.user_id
+    return call.user_id
 
 
 def _perform(db_path: str | None, user_id: int, name: str, params: Mapping[str, Any], key: str | None,

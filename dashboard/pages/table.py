@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from dashboard.pages import (chats, decisions, docs, history, home, hours, people,
-                             pictures, postbox, priority, projects, prompts, server, settings, topbar)
+                             pictures, postbox, priority, projects, prompts, server, settings, talk, topbar)
 from dashboard.routes import Endpoint
 
 MODULES = (chats, decisions, docs, history, home, hours, people,
-           pictures, postbox, priority, projects, prompts, server, settings, topbar)
+           pictures, postbox, priority, projects, prompts, server, settings, talk, topbar)
 ENDPOINTS: tuple[Endpoint, ...] = tuple(endpoint for module in MODULES for endpoint in module.ENDPOINTS)

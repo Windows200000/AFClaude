@@ -7,6 +7,8 @@ import type { ErrorCode } from "../api/types.gen.ts";
 
 /** How often Home and the top bar read again. */
 export const REFRESH_MS = 60_000;
+/** How often while something of the reader's is on its way (D-246). */
+export const FAST_MS = 3_000;
 
 /** The tab's visibility and its clock, so that a test can be both. */
 export interface LiveEnv {
@@ -35,10 +37,12 @@ export type Loaded<T> =
   | { readonly load: "failed"; readonly code: ErrorCode }
   | { readonly load: "ok"; readonly value: T };
 
-export interface LoaderOptions {
+export interface LoaderOptions<T = never> {
   readonly env: LiveEnv;
   /** Read again this often while visible; left out: once. */
   readonly every?: number | undefined;
+  /** True of what was read: read again every FAST_MS, while visible, until it isn't. */
+  readonly fast?: ((value: T) => boolean) | undefined;
   /** The server says nobody is signed in here any more. */
   readonly onSignedOut: () => void;
 }
@@ -46,7 +50,7 @@ export interface LoaderOptions {
 export class Loader<T> {
   state: Loaded<T> = { load: "loading" };
   private readonly read: () => Promise<ApiResult<T>>;
-  private readonly options: LoaderOptions;
+  private readonly options: LoaderOptions<T>;
   private readonly listeners = new Set<(state: Loaded<T>) => void>();
   private stops: (() => void)[] = [];
   /** The latest read; an older one that answers late is dropped. */
@@ -54,7 +58,7 @@ export class Loader<T> {
   private reading = false;
   private readAt = 0;
 
-  constructor(read: () => Promise<ApiResult<T>>, options: LoaderOptions) {
+  constructor(read: () => Promise<ApiResult<T>>, options: LoaderOptions<T>) {
     this.read = read;
     this.options = options;
   }
@@ -65,13 +69,14 @@ export class Loader<T> {
   }
 
   start(): void {
-    const { env, every } = this.options;
-    if (every !== undefined) {
+    const { env, every, fast } = this.options;
+    if (every !== undefined || fast !== undefined) {
       const due = (): void => {
-        if (env.visible() && !this.reading && env.now() - this.readAt >= every) void this.fetch();
+        const wait = this.state.load === "ok" && fast?.(this.state.value) === true ? FAST_MS : every;
+        if (wait !== undefined && env.visible() && !this.reading && env.now() - this.readAt >= wait) void this.fetch();
       };
       // coming back to the tab reads at once when a turn was missed while it was hidden
-      this.stops = [env.every(every, due), env.onVisibility(due)];
+      this.stops = [env.every(fast === undefined ? every! : FAST_MS, due), env.onVisibility(due)];
     }
     void this.fetch();
   }
@@ -122,7 +127,7 @@ export class Loader<T> {
 
 /** The state of one read of a page, and how to read again. `read` is taken when the page opens: a page whose
  * address changes what it reads renders under a key of that address. */
-export function useLoaded<T>(read: () => Promise<ApiResult<T>>, options: LoaderOptions):
+export function useLoaded<T>(read: () => Promise<ApiResult<T>>, options: LoaderOptions<T>):
     readonly [Loaded<T>, () => void] {
   const [loader] = useState(() => new Loader(read, options));
   const [state, setState] = useState(loader.state);

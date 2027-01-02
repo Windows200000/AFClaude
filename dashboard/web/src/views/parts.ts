@@ -2,7 +2,8 @@
 // a status dot, a message bubble and the one-line text field.
 import type { Text } from "../glossary.ts";
 import { h, type ComponentChildren } from "preact";
-import { useRef, useState } from "preact/hooks";
+import { useContext, useRef, useState } from "preact/hooks";
+import { DraftContext, useReturned } from "../components/drafts.ts";
 import { Chosen, fileDrop, useAttach, type Source } from "../components/attach.ts";
 import { Tooltip } from "../components/tooltip.ts";
 import { litClass, litMark } from "../components/marked.ts";
@@ -79,6 +80,8 @@ export function Heading(props: { readonly text: string; readonly count?: number;
 }
 
 export interface FieldProps {
+  /** The name of its draft (components/drafts.ts); left out: nothing is kept. */
+  readonly keep?: string;
   readonly placeholder: string;
   readonly button: string;
   /** The one place a message leaves from, with its chosen files (not uploaded yet). */
@@ -103,12 +106,18 @@ export interface FieldProps {
 
 /** A text field that grows with its text, with its send button. Enter sends on a keyboard. */
 export function Field(props: FieldProps) {
+  const drafts = useContext(DraftContext);
+  const keep = props.keep ?? "";
   const [own, setOwn] = useState("");
   const value = props.value ?? own;
   const set = (next: string): void => {
     setOwn(next);
     props.onValue?.(next);
+    if (keep !== "") drafts?.set(keep, next);
   };
+  useReturned(keep, (text) => {
+    if (keep !== "") set(text);
+  });
   const form = useRef<HTMLFormElement | null>(null);
   const [ownFiles, setOwnFiles] = useState<readonly File[]>([]);
   const files = props.files ?? ownFiles;
@@ -121,10 +130,12 @@ export function Field(props: FieldProps) {
   const empty = value.trim() === "" && files.length === 0;
   const send = (): void => {
     if (empty) return;
-    if (value.trim() !== "") sending(form.current);
-    props.onSend(value.trim(), files);
+    const text = value.trim();
+    if (text !== "") sending(form.current);
+    // emptied first: a press that doesn't get through gives the text back to an empty box
     set("");
     setFiles([]);
+    props.onSend(text, files);
   };
   const box = h("textarea", {
     rows: 1,

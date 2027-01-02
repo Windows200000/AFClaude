@@ -105,7 +105,7 @@ CLASSES = [
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code",       # tested on their own below
-            "notice.put_away", "postbox.put_away"}                          # test_dashboard_page_postbox
+            "notice.put_away", "postbox.put_away", "inbox.put_away"}                          # test_dashboard_page_postbox
 
 
 class Base(unittest.TestCase):

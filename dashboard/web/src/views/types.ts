@@ -81,6 +81,8 @@ export interface Notice {
   readonly replies: readonly Message[];
   /** When this reader put it away, for them alone (D-635); left out: they never did. */
   readonly dismissedAt?: string;
+  /** The conversation under it, where the server keeps one: what "Try again" sends. */
+  readonly thread?: string;
 }
 
 /** Whether the notice shows for this reader: not put away by them, or replied to since by AFClaude or somebody
@@ -335,13 +337,15 @@ export interface HomeData {
 
 /** What the reader can do on Home; the preview changes its made-up data, 6c calls the API. */
 export interface HomeActions {
-  answer(questionId: string, text: string, files?: readonly File[]): void;
+  /** `option`: the index of the option the reader clicked and sent as it was; left out: typed words. */
+  answer(questionId: string, text: string, files?: readonly File[], option?: number): void;
   decide(proposalId: string, accept: boolean): void;
   dismissNotice(noticeId: string): void;
-  replyNotice(noticeId: string, text: string, files?: readonly File[]): void;
+  /** `option`: a press on a suggested answer, not typed words. */
+  replyNotice(noticeId: string, text: string, files?: readonly File[], option?: boolean): void;
   /** A message to a project (D-444): the server's sorting decides when it is taken up. */
   send(projectId: string, text: string, files?: readonly File[]): void;
-  followUp(projectId: string, threadId: string, text: string, files?: readonly File[]): void;
+  followUp(projectId: string, threadId: string, text: string, files?: readonly File[], option?: boolean): void;
   dismissThread(projectId: string, threadId: string): void;
   retry(projectId: string, threadId: string): void;
   reload(): void;

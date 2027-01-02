@@ -231,7 +231,8 @@ class Endpoints(Data):
             self.row("UPDATE inbox_messages SET question_id=? WHERE id=?", self.question(self.a), root)
         body = self.get("viewer a, manager b", f"/{self.a}/threads?limit=1").json()
         self.assertEqual([t["needs_you"] for t in body["threads"]], [True])
-        self.assertEqual([(m["mine"], m["text"]) for m in body["threads"][0]["messages"]], [(True, "m"), (False, "a")])
+        self.assertEqual([(m["mine"], m["text"]) for m in body["threads"][0]["messages"]],
+                         [(False, "Which?"), (True, "m"), (False, "a")])        # D-304: the question first
         more = self.get("viewer a, manager b", f"/{self.a}/threads?limit=1&before={body['next_before']}").json()
         self.assertEqual((len(more["threads"]), more["next_before"]), (1, None))
         self.assertNotIn(first, [t["id"] for t in body["threads"] + more["threads"]])

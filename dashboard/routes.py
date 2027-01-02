@@ -283,6 +283,13 @@ class Call:
         self.checked_ranks.append(ROLE_RANK["viewer"])
         return visibility
 
+    @property
+    def user_id(self) -> int:
+        """The signed-in user's id."""
+        if self.principal is None:
+            raise RuntimeError("a session endpoint without a principal")
+        return self.principal.user_id
+
     async def require_project(self, project_id: int | None, needed: MinRole) -> None:
         """404 without a grant on the project (its existence isn't told), 403 with a role below
         `needed`. `project_id` None: a row without a project, owners only."""

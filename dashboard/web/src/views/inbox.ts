@@ -3,7 +3,8 @@
 import { focusBlock } from "../leave.ts";
 import { kw, say } from "../glossary.ts";
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
+import { DraftContext, useReturned } from "../components/drafts.ts";
 import { Files } from "../components/files.ts";
 import { pairs, useViewer } from "../components/pictures.ts";
 import { Tooltip } from "../components/tooltip.ts";
@@ -21,6 +22,10 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
   readonly canAnswer: boolean; readonly actions: HomeActions }) {
   const { question, actions } = props;
   const [text, setText] = useState("");
+  const drafts = useContext(DraftContext);
+  const keep = `question:${question.id}`;
+  // the answer as a click on an option filled it in: sent unchanged it is that option, not the reader's words
+  const [picked, setPicked] = useState(() => drafts?.get(`${keep}:picked`) ?? "");
   const pictures = question.pictures ?? [];
   const paired = pairs(question.options, pictures);
   const loose = pictures.filter((picture) => ![...paired.values()].includes(picture));
@@ -62,7 +67,12 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
               type: "button",
               className: text === value ? "option option--picked" : "option",
               "aria-pressed": text === value ? "true" : "false",
-              onClick: () => setText(value),
+              onClick: () => {
+                setText(value);
+                setPicked(value);
+                drafts?.set(keep, value);
+                drafts?.set(`${keep}:picked`, value);
+              },
             }, label),
           });
         const picture = paired.get(option.key);
@@ -80,7 +90,11 @@ function QuestionCard(props: { readonly question: Question; readonly project: Pr
         buttonTip: say`Sends your answer to the ${kw("taskManager", "task-manager")}, so waiting work can go on. The question moves to Past.`,
         value: text,
         onValue: setText,
-        onSend: (answer, files) => actions.answer(question.id, answer, files),
+        keep,
+        onSend: (answer, files) => {
+          const option = question.options.findIndex((one) => `${one.key}) ${one.text}`.trim() === answer);
+          actions.answer(question.id, answer, files, answer === picked.trim() && option >= 0 ? option : undefined);
+        },
       }),
   ]);
 }
@@ -167,6 +181,9 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
   readonly canReply: boolean; readonly actions: HomeActions }) {
   const { notice, actions } = props;
   const [replying, setReplying] = useState(false);
+  const keep = `notice:${notice.id}`;
+  useReturned(keep, () => setReplying(true));
+  const thread = notice.thread;
   return note("article", `News for you from AFClaude, ${ago(notice.at, props.clock.now)}. Nothing waits on it; dismiss it once seen.`,
     { ...themed(`item notice${paintedClass(props.project)}`, props.project), "data-part": "" }, [
     h("header", { className: "item-head" }, [
@@ -185,9 +202,11 @@ function NoticeCard(props: { readonly notice: Notice; readonly project: Project 
     notice.pictures === undefined && notice.files === undefined ? null
       : h(Files, { files: notice.files, pictures: notice.pictures }),
     notice.replies.length === 0 ? null : h(Bubbles, { messages: notice.replies, clock: props.clock,
-      ...(props.canReply ? { onSuggest: (text: string) => actions.replyNotice(notice.id, text) } : {}) }),
+      ...(props.canReply ? { onSuggest: (text: string) => actions.replyNotice(notice.id, text, [], true) } : {}),
+      ...(props.canReply && thread !== undefined
+        ? { onRetry: () => actions.retry(notice.project ?? "", thread) } : {}) }),
     replying
-      ? h(Field, { placeholder: "Reply", button: "Send",
+      ? h(Field, { placeholder: "Reply", button: "Send", keep,
         tip: say`Your reply, which goes to the ${kw("taskManager", "task-manager")}.`, onSend: (text, files) => {
           // the box goes with the reply: the focus stays at its notice (D-673)
           const card = document.activeElement?.closest<HTMLElement>("article");

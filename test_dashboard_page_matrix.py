@@ -230,7 +230,10 @@ class Matrix(Fixture):
         reads = {e.name for e in table.ENDPOINTS if e.method == "GET"}
         self.assertEqual(reads, set(self.paths()))
         self.assertEqual({e.name for e in table.ENDPOINTS if e.method != "GET"},
-                         {"postbox_put_away", "notice_put_away", "server_renew"})
+                         {"postbox_put_away", "notice_put_away", "server_renew",
+                          # their roles: test_dashboard_page_talk
+                          "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
+                          "message_dismiss", "message_retry"})
 
     def test_no_answer_holds_what_its_reader_may_not_see(self):
         endpoints = {e.name: e for e in table.ENDPOINTS}

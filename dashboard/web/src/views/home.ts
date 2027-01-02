@@ -65,6 +65,7 @@ function ProjectBlock(props: { readonly project: Project; readonly data: HomeDat
           placeholder: "Message…",
           label: `Message to ${project.name}`,
           button: "Send",
+          keep: `send:${project.id}`,
           // the cache figures are the current project's (one task-manager chat per project)
           hint: project.current ? h(RereadHint, { data }) : null,
           tip: say`Just write. It is answered now, or read with the ${kw("run", "next run")}, so no usage is spent for nothing.`,

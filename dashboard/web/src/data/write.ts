@@ -9,6 +9,8 @@ export interface Press {
   readonly send: () => Promise<ApiResult<unknown>>;
   /** Said when the server has no words for the person. */
   readonly otherwise: string;
+  /** Said when the item left in the meantime. */
+  readonly gone?: string;
   readonly onSignedOut: () => void;
   readonly confirm?: ConfirmStepUp | undefined;
   /** Ends the wait for the fresh sign-in: the page is gone. */
@@ -16,8 +18,9 @@ export interface Press {
   /** What the person typed for this press, and who they are. */
   readonly typed?: { readonly user: number; readonly text: string };
   readonly done?: () => void;
-  /** `line` null: nothing of its own to say (signed out, or the sign-in was called off). */
-  readonly failed?: (line: string | null) => void;
+  /** `line` null: nothing of its own to say (signed out, or the sign-in was called off). `code`: why the server
+   * refused, when it did. */
+  readonly failed?: (line: string | null, code?: ErrorCode) => void;
 }
 
 // refusals whose words the server wrote for the person
@@ -36,7 +39,8 @@ export function takeKept(user: number): string | null {
 export async function write(press: Press): Promise<void> {
   const withTyped = (said: string): string =>
     press.typed === undefined ? said : `${said} What you wrote: “${press.typed.text}”`;
-  const fail = (said: string | null): void => press.failed?.(said === null ? null : withTyped(said));
+  const fail = (said: string | null, code?: ErrorCode): void =>
+    press.failed?.(said === null ? null : withTyped(said), code);
   let result: ApiResult<unknown>;
   try {
     result = await press.send();
@@ -61,5 +65,8 @@ export async function write(press: Press): Promise<void> {
     fail(press.typed === undefined ? null : "You are signed out.");
     return;
   }
-  fail(SERVER_WORDS.has(result.code) && inServerWords(result) ? result.message : press.otherwise);
+  if (result.code === "not_found" && press.gone !== undefined) fail(press.gone, result.code);
+  else {
+    fail(SERVER_WORDS.has(result.code) && inServerWords(result) ? result.message : press.otherwise, result.code);
+  }
 }

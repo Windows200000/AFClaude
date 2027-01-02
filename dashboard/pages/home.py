@@ -13,7 +13,6 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
 from zoneinfo import ZoneInfo
@@ -22,7 +21,7 @@ import store
 from dashboard import login, read_views
 from dashboard.pages import home_status
 from dashboard.api_types import Model, PageParams
-from dashboard.pages.projects import MessageOut, PictureOut, message_out, pictures_out
+from dashboard.pages.projects import MessageOut, PictureOut, message_out, pictures_out, replies_in
 from dashboard.routes import Call, Endpoint, Reply
 
 PAGE_BYTES = 200 * 1024         # a page of a list stays below routes.RESPONSE_MAX
@@ -89,6 +88,7 @@ class QuestionOut(Model):
     pictures: tuple[PictureOut, ...]
     blocking: bool                  # a stage of the work stands until it is answered
     at: str
+    version: int | None             # a proposal's: of the entry shown, which the yes or no names
 
 
 class QuestionsResponse(Model):
@@ -104,6 +104,8 @@ class NoticeOut(Model):
     text: str
     at: str
     pictures: tuple[PictureOut, ...]
+    thread: int | None              # the conversation under it (its first message)
+    seen: int                       # how many replies that holds
     replies: tuple[MessageOut, ...]
 
 
@@ -208,12 +210,14 @@ def option_out(at: int, option: object) -> OptionOut:
 def question_out(conn: sqlite3.Connection, question: read_views.Question) -> QuestionOut:
     row = question.row
     proposal = row["decision_id"] is not None
+    entry = store.get_decision_entry(conn, row["decision_id"]) if proposal else None
     return QuestionOut(
         id=int(row["id"]), project=row["project_id"], proposal=proposal,
         text=str(row["blocked_question"] or row["title"] or ""),
         options=() if proposal else tuple(option_out(i, o) for i, o in enumerate(row["options"] or [])),
         pictures=pictures_out(read_views.pictures_of(conn, "task", int(row["id"]))),
-        blocking=row["kind"] != store.QUESTION_KIND, at=str(row["created_at"]))
+        blocking=row["kind"] != store.QUESTION_KIND, at=str(row["created_at"]),
+        version=None if entry is None else int(entry["version"]))
 
 
 def build_questions(conn: sqlite3.Connection, reader: read_views.Reader, params: HomeListParams) -> QuestionsResponse:
@@ -234,8 +238,7 @@ def notice_replies(conn: sqlite3.Connection, reader: read_views.Reader, notice_i
             if read_views.sees(reader, read_views.message_project(conn, m["id"]))]
     thread = read_views.Thread(int(root["id"]), read_views.notice_project(conn, notice_id), rows,
                                bool(rows) and read_views.needs_answer(rows), False)
-    extra = read_views.extras(conn, reader, now, [thread])
-    extra = replace(extra, others=read_views.other_writers(conn, rows, user_id))
+    extra = read_views.extras(conn, reader, now, [thread], user_id)
     return tuple(message_out(m) for m in read_views.messages(conn, thread, extra))
 
 
@@ -253,21 +256,10 @@ def notice_rows(conn: sqlite3.Connection, reader: read_views.Reader, user_id: in
 
 def brought_back(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, notice_id: int,
                  seen_at: str) -> bool:
-    """D-636: something under the notice is newer than what the user had seen when they put it away: a reply of
-    the task-manager, or a message of anyone but them."""
+    """D-636: something under the notice is newer than what the user had seen when they put it away."""
     root = store.inbox_notice_root(conn, notice_id)
-    seen = store.parse_iso(seen_at)
-    if root is None or seen is None:
-        return False
-    for m in store.inbox_thread_rows(conn, root["id"]):
-        if not read_views.sees(reader, read_views.message_project(conn, m["id"])):
-            continue
-        stamps = [r["at"] for r in store.inbox_replies(m)]
-        if m["created_by"] != f"user:{user_id}":
-            stamps.append(m["created_at"])
-        if any((at := store.parse_iso(str(s))) is not None and at > seen for s in stamps):
-            return True
-    return False
+    return root is not None and read_views.newer_than(conn, reader, user_id,
+                                                      store.inbox_thread_rows(conn, root["id"]), seen_at)
 
 
 def split_notices(conn: sqlite3.Connection, reader: read_views.Reader,
@@ -287,13 +279,17 @@ def split_notices(conn: sqlite3.Connection, reader: read_views.Reader,
 
 def build_notices(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: HomeListParams,
                   now: datetime) -> NoticesResponse:
-    items, next_before = sized(
-        split_notices(conn, reader, user_id)[0], params.limit, lambda n: int(n["id"]),
-        lambda n: NoticeOut(id=int(n["id"]), project=n["project_id"], title=str(n["title"]), text=str(n["text"]),
-                            at=str(n["created_at"]),
-                            pictures=pictures_out(read_views.pictures_of(conn, "notice", int(n["id"]))),
-                            replies=notice_replies(conn, reader, int(n["id"]), user_id, now)),
-        params.before)
+    def notice_out(n: sqlite3.Row) -> NoticeOut:
+        root = store.inbox_notice_root(conn, int(n["id"]))
+        return NoticeOut(id=int(n["id"]), project=n["project_id"], title=str(n["title"]), text=str(n["text"]),
+                         at=str(n["created_at"]),
+                         pictures=pictures_out(read_views.pictures_of(conn, "notice", int(n["id"]))),
+                         thread=None if root is None else int(root["id"]),
+                         seen=0 if root is None else replies_in(store.inbox_thread_rows(conn, root["id"])),
+                         replies=notice_replies(conn, reader, int(n["id"]), user_id, now))
+
+    items, next_before = sized(split_notices(conn, reader, user_id)[0], params.limit, lambda n: int(n["id"]),
+                               notice_out, params.before)
     return NoticesResponse(items=items, next_before=next_before)
 
 
@@ -355,33 +351,38 @@ def past_questions(conn: sqlite3.Connection, reader: read_views.Reader) -> list[
     return out
 
 
-def past_threads(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime) -> list[Past]:
-    """The conversations put away; one on a notice is read with its notice."""
-    def item(rows: list[store.Row], project: int | None) -> Past:
+def past_threads(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, now: datetime) -> list[Past]:
+    """The conversations put away, for everyone (the temporary dashboard) or by the reader for themselves (D-731);
+    one on a notice that is still up is read with its notice."""
+    def item(rows: list[store.Row], project: int | None, at: str) -> Past:
         root = rows[0]
 
         def make() -> PastOut:
             thread = read_views.Thread(int(root["id"]), project, rows, False, False)
             asked = store.get_task(conn, root["question_id"]) if root["question_id"] is not None else None
-            extra = read_views.extras(conn, reader, now, [thread])
+            extra = read_views.extras(conn, reader, now, [thread], user_id)
             return past_item(
                 f"t{root['id']}", project,
                 str(asked["title"]) if asked else str(root["text"]).strip().split("\n", 1)[0][:140], "Put away",
-                str(root["dismissed_at"]), str(asked["blocked_question"]) if asked else "",
+                at, "",                 # what was asked is its first bubble
                 tuple(message_out(m) for m in read_views.messages(conn, thread, extra)))
 
-        return Past(str(root["dismissed_at"]), THREAD, int(root["id"]), make)
+        return Past(at, THREAD, int(root["id"]), make)
 
+    found = {int(rows[0]["id"]): (rows, str(rows[0]["dismissed_at"])) for rows in
+             store.inbox_past_threads(conn, 1_000_000)}
+    for root_id, mark in store.inbox_put_away(conn, user_id).items():
+        rows = store.inbox_thread_rows(conn, root_id)
+        if rows and root_id not in found and not read_views.newer_than(conn, reader, user_id, rows, mark["seen_at"]):
+            found[root_id] = (rows, str(mark["at"]))
     out: list[Past] = []
-    for rows in store.inbox_past_threads(conn, 1_000_000):
+    for rows, at in found.values():
         root = rows[0]
         if root["notice_id"] is not None or root["origin"] == store.PROPOSAL_ORIGIN:
             continue
         projects = [read_views.message_project(conn, m["id"]) for m in rows]
-        if not all(read_views.sees(reader, p) for p in projects):
-            continue
-
-        out.append(item(rows, projects[0]))
+        if all(read_views.sees(reader, p) for p in projects):
+            out.append(item(rows, projects[0], at))
     return out
 
 
@@ -406,7 +407,7 @@ def past_decisions(conn: sqlite3.Connection, reader: read_views.Reader) -> list[
 def build_past(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, params: HomeListParams,
                now: datetime) -> PastResponse:
     found = [*past_notices(conn, reader, user_id, now), *past_questions(conn, reader),
-             *past_threads(conn, reader, now), *past_decisions(conn, reader)]
+             *past_threads(conn, reader, user_id, now), *past_decisions(conn, reader)]
     found.sort(key=lambda item: item.key, reverse=True)
     items, next_before = sized(found, params.limit, lambda item: item.key, lambda item: item.out(), params.before)
     return PastResponse(items=items, next_before=next_before)
