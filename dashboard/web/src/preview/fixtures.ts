@@ -68,7 +68,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   tidy_decide: { id: 1 },
   storage: { free: 40000000000, floor: 2000000000, tight: false, items: [] },
   storage_compress: { saved: 0, note: "" },
-  storage_remove: { files: [], pictures: [], note: "" },
+  storage_remove: { files: [], pictures: [], kept: [], note: "" },
   notice_put_away: { id: 1 },
   project_add: { id: 2 }, project_edit: { id: 1 }, suggestion_review: { id: 1 }, project_create_by: { key: "project_create_by" },
   question_answer: { id: 1 }, question_decide: { id: 1 }, project_message: { id: 1 }, message_reply: { id: 1 },
