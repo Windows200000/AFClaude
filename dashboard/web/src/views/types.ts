@@ -361,8 +361,11 @@ export function mayAnswer(data: HomeData, projectId: string): boolean {
   return data.role === "owner" || data.projects.some((project) => project.id === projectId && project.canWrite);
 }
 
-/** Only the owner confirms a change to what the owner decided (D-322, permissions.py decision.confirm). */
-export const mayConfirm = (data: { readonly role: Role }): boolean => data.role === "owner";
+/** Who confirms a change to a decision (permissions.py decision.confirm): the owner, and for a project's own its
+ * editors and managers (D-735). `project` null: for all projects. */
+export const mayConfirm = (data: { readonly role: Role;
+  readonly projects: readonly { readonly id: string; readonly canWrite: boolean }[] }, project: string | null): boolean =>
+  data.role === "owner" || (data.role !== "viewer" && data.projects.some((item) => item.id === project && item.canWrite));
 
 /** What a message says in one line: its text, or for one that is only files their names. */
 export function saying(message: Message | undefined): string {

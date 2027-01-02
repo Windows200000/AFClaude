@@ -769,7 +769,8 @@ MATRIX: dict[str, Perm] = {
     "inbox.reply": Perm(scope="inbox_message", human="editor", task_manager="own_project"),
     "inbox.retry": Perm(scope="inbox_message", human="editor"),
     "inbox.dismiss": Perm(scope="inbox_message", human="editor"),
-    "inbox.put_away": Perm(scope="inbox_message", human="editor", note="for oneself (D-731)"),
+    "inbox.put_away": Perm(human=None, kinds=("user",),    # the endpoint checks that they may read it
+                           note="for oneself, whoever may read it, viewers too (D-731)"),
     "notice.post": _proj("notice"),
     "notice.dismiss": Perm(scope="notice_dismiss", human="editor", task_manager="own_project",
                            note="out-of-date ones, with a reason (D-564)"),

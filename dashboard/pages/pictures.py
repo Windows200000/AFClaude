@@ -41,6 +41,14 @@ def item_project(conn: sqlite3.Connection, picture_id: int) -> int | None:
     return read_views.message_project(conn, p["inbox_id"])
 
 
+def also_of(conn: sqlite3.Connection, picture_id: int) -> tuple[int | None, ...]:
+    """The further projects of a picture in a chat that runs several: its reader may see those too."""
+    p: sqlite3.Row | None = conn.execute("SELECT inbox_id FROM pictures WHERE id=?", (picture_id,)).fetchone()
+    if p is None or p["inbox_id"] is None:
+        return ()
+    return read_views.message_projects(conn, p["inbox_id"])[1:]
+
+
 async def picture_project(call: Call) -> int | None:
     wanted = call.typed_params(PictureParams).id
     return await login._db(call.ctx.db_path, lambda conn: item_project(conn, wanted))
@@ -48,6 +56,8 @@ async def picture_project(call: Call) -> int | None:
 
 async def picture(call: Call) -> Reply:
     wanted = call.typed_params(PictureParams).id
+    for project in await login._db(call.ctx.db_path, lambda conn: also_of(conn, wanted)):
+        await call.require_project(project, "viewer")
     found = await login._db(call.ctx.db_path, lambda conn: store.get_picture(conn, wanted))
     if found is None:       # removed since the project check (picture.prune)
         raise _gone()

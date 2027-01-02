@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 
+import owner_words
 import permissions
 import pictures
 import roles
@@ -129,20 +130,29 @@ def notice_project(conn: sqlite3.Connection, notice_id: int) -> int | None:
     return project
 
 
-def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
-    """The project whose readers may see a message, None: owners only. It goes by what its thread is about (a
-    notice, a question); one about neither is its task-manager's project (the first, where one chat runs several),
-    and AFClaude's own where its chat is no project's."""
+def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | None, ...]:
+    """The projects a message belongs to, never empty; None: owners only. It goes by what its thread is about (a
+    notice, a question); one about neither is its task-manager's: every project of a chat that runs several (rank
+    order), and AFClaude's own where its chat is no project's. Only who may see all of them sees it."""
     message = _one(conn, "SELECT id, parent_id, question_id, session_id FROM inbox_messages WHERE id=?", message_id)
     root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
                 message["parent_id"] or message["id"])
     if root["notice_id"] is not None:
-        return notice_project(conn, root["notice_id"])
+        return (notice_project(conn, root["notice_id"]),)
     question = message["question_id"] or root["question_id"]
     if question is not None:
-        return question_project(conn, question)
-    of_chat = permissions._session_projects(conn, message["session_id"])[0]     # the rule the actions go by
-    return of_chat if of_chat is not None else permissions.afclaude_project_id(conn)
+        return (question_project(conn, question),)
+    of_chat = store.session_projects(conn, message["session_id"])               # the rule the actions go by
+    return tuple(of_chat) or (permissions.afclaude_project_id(conn),)
+
+
+def message_project(conn: sqlite3.Connection, message_id: int) -> int | None:
+    """The project a message is listed under: the first of message_projects."""
+    return message_projects(conn, message_id)[0]
+
+
+def sees_message(conn: sqlite3.Connection, reader: Reader, message_id: int) -> bool:
+    return all(sees(reader, p) for p in message_projects(conn, message_id))
 
 
 # ---- questions and message threads --------------------------------------------------------------
@@ -196,7 +206,7 @@ def newer_than(conn: sqlite3.Connection, reader: Reader, user_id: int, rows: Ite
     if seen is None:
         return False
     for m in rows:
-        if not sees(reader, message_project(conn, m["id"])):
+        if not sees_message(conn, reader, m["id"]):
             continue
         stamps = [r["at"] for r in store.inbox_replies(m)]
         if m["created_by"] != f"user:{user_id}":
@@ -229,7 +239,7 @@ def threads(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None
         mark = away.get(int(root["id"]))
         if mark is not None and user_id is not None and not newer_than(conn, reader, user_id, rows, mark["seen_at"]):
             continue
-        owners = [message_project(conn, m["id"]) for m in rows]
+        owners = [p for m in rows for p in message_projects(conn, m["id"])]
         if not all(sees(reader, p) for p in owners):
             continue
         out.append(Thread(int(root["id"]), owners[0], rows, needs_answer(rows),
@@ -263,7 +273,7 @@ class Message:
     pictures: tuple[PictureRef, ...] = ()
 
 
-OWNER_NAME = "The owner"        # until phase 7a lets others write, every person's message is the owner's
+OWNER_NAME = "The owner"        # an owner's message, to anyone but an owner
 
 
 @dataclass(frozen=True)
@@ -291,12 +301,14 @@ def extras(conn: sqlite3.Connection, reader: Reader, now: datetime, found: Itera
 
 
 def other_writers(conn: sqlite3.Connection, rows: Iterable[Mapping[str, Any]], user_id: int) -> dict[int, str]:
-    """message id -> the name of the signed-in user other than `user_id` who wrote it."""
+    """message id -> how the signed-in user other than `user_id` who wrote it is named: by owner_words, as in what
+    the task-manager is given (D-192)."""
     out: dict[int, str] = {}
     for m in rows:
         kind, _, number = str(m["created_by"]).partition(":")
-        if kind == "user" and int(number) != user_id and (user := store.get_user(conn, int(number))) is not None:
-            out[int(m["id"])] = str(user["label"])
+        if kind == "user" and int(number) != user_id:
+            writer = owner_words.message_writer(conn, m)
+            out[int(m["id"])] = OWNER_NAME if writer.owner else writer.name
     return out
 
 

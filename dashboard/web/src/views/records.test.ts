@@ -73,7 +73,11 @@ test("the owner has any decision changed, others their own, a viewer nothing", (
   for (const word of ["Fix typos", ">New<", "<textarea", ">Confirm<", "Keep as it is"]) {
     assert.ok(!html.includes(word), `${word} is left out`);
   }
-  assert.ok(html.includes("Waiting for the owner"));
+  assert.ok(html.includes(waiting.project === null ? "Waiting for the owner" : "Waiting for an editor or manager"));
+  // D-735: who writes in a project says yes to its own decisions; one for all projects is the owner's
+  const writer = { ...guest, role: "editor" as const, projects: guest.projects.map((p) => ({ ...p, canWrite: true })) };
+  assert.equal(opened(writer, waiting).includes(">Confirm<"), waiting.project !== null);
+  assert.ok(!opened(writer, { ...waiting, project: null }).includes(">Confirm<"));
 });
 
 test("500 decisions draw only the first ones of an open project", () => {
@@ -100,8 +104,12 @@ test("a change to confirm comes first, and either answer can be taken back", () 
   assert.deepEqual(applyRecord(confirmed, { kind: "undo" }).data, data);
   const kept = after(data, { kind: "settle", change: change.id, accept: false });
   assert.equal(inForce(kept.data.decisions.find((decision) => decision.id === old.id)!), inForce(old));
-  const editor = { ...data, role: "editor" as const };
-  assert.equal(after(editor, { kind: "settle", change: change.id, accept: true }).data, editor);
+  // D-735: who writes in its project may say yes; who only reads there may not
+  const editor = (canWrite: boolean) => ({ ...data, role: "editor" as const,
+    projects: data.projects.map((project) => ({ ...project, canWrite })) });
+  const reader = editor(false);
+  assert.equal(after(reader, { kind: "settle", change: change.id, accept: true }).data, reader);
+  assert.equal(after(editor(true), { kind: "settle", change: change.id, accept: true }).data.changes.length, 0);
 });
 
 test("writing about a decision changes it at once, shown until closed, and can be taken back", () => {

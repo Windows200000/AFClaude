@@ -5,7 +5,7 @@ import type { Decision, DecisionId, DecisionsActions, DecisionsData, Talk } from
 import { BARE, decisionId, headline, inForce, inScope, mayAdd, mayEdit, running, dismissKey, type Settled } from "../views/decisionModel.ts";
 import { compose, typoParts } from "../views/typoModel.ts";
 import { Decisions } from "../views/decisions.ts";
-import { mayConfirm, type HomeData, type Message, type Project } from "../views/types.ts";
+import { mayConfirm, type Message, type Project } from "../views/types.ts";
 import { decisionSample, typoFix, withTidy, type DecisionState } from "./recordSamples.ts";
 import { tidyOf, type Effects } from "./tidySamples.ts";
 import { NO_TIDY, type Tidy } from "../views/tidyModel.ts";
@@ -208,7 +208,7 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   if (action.kind === "settle") {
     const change = data.changes.find((item) => item.id === action.change);
     const old = data.decisions.find((item) => item.id === change?.decision);
-    if (!mayConfirm(data as unknown as HomeData) || change === undefined || old === undefined) return held;
+    if (change === undefined || old === undefined || !mayConfirm(data, old.project)) return held;
     const changes = data.changes.filter((item) => item !== change);
     if (!action.accept) return undoable({ ...data, changes, done: { what: "kept", decision: old } });
     const decision: Decision = { ...old, rule: change.words, reading: change.why, before: inForce(old),
@@ -218,7 +218,7 @@ export function applyRecord(held: Held, action: RecordAction): Held {
   }
   const old = data.decisions.find((item) => item.id === action.id);
   if (action.kind === "confirm") {
-    if (!mayConfirm(data as unknown as HomeData) || old === undefined || !old.proposed) return held;
+    if (old === undefined || !old.proposed || !mayConfirm(data, old.project)) return held;
     if (!action.accept) {
       return undoable({ ...data, decisions: data.decisions.filter((item) => item !== old),
         done: { what: "kept", decision: null } });

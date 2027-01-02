@@ -235,7 +235,7 @@ def notice_replies(conn: sqlite3.Connection, reader: read_views.Reader, notice_i
     if root is None:
         return ()
     rows = [m for m in store.inbox_thread_rows(conn, root["id"])
-            if read_views.sees(reader, read_views.message_project(conn, m["id"]))]
+            if read_views.sees_message(conn, reader, m["id"])]
     thread = read_views.Thread(int(root["id"]), read_views.notice_project(conn, notice_id), rows,
                                bool(rows) and read_views.needs_answer(rows), False)
     extra = read_views.extras(conn, reader, now, [thread], user_id)
@@ -380,7 +380,7 @@ def past_threads(conn: sqlite3.Connection, reader: read_views.Reader, user_id: i
         root = rows[0]
         if root["notice_id"] is not None or root["origin"] == store.PROPOSAL_ORIGIN:
             continue
-        projects = [read_views.message_project(conn, m["id"]) for m in rows]
+        projects = [p for m in rows for p in read_views.message_projects(conn, m["id"])]
         if all(read_views.sees(reader, p) for p in projects):
             out.append(item(rows, projects[0], at))
     return out

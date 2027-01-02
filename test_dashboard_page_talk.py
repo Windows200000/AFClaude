@@ -12,6 +12,7 @@ from unittest import mock
 import testenv
 from test_dashboard import PUBLIC, SKIP
 import test_dashboard_page_projects as projects_page
+from test_dashboard_page_pictures import PNG
 from test_dashboard_read_views import Data
 from test_dashboard_sessions import KEY, _dist
 from test_dashboard_writes import NOT_PLAIN
@@ -20,6 +21,8 @@ if not SKIP:
     from starlette.testclient import TestClient
 
     import actions
+    import inbox
+    import owner_words
     import runner
     import store
     from dashboard import sessions
@@ -105,7 +108,7 @@ class Talk(Data):
                    (f"questions/{question}/decide", {"accept": False, "version": 1}),
                    (f"projects/{self.a}/messages", {"text": "x"}), (f"messages/{message}/replies", {"text": "x"}),
                    (f"notices/{notice}/replies", {"text": "x"}),
-                   (f"messages/{message}/dismiss", {"seen_at": self.later()}), (f"messages/{message}/retry", {})]
+                   (f"messages/{message}/retry", {})]
         for path, body in presses:
             with self.subTest(path):
                 self.refused(self.press(WRITER, path, body), 403)
@@ -121,10 +124,59 @@ class Talk(Data):
                      404)
         self.refused(self.press("owner", "projects/999999/messages", {"text": "x"}), 404)
 
-    def test_a_project_without_a_chat_says_so(self):
+    def test_a_project_without_a_chat_keeps_the_message_for_its_first_start(self):
         self.row("UPDATE projects SET manager_session=NULL WHERE id=?", self.a)
-        self.refused(self.press("owner", f"projects/{self.a}/messages", {"text": "x"}), 422, "nowhere to send")
-        self.refused(self.press("owner", f"questions/{self.ask()}/answer", {"text": "x", "option": None}), 422)
+        number = self.sent("editor a", f"projects/{self.a}/messages", {"text": "x"})
+        self.assertEqual(self.stored(number)["status"], "noted")
+        self.assertTrue(self.threads("editor a")[0]["messages"][0]["noted"])
+        self.assertEqual(self.threads("owner", self.b), [])
+        self.assertEqual(self.threads(WRITER)[0]["id"], number)          # a's viewer reads it
+        self.assertIn(self.clients["no role"].get(f"/api/v1/projects/{self.a}/threads").status_code, (403, 404))
+        self.sent("owner", f"questions/{self.ask()}/answer", {"text": "x", "option": None})
+
+    def test_the_hourly_cap_is_each_persons_and_refuses_in_words(self):
+        question, message, notice = self.ask(), self.write(), self.notice(self.a)
+        self.reply(message)
+        key = str(uuid.uuid4())
+        with mock.patch.object(inbox, "RATE_MAX", 1):
+            number = self.sent("editor a", f"projects/{self.a}/messages", {"text": "x"}, key=key)
+            self.assertEqual(self.sent("editor a", f"projects/{self.a}/messages", {"text": "x"}, key=key), number)
+            before = self.count()
+            for path, body in ((f"projects/{self.a}/messages", {"text": "y"}),
+                               (f"messages/{message}/replies", {"text": "y"}),
+                               (f"notices/{notice}/replies", {"text": "y"}),
+                               (f"questions/{question}/answer", {"text": "y", "option": None})):
+                with self.subTest(path):
+                    response = self.press("editor a", path, body)
+                    self.refused(response, 429, "Nothing was sent")
+                    self.assertEqual(response.json()["error"]["code"], "rate_limited")
+            self.assertEqual(self.count(), before)
+            self.assertEqual(store.get_task(self.conn, question)["status"], "blocked")
+            self.sent(WRITER, f"projects/{self.b}/messages", {"text": "y"})     # another's hour is their own
+
+    def test_a_viewer_puts_a_conversation_away_for_themselves(self):
+        message = self.write()
+        self.reply(message)
+        self.assertIn(self.press("no role", f"messages/{message}/dismiss", {"seen_at": self.later()}).status_code,
+                      (403, 404))
+        self.sent(WRITER, f"messages/{message}/dismiss", {"seen_at": self.later()})
+        self.assertEqual((self.threads(WRITER), len(self.threads("owner"))), ([], 1))
+        self.assertEqual(self.count("inbox_put_away"), 1)
+
+    def test_a_chat_of_several_projects_is_read_only_by_who_sees_all_of_them(self):
+        self.row("UPDATE projects SET manager_session=(SELECT manager_session FROM projects WHERE id=?) WHERE id=?",
+                 self.a, self.b)
+        message = self.write()
+        self.reply(message)
+        picture = store.add_pictures(self.conn, [{"mime": "image/png", "data": PNG, "sha256": "0" * 64,
+                                                  "caption": None}], "test", inbox_id=message)[0]["id"]
+        self.conn.commit()
+        self.assertEqual(self.threads("editor a"), [])
+        self.assertEqual(self.clients["editor a"].get(f"/api/v1/pictures/{picture}").status_code, 404)
+        self.assertEqual(self.clients[WRITER].get(f"/api/v1/pictures/{picture}").status_code, 200)
+        self.refused(self.press("editor a", f"messages/{message}/dismiss", {"seen_at": self.later()}), 404)
+        self.assertEqual([t["id"] for t in self.threads(WRITER)], [message])    # both projects: viewer a, manager b
+        self.refused(self.press(WRITER, f"messages/{message}/replies", {"text": "x"}), 403)
 
     def test_a_broken_database_is_503(self):
         question, message = self.ask(), self.write()
@@ -240,6 +292,14 @@ class Talk(Data):
         self.assertTrue(self.threads("editor a")[0]["messages"][0]["noted"])
         self.row("UPDATE inbox_messages SET status='included'")                   # D-248: gone once it went along
         self.assertEqual(self.threads("editor a"), [])
+
+    def test_a_writer_is_named_as_the_task_manager_gets_them(self):
+        self.row("UPDATE users SET label=? WHERE id=?", 'Ann "A"\n[x]', self.users["editor a"])
+        number = self.sent("editor a", f"projects/{self.a}/messages", {"text": "x"})
+        name = owner_words.message_writer(self.conn, self.stored(number)).name
+        self.assertEqual(self.threads("owner")[0]["messages"][0]["by"], name)
+        self.sent("owner", f"messages/{number}/replies", {"text": "y"})
+        self.assertEqual([m["by"] for m in self.threads("editor a")[0]["messages"]], [None, "The owner"])
 
     def test_too_long_or_empty_is_refused(self):
         for text in ("", "x" * (store.INBOX_TEXT_MAX + 1)):

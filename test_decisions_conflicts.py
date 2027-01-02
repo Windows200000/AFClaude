@@ -186,6 +186,18 @@ class Conflicts(Env):
                                            {"id": "D-001", "title": "a", "author": "owner", "date": "2026-12-07 10:00"}
                                            )[2], ["The newer one, from 25.12.", "The older one, from 07.12."])
 
+    def test_a_projects_conflict_names_whose_words_it_holds(self):
+        """D-735: its editors and managers read the question too, so no "your words" there."""
+        entry = {"id": "D-001", "title": "a", "author": "owner", "date": "2026-12-07 10:00", "words": "w",
+                 "project_id": 1}
+        own = {**entry, "id": "D-002", "author": "task-manager"}
+        text = dec.conflict_text(own, entry)[1]
+        self.assertIn('Owner\'s words: "w"', text)
+        self.assertIn("not the owner's words", text)
+        self.assertNotRegex(text, r"(?i)your words")
+        everywhere = {**entry, "project_id": None}
+        self.assertIn('Your words: "w"', dec.conflict_text({**own, "project_id": None}, everywhere)[1])
+
     def test_resolve_and_delete_close_the_question(self):
         qid = self.open_conflict()
         with self.assertRaisesRegex(actions.Forbidden, "owner's words"):

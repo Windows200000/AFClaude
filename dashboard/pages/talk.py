@@ -9,6 +9,7 @@ from typing import TypeVar
 
 from pydantic import Field
 
+import roles
 import store
 from dashboard import login, read_views, stepup, writes
 from dashboard.api_types import Model, Params
@@ -18,7 +19,7 @@ from dashboard.routes import Call, Endpoint, Reply
 
 T = TypeVar("T")
 GONE = "This is no longer there. Nothing was sent."
-NO_CHAT = "This project has no task-manager chat yet, so there is nowhere to send this. Nothing was sent."
+NOT_SENDABLE = "This couldn't be sent. Nothing was sent."
 NEWER = "A newer reply came, so that suggested answer wasn't sent. Read it first."
 FAILED = "A message here didn't arrive. Press Try again on it first."
 TAKEN_DOWN = "This notice was taken down. Write in the project's message box instead."
@@ -92,18 +93,18 @@ async def _notice_project(call: Call) -> int | None:
     return await _db(call, lambda conn: read_views.notice_project(conn, number))
 
 
-async def _thread(call: Call) -> list[store.Row]:
-    """The messages of the conversation the request names; the caller may write to every project in it."""
+async def _thread(call: Call, role: roles.Role = "editor") -> list[store.Row]:
+    """The messages of the conversation the request names; the caller has `role` on every project in it."""
     number = call.typed_params(MessagePath).message
 
     def read(conn: sqlite3.Connection) -> tuple[list[store.Row], list[int | None]]:
         m = store.inbox_row(conn, number)
         rows = store.inbox_thread_rows(conn, m["parent_id"] if m["parent_id"] is not None else m["id"])
-        return rows, [read_views.message_project(conn, r["id"]) for r in rows]
+        return rows, [p for r in rows for p in read_views.message_projects(conn, r["id"])]
 
     rows, projects = await _db(call, read)
     for project in projects:
-        await call.require_project(project, "editor")
+        await call.require_project(project, role)
     return rows
 
 
@@ -112,8 +113,7 @@ async def answer(call: Call) -> Reply:
     given = {k: v for k, v in (("answer", body.text), ("option", body.option)) if v is not None}
     await writes.perform(call, "question.answer", {"task_id": number, **given}, wake=True, says={
         404: GONE, 409: "This question was already answered or closed. Nothing was sent.",
-        422: "This couldn't be sent: the project has no task-manager chat yet, or the answers to pick from have "
-             "changed. Nothing was sent."})
+        422: "This couldn't be sent: the answers to pick from have changed. Nothing was sent."}, message=True)
     return Reply(TalkResponse(id=number))
 
 
@@ -135,7 +135,7 @@ async def post_message(call: Call) -> Reply:
     reader = await call.visible_projects()
     await _db(call, lambda conn: read_views.project_ref(conn, reader, number))       # 404
     sent = await writes.perform(call, "inbox.post", {"text": body.text, "project": number}, wake=True,
-                                says={422: NO_CHAT})
+                                says={422: NOT_SENDABLE}, message=True)
     return Reply(TalkResponse(id=sent["id"]))
 
 
@@ -145,8 +145,7 @@ async def reply(call: Call) -> Reply:
     number = call.typed_params(MessagePath).message
     sent = await writes.perform(call, "inbox.post", {"text": body.text, "parent": number, "option": body.option,
                                                      "seen": body.seen}, wake=True,
-                                says={409: NEWER if body.option else FAILED,
-                                      422: "This couldn't be sent. Nothing was sent."})
+                                says={409: NEWER if body.option else FAILED, 422: NOT_SENDABLE}, message=True)
     return Reply(TalkResponse(id=sent["id"]))
 
 
@@ -172,13 +171,13 @@ async def reply_notice(call: Call) -> Reply:
     else:
         params["notice"] = number
     sent = await writes.perform(call, "inbox.post", params, wake=True,
-                                says={409: NEWER if body.option else FAILED, 422: NO_CHAT})
+                                says={409: NEWER if body.option else FAILED, 422: NOT_SENDABLE}, message=True)
     return Reply(TalkResponse(id=sent["id"]))
 
 
 async def dismiss(call: Call) -> Reply:
     body = call.json_body(DismissRequest)
-    root = int((await _thread(call))[0]["id"])
+    root = int((await _thread(call, "viewer"))[0]["id"])
     await writes.perform(call, "inbox.put_away", {"message_id": root, "seen_at": body.seen_at}, says={
         409: "This conversation has no reply yet, or its notice is still up, so it stays.",
         422: "This couldn't be put away. Nothing was changed."})
@@ -213,7 +212,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              params=NoticePath, role="editor", project=_notice_project, idempotent=True),
     Endpoint("message_dismiss", "POST", "/api/v1/messages/{message}/dismiss", "session", DismissRequest,
              TalkResponse, dismiss, "Put a conversation away for yourself (D-731).",
-             params=MessagePath, role="editor", project=_message_project, idempotent=True),
+             params=MessagePath, role="viewer", project=_message_project, idempotent=True),
     Endpoint("message_retry", "POST", "/api/v1/messages/{message}/retry", "session", NoBody,
              TalkResponse, retry, "Send a failed message of a conversation again.",
              params=MessagePath, role="editor", project=_message_project, idempotent=True),
