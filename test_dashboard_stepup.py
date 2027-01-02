@@ -52,6 +52,7 @@ NO_STEP_UP = {
     "suggestion_review": "work the reader may do themselves",
     "decision_new": "a message", "decision_talk": "a message",
     "decision_undo": "takes back a change made by a message, not one of design §9.5's",
+    "colors_share": "colours, changed back with one press", "preference": "the reader's own colours and guide mark",
 }
 
 

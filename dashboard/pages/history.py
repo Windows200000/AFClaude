@@ -48,7 +48,7 @@ READERS: Final[dict[str, Reader]] = {
         "setting", "rule", "session", "install", "models", "backup", "prompt", "prompt_defaults", "sprint",
         "driven_session", "start_insert", "auth_challenge", "auth_failure", "setup_code", "machine_registration",
         "machine_token", "mds_list", "typed_message", "user_model", "cost_model", "usage_correction", "app_log",
-        "picture", "file", "runner_runs", "scheduled_job", "runner_state", "health_check")},
+        "picture", "file", "runner_runs", "scheduled_job", "runner_state", "health_check", "colors", "preference")},
 }
 SCAN = 500                                        # rows read at a time while filling a page
 LOOK = 20_000                                     # rows one request looks at, at most

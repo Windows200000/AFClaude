@@ -1379,6 +1379,8 @@ class EveryAction(Base):
             ("passkey.confirm", {"user_id": 3, "passkey_id": 1}),
             ("passkey.rename", {"user_id": 3, "passkey_id": 1, "label": "Key"}),
             ("grant.set", {"user_id": 3, "scope": "project", "project": "P", "level": "viewer"}),
+            ("colors.share", {"version": 0, "meanings": {"done": "#112233"}}),
+            ("user.set_preference", {"user_id": 3, "key": "own_colors", "value": True}),
             ("notice.put_away", {"notice_id": 1}),
             ("postbox.put_away", {"entry_id": 1}),
             ("passkey.used", {"user_id": 3, "passkey_id": 1, "old_count": 0, "sign_count": 1, "backed_up": True}),
@@ -1471,7 +1473,7 @@ class EveryAction(Base):
                 actor = "user:7" if own_session else "owner"
                 if name.startswith("auth.challenge_"):      # the login page's own
                     actor = "login"
-                elif name.startswith("passkey."):           # only the person's own (6b)
+                elif name.startswith("passkey.") or name == "user.set_preference":      # only the person's own
                     actor = f"user:{params['user_id']}"
                 elif name.endswith(".put_away"):            # a person's own mark (D-635)
                     actor = "user:3"

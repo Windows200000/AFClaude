@@ -98,12 +98,13 @@ CLASSES = [
     (["auth.session_login", "auth.session_rotate", "auth.session_logout", "auth.challenge_begin",
       "auth.challenge_claim"], exp("AAAAAARRRRRRR")),
     # phase 6a S4, the local login (here without a user_id; acting on one's own account: test_dashboard_credentials)
-    (["user.create_person", "auth.forget_devices", "auth.oidc_configure", "auth.reset_user"], OWNER_GLOBAL),
+    (["user.create_person", "auth.forget_devices", "auth.oidc_configure", "auth.reset_user", "colors.share"],
+     OWNER_GLOBAL),
     (("user.set_display_tz auth.oidc_link auth.oidc_unlink auth.set_password auth.rehash_password auth.set_totp auth.use_totp_step "
       "auth.set_recovery_codes auth.use_recovery_code auth.remember_device auth.clear_factors auth.record_failure "
       "auth.clear_failures passkey.register passkey.confirm passkey.rename passkey.remove passkey.used passkey.disable "
       "auth.oidc_begin auth.oidc_claim_flow auth.oidc_identity auth.oidc_refused "
-      "auth.oidc_backchannel_logout auth.sso_only_off"
+      "auth.oidc_backchannel_logout auth.sso_only_off user.set_preference"
       ).split(), exp("ARRRRRRRRRRRR")),
 ]
 SEPARATE = {"handoff.write", "grant.sync_groups", "setup.claim_code",       # tested on their own below
