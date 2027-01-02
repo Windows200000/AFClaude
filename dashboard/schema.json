@@ -3484,6 +3484,7 @@
      "seen_at": {
       "anyOf": [
        {
+        "maxLength": 64,
         "type": "string"
        },
        {
@@ -5384,6 +5385,10 @@
       "title": "Built In",
       "type": "boolean"
      },
+     "can_manage": {
+      "title": "Can Manage",
+      "type": "boolean"
+     },
      "can_write": {
       "title": "Can Write",
       "type": "boolean"
@@ -5435,6 +5440,7 @@
      "default_color",
      "highlighted",
      "can_write",
+     "can_manage",
      "built_in",
      "about",
      "activity",

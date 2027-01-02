@@ -9,7 +9,7 @@ import { colors, coloursProjects, filesLines, openedIn, ownChange, projectInfo, 
   thread, type Detail } from "./projects.ts";
 
 const LIST: ProjectsResponse = { unread: ["eta"], projects: [{
-  id: 3, name: "Garden planner", color: "#19838f", default_color: "#19838f", highlighted: false, can_write: false,
+  id: 3, name: "Garden planner", color: "#19838f", default_color: "#19838f", highlighted: false, can_write: false, can_manage: false,
   built_in: false, about: "Plan the beds.", activity: "you", paused: false, for_you: 2, decisions: 4,
   phases: [{ id: "p3-1", name: "Dashboard 1", state: "doing", eta_ms: null,
     subtasks: [{ id: "7", title: "Sow", state: "done" }, { id: "8", title: "Water", state: "pending" }] }],

@@ -8,6 +8,7 @@ import type { PostEntry } from "../views/types.ts";
 import { REFRESH_MS, useLoaded, type Loaded } from "./load.ts";
 import { readAll } from "./projects.ts";
 import type { ScreenContext } from "./screen.ts";
+import { write } from "./write.ts";
 
 export const READING = "Reading what others did.";
 export const UNREAD = "What others did could not be read. It is tried again within a minute.";
@@ -58,13 +59,12 @@ function usePostbox(ctx: ScreenContext): PostboxProps {
   const dismiss = (id: string): void => {
     setFailed(false);
     setGone((old) => new Set([...old, id]));
-    void ctx.client.api.postbox_put_away({ id: Number(id) }).then((result) => {
-      if (result.ok) return;
-      if (result.code === "unauthenticated") ctx.onSignedOut();
-      setFailed(true);
-      setGone((old) => new Set([...old].filter((other) => other !== id)));
-      reload();
-    });
+    void write({ send: () => ctx.client.api.postbox_put_away({ id: Number(id) }), otherwise: NOT_PUT_AWAY,
+      onSignedOut: ctx.onSignedOut, failed: () => {
+        setFailed(true);
+        setGone((old) => new Set([...old].filter((other) => other !== id)));
+        reload();
+      } });
   };
   return { ...postboxShows(loaded, gone, failed), clock: { now: new Date(ctx.live.now()).toISOString(),
     timeZone: ctx.timeZone }, link: ctx.link, onDismiss: dismiss };
