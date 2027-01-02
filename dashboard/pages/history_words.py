@@ -25,7 +25,7 @@ HIDDEN: Final[frozenset[str]] = frozenset({
     "decision.archive", "decision.compact_add", "decision.compact_by", "decision.compact_close",
     "decision.compact_confirm", "decision.compact_decline", "decision.compact_sentences", "decision.covered",
     "decision.import", "decision.judge", "decision.seed", "doc.sync", "docs.mirror", "driven.launched", "driven.link", "driven.set",
-    "driven_session.add", "goal.moved", "handoff.consume", "health.tell", "host.renew_claim", "inbox.deliver",
+    "driven_session.add", "goal.moved", "handoff.consume", "health.tell", "host.renew_claim", "inbox.defer", "inbox.deliver",
     "inbox.hold", "inbox.include", "inbox.redeliver", "inbox.triage", "inbox.triage_hold", "install.claude_config",
     "install.legacy_root", "install.path_map", "install.setup_step", "install.stamp", "install.validation", "job.put",
     "job.started", "log.prune", "machine.seen", "masterkey.check", "passkey.used", "picture.prune",

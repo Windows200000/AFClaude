@@ -65,6 +65,9 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   prompts: { what: "Your latest messages in that chat, oldest first", sample: "“why does the search find nothing?”" },
   public_repo_rule: { what: "A whole line with the rules for a public code store; left out if it is not public", sample: "", example: "- The code is public: no names, passwords or addresses in it." },
   questions_location: { what: "Where the project's open questions for you are", sample: "the project's open questions in AFClaude", example: "QUESTIONS.md" },
+  reader: { what: "Who reads the answer on the dashboard, as it stands in the middle of a sentence", sample: "the owner", in: {
+      "inbox_held": { what: "Who reads the answers: the owner, or whoever wrote each message", sample: "the owner" },
+    } },
   reason: { what: "Why AFClaude started or went on", sample: "there is room left in this session" },
   refused: { what: "Commands that were refused because they would have asked for permission", sample: "#3 writing outside the folder (2x)" },
   remaining: { what: "How much of the session is left, in percent", sample: "35" },
@@ -105,4 +108,6 @@ export const VARIABLES: Readonly<Record<string, Variable>> = {
   worktree_rule: { what: "A whole line naming the files that are changed only in a separate copy; left out if none", sample: "", example: "- Change the live files only in a separate copy." },
   description: { what: "The task's description", sample: "A box on the start page that searches the recipes." },
   qa: { what: "Questions about the task you already answered, with your answers", sample: "Q: which language? A: English." },
+  writer: { what: "Who wrote the message; anyone but you is named, with what their word covers", sample: "The owner" },
+  writers: { what: "Whose messages follow: yours, or a note that each other one says whose it is", sample: "The owner's messages" },
 };

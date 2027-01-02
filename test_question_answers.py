@@ -416,14 +416,14 @@ class Decisions(Base):
             self.do("question.decide", task_id=q["id"], choice="approve", decision_version=1, actor="owner",
                     via="dashboard")
 
-    def test_a_task_manager_less_project_is_an_error_not_a_lost_answer(self):
-        store.add_project(self.conn, "Orphan")
+    def test_an_answer_for_a_project_without_a_task_manager_waits_for_its_first_start(self):
+        pid = store.add_project(self.conn, "Orphan")["id"]
         self.conn.commit()
         q = self.do("task.ask", question="Who reads this?", project="Orphan")
-        st, r = self.post(q["id"], "answer", {"answer": "nobody"})
-        self.assertEqual(st, 400)
-        self.assertIn("no task-manager session", r["error"])
-        self.assertEqual((store.get_task(self.conn, q["id"])["status"], self.messages()), ("blocked", []))
+        st, _ = self.post(q["id"], "answer", {"answer": "nobody"})
+        self.assertEqual(st, 200)
+        self.assertEqual([(m["status"], m["session_id"]) for m in self.messages()],
+                         [("noted", store.new_project_session(pid))])            # D-230
 
 
 class View(Base):
