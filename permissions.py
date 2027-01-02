@@ -810,9 +810,9 @@ MATRIX: dict[str, Perm] = {
     # D-715: the second reading of a contained proof is the project's task-manager's, never a worker's
     "decision.compact_confirm": Perm(scope="tidy_entry", task_manager="own_project"),
     "decision.compact_decline": Perm(scope="tidy_entry", task_manager="own_project"),
-    "decision.compact_approve": OWNER,
-    "decision.compact_reject": OWNER,
-    "decision.compact_undo": OWNER,
+    "decision.compact_approve": Perm(scope="tidy_entry", human="editor"),   # D-735; all projects: owners (D-708)
+    "decision.compact_reject": Perm(scope="tidy_entry", human="editor"),
+    "decision.compact_undo": Perm(scope="tidy_entry", human="editor"),
     "decision.import": DEPLOY,
     "decision.seed": DEPLOY,
     "decision.activate_own": DEPLOY,

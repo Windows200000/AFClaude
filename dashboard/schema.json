@@ -7379,6 +7379,687 @@
     "title": "ThreadsResponse",
     "type": "object"
    },
+   "TidyDecideParams": {
+    "additionalProperties": false,
+    "properties": {
+     "n": {
+      "maximum": 2147483648,
+      "minimum": 1,
+      "title": "N",
+      "type": "integer"
+     },
+     "project": {
+      "minimum": 0,
+      "title": "Project",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project",
+     "n"
+    ],
+    "title": "TidyDecideParams",
+    "type": "object"
+   },
+   "TidyDecideRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "press": {
+      "enum": [
+       "approve",
+       "reject",
+       "undo"
+      ],
+      "title": "Press",
+      "type": "string"
+     }
+    },
+    "required": [
+     "press"
+    ],
+    "title": "TidyDecideRequest",
+    "type": "object"
+   },
+   "TidyDecideResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "TidyDecideResponse",
+    "type": "object"
+   },
+   "TidyDiff": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "parts": {
+      "items": {
+       "anyOf": [
+        {
+         "maxItems": 2,
+         "minItems": 2,
+         "prefixItems": [
+          {
+           "enum": [
+            "same",
+            "del",
+            "ins"
+           ],
+           "type": "string"
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "type": "array"
+        },
+        {
+         "maxItems": 3,
+         "minItems": 3,
+         "prefixItems": [
+          {
+           "const": "fold",
+           "type": "string"
+          },
+          {
+           "type": "string"
+          },
+          {
+           "type": "integer"
+          }
+         ],
+         "type": "array"
+        }
+       ]
+      },
+      "title": "Parts",
+      "type": "array"
+     },
+     "type": {
+      "const": "diff",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "parts"
+    ],
+    "title": "TidyDiff",
+    "type": "object"
+   },
+   "TidyDropped": {
+    "additionalProperties": false,
+    "properties": {
+     "pieces": {
+      "items": {
+       "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "boolean"
+         }
+        ],
+        "type": "array"
+       },
+       "type": "array"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "who": {
+      "const": "yours",
+      "title": "Who",
+      "type": "string"
+     }
+    },
+    "required": [
+     "who",
+     "pieces"
+    ],
+    "title": "TidyDropped",
+    "type": "object"
+   },
+   "TidyEntry": {
+    "additionalProperties": false,
+    "properties": {
+     "also": {
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "title": "Also",
+      "type": "array"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     },
+     "type": {
+      "const": "entry",
+      "title": "Type",
+      "type": "string"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "title",
+     "what",
+     "text",
+     "also"
+    ],
+    "title": "TidyEntry",
+    "type": "object"
+   },
+   "TidyFrom": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "pieces": {
+      "items": {
+       "maxItems": 2,
+       "minItems": 2,
+       "prefixItems": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "string"
+        }
+       ],
+       "type": "array"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "type": {
+      "const": "from",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "pieces"
+    ],
+    "title": "TidyFrom",
+    "type": "object"
+   },
+   "TidyGone": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "type": {
+      "const": "gone",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "text"
+    ],
+    "title": "TidyGone",
+    "type": "object"
+   },
+   "TidyItem": {
+    "additionalProperties": false,
+    "properties": {
+     "by_code": {
+      "title": "By Code",
+      "type": "boolean"
+     },
+     "decided_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Decided At"
+     },
+     "dropped": {
+      "items": {
+       "$ref": "#/components/schemas/TidyDropped"
+      },
+      "title": "Dropped",
+      "type": "array"
+     },
+     "full": {
+      "items": {
+       "$ref": "#/components/schemas/TidyText"
+      },
+      "title": "Full",
+      "type": "array"
+     },
+     "global_note": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Global Note"
+     },
+     "heading": {
+      "title": "Heading",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     },
+     "kind": {
+      "enum": [
+       "remove",
+       "merge",
+       "shorten",
+       "categories"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "lines": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Lines",
+      "type": "array"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "reason": {
+      "title": "Reason",
+      "type": "string"
+     },
+     "replaced_by": {
+      "items": {
+       "$ref": "#/components/schemas/TidyReplacedBy"
+      },
+      "title": "Replaced By",
+      "type": "array"
+     },
+     "rows": {
+      "items": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/TidyDiff"
+        },
+        {
+         "$ref": "#/components/schemas/TidyGone"
+        },
+        {
+         "$ref": "#/components/schemas/TidyFrom"
+        },
+        {
+         "$ref": "#/components/schemas/TidyLost"
+        },
+        {
+         "$ref": "#/components/schemas/TidyNote"
+        },
+        {
+         "$ref": "#/components/schemas/TidyList"
+        },
+        {
+         "$ref": "#/components/schemas/TidyEntry"
+        }
+       ]
+      },
+      "title": "Rows",
+      "type": "array"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "integer"
+     },
+     "sentence": {
+      "title": "Sentence",
+      "type": "string"
+     },
+     "stale_why": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Stale Why"
+     },
+     "status": {
+      "enum": [
+       "open",
+       "stale",
+       "approved",
+       "rejected"
+      ],
+      "title": "Status",
+      "type": "string"
+     },
+     "what": {
+      "title": "What",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "project",
+     "kind",
+     "status",
+     "heading",
+     "what",
+     "lines",
+     "reason",
+     "sentence",
+     "dropped",
+     "replaced_by",
+     "global_note",
+     "rows",
+     "full",
+     "saved",
+     "stale_why",
+     "decided_at",
+     "by_code"
+    ],
+    "title": "TidyItem",
+    "type": "object"
+   },
+   "TidyList": {
+    "additionalProperties": false,
+    "properties": {
+     "added": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Added",
+      "type": "array"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "removed": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Removed",
+      "type": "array"
+     },
+     "type": {
+      "const": "list",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "added",
+     "removed"
+    ],
+    "title": "TidyList",
+    "type": "object"
+   },
+   "TidyLost": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "texts": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Texts",
+      "type": "array"
+     },
+     "type": {
+      "const": "lost",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "label",
+     "texts"
+    ],
+    "title": "TidyLost",
+    "type": "object"
+   },
+   "TidyNote": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "type": {
+      "const": "note",
+      "title": "Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "type",
+     "text"
+    ],
+    "title": "TidyNote",
+    "type": "object"
+   },
+   "TidyParams": {
+    "additionalProperties": false,
+    "properties": {
+     "after": {
+      "default": 0,
+      "maximum": 100000,
+      "minimum": 0,
+      "title": "After",
+      "type": "integer"
+     }
+    },
+    "title": "TidyParams",
+    "type": "object"
+   },
+   "TidyReplacedBy": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "enum": [
+       "already",
+       "replaced"
+      ],
+      "title": "Kind",
+      "type": "string"
+     },
+     "pieces": {
+      "items": {
+       "type": "string"
+      },
+      "title": "Pieces",
+      "type": "array"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "title",
+     "pieces"
+    ],
+    "title": "TidyReplacedBy",
+    "type": "object"
+   },
+   "TidyResponse": {
+    "additionalProperties": false,
+    "description": "GET /api/v1/tidy: the open suggestions and those approved in the last week, with each section's counts.",
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/TidyItem"
+      },
+      "title": "Items",
+      "type": "array"
+     },
+     "next_after": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next After"
+     },
+     "sections": {
+      "items": {
+       "$ref": "#/components/schemas/TidySection"
+      },
+      "title": "Sections",
+      "type": "array"
+     }
+    },
+    "required": [
+     "sections",
+     "items",
+     "next_after"
+    ],
+    "title": "TidyResponse",
+    "type": "object"
+   },
+   "TidySection": {
+    "additionalProperties": false,
+    "properties": {
+     "done": {
+      "title": "Done",
+      "type": "integer"
+     },
+     "last": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last"
+     },
+     "project": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "saved": {
+      "title": "Saved",
+      "type": "integer"
+     },
+     "total": {
+      "title": "Total",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "project",
+     "done",
+     "total",
+     "saved",
+     "last"
+    ],
+    "title": "TidySection",
+    "type": "object"
+   },
+   "TidyText": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "title": "Text",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "text"
+    ],
+    "title": "TidyText",
+    "type": "object"
+   },
    "TimeZoneRequest": {
     "additionalProperties": false,
     "description": "POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first\nchoice is also the run windows' (docs/phase6a_plan.md §S8, D-446).",
@@ -10467,6 +11148,81 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/projects/{project}/tidy/{n}": {
+   "post": {
+    "operationId": "tidy_decide",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "project",
+      "required": true,
+      "schema": {
+       "minimum": 0,
+       "title": "Project",
+       "type": "integer"
+      }
+     },
+     {
+      "in": "path",
+      "name": "n",
+      "required": true,
+      "schema": {
+       "maximum": 2147483648,
+       "minimum": 1,
+       "title": "N",
+       "type": "integer"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TidyDecideRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TidyDecideResponse"
+        }
+       }
+      },
+      "description": "Yes, no or undo for one tidy-up suggestion."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Yes, no or undo for one tidy-up suggestion.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/TidyDecideParams"
+    },
+    "x-role": "editor"
+   }
+  },
   "/api/v1/prompts": {
    "get": {
     "operationId": "prompts",
@@ -10959,6 +11715,53 @@
     },
     "summary": "Whether the first owner is still to be set up.",
     "x-access": "public"
+   }
+  },
+  "/api/v1/tidy": {
+   "get": {
+    "operationId": "tidy",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "after",
+      "required": false,
+      "schema": {
+       "default": 0,
+       "maximum": 100000,
+       "minimum": 0,
+       "title": "After",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TidyResponse"
+        }
+       }
+      },
+      "description": "The tidy-up suggestions the reader may see, by section."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "The tidy-up suggestions the reader may see, by section.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/TidyParams"
+    },
+    "x-role": "viewer"
    }
   },
   "/api/v1/topbar": {

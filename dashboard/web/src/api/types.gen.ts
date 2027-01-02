@@ -1546,6 +1546,122 @@ export interface ThreadsResponse {
   readonly unread: readonly ("running" | "eta" | "holds")[];
 }
 
+export interface TidyDecideParams {
+  readonly project: number;
+  readonly n: number;
+}
+
+export interface TidyDecideRequest {
+  readonly press: "approve" | "reject" | "undo";
+}
+
+export interface TidyDecideResponse {
+  readonly id: number;
+}
+
+export interface TidyDiff {
+  readonly type: "diff";
+  readonly label: string;
+  readonly parts: readonly (readonly ["same" | "del" | "ins", string] | readonly ["fold", string, number])[];
+}
+
+export interface TidyDropped {
+  readonly who: "yours";
+  readonly pieces: readonly (readonly (readonly [string, boolean])[])[];
+}
+
+export interface TidyEntry {
+  readonly type: "entry";
+  readonly label: string;
+  readonly title: string;
+  readonly what: string;
+  readonly text: string;
+  readonly also: readonly (readonly [string, string])[];
+}
+
+export interface TidyFrom {
+  readonly type: "from";
+  readonly label: string;
+  readonly pieces: readonly (readonly [string, string])[];
+}
+
+export interface TidyGone {
+  readonly type: "gone";
+  readonly label: string;
+  readonly text: string;
+}
+
+export interface TidyItem {
+  readonly id: number;
+  readonly project: number | null;
+  readonly kind: "remove" | "merge" | "shorten" | "categories";
+  readonly status: "open" | "stale" | "approved" | "rejected";
+  readonly heading: string;
+  readonly what: string;
+  readonly lines: readonly string[];
+  readonly reason: string;
+  readonly sentence: string;
+  readonly dropped: readonly TidyDropped[];
+  readonly replaced_by: readonly TidyReplacedBy[];
+  readonly global_note: string | null;
+  readonly rows: readonly (TidyDiff | TidyGone | TidyFrom | TidyLost | TidyNote | TidyList | TidyEntry)[];
+  readonly full: readonly TidyText[];
+  readonly saved: number;
+  readonly stale_why: string | null;
+  readonly decided_at: string | null;
+  readonly by_code: boolean;
+}
+
+export interface TidyList {
+  readonly type: "list";
+  readonly label: string;
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+}
+
+export interface TidyLost {
+  readonly type: "lost";
+  readonly label: string;
+  readonly texts: readonly string[];
+}
+
+export interface TidyNote {
+  readonly type: "note";
+  readonly text: string;
+}
+
+export interface TidyParams {
+  readonly after?: number;
+}
+
+export interface TidyReplacedBy {
+  readonly kind: "already" | "replaced";
+  readonly title: string;
+  readonly pieces: readonly string[];
+}
+
+/**
+ * GET /api/v1/tidy: the open suggestions and those approved in the last week, with each section's counts.
+ */
+export interface TidyResponse {
+  readonly sections: readonly TidySection[];
+  readonly items: readonly TidyItem[];
+  readonly next_after: number | null;
+}
+
+export interface TidySection {
+  readonly project: number | null;
+  readonly done: number;
+  readonly total: number;
+  readonly saved: number;
+  readonly last: string | null;
+}
+
+export interface TidyText {
+  readonly title: string;
+  readonly text: string;
+}
+
 /**
  * POST /api/v1/account/time-zone: the zone to show times in (an IANA name); the first owner's first
  * choice is also the run windows' (docs/phase6a_plan.md §S8, D-446).
@@ -1720,6 +1836,8 @@ export const ENDPOINTS = {
   server: { method: "GET", path: "/api/v1/server", access: "session", role: "owner", idempotent: false },
   server_renew: { method: "POST", path: "/api/v1/server/renew", access: "session", role: "owner", idempotent: false },
   settings: { method: "GET", path: "/api/v1/settings", access: "session", role: "owner", idempotent: false },
+  tidy: { method: "GET", path: "/api/v1/tidy", access: "session", role: "viewer", idempotent: false },
+  tidy_decide: { method: "POST", path: "/api/v1/projects/{project}/tidy/{n}", access: "session", role: "editor", idempotent: true },
   topbar: { method: "GET", path: "/api/v1/topbar", access: "session", role: "viewer", idempotent: false },
 } as const;
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -1796,5 +1914,7 @@ export interface EndpointTypes {
   readonly server: { readonly params: null; readonly request: null; readonly response: ServerResponse };
   readonly server_renew: { readonly params: null; readonly request: null; readonly response: RenewResponse };
   readonly settings: { readonly params: null; readonly request: null; readonly response: SettingsResponse };
+  readonly tidy: { readonly params: TidyParams; readonly request: null; readonly response: TidyResponse };
+  readonly tidy_decide: { readonly params: TidyDecideParams; readonly request: TidyDecideRequest; readonly response: TidyDecideResponse };
   readonly topbar: { readonly params: null; readonly request: null; readonly response: TopBarResponse };
 }

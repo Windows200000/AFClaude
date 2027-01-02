@@ -165,6 +165,8 @@ function Card(props: { readonly one: Suggestion; readonly actions: DecisionsActi
     h("div", { key: "body", className: "tidy-body" }, [
       note("p", "What this suggestion does.", { key: "say", className: "tidy-say" }, one.sentence),
       !stale ? null : h("p", { key: "stale", className: "tidy-warn" }, "Out of date, it can only be rejected."),
+      one.byCode !== true ? null : h("p", { key: "code", className: "dec-note" },
+        "Done by AFClaude, without asking: none of your words are dropped."),
       ...dropped(one),
       one.globalNote === null || !props.several ? null : h("p", { key: "global", className: "tidy-warn" }, one.globalNote),
     ]),
@@ -191,7 +193,8 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   const [at, setAt] = useState(0);
   const open = openOnes(tidy);
   const index = Math.max(0, Math.min(at, open.length - 1));
-  const decided = tidy.suggestions.length - open.length;
+  const decided = tidy.done ?? tidy.suggestions.length - open.length;
+  const all = tidy.total ?? tidy.suggestions.length;
   const top = useRef<HTMLDivElement>(null);
   // the next one starts at its top, once it is drawn
   const toStart = (to: () => Element | null) => setTimeout(() => to()?.scrollIntoView?.({ block: "start" }), 0);
@@ -204,10 +207,10 @@ function Review(props: { readonly data: DecisionsData; readonly actions: Decisio
   return h("div", { className: "tidy-review" }, [
     h("div", { key: "progress", className: "tidy-progress" }, [
       note("span", "How far you are, and how much shorter the decisions got by what you approved. Leave any time: "
-        + "it goes on here at the next open one.", {}, `${decided} of ${tidy.suggestions.length} decided, `
+        + "it goes on here at the next open one.", {}, `${decided} of ${all} decided, `
         + `${open.length} waiting, ${count(savedBy(tidy))} characters saved`),
       h("span", { className: "tidy-bar", "aria-hidden": "true" }, h("i", {
-        style: `--share:${Math.round(decided / Math.max(1, tidy.suggestions.length) * 100)}%` })),
+        style: `--share:${Math.round(decided / Math.max(1, all) * 100)}%` })),
     ]),
     h("div", { key: "views", className: "tidy-views", role: "group", "data-one": true, "aria-label": "How to look" }, [
       choice("One at a time", !byKind, "Shows the next open suggestion alone. Best on a phone.", () => setByKind(false)),
@@ -238,7 +241,8 @@ function Approved(props: { readonly data: DecisionsData; readonly actions: Decis
   const ones = approvedOnes(props.data.tidy?.[props.project] ?? NO_TIDY, props.data.now);
   if (ones.length === 0 || !props.may) return null;
   return h(Fold, { label: `Approved lately (${ones.length}), with Undo`,
-    tip: "What you approved in the last week. Each can be taken back.",
+    tip: ones.some((one) => one.byCode === true) ? "What was approved in the last week. Each can be taken back."
+      : "What you approved in the last week. Each can be taken back.",
     children: () => ones.map((one) => h(Card, { key: one.id, one, actions: props.actions, project: props.project,
       may: props.may, several: props.data.projects.length > 1, done: true })) });
 }
