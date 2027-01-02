@@ -249,6 +249,33 @@ def text_of(m: dict[str, Any], w: owner_words.Writer) -> str:
     return one_line(m["text"] if w.owner else owner_words.clean_text(m["text"]))
 
 
+def decision_about(conn: sqlite3.Connection, m: dict[str, Any], who: str, short: bool = False) -> str:
+    """X3: what the delivery says about a message written on the Decisions page: which decision (by number, so the
+    text, "delete this" too, can mean no other), or that it is a new one, and what to do with it."""
+    about, mid = str(m["decision_id"]), m["id"]
+    if about.startswith("new:"):
+        project = None if about == "new:all" else store.get_project(conn, int(about[4:]), nearest=False)
+        name = ("all projects" if about == "new:all"
+                else f"project \"{one_line(project['name'])}\"" if project else "a project that is gone")
+        head = f"a new decision for {name}, written on the Decisions page"
+        if short:
+            return head
+        return _decision_prompt("inbox_decision_new", id=mid, writer=who, where=name,
+                                project="none" if project is None else f"\"{one_line(project['name'])}\"")
+    d = store.get_decision_entry(conn, about)
+    if d is None:
+        return f"about decision {about}, which is no longer kept"
+    title = one_line(d["title"])
+    if short:
+        return f"about decision {about} \"{title}\""
+    return _decision_prompt("inbox_decision_change", decision=about, title=title, id=mid, writer=who)
+
+
+def _decision_prompt(name: str, **fields: Any) -> str:
+    """prompts/<name>.md on one line."""
+    return " ".join(prompt(name).format(**fields).split())
+
+
 def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = False) -> str | None:
     """The delivery header of a message that answers a question (phase 4b Q3): "answer to your question #N
     <title>", and what the owner chose: for a decision question its choice (on the question, not in the
@@ -257,6 +284,11 @@ def question_about(conn: sqlite3.Connection, m: dict[str, Any], short: bool = Fa
     notice_about; `short`: its title only). None for any other message. Anyone but the owner is named
     (owner_words.Writer.short)."""
     who = writer_of(conn, m).short
+    if m.get("decision_id") is not None:                   # X3
+        about = decision_about(conn, m, who, short)
+        if m.get("parent_id") is not None and replied_before(conn, m):
+            about = f"follow-up to your reply on inbox #{m['parent_id']}, {about}"
+        return about
     if m.get("parent_id") is not None:
         root = store.get_inbox(conn, m["parent_id"])
         nid = root.get("notice_id") if root is not None else None

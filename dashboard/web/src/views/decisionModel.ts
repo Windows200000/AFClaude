@@ -233,9 +233,8 @@ export function mayAdd(data: Pick<DecisionsData, "role" | "projects">, project: 
   return project !== null && data.projects.some((item) => item.id === project && item.canWrite);
 }
 
-/** The owner has any decision changed; others their own. */
-export const mayEdit = (data: DecisionsData, decision: Decision): boolean =>
-  data.role === "owner" || (decision.by.you && mayAdd(data, decision.project));
+/** Who may write in a decision's project has it changed, whoever made it; one for all projects an owner (D-735). */
+export const mayEdit = (data: DecisionsData, decision: Decision): boolean => mayAdd(data, decision.project);
 
 /** Everything a reader can look for in one entry, each with the name the page gives it. */
 function fields(decision: Decision, projects: ReadonlyMap<string, string>): readonly (readonly [string, string])[] {

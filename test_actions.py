@@ -1267,6 +1267,7 @@ class EveryAction(Base):
             ("decision.edit", {"decision": "D-002", "title": "Native 2"}),
             ("decision.topics", {"decision": "D-002", "op": "add", "topics": ["u"]}),
             ("decision.link", {"decision": "D-002", "to": "D-001", "kind": "refines"}),
+            ("decision.undo", {"decision": "D-002"}),
             ("decision.move", {"ids": ["D-002"], "project": "P"}),
             ("decision.add", {"project": "none", "title": "Base", "topics": ["t"], "words": "w", "author": "owner"}),
             ("decision.add", {"project": "none", "title": "Prop", "topics": ["t"], "author": "task-manager", "supersedes": ["D-003"]}),
@@ -1445,6 +1446,9 @@ class EveryAction(Base):
             with contextlib.ExitStack() as stack:
                 if name == "sprint.start":      # refused until sprint mode's S4 is in (test_sprint.Guard)
                     stack.enter_context(mock.patch.object(actions, "SPRINT_READY", True))
+                if name == "decision.undo":     # the chat change it takes back is test_decision_chat's
+                    stack.enter_context(mock.patch.object(actions, "chat_change",
+                                                          return_value=(1, {"title": "Native"}, [])))
                 if name == "models.forget":
                     store.state_set(self.conn, "models", '["newest", "opus"]', '{"model": "claude-opus-90"}', "runner:models", "runner")
                     self.conn.commit()

@@ -1006,6 +1006,35 @@
     "title": "DecisionItem",
     "type": "object"
    },
+   "DecisionMessageRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "anyOf": [
+       {
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project"
+     },
+     "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project",
+     "text"
+    ],
+    "title": "DecisionMessageRequest",
+    "type": "object"
+   },
    "DecisionParams": {
     "additionalProperties": false,
     "properties": {
@@ -1211,6 +1240,13 @@
       ],
       "title": "Supersedes"
      },
+     "talk": {
+      "items": {
+       "$ref": "#/components/schemas/MessageOut"
+      },
+      "title": "Talk",
+      "type": "array"
+     },
      "title": {
       "title": "Title",
       "type": "string"
@@ -1221,6 +1257,21 @@
       },
       "title": "Topics",
       "type": "array"
+     },
+     "undo": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Undo"
+     },
+     "version": {
+      "title": "Version",
+      "type": "integer"
      },
      "words": {
       "title": "Words",
@@ -1252,9 +1303,71 @@
      "before",
      "changed",
      "at",
-     "lines"
+     "lines",
+     "version",
+     "talk",
+     "undo"
     ],
     "title": "DecisionResponse",
+    "type": "object"
+   },
+   "DecisionSent": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "DecisionSent",
+    "type": "object"
+   },
+   "DecisionTalkRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "title": "DecisionTalkRequest",
+    "type": "object"
+   },
+   "DecisionUndoRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "version"
+    ],
+    "title": "DecisionUndoRequest",
+    "type": "object"
+   },
+   "DecisionUndone": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "title": "Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "title": "DecisionUndone",
     "type": "object"
    },
    "DecisionsParams": {
@@ -5316,6 +5429,7 @@
       "enum": [
        "decided",
        "changed",
+       "undone",
        "answered"
       ],
       "title": "What",
@@ -10306,6 +10420,57 @@
     "x-role": "viewer"
    }
   },
+  "/api/v1/decisions/messages": {
+   "post": {
+    "operationId": "decision_new",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DecisionMessageRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DecisionSent"
+        }
+       }
+      },
+      "description": "Say a new decision to the task-manager."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Say a new decision to the task-manager.",
+    "x-access": "session",
+    "x-role": "viewer"
+   }
+  },
   "/api/v1/decisions/{id}": {
    "get": {
     "operationId": "decision",
@@ -10344,6 +10509,134 @@
      }
     },
     "summary": "One decision in full, with what touches it.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/DecisionParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/decisions/{id}/messages": {
+   "post": {
+    "operationId": "decision_talk",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maxLength": 8,
+       "title": "Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DecisionTalkRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DecisionSent"
+        }
+       }
+      },
+      "description": "Write to the task-manager about one decision."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Write to the task-manager about one decision.",
+    "x-access": "session",
+    "x-params": {
+     "$ref": "#/components/schemas/DecisionParams"
+    },
+    "x-role": "viewer"
+   }
+  },
+  "/api/v1/decisions/{id}/undo": {
+   "post": {
+    "operationId": "decision_undo",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "id",
+      "required": true,
+      "schema": {
+       "maxLength": 8,
+       "title": "Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DecisionUndoRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DecisionUndone"
+        }
+       }
+      },
+      "description": "Take back the last change made through a decision's chat."
+     },
+     "default": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ErrorResponse"
+        }
+       }
+      },
+      "description": "error (the one error shape, §8)"
+     }
+    },
+    "summary": "Take back the last change made through a decision's chat.",
     "x-access": "session",
     "x-params": {
      "$ref": "#/components/schemas/DecisionParams"

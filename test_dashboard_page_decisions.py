@@ -72,7 +72,7 @@ class Decisions(Data):
         self.entry(4, "proposed in alpha", self.a, state="proposed", author="task-manager", type="task-manager")
 
     def test_the_endpoints_and_their_role(self):
-        self.assertEqual([(e.name, e.method, e.access, e.role) for e in decisions.ENDPOINTS],
+        self.assertEqual([(e.name, e.method, e.access, e.role) for e in decisions.ENDPOINTS if e.method == "GET"],
                          [("decisions", "GET", "session", "viewer"), ("decision", "GET", "session", "viewer")])
         self.four()
         for path in ("/api/v1/decisions", "/api/v1/decisions/D-001"):

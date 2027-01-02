@@ -69,6 +69,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   notice_put_away: { id: 1 },
   question_answer: { id: 1 }, question_decide: { id: 1 }, project_message: { id: 1 }, message_reply: { id: 1 },
   notice_reply: { id: 1 }, message_dismiss: { id: 1 }, message_retry: { id: 1 },
+  decision_new: { id: 1 }, decision_talk: { id: 1 }, decision_undo: { id: "D-001" },
   topbar: { paused: false, runner: "idle", why: null, for_you: 0, can_pause: true, login_expired_since: null,
     backup_failing_since: null, state_at: null },
   priority: { projects: [{ id: 1, name: "Balcony", color: "#19838f", highlighted: false }],
@@ -90,7 +91,7 @@ export const FIXTURES: { readonly [N in EndpointName]: EndpointTypes[N]["respons
   decision: {
     id: "D-001", title: "Dates as words", words: "Write the month as a word.", also: [], rule: null, reading: null,
     scope: null, by: "sample", you: true, project: 1, keywords: ["dates"], topics: ["look"], source: null,
-    status: null, supersedes: null, proposed: false, confirmed: null, before: null, changed: null,
+    status: null, supersedes: null, proposed: false, confirmed: null, before: null, changed: null, version: 1, talk: [], undo: null,
     at: "2027-03-01T10:00:00Z", lines: [],
   },
   setup_status: { status: "open" },

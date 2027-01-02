@@ -184,6 +184,10 @@ PROMPTS: dict[str, Prompt] = {
     "inbox_triage": Prompt(("text",), used_by="inbox_worker Haiku triage"),
     "inbox_now": Prompt(("at", "id", "notes", "reader", "text", "writer"), optional=("reader", "writer"),
                         used_by="inbox_worker: a 'now' message"),
+    "inbox_decision_change": Prompt(("decision", "id", "title", "writer"), optional=("title", "writer"),
+                                    used_by="inbox.decision_about: a message written under a decision"),
+    "inbox_decision_new": Prompt(("id", "project", "where", "writer"), optional=("where", "writer"),
+                                 used_by="inbox.decision_about: a new decision written on the Decisions page"),
     "inbox_notes": Prompt(("notes", "writers"), optional=("writers",), used_by="inbox notes inserted in the next message"),
     "inbox_held": Prompt(("held", "reader", "writers"), optional=("reader", "writers"),
                          used_by="held inbox messages inserted in a start"),
@@ -257,6 +261,8 @@ LABELS: dict[str, tuple[str, str, str, tuple[str, ...]]] = {
     "compaction_handoff_review": ("reviews", "Look back at clearing chats", "Compares the two ways of making room in a long chat.", (_NIGHT,)),
     "inbox_triage": ("messages", "Sorting your message", "Decides whether a message can wait.", (_HELPER,)),
     "inbox_now": ("messages", "A message to read at once", "Delivers what you wrote that can't wait.", (_RUN,)),
+    "inbox_decision_change": ("messages", "A change to a decision", "Tells Claude what to do with what you wrote under a decision.", (_RUN, _START)),
+    "inbox_decision_new": ("messages", "A new decision", "Tells Claude how to record a decision you wrote on the Decisions page.", (_RUN, _START)),
     "inbox_notes": ("messages", "Messages for later", "Delivers what you wrote that could wait.", (_RUN, _START)),
     "inbox_held": ("messages", "Messages that waited for a start", "Delivers what was kept back until Claude started.", (_RUN, _START)),
     "proposal_notice": ("messages", "A proposal has arrived", "Tells a running task-manager that a helper suggests something.", (_RUN,)),
@@ -300,6 +306,7 @@ VARIABLES: dict[str, Var] = {
     "deploy_rule": Var("A whole line on how the project is put live; left out if the project says nothing",
         "",
         example="- To put it live, run `make publish`."),
+    "decision": Var("The number of the decision you wrote under", "D-012"),
     "desc": Var("The project's description, as you wrote it", "A site that keeps our family recipes."),
     "docs_rule": Var("A whole line on how the project's documents are read and written",
         "- The project's documents are in AFClaude: read and write them with its tool.",
@@ -324,6 +331,8 @@ VARIABLES: dict[str, Var] = {
         "41",
         only_in={
         "proposal_notice": Var("The number of the proposal's message", "41"),
+        "inbox_decision_change": Var("The number of your message", "41"),
+        "inbox_decision_new": Var("The number of your message", "41"),
         "task_start": Var("The number of the task", "17")}),
     "last_hour": Var("The time the last hour of the session window starts", "00:30"),
     "last_progress": Var("How long ago the last progress note was written", "40 minutes ago"),
@@ -359,7 +368,10 @@ VARIABLES: dict[str, Var] = {
         only_in={
         "manager_first_start": Var("Where the new project keeps its progress notes", "/srv/projects/recipes/PROGRESS.md")}),
     "progress_location": Var("Where the project's progress notes are", "the project's progress document", example="PROGRESS.md"),
-    "project": Var("The project's name", "Recipes"),
+    "project": Var("The project's name", "Recipes",
+        only_in={
+        "inbox_decision_new": Var("What the command takes to name the project: its name in quotes, or none for all "
+                                  "projects", "\"Recipes\"")}),
     "project_notes": Var("A whole line of your own for the project's task-manager; left out if empty",
         "",
         example="- Keep the pages quick on a phone."),
@@ -407,6 +419,7 @@ VARIABLES: dict[str, Var] = {
         "Recipes",
         only_in={
         "nightly_task": Var("The title of the task for the night", "Usage review"),
+        "inbox_decision_change": Var("The title of the decision", "Amounts are metric"),
         "task_start": Var("The title of the task", "Add a search box")}),
     "tools": Var("The folder of AFClaude's programs, written before their names", "/srv/afclaude/"),
     "totals": Var("All usage since the last look, per model", "one model: 120000 tokens"),
@@ -422,7 +435,11 @@ VARIABLES: dict[str, Var] = {
         example="- Change the live files only in a separate copy."),
     "description": Var("The task's description", "A box on the start page that searches the recipes."),
     "qa": Var("Questions about the task you already answered, with your answers", "Q: which language? A: English."),
-    "writer": Var("Who wrote the message; anyone but you is named, with what their word covers", "The owner"),
+    "where": Var("What the new decision is for", "project \"Recipes\""),
+    "writer": Var("Who wrote the message; anyone but you is named, with what their word covers", "The owner",
+        only_in={
+        "inbox_decision_change": Var("Who wrote it, as it stands in the middle of a sentence", "the owner"),
+        "inbox_decision_new": Var("Who wrote it, as it stands in the middle of a sentence", "the owner")}),
     "writers": Var("Whose messages follow: yours, or a note that each other one says whose it is",
         "The owner's messages"),
 }

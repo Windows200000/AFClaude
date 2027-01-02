@@ -55,6 +55,12 @@ def is_owner(reader: Reader) -> bool:
     return reader.role_on(None) == "owner"
 
 
+def may_change_decision(reader: Reader, project_id: int | None) -> bool:
+    """May change, undo and say something under a decision of `project_id` (D-735): who may write there; one for
+    all projects (None) only an owner."""
+    return is_owner(reader) if project_id is None else can_write(reader, project_id)
+
+
 def not_found() -> ApiError:
     return ApiError(404, "not_found", "not found")
 
@@ -135,7 +141,7 @@ def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | N
     notice, a question); one about neither is its task-manager's: every project of a chat that runs several (rank
     order), and AFClaude's own where its chat is no project's. Only who may see all of them sees it."""
     message = _one(conn, "SELECT id, parent_id, question_id, session_id FROM inbox_messages WHERE id=?", message_id)
-    root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
+    root = _one(conn, "SELECT notice_id, question_id, decision_id FROM inbox_messages WHERE id=?",
                 message["parent_id"] or message["id"])
     if root["notice_id"] is not None:
         return (notice_project(conn, root["notice_id"]),)
@@ -143,6 +149,8 @@ def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | N
     if question is not None:
         return (question_project(conn, question),)
     of_chat = store.session_projects(conn, message["session_id"])               # the rule the actions go by
+    if root["decision_id"] is not None:     # X3: a chat that is no project's any more shows it to owners only
+        return tuple(of_chat) or (None,)
     return tuple(of_chat) or (permissions.afclaude_project_id(conn),)
 
 

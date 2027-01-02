@@ -240,7 +240,9 @@ class Matrix(Fixture):
                          {"postbox_put_away", "notice_put_away", "server_renew", "tidy_decide",
                           # their roles: test_dashboard_page_talk
                           "question_answer", "question_decide", "project_message", "message_reply", "notice_reply",
-                          "message_dismiss", "message_retry"})
+                          "message_dismiss", "message_retry",
+                          # per role: test_decision_chat
+                          "decision_new", "decision_talk", "decision_undo"})
 
     def test_no_answer_holds_what_its_reader_may_not_see(self):
         endpoints = {e.name: e for e in table.ENDPOINTS}

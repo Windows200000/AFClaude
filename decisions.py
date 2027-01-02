@@ -312,6 +312,23 @@ def of_another(type: Optional[str]) -> bool:
     return bool(type) and str(type).startswith(('editor "', 'manager "', 'person "'))
 
 
+_SPEAKER_RE = re.compile(r'(?:editor|manager|person) "[^"]*"|the owner')
+
+
+def speakers(type: Optional[str]) -> list[str]:
+    """Whose words an entry holds, by its type: editors and managers, and "the owner" (D-192)."""
+    return _SPEAKER_RE.findall(str(type)) if of_another(type) else ["the owner"]
+
+
+def type_of(said_by: Sequence[str]) -> str:
+    """The type of an entry that holds the words of `said_by` (speakers): another's name goes first, so
+    of_another sees it, the owner's last."""
+    others = [s for s in dict.fromkeys(said_by) if s != "the owner"]
+    if not others:
+        return "owner"
+    return " and ".join(others + (["the owner"] if "the owner" in said_by else []))
+
+
 def words_label(type: Optional[str]) -> str:
     """Whose words an entry holds: the owner's, or those of the editor or manager its type names (D-192)."""
     return f"Words of the {type}" if of_another(type) else "Owner's words"
@@ -365,12 +382,14 @@ def question_text(d: dict[str, Any], replaced: list[dict[str, Any]]) -> tuple[st
     the entries it replaces, each with its own title, date and the owner's words."""
     head = d["title"] if len(d["title"]) <= QUESTION_TITLE_MAX else d["title"][:QUESTION_TITLE_MAX - 1] + "…"
     title = f"Approve {d['id']}: {head}"
-    lines = ["Approve this change to your decisions the task-manager proposes?", "", *_entry_lines(d)]
+    yours = all(e.get("project_id") is None for e in (d, *replaced))     # as in conflict_text (D-735)
+    whose = "your" if yours else "this project's"
+    lines = [f"Approve this change to {whose} decisions the task-manager proposes?", "", *_entry_lines(d)]
     if replaced:
         lines += ["", "It replaces these entries, which are deleted when you approve it:"]
         for o in replaced:
             lines += [""] + _entry_lines(o)
-    lines += ["", "approve: it becomes your decision" + (" and the entries above are deleted" if replaced else "")
+    lines += ["", f"approve: it becomes {whose} decision" + (" and the entries above are deleted" if replaced else "")
               + ". edit: you rewrite its summary, then it is approved. reject: it is deleted and "
               + ("the entries above stay." if replaced else "nothing else changes.")]
     return title, "\n".join(lines)
@@ -453,9 +472,11 @@ def _whose(d: dict[str, Any], yours: bool) -> list[str]:
     out = [f"\"{d['title']}\""]
     theirs = "Your words" if yours else "Owner's words"
     said = f"Words of the {d['type']}" if of_another(d.get("type")) else theirs         # D-192
-    out.append(f"{said}: \"{d['words']}\"" if d.get("words") and d["author"] == "owner"
-               else "This one is the task-manager's own, not " + ("your words" if yours else "the owner's words") + (f": {d['summary']}" if d.get("summary")
-                                                                           else "."))
+    if d.get("words") and d["author"] == "owner":
+        out.append(f"{said}: \"{d['words']}\"")
+    else:
+        own = "This one is the task-manager's own, not " + ("your words" if yours else "the owner's words")
+        out.append(own + (f": {d['summary']}" if d.get("summary") else "."))
     out.append(f"({d['id']})")
     return out
 

@@ -55,6 +55,7 @@ export function goes(dx: number, width: number, ms: number): boolean {
 const DID: Readonly<Record<PostEntry["what"], string>> = {
   decided: "added a decision",
   changed: "changed a decision",
+  undone: "took back a change to a decision",
   answered: "answered a question",
 };
 

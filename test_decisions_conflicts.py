@@ -198,6 +198,15 @@ class Conflicts(Env):
         everywhere = {**entry, "project_id": None}
         self.assertIn('Your words: "w"', dec.conflict_text({**own, "project_id": None}, everywhere)[1])
 
+    def test_the_question_about_a_change_says_whose_decisions(self):
+        """D-735: by conflict_text's rule, "your decisions" only where the owner alone reads it."""
+        d = {"id": "D-002", "title": "b", "author": "task-manager", "date": "2026-12-25", "project_id": None}
+        for entry, replaced, whose in ((d, [], "your"), ({**d, "project_id": 1}, [], "this project's"),
+                                       (d, [{**d, "id": "D-001", "project_id": 1}], "this project's")):
+            text = dec.question_text(entry, replaced)[1]
+            self.assertIn(f"Approve this change to {whose} decisions", text)
+            self.assertIn(f"approve: it becomes {whose} decision", text)
+
     def test_resolve_and_delete_close_the_question(self):
         qid = self.open_conflict()
         with self.assertRaisesRegex(actions.Forbidden, "owner's words"):

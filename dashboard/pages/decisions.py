@@ -1,6 +1,7 @@
 """The Decisions page's reads (docs/phase6c_plan.md §4.3, §5 S6): `decisions`, the list (all entries the reader may
 see, without their text) and the search over every field the page shows, and `decision`, one entry in full with
-what touches it. Reading only: every writing button is phase 7.
+what touches it. The writes (phase 7 X3, D-545): a new decision or a change is said to the task-manager, which writes the entry
+(decision add / edit); the page's own press is Undo.
 
 Who sees what is decided here (D-620): an entry of a project without a grant is a 404 and is in no list, count,
 search hit or link of another entry; an entry for all projects is everyone's with a grant; a proposal is the
@@ -12,19 +13,23 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+import actions
 import decisions as entries
+import inbox
 import owner_words
+import permissions
 import store
-from dashboard import login, read_views
+from dashboard import login, read_views, writes
 from dashboard.api_types import Model, Params
 from dashboard.errors import ApiError
+from dashboard.pages.projects import MessageOut, message_out
 from dashboard.routes import Call, Endpoint, Reply
 
 Row = Mapping[str, Any]
@@ -123,6 +128,30 @@ class DecisionResponse(Model):
     changed: Stamp | None
     at: str | None
     lines: list[Line]
+    version: int
+    talk: list[MessageOut]              # what was written under it and answered, oldest first (X3)
+    undo: str | None                    # how it read before the change decision.undo can take back, else null
+
+
+class DecisionMessageRequest(Model):
+    project: int | None = Field(ge=1)                  # null: for all projects
+    text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
+
+
+class DecisionTalkRequest(Model):
+    text: str = Field(min_length=1, max_length=writes.LENGTHS["text"])
+
+
+class DecisionUndoRequest(Model):
+    version: int = Field(ge=1)                         # the entry as the page showed it
+
+
+class DecisionSent(Model):
+    id: int                             # the message
+
+
+class DecisionUndone(Model):
+    id: str
 
 
 class DecisionsParams(Params):
@@ -282,7 +311,10 @@ class People:
         """(name, is the reader's own). Several owners: an entry of "owner" doesn't say which. An editor's or
         manager's entry names them (its type, D-192)."""
         if entries.of_another(type):
-            name = str(type).split('"')[1]
+            said_by = entries.speakers(type)
+            if len(said_by) > 1:        # pieces of several people stand in it: all are named (X3)
+                return " and ".join(self.owner if s == "the owner" else s.split('"')[1] for s in said_by), False
+            name = said_by[0].split('"')[1]
             return name, name == owner_words.clean_name(self.users.get(self.user_id, ""))
         if author != "owner":
             return "AFClaude", False
@@ -431,7 +463,7 @@ def _changes(conn: sqlite3.Connection, did: str, current: str, who: People) -> t
     changed: Stamp | None = None
     before: str | None = None
     for row in conn.execute("SELECT ts, actor, before FROM audit_log WHERE target_type = 'decision' "
-                            "AND target_id = ? AND action = 'decision.edit' ORDER BY id DESC", (did,)):
+                            "AND target_id = ? AND action IN ('decision.edit', 'decision.undo') ORDER BY id DESC", (did,)):
         if changed is None:
             changed = Stamp(at=row["ts"], by=who.name(row["actor"]))
         old = json.loads(row["before"]) if row["before"] else {}
@@ -483,6 +515,27 @@ def _lines(entry: Row, rows: Sequence[Row], every: frozenset[str]) -> list[Line]
     return out
 
 
+def talk(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, did: str) -> list[MessageOut]:
+    """What was written under the entry, with the answers, as far as the reader may see the chat it went to."""
+    rows = [m for m in store.decision_messages(conn, did)
+            if read_views.sees_message(conn, reader, m["id"])]
+    if not rows:
+        return []
+    thread = read_views.Thread(rows[0]["id"], None, rows, False, False)
+    extra = read_views.extras(conn, reader, datetime.now(timezone.utc), [thread], user_id)
+    return [message_out(m) for m in read_views.messages(conn, thread, extra)]
+
+
+def _undo(conn: sqlite3.Connection, reader: read_views.Reader, row: Row) -> str | None:
+    if not read_views.may_change_decision(reader, row["project_id"]):
+        return None
+    try:
+        _id, old, _linked = actions.chat_change(conn, row)
+    except actions.Conflict:
+        return None
+    return str(old.get("summary", row["summary"]) or old.get("words", row["words"]) or "")
+
+
 def build_entry(conn: sqlite3.Connection, reader: read_views.Reader, user_id: int, did: str) -> DecisionResponse:
     all_rows = store.list_decision_entries(conn)
     rows = visible(all_rows, reader)
@@ -505,6 +558,7 @@ def build_entry(conn: sqlite3.Connection, reader: read_views.Reader, user_id: in
         status=None if entry["status"] in (None, "active") else entry["status"],
         supersedes=replaced_list(entry["supersedes"])[1], proposed=entry["state"] == "proposed",
         confirmed=confirmed, before=before, changed=changed, at=instant(entry["date"]),
+        version=entry["version"], talk=talk(conn, reader, user_id, did), undo=_undo(conn, reader, entry),
         lines=_lines(entry, rows, frozenset(str(r["id"]) for r in all_rows)))
 
 
@@ -527,10 +581,92 @@ async def decision(call: Call) -> Reply:
     return Reply(await login._db(call.ctx.db_path, lambda conn: build_entry(conn, reader, user, params.id)))
 
 
+# ---- saying something about one, a new one, and Undo (X3) ----------------------------------------
+
+NOT_YOURS = "Only someone who may write in this project can change its decisions."
+NOT_YOURS_ALL = "Only an owner can change a decision that holds for all projects."
+BLANK = "Write something first."
+NOWHERE = "There is no task-manager to send this to yet."
+
+
+def _may(reader: read_views.Reader, project_id: int | None) -> None:
+    if not read_views.may_change_decision(reader, project_id):
+        raise ApiError(403, "forbidden", NOT_YOURS_ALL if project_id is None else NOT_YOURS)
+
+
+def _entry(conn: sqlite3.Connection, reader: read_views.Reader, did: str) -> Row:
+    """The entry the reader may see, or 404 (also one that was replaced or removed since)."""
+    row = next((r for r in visible(store.list_decision_entries(conn), reader) if r["id"] == did), None)
+    if row is None:
+        raise ApiError(404, "not_found", "This decision is no longer here. It may have been replaced or removed.")
+    return row
+
+
+def _check_message(text: str, nowhere: bool) -> None:
+    """What the page checks before a message is posted. `nowhere`: there is no task-manager it could go to."""
+    if not text.strip():
+        raise ApiError(422, "validation", BLANK)
+    if nowhere:
+        raise ApiError(422, "validation", NOWHERE)
+
+
+def _nowhere(conn: sqlite3.Connection, project_id: int | None) -> bool:
+    return project_id is None and permissions.afclaude_project_id(conn) is None
+
+
+async def decision_new(call: Call) -> Reply:
+    body = call.json_body(DecisionMessageRequest)
+    reader = await call.visible_projects()
+    if body.project is not None and not read_views.sees(reader, body.project):
+        raise ApiError(404, "not_found", "not found")
+    _may(reader, body.project)
+
+    def look(conn: sqlite3.Connection) -> bool:
+        if body.project is not None and store.get_project(conn, body.project, nearest=False) is None:
+            raise ApiError(404, "not_found", "not found")
+        return _nowhere(conn, body.project)
+
+    nowhere = await login._db(call.ctx.db_path, look)
+    _check_message(body.text, nowhere)
+    sent = await writes.perform(call, "inbox.post", {"text": body.text, "decision": "new", "project": body.project},
+                                wake=True, message=True)
+    return Reply(DecisionSent(id=sent["id"]))
+
+
+async def decision_talk(call: Call) -> Reply:
+    body, did = call.json_body(DecisionTalkRequest), call.typed_params(DecisionParams).id
+    reader = await call.visible_projects()
+    row, nowhere = await login._db(call.ctx.db_path, lambda conn: (
+        entry := _entry(conn, reader, did), _nowhere(conn, entry["project_id"])))
+    _may(reader, row["project_id"])
+    _check_message(body.text, nowhere)
+    sent = await writes.perform(call, "inbox.post", {"text": body.text, "decision": did}, wake=True, message=True)
+    return Reply(DecisionSent(id=sent["id"]))
+
+
+async def decision_undo(call: Call) -> Reply:
+    body, did = call.json_body(DecisionUndoRequest), call.typed_params(DecisionParams).id
+    reader = await call.visible_projects()
+    row = await login._db(call.ctx.db_path, lambda conn: _entry(conn, reader, did))
+    _may(reader, row["project_id"])
+    await writes.perform(call, "decision.undo", {"decision": did, "version": body.version})
+    return Reply(DecisionUndone(id=did))
+
+
 ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("decisions", "GET", "/api/v1/decisions", "session", None, DecisionsResponse, decisions,
              "The decisions the reader may see, newest first; with q, those that hold every word, with where.",
              role="viewer", params=DecisionsParams),
     Endpoint("decision", "GET", "/api/v1/decisions/{id}", "session", None, DecisionResponse, decision,
              "One decision in full, with what touches it.", role="viewer", params=DecisionParams),
+    # who may is the entry's or the named project's (read_views.may_change_decision): the handler checks it
+    Endpoint("decision_new", "POST", "/api/v1/decisions/messages", "session", DecisionMessageRequest, DecisionSent,
+             decision_new, "Say a new decision to the task-manager.", idempotent=True, role="viewer",
+             no_project_data=True),
+    Endpoint("decision_talk", "POST", "/api/v1/decisions/{id}/messages", "session", DecisionTalkRequest,
+             DecisionSent, decision_talk, "Write to the task-manager about one decision.", idempotent=True,
+             role="viewer", params=DecisionParams, no_project_data=True),
+    Endpoint("decision_undo", "POST", "/api/v1/decisions/{id}/undo", "session", DecisionUndoRequest,
+             DecisionUndone, decision_undo, "Take back the last change made through a decision's chat.",
+             idempotent=True, role="viewer", params=DecisionParams, no_project_data=True),
 )

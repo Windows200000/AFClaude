@@ -7,7 +7,7 @@ import { answered, applyRecord, type Held, type RecordAction } from "../preview/
 import type { FakeElement } from "../testing/dom.ts";
 import { mount } from "../testing/mount.ts";
 import {
-  BARE, FOR_ALL, headline, hits, inForce, listOf, mayEdit, progressOf, related, search, typedWords,
+  BARE, FOR_ALL, headline, hits, inForce, listOf, mayAdd, mayEdit, progressOf, related, search, typedWords,
   type Decision, type DecisionsActions, type DecisionsData,
 } from "./decisionModel.ts";
 import { Decisions, PAGE } from "./decisions.ts";
@@ -59,12 +59,12 @@ test("search needs every word, and finds the project's name", () => {
   assert.ok(!html.includes("data-decision"), "none is open at the start");
 });
 
-test("the owner has any decision changed, others their own, a viewer nothing", () => {
+test("who may write in a project has its decisions changed, a viewer nothing (D-735)", () => {
   const data = decisionSample("normal");
   for (const decision of data.decisions) assert.equal(mayEdit(data, decision), true);
   const editor = { ...data, role: "editor" as const, projects: data.projects.map((p) => ({ ...p, canWrite: true })) };
   for (const decision of data.decisions) {
-    assert.equal(mayEdit(editor, decision), decision.by.you && decision.project !== null);
+    assert.equal(mayEdit(editor, decision), mayAdd(editor, decision.project));
   }
   const guest = decisionSample("guest");
   assert.ok(!guest.decisions.some((decision) => mayEdit(guest, decision)));

@@ -100,7 +100,7 @@ export interface PostEntry {
   readonly id: string;
   /** The other user's name. */
   readonly who: string;
-  readonly what: "decided" | "changed" | "answered";
+  readonly what: "decided" | "changed" | "undone" | "answered";
   /** Null: about no single project. */
   readonly project: string | null;
   readonly at: string;
