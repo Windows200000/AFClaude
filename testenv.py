@@ -199,6 +199,37 @@ def fresh_db(test):
     return path
 
 
+def steady_db(test):
+    """fresh_db for a test that drives many passes against it: the same DB, much faster. The live code opens a new
+    connection for nearly every read and never checkpoints (Litestream and the runner do), so in a test that is alone
+    with its DB every open rebuilds the WAL index from a WAL that only grows, and builds the schema again that is
+    there already. Here: the schema moves into the DB file, one idle connection stays open until the test ends (as the
+    live system's other processes do), commits don't wait for the disk (nothing here survives a crash anyway) and
+    store.init is skipped for this DB once it was created. Not for a test of the schema or its migrations, nor one
+    that replaces, removes or measures the DB file or its WAL. -> the path."""
+    keep, init = store.keep_wal_on_close, store.init
+
+    def patched(name, value):
+        m = mock.patch.object(store, name, value)
+        m.start()
+        test.addCleanup(m.stop)
+
+    def no_sync(conn):
+        keep(conn)
+        conn.execute("PRAGMA synchronous=OFF")
+    patched("keep_wal_on_close", no_sync)
+    path = fresh_db(test)
+
+    def init_others(conn, *args, **kwargs):
+        if getattr(conn, "_fence_db", None) != os.path.abspath(path):
+            init(conn, *args, **kwargs)
+    patched("init", init_others)
+    conn = store.connect()
+    test.addCleanup(conn.close)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    return path
+
+
 def set_setting(key, value, db=None):
     """Save a setting through actions.py (value None = reset to the code default)."""
     conn = store.connect(db or store.DB_PATH)
