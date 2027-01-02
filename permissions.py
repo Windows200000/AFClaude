@@ -403,6 +403,7 @@ def _r_refusal(conn: sqlite3.Connection, p: Params) -> Scope:
 
 SCOPES: dict[str, Resolver] = {
     "global": lambda conn, p: SCOPE_GLOBAL,
+    "some_project": lambda conn, p: tuple(int(r[0]) for r in conn.execute("SELECT id FROM projects")),
     "project": _r_project,
     "project_strict": _r_project_strict,
     "project_edit": _r_project_edit,
@@ -768,6 +769,9 @@ MATRIX: dict[str, Perm] = {
     "host.renew_claim": INTERNAL,
     "runner.prune": INTERNAL,
     "picture.prune": INTERNAL,
+    "file.prune": INTERNAL,
+    # an upload is nobody's project yet (the message that takes it is checked): E+ in some project
+    "file.add": Perm(scope="some_project", human="editor"),
     # --- hand-offs (§3.7: an agent's own, direct)
     "handoff.write": Perm(scope="handoff", human="editor", task_manager="if", tm_if="own_session",
                           agent="direct_if", agent_if="own_session", agent_miss="refuse"),
@@ -961,6 +965,10 @@ def _human(perm: Perm, who: Who, name: str, scope: Scope) -> Verdict:
     need = _needed(perm)
     if need is None:
         return _refuse(f"{name} is an internal step: no user role takes it", scope)
+    if perm.scope == "some_project":    # any one of them is enough; None: a role everywhere
+        role = next((r for pid in (None, *scope) if roles.at_least(r := role_on(who, pid), need)), None)
+        return (Verdict("allowed", f"{role} grant", (), role) if role is not None
+                else _refuse(f"{name} needs {need} on a project", scope))
     lowest = "owner"
     for pid in scope:
         role = role_on(who, pid)

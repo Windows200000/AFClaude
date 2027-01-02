@@ -396,6 +396,10 @@ export interface FiguresOut {
   readonly error: ErrorOut | null;
 }
 
+export interface FilePath {
+  readonly id: number;
+}
+
 export interface FillOut {
   readonly to_full_ms: number | null;
   readonly last_run: LastFillOut | null;
@@ -720,6 +724,7 @@ export interface MessagePath {
 
 export interface MessageRequest {
   readonly text: string;
+  readonly files?: readonly number[];
 }
 
 export interface MeterOut {
@@ -1333,6 +1338,7 @@ export interface ReplyRequest {
   readonly text: string;
   readonly option?: boolean;
   readonly seen?: number | null;
+  readonly files?: readonly number[];
 }
 
 export interface ReportOut {
@@ -1766,6 +1772,13 @@ export interface TopBarResponse {
   readonly state_at: string | null;
 }
 
+export interface UploadResponse {
+  readonly id: number;
+  readonly name: string;
+  readonly mime: string;
+  readonly bytes: number;
+}
+
 export interface UsageOut {
   readonly session: MeterOut | null;
   readonly week: MeterOut | null;
@@ -1839,6 +1852,8 @@ export interface dashboard__pages__projects__DoneOut {
 }
 
 export const FILES = {
+  file_upload: { path: "/api/v1/files" },
+  file: { path: "/api/v1/files/{id}" },
   picture: { path: "/api/v1/pictures/{id}" },
 } as const;
 

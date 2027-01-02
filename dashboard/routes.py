@@ -42,13 +42,13 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 from pydantic import JsonValue, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 
 import actions
 import store
 from dashboard import account, login, machines, oidc_login, registration, setup, stepup, webauthn, writes
 from dashboard.api_types import (PARAM_NAME_RE, AccountResponse, ApiSchemaResponse, AppBeginResponse,
-                                 AppConfirmRequest, BytesReply, FactorRequest, HealthResponse, LoginRequest, LoginResponse,
+                                 AppConfirmRequest, BytesReply, FactorRequest, FileReply, HealthResponse, LoginRequest, LoginResponse,
                                  LogoutResponse, MachineRegisterRequest, MachineRegisterResponse, MeResponse,
                                  MeUser, Model, OidcBeginRequest, OidcBeginResponse, OidcInfoResponse,
                                  OidcSettingsRequest, OidcSettingsResponse, OidcTestRequest, OidcTestResponse, Params, PasswordChangeRequest, RecoveryCodesBeginResponse,
@@ -336,6 +336,9 @@ class Endpoint:
     # name of a required int field of `params` or `request`, or a ProjectOf resolving an item's id)
     project: str | ProjectOf | None = None
     no_project_data: bool = False       # viewer/editor/manager only: nothing of any project is read or written
+    # a write whose body is a file's bytes (application/octet-stream), not JSON: the handler reads Call.request
+    # itself, after every check of a write
+    upload: bool = False
     step_up: bool = False               # session only: needs a full sign-in within auth_reauth_window_min
     # public writes of a program, not a browser: no session or CSRF token is read or set; the body carries
     # the credential. The write guard still applies.
@@ -354,6 +357,8 @@ class Endpoint:
         if self.no_session and not (self.access == "public" and is_write):
             raise ValueError(f"{self.name}: no_session is for a public write")
         self._check_project(is_write)
+        if self.upload and not (self.method == "POST" and self.access == "session" and self.request is None):
+            raise ValueError(f"{self.name}: an upload is a session POST without a JSON request model")
         if not is_write and (self.request is not None or self.idempotent):
             raise ValueError(f"{self.name}: a {self.method} takes no body and no idempotency key")
         if not self.statuses or any(not 200 <= s <= 299 and s != 503 for s in self.statuses):
@@ -516,7 +521,7 @@ async def _declared_project(project: str | ProjectOf, call: Call) -> int | None:
 async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response:
     is_write = ep.method in WRITE_METHODS
     if is_write:
-        write_guard(request, ctx.public)
+        write_guard(request, ctx.public, "application/octet-stream" if ep.upload else "application/json")
     session = None if ep.no_session else await ctx.sessions.authenticate(request)
     if is_write and not ep.no_session and (session is not None or ep.access == "public"):
         csrf_guard(request, session.csrf_token if session is not None else None)
@@ -525,7 +530,7 @@ async def _dispatch(ep: Endpoint, ctx: AppContext, request: Request) -> Response
     if ep.step_up and session is not None:      # check_access: a session endpoint has one by now
         await stepup.require_fresh(ctx.passkeys, ctx.db_path, session)
     params = parse_params(ep, request)
-    body = parse_body(ep.request, await read_body(request)) if is_write else None
+    body = parse_body(ep.request, await read_body(request)) if is_write and not ep.upload else None
     key = _idempotency_key(request) if ep.idempotent else None
     call = Call(request, ctx, session, principal, params, body, key)
     if ep.project is not None:
@@ -555,6 +560,10 @@ def _bytes_response(ep: Endpoint, reply: Reply, body: BytesReply) -> Response:
     if body.mime not in body.media_types or len(body.data) > body.max_bytes or reply.cookies:
         raise RuntimeError(f"{ep.name} answered {len(body.data)} bytes of {body.mime!r}: not a type or size "
                            f"of {type(body).__name__}, or with a cookie")
+    if isinstance(body, FileReply):     # from the disk; not kept by the browser: who may read it is asked each time
+        return FileResponse(body.path, status_code=reply.status, media_type=body.mime, filename=body.name,
+                            content_disposition_type="inline" if body.inline else "attachment",
+                            headers={"vary": "Cookie"})
     return Response(body.data, status_code=reply.status, media_type=body.mime,
                     headers={"cache-control": CACHE_PRIVATE.decode(), "vary": "Cookie"})
 

@@ -32,9 +32,13 @@ WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 CSRF_HEADER = "x-csrf-token"
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]", "::1"})
 
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+       "connect-src 'self'; "
        "font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
        "require-trusted-types-for 'script'")
+# a sent file's own answer (pages/files.py): opened on its own it runs nothing and has no origin
+FILE_PREFIX = "/api/v1/files/"
+FILE_CSP = b"default-src 'none'; img-src 'self'; media-src 'self'; frame-ancestors 'none'; sandbox"
 HEADERS: tuple[tuple[bytes, bytes], ...] = tuple((k.encode(), v.encode()) for k, v in (
     ("content-security-policy", CSP),
     ("x-frame-options", "DENY"),
@@ -94,6 +98,8 @@ class SecurityMiddleware:
                 private = message["status"] == 200 and (b"cache-control", CACHE_PRIVATE) in message.get("headers", [])
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in _OWNED]
                 headers.extend(HEADERS)
+                if path.startswith(FILE_PREFIX) and message["status"] in (200, 206):
+                    headers = [(k, FILE_CSP if k == b"content-security-policy" else v) for k, v in headers]
                 ok_asset = is_asset and message["status"] == 200
                 headers.append((b"cache-control", CACHE_ASSET if ok_asset else CACHE_PRIVATE if private else CACHE_NONE))
                 message = {**message, "headers": headers}
@@ -114,14 +120,14 @@ def _header(scope: Scope, name: bytes) -> str | None:
     return bytes(values[0]).decode("latin-1")
 
 
-def write_guard(request: Request, public: PublicUrl) -> None:
+def write_guard(request: Request, public: PublicUrl, content_type: str = "application/json") -> None:
     """The CSRF checks of §9.8 for a write that need no session (csrf_guard then checks the token).
     Raises ApiError 403."""
     ctype = request.headers.get("content-type", "")
     mime, _, params = ctype.partition(";")
     charset = params.strip().lower()
-    if mime.strip().lower() != "application/json" or charset not in ("", "charset=utf-8"):
-        raise ApiError(403, "forbidden", "writes must be sent as application/json")
+    if mime.strip().lower() != content_type or charset not in ("", "charset=utf-8"):
+        raise ApiError(403, "forbidden", f"writes must be sent as {content_type}")
     if request.headers.getlist("origin") != [public.origin]:
         raise ApiError(403, "forbidden", "cross-origin request refused")
     site = request.headers.getlist("sec-fetch-site")

@@ -569,6 +569,7 @@ def build(conn: Any, m: dict[str, Any], plan: str, cwd: str) -> tuple[str, list[
                                    **inbox.now_fields(m, n, about, w))
             if not w.owner:
                 msg = inbox.marked(m["id"], msg)
+        msg = inbox.with_files(conn, m, msg)
         if inbox.fits(msg):
             return msg, i
     raise RuntimeError(f"the message is too long to type in ({len(msg.encode())} bytes > {inbox.MESSAGE_MAX_BYTES})")
