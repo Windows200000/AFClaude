@@ -55,6 +55,12 @@ def is_owner(reader: Reader) -> bool:
     return reader.role_on(None) == "owner"
 
 
+def may_change_decision(reader: Reader, project_id: int | None) -> bool:
+    """May change, undo and say something under a decision of `project_id` (D-735): who may write there; one for
+    all projects (None) only an owner."""
+    return is_owner(reader) if project_id is None else can_write(reader, project_id)
+
+
 def not_found() -> ApiError:
     return ApiError(404, "not_found", "not found")
 
@@ -135,7 +141,7 @@ def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | N
     notice, a question); one about neither is its task-manager's: every project of a chat that runs several (rank
     order), and AFClaude's own where its chat is no project's. Only who may see all of them sees it."""
     message = _one(conn, "SELECT id, parent_id, question_id, session_id FROM inbox_messages WHERE id=?", message_id)
-    root = _one(conn, "SELECT notice_id, question_id FROM inbox_messages WHERE id=?",
+    root = _one(conn, "SELECT notice_id, question_id, decision_id FROM inbox_messages WHERE id=?",
                 message["parent_id"] or message["id"])
     if root["notice_id"] is not None:
         return (notice_project(conn, root["notice_id"]),)
@@ -143,6 +149,8 @@ def message_projects(conn: sqlite3.Connection, message_id: int) -> tuple[int | N
     if question is not None:
         return (question_project(conn, question),)
     of_chat = store.session_projects(conn, message["session_id"])               # the rule the actions go by
+    if root["decision_id"] is not None:     # X3: a chat that is no project's any more shows it to owners only
+        return tuple(of_chat) or (None,)
     return tuple(of_chat) or (permissions.afclaude_project_id(conn),)
 
 
@@ -243,8 +251,19 @@ def threads(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None
         if not all(sees(reader, p) for p in owners):
             continue
         out.append(Thread(int(root["id"]), owners[0], rows, needs_answer(rows),
-                          all(can_write(reader, p) for p in owners)))
+                          all(can_write(reader, p) for p in owners) and _may_go_on(conn, reader, root["decision_id"])))
     return out
+
+
+def _may_go_on(conn: sqlite3.Connection, reader: Reader, about: str | None) -> bool:
+    """Whether inbox.post takes a follow-up in a thread about the decision `about` (X3): only from who may change
+    that one, and none once it is gone. None: a thread about no decision."""
+    if about is None:
+        return True
+    if about.startswith("new:"):
+        return may_change_decision(reader, None if about == "new:all" else int(about[4:]))
+    entry = store.get_decision_entry(conn, about)
+    return entry is not None and may_change_decision(reader, entry["project_id"])
 
 
 def for_you(conn: sqlite3.Connection, reader: Reader, user_id: int | None = None) -> int:
@@ -330,7 +349,9 @@ def messages(conn: sqlite3.Connection, thread: Thread, extra: Extras) -> list[Me
                            failed=waits and m["status"] == "error",
                            noted=waits and m["status"] in ("noted", "included"),
                            sorting=waits and m["status"] == "pending" and m["verdict"] is None,
-                           held_until=held, by=None if m["id"] in extra.own else extra.others.get(int(m["id"]), extra.by), pictures=pictures_of(conn, "inbox", m["id"])))
+                           held_until=held,
+                           by=None if m["id"] in extra.own else extra.others.get(int(m["id"]), extra.by),
+                           pictures=pictures_of(conn, "inbox", m["id"])))
         out += [Message(False, r["text"], str(r["at"]), pictures=pictures_of(conn, "inbox", m["id"], i))
                 for i, r in enumerate(store.inbox_replies(m))]
     out.sort(key=lambda msg: msg.at)

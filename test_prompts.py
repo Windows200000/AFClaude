@@ -495,6 +495,14 @@ class SameTextTest(unittest.TestCase):
         out["inbox now"] = inbox.now_message({"id": 7, "created_at": "2026-10-21T08:00:00Z", "text": "x\ny"}, "N")
         out["proposal now"] = inbox.now_message({"id": 8, "created_at": "2026-10-21T08:00:00Z", "text": "P-1",
                                                  "origin": store.PROPOSAL_ORIGIN}, None)
+        conn = store.connect(self.db)
+        try:
+            with mock.patch.object(store, "get_decision_entry", return_value={"title": "T"}):    # X3
+                for key, about in (("change", "D-001"), ("new", "new:all")):
+                    out[f"inbox decision {key}"] = inbox.decision_about(conn, {"id": 9, "decision_id": about},
+                                                                        "the owner")
+        finally:
+            conn.close()
         task = {"name": "t1", "title": "T", "report": "review:t1", "fields": {"date": "2026-10-23", "since": "x",
                                                                               "report": "review:t1"}}
         for ps in (list(ur.MONTHLY_PROMPTS), ["stage_eta_review_once", "stage_eta_review_rerun"],

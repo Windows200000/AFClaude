@@ -283,13 +283,16 @@ function Open(props: Listing & { readonly decision: Decision }) {
       children: h("p", { className: "dec-before" }, decision.before) }),
     h("p", { key: "facts", className: "dec-meta" }, [...facts,
       note("span", say`The ${kw("taskManager", "task-manager")} names it by this number. The search finds it too.`, {}, numberOf(decision.id))]),
-    !edits || change !== undefined || decision.proposed || fix !== undefined ? null
+    change !== undefined || decision.proposed || fix !== undefined ? null
       : h("div", { key: "talk", className: "dec-talk" }, [
         talk === undefined ? null : h(Bubbles, { messages: talk.messages, clock: data, canWrite: edits }),
-        h(Field, { placeholder: "What should be different?", label: `Change: ${decision.title}`, button: "Send",
-          tip: "Say what should be different. It is changed at once and can be undone.",
-          onSend: (text: string) => actions.talk(decision.id, text) }),
-        marked === null ? null : h("div", { className: "dec-buttons" },
+        !edits ? h("p", { className: "dec-note" }, decision.project === null
+          ? "Only an owner can change a decision that holds for all projects."
+          : "You can read this project's decisions, not change them.")
+          : h(Field, { placeholder: "What should be different?", label: `Change: ${decision.title}`, button: "Send",
+            tip: "Say what should be different. It is changed at once and can be undone.",
+            onSend: (text: string) => actions.talk(decision.id, text) }),
+        !edits || marked === null ? null : h("div", { className: "dec-buttons" },
           h(Button, { label: "Undo", quiet: true, tip: "Takes the change back: it reads as before.",
             onClick: () => actions.revert(decision.id) })),
       ]),

@@ -4,13 +4,13 @@ import type { TidyItem, TidyResponse } from "../api/types.gen.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { h } from "preact";
-import type { ApiResult } from "../api/client.ts";
+import type { ApiResult, Client } from "../api/client.ts";
 import type { DecisionItem, DecisionResponse, DecisionsResponse } from "../api/types.gen.ts";
 import { App } from "../app.ts";
 import { browser, mount } from "../testing/mount.ts";
 import { FakeServer, PASSWORD, TOTP } from "../testing/server.ts";
 import { related } from "../views/decisionModel.ts";
-import { decisionsData, found, full, listed, readAll, UNBUILT } from "./decisions.ts";
+import { decisionsData, found, full, listed, NOT_SENT, readAll, SENT, UNBUILT } from "./decisions.ts";
 import { SCREENS } from "./index.ts";
 
 const item = (id: string, title: string, more: Partial<DecisionItem> = {}): DecisionItem => ({ id, title,
@@ -26,7 +26,7 @@ const ENTRY: DecisionResponse = {
   also: [{ label: "Added later (13.10.)", words: "also on printouts" }], rule: null, reading: null, scope: null,
   by: "you", you: true, project: 1, keywords: ["dates"], topics: ["look"], source: "A chat, 01.03. 11:00",
   status: null, supersedes: null, proposed: false, confirmed: null, before: null, changed: null,
-  at: "2027-03-01T10:00:00Z",
+  at: "2027-03-01T10:00:00Z", version: 3, talk: [], undo: null,
   lines: [{ kind: "replaces", out: true, part: "numbers", id: "D-001", title: "Whole beds", text: "Beds are whole.",
     project: 1 }, { kind: "names", out: true, part: null, id: "D-900", title: null, text: null, project: null }],
 };
@@ -79,7 +79,7 @@ test("every page of the list is read, and a refusal on the way is the answer", a
 });
 
 async function signedIn(decisions: () => Promise<ApiResult<DecisionsResponse>>,
-    decision: () => Promise<ApiResult<DecisionResponse>>, path = "/decisions", more: object = {}) {
+  decision: () => Promise<ApiResult<DecisionResponse>>, path = "/decisions", more: Partial<Client["api"]> = {}) {
   const at = browser(path);
   const client = new FakeServer().client();
   const page = mount(h(App, { env: at.env, screens: SCREENS,
@@ -148,8 +148,8 @@ test("in the app: yes and undo are sent and the page reads again; a refusal is s
       },
       tidy_decide: (body: unknown, params: unknown) => {
         sent.push([body, params]);
-        return Promise.resolve(sent.length === 1 ? ok({ id: 4 }) : { ok: false, status: 409, code: "conflict",
-          message: "D-001 has changed since this was proposed", serverMessage: true });
+        return Promise.resolve(sent.length === 1 ? ok({ id: 4 }) : { ok: false, code: "conflict",
+          message: "D-001 has changed since this was proposed", details: null });
       },
     });
   await page.until(() => page.text().includes("3 of 4 decided"));
@@ -168,4 +168,56 @@ test("in the app: suggestions that could not be read fail the page", async () =>
   const { page } = await signedIn(() => Promise.resolve(ok(LIST)), () => Promise.resolve(ok(ENTRY)), "/decisions/1",
     { tidy: () => Promise.resolve(REFUSED) });
   await page.until(() => page.text().includes("The decisions could not be loaded."));
+});
+
+const BUBBLE = { mine: true, text: "Say the year too.", at: "2027-03-01T11:00:00Z", failed: false, noted: false,
+  sorting: false, suggestions: [], held_until: null, by: null, pictures: [] };
+
+/** Writes into the page's one box and sends it. */
+async function say(page: ReturnType<typeof mount>, text: string): Promise<void> {
+  const box = page.root.all().find((node) => node.localName === "textarea")!;
+  box.value = text;
+  box.dispatch("input");
+  await new Promise((later) => setTimeout(later, 20));
+  page.root.all().find((node) => node.localName === "form" && node.all().includes(box))!.dispatch("submit");
+  await new Promise((later) => setTimeout(later, 20));
+}
+
+test("in the app: a change is said under the entry, shows there, and can be taken back", async () => {
+  const sent: unknown[] = [];
+  let entry: DecisionResponse = ENTRY;
+  const { page, button } = await signedIn(() => Promise.resolve(ok(LIST)), () => Promise.resolve(ok(entry)),
+    "/decisions/1", {
+      decision_talk: (body, params) => {
+        sent.push([params.id, body]);
+        entry = { ...ENTRY, version: 4, words: "Write month and year.", talk: [BUBBLE], undo: "Write the month" };
+        return Promise.resolve(ok({ id: 7 }));
+      },
+      decision_undo: (body, params) => {
+        sent.push([params.id, body]);
+        return Promise.resolve({ ok: false, code: "conflict", message: "It was changed again since.",
+          details: null });
+      },
+    });
+  await page.until(() => page.text().includes("Dates as words"));
+  await page.press(button("Dates as words"));
+  await page.until(() => page.text().includes("Write the month"));
+  await say(page, "Say the year too.");
+  await page.until(() => page.text().includes("Say the year too.") && page.text().includes("Undo"));
+  await page.press(button("Undo"));
+  await page.until(() => page.text().includes("It was changed again since."));
+  assert.deepEqual(sent, [["D-002", { text: "Say the year too." }], ["D-002", { version: 4 }]]);
+});
+
+test("in the app: what couldn't be sent is not lost, and a new decision says it was sent", async () => {
+  let turn = 0;
+  const { page, button } = await signedIn(() => Promise.resolve(ok(LIST)), () => Promise.resolve(ok(ENTRY)),
+    "/decisions/1", { decision_new: () => Promise.resolve(turn++ === 0 ? REFUSED : ok({ id: 8 })) });
+  await page.until(() => page.text().includes("Dates as words"));
+  await page.press(button("New"));
+  await say(page, "Beds face south.");
+  await page.until(() => page.text().includes(`${NOT_SENT} What you wrote: “Beds face south.”`));
+  await page.press(button("New"));
+  await say(page, "Beds face south.");
+  await page.until(() => page.text().includes(SENT));
 });

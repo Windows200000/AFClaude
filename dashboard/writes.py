@@ -92,7 +92,8 @@ async def perform(call: Call, action: str, params: Mapping[str, Any], *, wake: b
                   says: Mapping[int, str] | None = None, message: bool = False) -> Any:
     """Run `action` with `params` for the signed-in user -> its result. `says`: by status (404, 409, 422), the
     sentence a person reads instead of the action's own, where that one is worded for the terminal. `wake`: the
-    runner has to act on what was written. `message`: the press sends a message, so inbox.rate_ok holds. A database error goes on to the dispatcher (503)."""
+    runner has to act on what was written. `message`: the press sends a message, so inbox.rate_ok holds. A database
+    error goes on to the dispatcher (503)."""
     user = person(call)
     call.ctx.writes.count(user)
     return await run_in_threadpool(_perform, call.ctx.db_path, user, action, params, call.idempotency_key, wake,

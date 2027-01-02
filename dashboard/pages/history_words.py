@@ -226,7 +226,8 @@ WORDS: Final[Mapping[str, str | Callable[[Doc, Doc, Names], str]]] = {
     "project.delete": _project_say("deleted"), "project.manager_launch": _project_say("set to start another way"),
     # decisions
     "decision.add": _titled("decision", "added"), "decision.edit": _titled("decision", "changed"),
-    "decision.delete": _titled("decision", "removed"), "decision.expire": _titled("decision", "ended"),
+    "decision.delete": _titled("decision", "removed"),
+    "decision.undo": "A change to a decision was taken back", "decision.expire": _titled("decision", "ended"),
     "decision.move": _titled("decision", "moved to another project"),
     "decision.confirm": _titled("decision", "confirmed"), "decision.keywords": _titled("decision", "given other search words"),
     "decision.topics": _titled("decision", "given other topics"), "decision.link": _titled("decision", "linked"),
@@ -339,7 +340,7 @@ VALUES: Final[Mapping[str, tuple[_Field, ...]]] = {
     **{a: (_TASK_STATUS,) for a in ("task.block", "task.answer", "task.start", "task.finishing", "task.finish",
                                     "task.cancel", "task.reopen", "question.answer", "question.close")},
     "project.edit": (("name", "Name", _name),), "project.priority": (_TASK_PRIORITY,),
-    "decision.edit": (_TITLE,), "decision.move": (("project", "Project", _decided_project),),
+    "decision.edit": (_TITLE,), "decision.undo": (_TITLE,), "decision.move": (("project", "Project", _decided_project),),
     "user.rename": (("label", "Name", _name),), "passkey.rename": (("label", "Name", _name),),
     "proposal.review": (("status", "State", _choice(_STATUS)),),
     "grant.set": (("level", "Role", _level),),

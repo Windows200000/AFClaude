@@ -3970,7 +3970,8 @@ def _inbox_audit(m: Mapping[str, Any] | None) -> dict[str, Any] | None:
     that a click of the owner is checked against."""
     if m is None:
         return None
-    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage", "notice_quote")}
+    out = {k: v for k, v in m.items() if k not in ("text", "answer", "answer_parts", "triage_usage", "notice_quote")
+           and not (k == "decision_id" and v is None)}
     out.update(text=_digest(m.get("text")), answer=_digest(m.get("answer")))
     replies = store.inbox_replies(m)
     if replies and replies[-1].get("options"):
@@ -4028,7 +4029,8 @@ def _notice_quote(n: Mapping[str, Any]) -> str:
 
 @action("inbox.post", "inbox")
 def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = None, project: Any = None,
-               parent: Any = None, notice: Any = None, option: Any = False, seen: Any = None) -> Result:
+               parent: Any = None, notice: Any = None, option: Any = False, seen: Any = None,
+               decision: Any = None) -> Result:
     """A message from the owner to a task-manager, pending until the triage sorts it. The target is a
     project (its task-manager from the registry, phase 3b S3) or a session id; with neither, the first
     project's task-manager (rank order, D-064: AFClaude today). A project without a task-manager session
@@ -4041,7 +4043,14 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
     `option`: the follow-up is a click on a suggested answer of the thread's newest reply (D-440): `text` must be
     one still offered, and it is stored as origin option (the task-manager's wording, not the owner's typed words).
     `seen`: with `option` only, and required then: how many replies the clicked card showed. With more by now the
-    click is refused: a newer reply may offer the same text under another question."""
+    click is refused: a newer reply may offer the same text under another question.
+    `decision` (X3): an id, the text is about that decision and goes to its project's task-manager (for all projects:
+    AFClaude's own), in the decision's one thread; or "new", a new decision for `project` (none: all projects). Only
+    from who may change a decision there (D-735). A follow-up in such a thread stays about the decision."""
+    if decision is not None:
+        if any(x is not None for x in (session_id, parent, notice)) or option:
+            raise ValueError("a message about a decision names nothing else")
+        return _post_about(conn, ctx, text, decision, project)
     if not isinstance(option, bool):
         raise ValueError(f"option must be true or false, got {option!r}")
     if option and (parent is None or notice is not None):
@@ -4051,7 +4060,7 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         raise ValueError("seen (the replies the card showed) goes with a suggested answer: both or neither")
     if session_id is not None and project is not None:
         raise ValueError("name a project or a session, not both")
-    root_id = notice_id = sid = quote = None
+    root_id = notice_id = sid = quote = about = None
     if notice is not None:
         if session_id is not None or project is not None or parent is not None:
             raise ValueError("a reply to a notice goes to the notice's task-manager: name no project, session "
@@ -4072,6 +4081,9 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         if root["status"] == "error":
             raise store.InvalidTransition(f"inbox message #{root['id']} failed: retry it before following it up")
         sid, root_id = current_session(conn, root["session_id"]), root["id"]
+        about = root.get("decision_id")
+        if about is not None:
+            _require_decider(conn, ctx, _about_project(conn, about))
         if option:
             import inbox     # late: inbox imports actions
             rows = store.inbox_thread_rows(conn, root_id)
@@ -4084,8 +4096,54 @@ def inbox_post(conn: sqlite3.Connection, ctx: Ctx, text: Any, session_id: Any = 
         sid = session_id if session_id is not None else _inbox_session(conn, project)
     m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=root_id, notice_id=notice_id, notice_quote=quote,
                         noted=NEW_PROJECT_REASON if store.new_project_id(sid) is not None else None,
-                        origin="option" if option else "typed")
+                        origin="option" if option else "typed", decision_id=about)
     return Result(m, m["id"], None, _inbox_audit(m))
+
+
+def _about_project(conn: sqlite3.Connection, about: str) -> int | None:
+    """The project of what a message's decision_id names now, None: all projects."""
+    if about.startswith("new:"):
+        return None if about == "new:all" else int(about[4:])
+    pid: int | None = _decision_row(conn, about)["project_id"]
+    return pid
+
+
+def _require_decider(conn: sqlite3.Connection, ctx: Ctx, pid: int | None) -> None:
+    if not owner_words.may_speak(conn, ctx.actor, pid):
+        raise Forbidden("Only an owner can change a decision that holds for all projects." if pid is None
+                        else "Only someone who may write in this project can change its decisions.")
+
+
+def _post_about(conn: sqlite3.Connection, ctx: Ctx, text: Any, decision: Any, project: Any) -> Result:
+    """inbox.post about a decision (X3)."""
+    if decision == "new":
+        pid = None if project is None else _project_of(conn, project)
+        about = "new:all" if pid is None else f"new:{pid}"
+    else:
+        if project is not None:
+            raise ValueError("a message about a decision goes to that decision's project: name none")
+        cur = _decision_row(conn, decision)
+        about, pid = str(cur["id"]), cur["project_id"]
+    _require_decider(conn, ctx, pid)
+    home = pid if pid is not None else permissions.afclaude_project_id(conn)
+    if home is None:
+        raise ValueError("no AFClaude project is registered: nowhere to send this")
+    sid = _inbox_session(conn, home)
+    root = None
+    if decision != "new":        # one thread a decision, while its task-manager is the same
+        root = next((m for m in reversed(store.decision_messages(conn, about))
+                     if m["parent_id"] is None and m["status"] != "error"
+                     and current_session(conn, m["session_id"]) == current_session(conn, sid)), None)
+    m = store.add_inbox(conn, text, sid, ctx.actor, parent_id=None if root is None else root["id"], decision_id=about,
+                        noted=NEW_PROJECT_REASON if store.new_project_id(sid) is not None else None)
+    return Result(m, m["id"], None, _inbox_audit(m))
+
+
+def _project_of(conn: sqlite3.Connection, project: Any) -> int:
+    p = store.get_project(conn, project, nearest=False)
+    if p is None:
+        raise store.NotFound(f"no project {project!r}")
+    return int(p["id"])
 
 
 @action("inbox.triage", "inbox")
@@ -6315,16 +6373,176 @@ def _decision_rerender(cur: Mapping[str, Any], **changes: Any) -> dict[str, Any]
     return f
 
 
+def _message_about(conn: sqlite3.Connection, ref: Any) -> str | None:
+    """The decision the inbox message `ref` (inbox:N) was written about, None for any other ref."""
+    found = re.fullmatch(r"inbox:([1-9][0-9]{0,17})", str(ref or ""))
+    m = None if found is None else store.get_inbox(conn, int(found.group(1)))
+    return None if m is None else m.get("decision_id")
+
+
+CHAT_FIELDS = ("title", "summary", "words")        # what a change asked for in the chat may write (+ keywords)
+
+
+def _chat_edit(conn: sqlite3.Connection, ctx: Ctx, cur: Mapping[str, Any], fields: Mapping[str, Any], ref: Any,
+               session: Any, keywords: Any, verdicts: dict[str, tuple[str, str]], why_none: str | None,
+               shown: list[str]) -> Result:
+    """decision.edit with `ref`: a change a person asked for under the entry on the Decisions page (X3, D-545). It
+    counts at once (D-578): the entry then holds the pieces of `words` in their order, each quoted from that
+    message or from the entry's present words (D-104: what still holds is kept as it was said), under the names
+    of everyone whose words they are, and decision.undo brings the old wording back. A clash with another
+    decision is not saved here (D-588): it goes in as its own entry (decision.add), which puts the question to a
+    person."""
+    what = f"decision.edit of {cur['id']}"
+    if not decision_autonomous(conn, ctx):
+        raise ValueError("from (ref) names the message an autonomous session changes a decision on")
+    if _message_about(conn, ref) != cur["id"]:
+        raise Forbidden(f"NOT SAVED: {ref} was not written about {cur['id']}: a change asked for under one decision "
+                        "changes that one only")
+    other = sorted(set(fields) - set(CHAT_FIELDS))
+    if other:
+        raise ValueError(f"{what} from a message writes words, summary, title and keywords, not {', '.join(other)}")
+    if cur["state"] == "proposed":
+        raise store.InvalidTransition(f"{cur['id']} still waits to be confirmed: propose it again instead")
+    pieces = [owner_words.normalise(q) for q in _quotes(fields.get("words"))]
+    if not pieces:
+        raise ValueError(f"{what} from a message needs the words it asks for, quoted from it (--words)")
+    message = store.get_inbox(conn, int(str(ref).split(":")[1]))
+    assert message is not None          # _message_about found it
+    said = owner_words.normalise(str(message["text"]))
+    old = [owner_words.normalise(p) for p in decision_compaction.PIECE_RE.split(str(cur["words"] or "").strip('"'))]
+    new_pieces = [q for q in pieces if owner_words._has(said, q)]
+    kept = [q for q in pieces if any(owner_words._has(p, q) for p in old)]
+    for q in pieces:
+        if q not in new_pieces and q not in kept:
+            raise Forbidden(f"NOT SAVED: {q!r} is neither in that message nor in the present words of {cur['id']}: "
+                            "quote each piece exactly, whole words")
+    if not new_pieces:
+        raise Forbidden(f"NOT SAVED: no piece is quoted from {ref}: at least one has to be")
+    ev = _owner_evidence(conn, ctx, what, new_pieces, session, ref, project=cur["project_id"])
+    words = '" ... "'.join(pieces)      # rendered inside one pair of quotes, as decision.add joins several
+    title = store._text(fields.get("title"), "title") or cur["title"]
+    if title != cur["title"]:
+        decisions.check_title(title)
+    summary = store._text(fields.get("summary"), "summary")
+    kws = None if keywords is None else [_keyword(k) for k in
+                                         (keywords if isinstance(keywords, list) else [keywords])]
+    near = _judge_gate(conn, ctx, {"title": title, "words": words, "summary": summary,
+                                   "keywords": cur["effective_keywords"] if kws is None else kws,
+                                   "scope": cur["scope"], "topics": cur["topics"]},
+                       verdicts, why_none, shown, [cur["id"]])
+    clash = sorted(i for i, (v, _) in verdicts.items() if v in ("conflicts", "replaces"))
+    if clash:
+        raise Forbidden(f"NOT SAVED: the new wording clashes with or replaces {', '.join(clash)}: record it as its "
+                        "own entry (decision add, judging them), which asks a person where one has to choose (D-588)")
+    kind = decisions.type_of([ev.who or "the owner"] + (decisions.speakers(cur["type"]) if kept else []))
+    source = ev.label if not kept or not cur["source"] else f"{ev.label}; earlier: {cur['source']}"
+    new: dict[str, Any] = {k: cur[k] for k in DECISION_EDIT_FIELDS}
+    new.update(title=title, type=kind, author="owner", words=words, summary=summary, source=source,
+               date=ev.at.astimezone(decisions.BERLIN).strftime("%Y-%m-%d %H:%M"), interpretation=None)
+    new["body"] = decisions.render_body(cur["id"], title, type=kind, date=new["date"], status=new["status"],
+                                        summary=summary, words=words, source=new["source"], scope=new["scope"],
+                                        interpretation=None, supersedes=cur["supersedes"])
+    after = store.update_decision_entry(conn, cur["id"], new, ctx.actor)
+    if kws is not None:
+        after = _set_keywords(conn, after, kws, ctx.actor)
+    linked = [i for i, (v, _) in verdicts.items() if v == "refines"
+              and not any(x["id"] == i and x["kind"] == "refines" and x["direction"] == "out" for x in cur["links"])]
+    for i in linked:
+        store.set_decision_link(conn, cur["id"], i, "refines", True, ctx.actor)
+    extra: dict[str, Any] = {"evidence": ev.ref}
+    dropped = _left_out(old, kept)
+    if dropped:
+        extra["dropped"] = dropped
+    if linked:
+        extra["linked"] = linked
+    if near and why_none:
+        extra["none_touch"] = why_none
+    view = dict(_decision_view(_decision_row(conn, cur["id"])), **extra)
+    # the audit row keeps what differs only; `left` keeps how the entry stood after it, for decision.undo
+    return Result(view, cur["id"], _decision_view(cur), dict(view, left={k: view[k] for k in UNDO_SAME}))
+
+
+def _left_out(old: Sequence[str], kept: Sequence[str]) -> list[str]:
+    """What of the pieces `old` no piece of `kept` quotes: the parts a change drops."""
+    rest = [p for p in old if p]
+    for q in kept:
+        pattern = r"(?<![A-Za-z0-9-])" + re.escape(q) + r"(?![A-Za-z0-9])"
+        for i, p in enumerate(rest):
+            found = re.search(pattern, p)
+            if found:
+                rest[i:i + 1] = [p[:found.start()], p[found.end():]]
+                break
+    return [s.strip() for s in rest if re.search(r"\w", s)]
+
+
+def _set_keywords(conn: sqlite3.Connection, cur: Mapping[str, Any], wanted: Sequence[str], by: str) -> store.Row:
+    """Make `wanted` the effective keywords of `cur` (the source's own stay stored beside the changes)."""
+    low = {k.lower() for k in wanted}
+    own = {str(k).lower() for k in cur.get("keywords") or []}
+    return store.set_decision_keywords(conn, cur["id"], [k for k in wanted if k.lower() not in own],
+                                       sorted(own - low), by)
+
+
+# what decision.undo puts back, and what has to be as the change left it
+UNDO_FIELDS = ("title", "type", "author", "date", "status", "summary", "words", "source", "scope",
+               "interpretation", "body")
+UNDO_SAME = UNDO_FIELDS + ("keywords", "state", "supersedes", "project_id")
+
+
+def chat_change(conn: sqlite3.Connection, cur: Mapping[str, Any]) -> tuple[int, dict[str, Any], list[str]]:
+    """The change decision.undo would take back: (its audit row's id, the fields it changed as they were before it,
+    the links it added). Only the last change of `cur`, made through its chat, while the entry still is as it left
+    it; else Conflict with the sentence a person reads."""
+    row = conn.execute("SELECT id, action, before, after FROM audit_log WHERE target_type = 'decision' AND "
+                       "target_id = ? AND action IN ('decision.edit', 'decision.undo') ORDER BY id DESC LIMIT 1",
+                       (cur["id"],)).fetchone()
+    after = json.loads(row["after"]) if row is not None and row["after"] else {}
+    if row is None or row["action"] != "decision.edit" or _message_about(conn, after.get("evidence")) != cur["id"]:
+        raise Conflict("There is no change from this chat left to take back.")
+    now, left = _decision_view(cur), after["left"]
+    if now["project_id"] != left["project_id"]:
+        raise Conflict("This decision was moved to another project since: the change can't be taken back.")
+    if any(now[k] != left[k] for k in UNDO_SAME):
+        raise Conflict("This decision was changed again since: the change can't be taken back.")
+    return int(row["id"]), json.loads(row["before"]), after.get("linked", [])
+
+
+@action("decision.undo", "decision")
+def decision_undo(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None) -> Result:
+    """Take back the last change made through a decision's chat (D-578): wording, title and keywords as they were
+    before it. Who may change the decision may (D-735). An audited change of its own."""
+    cur = _decision_row(conn, decision)
+    _require_decider(conn, ctx, cur["project_id"])
+    _check_version(cur, version, f"decision {cur['id']}")
+    undid, old, linked = chat_change(conn, cur)
+    back = store.update_decision_entry(conn, cur["id"], {k: old[k] for k in UNDO_FIELDS if k in old}, ctx.actor)
+    if "keywords" in old:
+        back = _set_keywords(conn, back, old["keywords"], ctx.actor)
+    for i in linked:
+        if store.get_decision_entry(conn, i) is not None:
+            store.set_decision_link(conn, cur["id"], i, "refines", False, ctx.actor)
+    view = dict(_decision_view(_decision_row(conn, cur["id"])), undid=undid)
+    return Result(view, cur["id"], _decision_view(cur), view)
+
+
 @action("decision.edit", "decision", extra=DECISION_EDIT_FIELDS + ("slug",))
-def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, **fields: Any) -> Result:
+def decision_edit(conn: sqlite3.Connection, ctx: Ctx, decision: Any, version: Any = None, ref: Any = None,
+                  session: Any = None, keywords: Any = None, judged: Any = None, none_touch: Any = None,
+                  shown: Any = None, **fields: Any) -> Result:
     """Overwrite fields of a native decision (D-158: the old text is in the audit row): title, date, status,
     summary, words, source, scope, interpretation, slug (None clears an optional field; title can't be
     empty). An owner's decision can't be edited by an autonomous session (D-104), except that the
     task-manager changes its title, and only that (D-661; the matrix holds it to its own project). Nobody edits its
     words or summary (a rewording is a proposal, D-285); the state changes through decision.confirm /
-    expire / delete."""
+    expire / delete. `ref` (inbox:N): a change asked for in the entry's chat (_chat_edit); keywords, judged,
+    none_touch and shown go with it only."""
     cur = _decision_row(conn, decision)
     _check_version(cur, version, f"decision {cur['id']}")
+    if ref is not None:
+        return _chat_edit(conn, ctx, cur, fields, ref, session, keywords, _judgements(judged),
+                          store._text(none_touch, "none_touch"), _ids(shown))
+    if any(x is not None for x in (keywords, judged, none_touch, shown)):
+        raise ValueError("keywords, judge, none_touch and shown go with --from (a change asked for in the chat)")
     _decision_edit_guard(conn, ctx, cur, fields)
     if not fields:
         raise ValueError("decision.edit: nothing to change")
@@ -6388,6 +6606,8 @@ def decision_expire(conn: sqlite3.Connection, ctx: Ctx, decision: Any, reason: A
     if (quote is None) != (src is None):
         raise ValueError("the owner's yes is words and from together (--words \"...\" --from inbox:N)")
     autonomous = _protected(cur) and decision_autonomous(conn, ctx)
+    if src is not None and _message_about(conn, src) not in (None, cur["id"]):
+        raise Forbidden(f"decision.expire of {cur['id']}: {src} was written about another decision")
     if quote is not None:
         if not autonomous:
             raise ValueError("words and from are an autonomous session's proof for an owner's entry: not used here")
