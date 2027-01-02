@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from dashboard import login, read_views
 from dashboard.api_types import Model
+from dashboard.pages.projects import can_create
 from dashboard.routes import Call, Endpoint, Reply
 
 TITLE_MAX = 200
@@ -33,9 +34,11 @@ class PriorityResponse(Model):
     """GET /api/v1/priority."""
     projects: tuple[ProjectOut, ...]    # by rank
     pieces: tuple[PieceOut, ...]        # top first
+    can_create: bool                    # the New project button (D-732)
 
 
-def build(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime) -> PriorityResponse:
+def build(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime,
+          user_id: int | None = None) -> PriorityResponse:
     """The order has one source (read_views.order, D-594). Work that belongs to no project has no place in a
     list of projects and is not in it. A project with nothing open stands at the bottom (D-504)."""
     projects = read_views.projects(conn, reader)
@@ -56,13 +59,15 @@ def build(conn: sqlite3.Connection, reader: read_views.Reader, now: datetime) ->
     pieces += [PieceOut(id=f"{p.id}/all", project=p.id, phase_id=None, phase_name=None, task=None)
                for p in projects if p.id not in there]
     return PriorityResponse(projects=tuple(ProjectOut(id=p.id, name=p.name, color=p.color, highlighted=p.highlighted)
-                                           for p in projects), pieces=tuple(pieces))
+                                           for p in projects), pieces=tuple(pieces),
+                            can_create=can_create(conn, user_id))
 
 
 async def priority(call: Call) -> Reply:
     reader = await call.visible_projects()
     now = datetime.now(timezone.utc)
-    return Reply(await login._db(call.ctx.db_path, lambda conn: build(conn, reader, now)))
+    user = call.user_id
+    return Reply(await login._db(call.ctx.db_path, lambda conn: build(conn, reader, now, user)))
 
 
 ENDPOINTS: tuple[Endpoint, ...] = (

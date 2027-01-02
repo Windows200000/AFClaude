@@ -15,13 +15,13 @@ import type { Role } from "./types.ts";
 const OTHERS = sample("typical").projects;
 const NEW = suggest(OTHERS);
 
-function popup(role: Role, start: Partial<Colors>) {
+function popup(role: Role, start: Partial<Colors>, maker?: boolean) {
   let project = { ...OTHERS[0]!, id: "new", name: "Book club", color: NEW };
   let colors: Colors = { ...DEFAULT_PALETTE, ...start };
   const shared: string[] = [];
   const checked: { readonly checks: CheckId[]; readonly own: boolean }[] = [];
   const done: (string | undefined)[] = [];
-  const element = () => h(NewProjectColor, { project, projects: [...OTHERS, project], colors, role,
+  const element = () => h(NewProjectColor, { project, projects: [...OTHERS, project], colors, role, maker,
     onShared: (color) => {
       shared.push(color);
       project = { ...project, color };
@@ -72,6 +72,13 @@ test("an owner with own colours takes two steps, each said plainly, with the swa
   assert.equal(swatch("me")!.getAttribute("data-current"), "true");
   await press("Use for me");
   assert.equal(done.length, 1);
+});
+
+test("a manager who makes a project chooses its colour for everyone too (D-496)", async () => {
+  const { view, press, shared } = popup("manager", {}, true);
+  has(view, /For everyoneEveryone will see this colour/);
+  await press("Use for everyone");
+  assert.deepEqual(shared, [NEW]);
 });
 
 test("step 2 starts with the colour furthest from one's own, by one's own checks, not with everyone's", async () => {

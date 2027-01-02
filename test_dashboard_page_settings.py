@@ -33,7 +33,7 @@ class Settings(Api):
         return {one["key"]: one for one in reply.json()["settings"]}, reply.text
 
     def test_for_owners_only(self):
-        self.assertEqual([(e.name, e.access, e.role) for e in settings.ENDPOINTS], [("settings", "session", "owner")])
+        self.assertEqual([(e.name, e.access, e.role) for e in settings.ENDPOINTS], [("project_create_by", "session", "owner"), ("settings", "session", "owner")])
         for who in ("viewer a, manager b", "editor a", "no grant"):
             reply = self.api(who, "settings")
             self.assertEqual(reply.status_code, 403, who)

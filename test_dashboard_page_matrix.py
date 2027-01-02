@@ -257,6 +257,8 @@ class Matrix(Fixture):
                           "message_dismiss", "message_retry",
                           # its roles: test_files
                           "file_upload",
+                          # per role: test_dashboard_page_project_writes
+                          "project_add", "project_edit", "suggestion_review", "project_create_by",
                           # per role: test_decision_chat
                           "decision_new", "decision_talk", "decision_undo"})
 

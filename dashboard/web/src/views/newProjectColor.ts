@@ -29,6 +29,8 @@ export function NewProjectColor(props: {
   readonly projects: readonly Project[];
   readonly colors: Colors;
   readonly role: Role;
+  /** The reader is making this project: its colour for everyone is theirs to choose, whatever their role. */
+  readonly maker?: boolean | undefined;
   /** Somebody else made the project and chose its colour for everyone: only one's own is asked. */
   readonly mineOnly?: boolean;
   /** The colour for everyone. */
@@ -40,7 +42,7 @@ export function NewProjectColor(props: {
 }) {
   const { project, colors, onDone } = props;
   const shared = project.color;
-  const forAll = mayEditShared(props.role) && props.mineOnly !== true;
+  const forAll = (mayEditShared(props.role) || props.maker === true) && props.mineOnly !== true;
   const forMe = colors.onlyMe;
   const two = forAll && forMe;
   const others = props.projects.filter((other) => other.id !== project.id);
@@ -131,7 +133,8 @@ export function NewProjectColor(props: {
         checks: everyone ? colors.checks : mine.checks,
         onChecksChange: (checks) => props.onChecks(checks, !everyone),
         checksTitle: everyone ? "Checks for everyone" : "Your own checks",
-        checksTip: everyone ? "Switching one changes it for everyone." : "Switching one changes nothing for others.",
+        checksTip: everyone && mayEditShared(props.role) ? "Switching one changes it for everyone."
+          : "Switching one changes nothing for others.",
         onPreview: preview,
         onChange: (picked) => (everyone ? setDraft(picked) : setOwn({ ...own!, color: picked })) }),
       h(ColourList, { projects: listed, own: !everyone, use: "compare", hidden, onHidden: setHidden,

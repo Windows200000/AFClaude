@@ -1,13 +1,13 @@
 // A new project: its name, what it is for, and whether it is worked through or repeats in the background.
 // Its colour is asked for next, in the colour popup.
 import { h } from "preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { Tooltip } from "../components/tooltip.ts";
 import { note } from "./explain.ts";
 import { StepsEditor, WhenItRuns } from "./flowEditor.ts";
 import { hasChoice, PlaceChoice, type Place, type Places } from "./places.ts";
 import type { LinkProps } from "./projects.ts";
-import type { NewProject, Schedule } from "./projectTypes.ts";
+import type { NewProject, Pressed, Schedule } from "./projectTypes.ts";
 
 const KINDS = [
   { background: false, label: "Normal", says: "Has a goal and is worked on until done",
@@ -16,7 +16,7 @@ const KINDS = [
     tip: "For checks and chores. You choose its steps and whether it starts by itself." },
 ] as const;
 
-export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void;
+export function NewProjectForm(props: { readonly link: LinkProps; readonly onCreate: (made: NewProject) => void | Pressed;
   /** Given where the reader may choose where its chats run. */
   readonly places?: Places | undefined }) {
   const [name, setName] = useState("");
@@ -27,13 +27,23 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
   const ready = name.trim() !== "";
   const places = props.places !== undefined && hasChoice(props.places) ? props.places : undefined;
   const [place, setPlace] = useState<Place | null>(null);
+  const [failed, setFailed] = useState("");
+  const sending = useRef(false);
   return h("form", {
     className: "pj-new-form",
     onSubmit: (event: Event) => {
       event.preventDefault();
-      if (ready) props.onCreate({ name: name.trim(), about: about.trim(), background,
+      if (!ready || sending.current) return;
+      setFailed("");
+      const result = props.onCreate({ name: name.trim(), about: about.trim(), background,
         ...(background ? { steps, schedule } : {}),
         ...(places === undefined ? {} : { place: place ?? places.usual }) });
+      if (result === undefined) return;
+      sending.current = true;
+      void result.then((line) => {
+        sending.current = false;
+        setFailed(line ?? "");
+      });
     },
   }, [
     h(Tooltip, { text: "Back to all projects, without creating one.", control: true, className: "pj-back",
@@ -72,5 +82,6 @@ export function NewProjectForm(props: { readonly link: LinkProps; readonly onCre
     h(Tooltip, { key: "create", text: ready ? "Creates the project and asks for its colour." : "Give it a name first.",
       control: true, children: h("button", { type: "submit", className: "button",
         "aria-disabled": ready ? undefined : "true" }, "Create project") }),
+    failed === "" ? null : h("p", { key: "failed", className: "unbuilt", role: "status" }, failed),
   ]);
 }

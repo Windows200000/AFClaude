@@ -1,24 +1,27 @@
 // Projects, a project's page and the Personalisation page (docs/phase6c_plan.md §4.2, §4.4, §5 S7):
 // views/projects.ts over `projects`, and for an opened one `project`, `project_lately` and `project_threads`.
-// Writing to a project and its conversations goes through talk.ts; every other press that would write says so,
-// with what was typed, and changes nothing (phases 7a, 7b).
+// Writing to a project and its conversations goes through talk.ts; a new project, a name, a description and a
+// suggestion are written here (docs/phase7_plan.md §3.3a); every other press that would write says so, with what
+// was typed, and changes nothing.
 import { Fragment, h, type ComponentChildren, type VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
 import type { LatelyResponse, MessageOut, PictureOut, ProjectCard, ProjectResponse, ProjectsResponse, ThreadOut,
   ThreadsResponse } from "../api/types.gen.ts";
 import { DraftContext } from "../components/drafts.ts";
-import { DEFAULT_PALETTE, type Colors } from "../palette.ts";
+import { suggest } from "../colorMath.ts";
+import { DEFAULT_PALETTE, statusColors, type Colors } from "../palette.ts";
 import { href } from "../router.ts";
 import { LoadState } from "../views/loadState.ts";
+import { NewProjectColor } from "../views/newProjectColor.ts";
 import { Projects, NEW_PATH } from "../views/projects.ts";
 import { ColoursPage } from "../views/projectSettings.ts";
-import type { ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
+import type { NewProject, Pressed, ProjectInfo, ProjectsActions, ProjectsData } from "../views/projectTypes.ts";
 import type { Message, Picture, Project, ProjectChat, Role, Thread } from "../views/types.ts";
 import { DocumentBody } from "./docs.ts";
 import { useLoaded, type Loaded } from "./load.ts";
 import { draftsOf, onItsWay, talkActions, threadSeen, unbuilt, UNBUILT, useAway } from "./talk.ts";
-import { takeKept } from "./write.ts";
+import { takeKept, write } from "./write.ts";
 import { pictureSrc, type Screen, type ScreenContext } from "./screen.ts";
 
 export { UNBUILT, unbuilt };
@@ -82,7 +85,7 @@ function chatOf(found: ProjectResponse["clearing"]): ProjectChat | null {
 
 export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportView): ProjectInfo {
   return {
-    id: String(card.id), name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write, canManage: card.can_manage,
+    id: String(card.id), version: card.version, name: card.name, color: card.color, highlighted: card.highlighted, canWrite: card.can_write, canManage: card.can_manage,
     current: card.activity === "working", about: card.about, activity: card.activity, paused: card.paused,
     forYou: card.for_you, builtIn: card.built_in, background: null, decisions: card.decisions,
     phases: card.phases.map((phase) => ({ id: phase.id, name: phase.name, state: phase.state, etaMs: phase.eta_ms,
@@ -100,7 +103,7 @@ export function projectInfo(card: ProjectCard, detail?: Detail, body?: ReportVie
 
 export function projectsData(list: ProjectsResponse, open: { readonly id: number; readonly detail: Detail } | null,
     role: Role, timeZone: string, now: string, body?: ReportView): ProjectsData {
-  return { now, timeZone, role, viewersRead: true,
+  return { now, timeZone, role, viewersRead: true, canCreate: list.can_create,
     // chats run on the server until there are spaces of their own (#131): nothing to choose
     places: { offered: "server", usual: "server" },
     projects: list.projects.map((card) => card.id === open?.id ? projectInfo(card, open.detail, body)
@@ -149,18 +152,74 @@ export function Notes(props: { readonly lines: readonly string[]; readonly said:
 }
 
 /** The presses of 7b and of the later steps: each still says that it isn't built. */
-function unbuiltActions(say: (words: string) => void): Omit<ProjectsActions, "send" | "followUp" | "dismissThread"
-    | "retry"> {
+function unbuiltActions(say: (words: string) => void): Pick<ProjectsActions, "setPaused" | "setPlace" | "runNow"
+    | "setSchedule" | "setSteps"> {
   const no = (): void => say(unbuilt());
-  const typed = (text: string): void => say(unbuilt(text));
+  return { setPaused: no, setPlace: no, runNow: no, setSchedule: no, setSteps: no };
+}
+
+export const NOT_SAVED = "This couldn't be saved. Nothing was changed.";
+export const NOT_CREATED = "The project couldn't be created. Nothing was changed.";
+
+/** One press, as a promise of how it ended (views/projectTypes.ts Pressed). */
+function pressed(ctx: ScreenContext, send: () => Promise<ApiResult<unknown>>, otherwise: string, typed: string,
+    done: () => void, changed?: () => void): Pressed {
+  return new Promise((resolve) => {
+    void write({ send, otherwise, onSignedOut: ctx.onSignedOut, confirm: ctx.confirm,
+      ...(typed === "" ? {} : { typed: { user: ctx.user.id, text: typed } }),
+      done: () => {
+        done();
+        resolve(null);
+      },
+      // what was typed is still in its box: the line says only why
+      failed: (line, code) => {
+        if (code === "conflict") changed?.();
+        resolve(line === null ? "" : line.split(" What you wrote: ")[0]!);
+      } });
+  });
+}
+
+/** The presses of the projects' own things. `made`: a project was created, with its id. */
+export function projectActions(ctx: ScreenContext, reload: () => void, made: (id: number) => void,
+    color: (project: NewProject) => Promise<string | null>):
+    Pick<ProjectsActions, "rename" | "describe" | "decideSuggestion" | "create"> {
+  const api = ctx.client.api;
+  // refused as changed meanwhile: read again, so that closing the box shows how it reads now
+  const edit = (id: string, name: string | null, about: string | null, version: string): Pressed =>
+    pressed(ctx, () => api.project_edit({ name, about, version }, { project: Number(id) }), NOT_SAVED,
+      name ?? about ?? "", reload, reload);
   return {
-    rename: (_project, name) => typed(name), describe: (_project, about) => typed(about),
-    setPaused: no, setPlace: no, runNow: no, setSchedule: no, setSteps: no, decideSuggestion: no,
-    create: (made) => {
-      typed([made.name, made.about].filter((text) => text !== "").join(": "));
-      return "";
+    rename: (id, name, version) => edit(id, name, null, version ?? ""),
+    describe: (id, about, version) => edit(id, null, about, version ?? ""),
+    decideSuggestion: (_project, id, take) =>
+      pressed(ctx, () => api.suggestion_review({ take }, { suggestion: Number(id) }), NOT_SAVED, "", reload),
+    create: async (project) => {
+      const chosen = await color(project);
+      let id = 0;
+      return pressed(ctx, async () => {
+        const result = await api.project_add({ name: project.name, about: project.about, color: chosen });
+        if (result.ok) id = result.value.id;
+        return result;
+      }, NOT_CREATED, [project.name, project.about].filter((text) => text !== "").join(": "), () => made(id));
     },
   };
+}
+
+/** The popup for a new project's colour for everyone (D-496), before it is made: closing it keeps the colour
+ * suggested, which is the one furthest from the others. Whoever makes the project gets it, owner or not. */
+function Asking(props: { readonly list: ProjectsResponse; readonly name: string; readonly role: Role;
+  readonly done: (color: string) => void }) {
+  const [colors, setColors] = useState<Colors>(DEFAULT_PALETTE);
+  const projects = coloursProjects(props.list);
+  const [suggested] = useState(() => suggest(projects, colors.checks, statusColors(colors.shared)));
+  const chosen = useRef(suggested);
+  return h(NewProjectColor, { project: { id: "new", name: props.name, color: suggested, current: false,
+    threads: [], canWrite: true }, projects, colors, role: props.role, maker: true,
+    onShared: (color) => {
+      chosen.current = color;
+    },
+    onChecks: (checks) => setColors({ ...colors, checks }),
+    onDone: () => props.done(chosen.current) });
 }
 
 function page(ctx: ScreenContext, name: "colors" | "decisions" | "people", at?: string) {
@@ -175,6 +234,16 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
   const detail = props.detail === null ? null : { ...props.detail,
     threads: props.detail.threads.filter((item) => !away.hidden(`t${item.id}`, threadSeen(item))) };
   const shown = detail === null || open === null ? null : { id: Number(open), detail };
+  const [asking, setAsking] = useState<{ readonly name: string; readonly done: (color: string) => void } | null>(null);
+  const colorFor = (project: NewProject): Promise<string | null> => !list.can_create ? Promise.resolve(null)
+    : new Promise((resolve) => setAsking({ name: project.name, done: (color) => {
+      setAsking(null);
+      resolve(color);
+    } }));
+  const presses = projectActions(ctx, props.reload, (id) => {
+    props.reload();
+    ctx.go(`${href("queue")}/${id}`);
+  }, colorFor);
   const { send, followUp, dismissThread, retry } = talkActions({ ctx, say: setSaid, reload: props.reload, away,
     threads: props.detail?.threads ?? [] });
   return h(Fragment, null, h(DraftContext.Provider, { value: draftsOf(ctx), children: h(Fragment, null, [
@@ -187,7 +256,8 @@ function View(props: { readonly ctx: ScreenContext; readonly list: ProjectsRespo
       link: (to) => ctx.link(to === null ? href("queue") : `${href("queue")}/${to}`),
       page: (name, at) => page(ctx, name, at),
       onCreated: () => undefined,
-      actions: { ...unbuiltActions(setSaid), send, followUp, dismissThread, retry } }),
+      actions: { ...unbuiltActions(setSaid), ...presses, send, followUp, dismissThread, retry } }),
+    asking === null ? null : h(Asking, { key: "asking", list, role: ctx.role, ...asking }),
   ]) }));
 }
 

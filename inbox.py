@@ -571,7 +571,7 @@ def marked(msg_id: int, message: str) -> str:
 def owner_facing(m: dict[str, Any]) -> bool:
     """Whether the owner's views show the message: not a proposal notice (phase 5a A5: the agent's proposal is
     the task-manager's, `tasks.py proposals`), unless it failed (its error shows, with the retry)."""
-    return m.get("origin") != store.PROPOSAL_ORIGIN or m["status"] == "error"
+    return m.get("origin") not in (store.PROPOSAL_ORIGIN, store.DESCRIPTION_ORIGIN) or m["status"] == "error"
 
 
 def fits(message: str) -> bool:

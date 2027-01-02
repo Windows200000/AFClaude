@@ -1,6 +1,7 @@
 // Settings, Config and the Settings board (docs/phase6c_plan.md §4.7, §4.8, §5 S9): views/general.ts over
 // `settings`, views/settingsBoard.ts over what each tile's own page reads, so a tile can't show what the page
-// would refuse. Reading only: every press that would write says that it isn't built (phase 7b).
+// would refuse. But for who may create a project (D-732), every press that would write says that it isn't built
+// (phase 7b).
 import { Fragment, h, type VNode } from "preact";
 import { useState } from "preact/hooks";
 import type { ApiResult, Client } from "../api/client.ts";
@@ -16,6 +17,7 @@ import { visiblePeople } from "../views/peopleModel.ts";
 import { SettingsBoard, type BoardData, type BoardPage, type TileName } from "../views/settingsBoard.ts";
 import type { Role } from "../views/types.ts";
 import { useLoaded } from "./load.ts";
+import { write } from "./write.ts";
 import { peopleState, readPeople, type Read as PeopleRead } from "./people.ts";
 import { UNBUILT } from "./projects.ts";
 import { serverState } from "./server.ts";
@@ -38,11 +40,24 @@ export function generalData(read: SettingsResponse, problem: Held["problem"]): G
 
 // --- Config -------------------------------------------------------------------------------------------------
 
-function View(props: { readonly ctx: ScreenContext; readonly read: SettingsResponse }) {
+/** Who may create a project (D-732): the one setting written so far; the others come with phase 7b. */
+const CREATE_BY = "project_create_by";
+export const NOT_SET = "This couldn't be changed. Nothing was changed.";
+
+function View(props: { readonly ctx: ScreenContext; readonly read: SettingsResponse; readonly reload: () => void }) {
+  const { ctx } = props;
   const [problem, setProblem] = useState<Held["problem"]>(null);
   const no = (at: string): void => setProblem({ at, text: UNBUILT });
-  const actions: GeneralActions = { set: (key) => no(key), reset: (_, at) => no(at), undo: () => no("all"),
-    dismiss: () => setProblem(null) };
+  const createBy = (value: "owners" | "managers", at: string): void => {
+    setProblem(null);
+    void write({ send: () => ctx.client.api.project_create_by({ value }), otherwise: NOT_SET,
+      onSignedOut: ctx.onSignedOut, confirm: ctx.confirm, done: props.reload,
+      failed: (line) => setProblem(line === null ? null : { at, text: line }) });
+  };
+  const actions: GeneralActions = {
+    set: (key, value) => key === CREATE_BY ? createBy(value as "owners" | "managers", key) : no(key),
+    reset: (keys, at) => keys.length === 1 && keys[0] === CREATE_BY ? createBy("owners", at) : no(at),
+    undo: () => no("all"), dismiss: () => setProblem(null) };
   return h(GeneralSettings, { data: generalData(props.read, problem), actions, hours: props.ctx.link("/window") });
 }
 
@@ -50,7 +65,7 @@ function ConfigScreen(props: { readonly ctx: ScreenContext }): VNode | null {
   const { ctx } = props;
   const [loaded, reload] = useLoaded(() => ctx.client.api.settings(null),
     { env: ctx.live, onSignedOut: ctx.onSignedOut });
-  if (loaded.load === "ok") return h(Fragment, null, h(View, { ctx, read: loaded.value }));
+  if (loaded.load === "ok") return h(Fragment, null, h(View, { ctx, read: loaded.value, reload }));
   return h(Fragment, null, h(LoadState, { load: loaded.load, what: "The settings", onRetry: reload }));
 }
 
